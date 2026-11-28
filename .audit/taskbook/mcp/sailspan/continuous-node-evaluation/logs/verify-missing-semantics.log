@@ -1,0 +1,7 @@
+Command: ninja -v -f /Volumes/SSD/.t3/worktrees/sailspan/task-pr2-islaris-symbol-e9d262503a42e6ca/workflows/firewall/build.ninja .work/firewall/continuous/n0/summary.json
+[1/1] rm -f .work/firewall/continuous/n0/summary.json && "evaluation/_build/default/summary.exe" .work/firewall/continuous/n0/input.json .work/firewall/continuous/n0/node.itl .work/firewall/continuous/n0/summary.json
+FAILED: [code=1] .work/firewall/continuous/n0/summary.json
+rm -f .work/firewall/continuous/n0/summary.json && "evaluation/_build/default/summary.exe" .work/firewall/continuous/n0/input.json .work/firewall/continuous/n0/node.itl .work/firewall/continuous/n0/summary.json
+Failure("read lacks lane constraints")
+ninja: build stopped: subcommand failed.
+Exit: 1

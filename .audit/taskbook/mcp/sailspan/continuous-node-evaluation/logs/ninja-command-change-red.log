@@ -1,0 +1,23 @@
+   Compiling sailspan v0.1.0 (/Volumes/SSD/.t3/worktrees/sailspan/task-pr2-islaris-symbol-e9d262503a42e6ca)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running tests/continuous_nodes.rs (target/debug/build/sailspan/bf99668cc2c0721c/out/continuous_nodes-bf99668cc2c0721c)
+
+running 1 test
+test ninja_runs_the_release_nodes_from_machine_inputs ... FAILED
+
+failures:
+
+---- ninja_runs_the_release_nodes_from_machine_inputs stdout ----
+
+thread 'ninja_runs_the_release_nodes_from_machine_inputs' (12436400) panicked at tests/continuous_nodes.rs:336:5:
+ninja: no work to do.
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    ninja_runs_the_release_nodes_from_machine_inputs
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 1.59s
+
+error: test failed, to rerun pass `--test continuous_nodes`

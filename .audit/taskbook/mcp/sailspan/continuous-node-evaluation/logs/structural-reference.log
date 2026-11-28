@@ -1,0 +1,3 @@
+disassembly matches the PR1 reference except for schema_version, source
+nodes matches the PR1 reference except for instruction_table_sha256, schema_version
+All 16 prepared instructions match the extracted release ELF byte ranges and the approved relocation records.

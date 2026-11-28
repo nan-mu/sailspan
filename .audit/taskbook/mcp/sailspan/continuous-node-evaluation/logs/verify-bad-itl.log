@@ -1,0 +1,7 @@
+Command: ninja -v -f /Volumes/SSD/.t3/worktrees/sailspan/task-pr2-islaris-symbol-e9d262503a42e6ca/workflows/firewall/build.ninja .work/firewall/continuous/n4/summary.json
+[1/1] rm -f .work/firewall/continuous/n4/summary.json && "evaluation/_build/default/summary.exe" .work/firewall/continuous/n4/input.json .work/firewall/continuous/n4/node.itl .work/firewall/continuous/n4/summary.json
+FAILED: [code=1] .work/firewall/continuous/n4/summary.json
+rm -f .work/firewall/continuous/n4/summary.json && "evaluation/_build/default/summary.exe" .work/firewall/continuous/n4/input.json .work/firewall/continuous/n4/node.itl .work/firewall/continuous/n4/summary.json
+Failure("register write outside an instruction: r1")
+ninja: build stopped: subcommand failed.
+Exit: 1

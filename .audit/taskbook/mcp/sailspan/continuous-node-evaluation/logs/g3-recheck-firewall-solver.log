@@ -1,0 +1,24 @@
+n0 retired path feasible: sat
+n0 retired ISA effect counterexample: unsat
+n0 retired input-domain hole with explicit witnesses: unsat
+n1 retired path feasible: sat
+n1 retired ISA effect counterexample: unsat
+n1 retired input-domain hole with explicit witnesses: unsat
+n2 retired path feasible: sat
+n2 retired ISA effect counterexample: unsat
+n2 retired input-domain hole with explicit witnesses: unsat
+n3 retired path feasible: sat
+n3 retired ISA effect counterexample: unsat
+n3 retired input-domain hole with explicit witnesses: unsat
+n3-encoded retired path feasible: sat
+n3-encoded retired ISA effect counterexample: unsat
+n3-encoded retired input-domain hole with explicit witnesses: unsat
+n4 retired path feasible: sat
+n4 retired ISA effect counterexample: unsat
+n4 retired input-domain hole with explicit witnesses: unsat
+n5 halted path feasible: sat
+n5 halted ISA effect counterexample: unsat
+n5 halted input-domain hole with explicit witnesses: unsat
+n5 retired path feasible: sat
+n5 retired ISA effect counterexample: unsat
+n5 retired input-domain hole with explicit witnesses: unsat

@@ -1,0 +1,5 @@
+[1/2] Execute .work/firewall/continuous/n0/node.itl in Isla
+FAILED: [code=86] .work/firewall/continuous/n0/node.itl
+rm -f ".work/firewall/continuous/n0/summary.json" .work/firewall/continuous/n0/node.itl && "./failed-executor" .work/firewall/continuous/n0/input.json .work/firewall/node-model.ir evaluation/ebpf.toml .work/firewall/continuous/n0/node.itl
+recheck-rejected-executor
+ninja: build stopped: subcommand failed.
