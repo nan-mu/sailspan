@@ -1,0 +1,11 @@
+ninja: Entering directory `/private/tmp/sailspan-generation-failure.XRp1QM'
+[1/2] rm -f ".work/firewall/evaluation/summaries.json" && "target/debug/node-generate" ".work/firewall/firewall_bpf.o" ".work/firewall/generation"
+FAILED: [code=1] .work/firewall/generation/disassembly.json .work/firewall/generation/nodes.json
+rm -f ".work/firewall/evaluation/summaries.json" && "target/debug/node-generate" ".work/firewall/firewall_bpf.o" ".work/firewall/generation"
+Error: parse ELF64 object
+
+Caused by:
+    Invalid ELF header size or alignment
+ninja: build stopped: subcommand failed.
+Ninja exit: 1
+Previous Node Summary absent.

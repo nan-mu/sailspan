@@ -1,0 +1,50 @@
+   Compiling sailspan v0.1.0 (/Volumes/SSD/.t3/worktrees/sailspan/task-pr2-islaris-symbol-e9d262503a42e6ca)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running unittests src/lib.rs (target/debug/build/sailspan/ac212b5667d77534/out/sailspan-ac212b5667d77534)
+
+running 8 tests
+test ebpf::tests::indirect_call_reads_the_register_nibble ... ok
+test elf::tests::truncated_core_relocations_are_rejected ... ok
+test elf::tests::local_call_relocations_distinguish_symbol_value_and_implicit_addend ... ok
+test nodes::tests::jump_slot_resolves_to_instruction_id_across_a_wide_instruction ... ok
+test nodes::tests::jmp32_uses_its_immediate_and_resolves_only_within_its_section ... ok
+test nodes::tests::jump_into_lddw_continuation_is_reported_without_inventing_a_target ... ok
+test nodes::tests::calls_and_ja_are_boundaries_with_section_local_successors ... ok
+test artifact::tests::readback_preserves_typed_artifacts_and_rejects_invalid_ownership ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/node-evaluate.rs (target/debug/build/sailspan/b73b5096f0160e82/out/node_evaluate-b73b5096f0160e82)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/node-generate.rs (target/debug/build/sailspan/601665040621f673/out/node_generate-601665040621f673)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/firewall.rs (target/debug/build/sailspan/19390e13965fff7f/out/firewall-19390e13965fff7f)
+
+running 3 tests
+test published_firewall_object_round_trips_against_llvm ... ok
+22 instructions, 6 nodes, 6 boundaries
+test generation_cli_accepts_the_release_object_and_publishes_its_partition ... ok
+test evaluation_rejects_mismatched_and_forged_artifacts_before_using_tools ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.39s
+
+     Running tests/node_evaluation.rs (target/debug/build/sailspan/2fd2c2332ee460d4/out/node_evaluation-2fd2c2332ee460d4)
+
+running 1 test
+test firewall_cli_evaluates_all_six_nodes_with_the_release_object ... ignored, requires the pinned footprint, model, composer and Z3 prepared for the firewall workflow
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests sailspan
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

@@ -1,0 +1,18 @@
+Isla executor: 59851c93835bd4302b76f2789d36d22aebc94fa7e7f2a93f8b50a27531252c49  third_party/isla/target/debug/isla-footprint
+Sail IR: 5641fc1c961c4d9f9baa91eb1440e3e4281bdbf017ebefdc2a73800893034bb4  .work/firewall/ebpf.ir
+ISA config: a8ad57521bcc85b7a328df02066adfbbff4e1ce7580a7687a7af6eab92d0816d  evaluation/ebpf.toml
+ITL composer: 56b2f431e9b84e6aaf04e80b2a50c9712fbfbed99a1455fe9adf7defd09467a5  evaluation/_build/default/compose.exe
+SMT solver: 8b61a8bc0b7a4e14dfb119910502ef808b055df636b25c8b67b96ae630fbc29c  .work/firewall/z3
+Z3 version 5.1.0 - 64 bit
+
+Sail 0.20.1 (unknown branch @ unknown commit)
+160000 commit b8e614bda4a20e42c37d8b216853653133d04322	third_party/isla
+160000 commit f7426103f710f7c7f9191651c55b7a0320b87ce1	third_party/isla-exporter
+160000 commit c978e10f50db5c40f0fdf113f5f76a779782c6f9	third_party/islaris
+160000 commit 767a79b954aeec91464303220a65f92008cbdb8f	third_party/sail-ebpf
+  [ "isla-lang.dev" "git+https://github.com/rems-project/isla-lang.git#bda86c9f0bd28bbaa2481f50ddc986ede342805a" ]
+5641fc1c961c4d9f9baa91eb1440e3e4281bdbf017ebefdc2a73800893034bb4  /Volumes/SSD/.t3/worktrees/sailspan/task-pr2-islaris-symbol-e9d262503a42e6ca/.work/firewall/ebpf.ir
+14b1404c86f47e65aba166b9f3b03916e6d6ffa61973ffed7ef439d1a3a070bb  /private/tmp/sailspan-pr2.IlamssJL/upstream/sail-source/_build/default/src/bin/sail.exe
+c7525304da863ae6418b729a959b07c26457dc476405750505d73b9e1e3d543e  /Volumes/SSD/.t3/worktrees/sailspan/task-pr2-islaris-symbol-e9d262503a42e6ca/third_party/isla-exporter/isla-sail/_build/default/sail_plugin_isla.cmxs
+7d53b60752f72f88baf22315cd8092b1e0ffa6d192f078c1e7eaade713ce8cf5  /Volumes/SSD/.t3/worktrees/sailspan/task-pr2-islaris-symbol-e9d262503a42e6ca/evaluation/footprint.sail
+5fc044fd905ce04ace9c06b952a1a81c496d0614936240244032b17529f6defc  /Volumes/SSD/.t3/worktrees/sailspan/task-pr2-islaris-symbol-e9d262503a42e6ca/evaluation/lddw-words.patch

@@ -1,0 +1,4291 @@
+{
+  "object_sha256": "d37ae51e9cf13b9d2ae7f893877dc3b7ada17e03d824a241cc90dba892dedce4",
+  "instruction_table_sha256": "07d3ed884e1259e848df69b4db058ed5d73336fe256c52447403b1c4f386ee32",
+  "evidence_directory": "trace-run-yhcTTW",
+  "toolchain": "toolchain.txt",
+  "nodes": [
+    {
+      "node_id": "n0",
+      "instruction_ids": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "instructions": [
+        {
+          "id": 0,
+          "raw_trace": "instruction-0.itl",
+          "symbolic_trace": null,
+          "relocations": []
+        },
+        {
+          "id": 1,
+          "raw_trace": "instruction-1.itl",
+          "symbolic_trace": null,
+          "relocations": [
+            {
+              "relocation": {
+                "format": "core",
+                "byte_offset": 8,
+                "kind": 0,
+                "type_id": 13,
+                "access_string_offset": 196,
+                "access_string": "0:1"
+              },
+              "interpretation": "encoded_core_operand"
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "raw_trace": "instruction-2.itl",
+          "symbolic_trace": null,
+          "relocations": [
+            {
+              "relocation": {
+                "format": "core",
+                "byte_offset": 16,
+                "kind": 0,
+                "type_id": 13,
+                "access_string_offset": 200,
+                "access_string": "0:0"
+              },
+              "interpretation": "encoded_core_operand"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "raw_trace": "instruction-3.itl",
+          "symbolic_trace": null,
+          "relocations": []
+        },
+        {
+          "id": 4,
+          "raw_trace": "instruction-4.itl",
+          "symbolic_trace": null,
+          "relocations": []
+        }
+      ],
+      "paths": [
+        {
+          "outcome": {
+            "kind": "retired"
+          },
+          "relation": "relation-0.smt2",
+          "inputs": [
+            {
+              "register": "PC",
+              "value": "n0_PC_in",
+              "version": 0,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n0_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n0_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n0_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "n0_r0_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n0_r1_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n0_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n0_r2_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n0_r3_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n0_r4_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n0_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n0_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n0_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n0_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n0_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "outputs": [
+            {
+              "register": "PC",
+              "value": "n0_i4_v5",
+              "version": 5,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n0_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n0_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n0_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "#x0000000000000002",
+              "version": 1,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n0_i2_v4",
+              "version": 1,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n0_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n0_i4_v3",
+              "version": 2,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n0_i1_v5",
+              "version": 1,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n0_r4_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n0_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n0_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n0_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n0_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n0_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "conditions": [
+            "(= HostLittleEndian n0_endian_in)",
+            "(= false n0_monomorphize_reads)",
+            "(= false n0_monomorphize_writes)",
+            "(= HostLittleEndian n0_endian_in)",
+            "(= n0_i0_v0 n0_PC_in)",
+            "(= HostLittleEndian n0_endian_in)",
+            "(= false n0_monomorphize_reads)",
+            "(= false n0_monomorphize_writes)",
+            "(= HostLittleEndian n0_endian_in)",
+            "(= n0_i1_v0 n0_r1_in)",
+            "(= false n0_monomorphize_reads)",
+            "(= n0_i1_v4 (concat (select n0_memory_in (bvadd n0_i1_v3 (_ bv3 64))) (select n0_memory_in (bvadd n0_i1_v3 (_ bv2 64))) (select n0_memory_in (bvadd n0_i1_v3 (_ bv1 64))) (select n0_memory_in n0_i1_v3)))",
+            "(= n0_i1_v6 n0_i0_v1)",
+            "(= HostLittleEndian n0_endian_in)",
+            "(= false n0_monomorphize_reads)",
+            "(= false n0_monomorphize_writes)",
+            "(= HostLittleEndian n0_endian_in)",
+            "(= n0_i2_v0 n0_r1_in)",
+            "(= false n0_monomorphize_reads)",
+            "(= n0_i2_v3 (concat (select n0_memory_in (bvadd n0_i2_v2 (_ bv3 64))) (select n0_memory_in (bvadd n0_i2_v2 (_ bv2 64))) (select n0_memory_in (bvadd n0_i2_v2 (_ bv1 64))) (select n0_memory_in n0_i2_v2)))",
+            "(= n0_i2_v5 n0_i1_v7)",
+            "(= HostLittleEndian n0_endian_in)",
+            "(= false n0_monomorphize_reads)",
+            "(= false n0_monomorphize_writes)",
+            "(= HostLittleEndian n0_endian_in)",
+            "(= n0_i3_v0 n0_i2_v4)",
+            "(= n0_i3_v1 n0_i2_v6)",
+            "(= HostLittleEndian n0_endian_in)",
+            "(= false n0_monomorphize_reads)",
+            "(= false n0_monomorphize_writes)",
+            "(= HostLittleEndian n0_endian_in)",
+            "(= n0_i4_v0 n0_i3_v0)",
+            "(= n0_i4_v4 n0_i3_v2)"
+          ],
+          "bindings": [
+            {
+              "at": {
+                "instruction_id": 0,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 0,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 0,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 0,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 0,
+                "event": 9
+              },
+              "kind": "write",
+              "register": "r0",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n0_r0_in",
+              "value": "#x0000000000000002",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 0,
+                "event": 11
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_PC_in",
+              "value": "n0_i0_v0",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 0,
+                "event": 13
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n0_PC_in",
+              "value": "n0_i0_v1",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 1,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 1,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 1,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 1,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 1,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_r1_in",
+              "value": "n0_i1_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 1,
+                "event": 17
+              },
+              "kind": "read",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 1,
+                "event": 21
+              },
+              "kind": "write",
+              "register": "r3",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n0_r3_in",
+              "value": "n0_i1_v5",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 1,
+                "event": 23
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 0,
+                "event": 13
+              },
+              "prior_version": 1,
+              "version": 1,
+              "prior_value": "n0_i0_v1",
+              "value": "n0_i1_v6",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 1,
+                "event": 25
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 0,
+                "event": 13
+              },
+              "prior_version": 1,
+              "version": 2,
+              "prior_value": "n0_i0_v1",
+              "value": "n0_i1_v7",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 2,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 2,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 2,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 2,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 2,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_r1_in",
+              "value": "n0_i2_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 2,
+                "event": 16
+              },
+              "kind": "read",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 2,
+                "event": 20
+              },
+              "kind": "write",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n0_r1_in",
+              "value": "n0_i2_v4",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 2,
+                "event": 22
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 1,
+                "event": 25
+              },
+              "prior_version": 2,
+              "version": 2,
+              "prior_value": "n0_i1_v7",
+              "value": "n0_i2_v5",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 2,
+                "event": 24
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 1,
+                "event": 25
+              },
+              "prior_version": 2,
+              "version": 3,
+              "prior_value": "n0_i1_v7",
+              "value": "n0_i2_v6",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 3,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 3,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 3,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 3,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 3,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 2,
+                "event": 20
+              },
+              "prior_version": 1,
+              "version": 1,
+              "prior_value": "n0_i2_v4",
+              "value": "n0_i3_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 3,
+                "event": 11
+              },
+              "kind": "write",
+              "register": "r2",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n0_r2_in",
+              "value": "n0_i3_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 3,
+                "event": 13
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 2,
+                "event": 24
+              },
+              "prior_version": 3,
+              "version": 3,
+              "prior_value": "n0_i2_v6",
+              "value": "n0_i3_v1",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 3,
+                "event": 15
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 2,
+                "event": 24
+              },
+              "prior_version": 3,
+              "version": 4,
+              "prior_value": "n0_i2_v6",
+              "value": "n0_i3_v2",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 4,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 4,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 4,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 4,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n0_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 4,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r2",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 3,
+                "event": 11
+              },
+              "prior_version": 1,
+              "version": 1,
+              "prior_value": "n0_i3_v0",
+              "value": "n0_i4_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 4,
+                "event": 14
+              },
+              "kind": "write",
+              "register": "r2",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 3,
+                "event": 11
+              },
+              "prior_version": 1,
+              "version": 2,
+              "prior_value": "n0_i3_v0",
+              "value": "n0_i4_v3",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 4,
+                "event": 16
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 3,
+                "event": 15
+              },
+              "prior_version": 4,
+              "version": 4,
+              "prior_value": "n0_i3_v2",
+              "value": "n0_i4_v4",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 4,
+                "event": 18
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 3,
+                "event": 15
+              },
+              "prior_version": 4,
+              "version": 5,
+              "prior_value": "n0_i3_v2",
+              "value": "n0_i4_v5",
+              "sort": "(_ BitVec 128)"
+            }
+          ],
+          "memory_effects": [
+            {
+              "at": {
+                "instruction_id": 1,
+                "event": 19
+              },
+              "kind": "read",
+              "address": "n0_i1_v3",
+              "value": "n0_i1_v4",
+              "width_bytes": 4,
+              "access": "(_ struct (|access_kind| ( |AK_explicit| (_ struct (|variety| |AV_plain|) (|strength| |AS_normal|) ) )) (|size| (_ bv4 128 )) (|translation| (_ unit )) (|va| ( |None| (_ unit ) )) (|tag| false) (|pa| v3) )",
+              "before": "n0_memory_in",
+              "after": "n0_memory_in",
+              "success": null
+            },
+            {
+              "at": {
+                "instruction_id": 2,
+                "event": 18
+              },
+              "kind": "read",
+              "address": "n0_i2_v2",
+              "value": "n0_i2_v3",
+              "width_bytes": 4,
+              "access": "(_ struct (|size| (_ bv4 128 )) (|pa| v2) (|tag| false) (|va| ( |None| (_ unit ) )) (|access_kind| ( |AK_explicit| (_ struct (|variety| |AV_plain|) (|strength| |AS_normal|) ) )) (|translation| (_ unit )) )",
+              "before": "n0_memory_in",
+              "after": "n0_memory_in",
+              "success": null
+            }
+          ],
+          "operand_symbols": [],
+          "memory_input": "n0_memory_in",
+          "memory_output": "n0_memory_in"
+        }
+      ]
+    },
+    {
+      "node_id": "n1",
+      "instruction_ids": [
+        6
+      ],
+      "instructions": [
+        {
+          "id": 6,
+          "raw_trace": "instruction-6.itl",
+          "symbolic_trace": null,
+          "relocations": [
+            {
+              "relocation": {
+                "format": "core",
+                "byte_offset": 48,
+                "kind": 0,
+                "type_id": 16,
+                "access_string_offset": 277,
+                "access_string": "0:2"
+              },
+              "interpretation": "encoded_core_operand"
+            }
+          ]
+        }
+      ],
+      "paths": [
+        {
+          "outcome": {
+            "kind": "retired"
+          },
+          "relation": "relation-0.smt2",
+          "inputs": [
+            {
+              "register": "PC",
+              "value": "n1_PC_in",
+              "version": 0,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n1_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n1_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n1_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "n1_r0_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n1_r1_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n1_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n1_r2_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n1_r3_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n1_r4_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n1_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n1_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n1_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n1_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n1_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "outputs": [
+            {
+              "register": "PC",
+              "value": "n1_i6_v7",
+              "version": 1,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n1_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n1_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n1_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "n1_r0_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n1_r1_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n1_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n1_r2_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n1_r3_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n1_i6_v5",
+              "version": 1,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n1_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n1_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n1_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n1_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n1_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "conditions": [
+            "(= HostLittleEndian n1_endian_in)",
+            "(= false n1_monomorphize_reads)",
+            "(= false n1_monomorphize_writes)",
+            "(= HostLittleEndian n1_endian_in)",
+            "(= n1_i6_v0 n1_r1_in)",
+            "(= false n1_monomorphize_reads)",
+            "(= n1_i6_v4 (concat (select n1_memory_in (bvadd n1_i6_v3 (_ bv1 64))) (select n1_memory_in n1_i6_v3)))",
+            "(= n1_i6_v6 n1_PC_in)"
+          ],
+          "bindings": [
+            {
+              "at": {
+                "instruction_id": 6,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n1_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 6,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n1_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 6,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n1_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 6,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n1_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 6,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n1_r1_in",
+              "value": "n1_i6_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 6,
+                "event": 17
+              },
+              "kind": "read",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n1_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 6,
+                "event": 21
+              },
+              "kind": "write",
+              "register": "r4",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n1_r4_in",
+              "value": "n1_i6_v5",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 6,
+                "event": 23
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n1_PC_in",
+              "value": "n1_i6_v6",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 6,
+                "event": 25
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n1_PC_in",
+              "value": "n1_i6_v7",
+              "sort": "(_ BitVec 128)"
+            }
+          ],
+          "memory_effects": [
+            {
+              "at": {
+                "instruction_id": 6,
+                "event": 19
+              },
+              "kind": "read",
+              "address": "n1_i6_v3",
+              "value": "n1_i6_v4",
+              "width_bytes": 2,
+              "access": "(_ struct (|tag| false) (|access_kind| ( |AK_explicit| (_ struct (|variety| |AV_plain|) (|strength| |AS_normal|) ) )) (|translation| (_ unit )) (|va| ( |None| (_ unit ) )) (|size| (_ bv2 128 )) (|pa| v3) )",
+              "before": "n1_memory_in",
+              "after": "n1_memory_in",
+              "success": null
+            }
+          ],
+          "operand_symbols": [],
+          "memory_input": "n1_memory_in",
+          "memory_output": "n1_memory_in"
+        }
+      ]
+    },
+    {
+      "node_id": "n2",
+      "instruction_ids": [
+        8
+      ],
+      "instructions": [
+        {
+          "id": 8,
+          "raw_trace": "instruction-8.itl",
+          "symbolic_trace": null,
+          "relocations": []
+        }
+      ],
+      "paths": [
+        {
+          "outcome": {
+            "kind": "retired"
+          },
+          "relation": "relation-0.smt2",
+          "inputs": [
+            {
+              "register": "PC",
+              "value": "n2_PC_in",
+              "version": 0,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n2_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n2_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n2_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "n2_r0_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n2_r1_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n2_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n2_r2_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n2_r3_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n2_r4_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n2_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n2_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n2_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n2_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n2_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "outputs": [
+            {
+              "register": "PC",
+              "value": "n2_i8_v5",
+              "version": 1,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n2_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n2_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n2_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "n2_r0_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n2_i8_v3",
+              "version": 1,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n2_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n2_r2_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n2_r3_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n2_r4_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n2_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n2_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n2_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n2_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n2_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "conditions": [
+            "(= HostLittleEndian n2_endian_in)",
+            "(= false n2_monomorphize_reads)",
+            "(= false n2_monomorphize_writes)",
+            "(= HostLittleEndian n2_endian_in)",
+            "(= n2_i8_v0 n2_r1_in)",
+            "(= n2_i8_v4 n2_PC_in)"
+          ],
+          "bindings": [
+            {
+              "at": {
+                "instruction_id": 8,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n2_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 8,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n2_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 8,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n2_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 8,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n2_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 8,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n2_r1_in",
+              "value": "n2_i8_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 8,
+                "event": 14
+              },
+              "kind": "write",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n2_r1_in",
+              "value": "n2_i8_v3",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 8,
+                "event": 16
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n2_PC_in",
+              "value": "n2_i8_v4",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 8,
+                "event": 18
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n2_PC_in",
+              "value": "n2_i8_v5",
+              "sort": "(_ BitVec 128)"
+            }
+          ],
+          "memory_effects": [],
+          "operand_symbols": [],
+          "memory_input": "n2_memory_in",
+          "memory_output": "n2_memory_in"
+        }
+      ]
+    },
+    {
+      "node_id": "n3",
+      "instruction_ids": [
+        10,
+        11,
+        12
+      ],
+      "instructions": [
+        {
+          "id": 10,
+          "raw_trace": "instruction-10.itl",
+          "symbolic_trace": null,
+          "relocations": [
+            {
+              "relocation": {
+                "format": "core",
+                "byte_offset": 80,
+                "kind": 0,
+                "type_id": 22,
+                "access_string_offset": 380,
+                "access_string": "0:9:0:0"
+              },
+              "interpretation": "encoded_core_operand"
+            }
+          ]
+        },
+        {
+          "id": 11,
+          "raw_trace": "instruction-11.itl",
+          "symbolic_trace": null,
+          "relocations": []
+        },
+        {
+          "id": 12,
+          "raw_trace": "instruction-12.itl",
+          "symbolic_trace": "instruction-12-symbolic.itl",
+          "relocations": [
+            {
+              "relocation": {
+                "format": "elf",
+                "byte_offset": 96,
+                "elf_type": 1,
+                "symbol": {
+                  "index": 12,
+                  "name": "blacklist",
+                  "section_index": 5,
+                  "value": 0
+                },
+                "addend": {
+                  "kind": "implicit",
+                  "value": 0
+                }
+              },
+              "interpretation": "symbolic_effective_immediate"
+            }
+          ]
+        }
+      ],
+      "paths": [
+        {
+          "outcome": {
+            "kind": "retired"
+          },
+          "relation": "relation-0.smt2",
+          "inputs": [
+            {
+              "register": "PC",
+              "value": "n3_PC_in",
+              "version": 0,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n3_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n3_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n3_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "n3_r0_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n3_r1_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n3_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n3_r2_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n3_r3_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n3_r4_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n3_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n3_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n3_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n3_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n3_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "outputs": [
+            {
+              "register": "PC",
+              "value": "n3_i12_v4",
+              "version": 3,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n3_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n3_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n3_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "n3_r0_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n3_i12_v2",
+              "version": 2,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n3_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n3_i11_v5",
+              "version": 1,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n3_r3_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n3_r4_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n3_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n3_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n3_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n3_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n3_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "conditions": [
+            "(= HostLittleEndian n3_endian_in)",
+            "(= false n3_monomorphize_reads)",
+            "(= false n3_monomorphize_writes)",
+            "(= HostLittleEndian n3_endian_in)",
+            "(= n3_i10_v0 n3_PC_in)",
+            "(= HostLittleEndian n3_endian_in)",
+            "(= false n3_monomorphize_reads)",
+            "(= false n3_monomorphize_writes)",
+            "(= HostLittleEndian n3_endian_in)",
+            "(= n3_i11_v0 n3_r2_in)",
+            "(= n3_i11_v1 #x000000000000000c)",
+            "(= n3_i11_v6 n3_i10_v1)",
+            "(= HostLittleEndian n3_endian_in)",
+            "(= false n3_monomorphize_reads)",
+            "(= false n3_monomorphize_writes)",
+            "(= HostLittleEndian n3_endian_in)",
+            "(= HostLittleEndian n3_endian_in)",
+            "(= n3_i12_v3 n3_i11_v7)"
+          ],
+          "bindings": [
+            {
+              "at": {
+                "instruction_id": 10,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 10,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 10,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 10,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 10,
+                "event": 9
+              },
+              "kind": "write",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n3_r1_in",
+              "value": "#x000000000000000c",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 10,
+                "event": 11
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_PC_in",
+              "value": "n3_i10_v0",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 10,
+                "event": 13
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n3_PC_in",
+              "value": "n3_i10_v1",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 11,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 11,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 11,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 11,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 11,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r2",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_r2_in",
+              "value": "n3_i11_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 11,
+                "event": 12
+              },
+              "kind": "read",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 10,
+                "event": 9
+              },
+              "prior_version": 1,
+              "version": 1,
+              "prior_value": "#x000000000000000c",
+              "value": "n3_i11_v1",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 11,
+                "event": 17
+              },
+              "kind": "write",
+              "register": "r2",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n3_r2_in",
+              "value": "n3_i11_v5",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 11,
+                "event": 19
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 10,
+                "event": 13
+              },
+              "prior_version": 1,
+              "version": 1,
+              "prior_value": "n3_i10_v1",
+              "value": "n3_i11_v6",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 11,
+                "event": 21
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 10,
+                "event": 13
+              },
+              "prior_version": 1,
+              "version": 2,
+              "prior_value": "n3_i10_v1",
+              "value": "n3_i11_v7",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 12,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 12,
+                "event": 4
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 12,
+                "event": 5
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 12,
+                "event": 7
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 12,
+                "event": 9
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n3_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 12,
+                "event": 11
+              },
+              "kind": "write",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 10,
+                "event": 9
+              },
+              "prior_version": 1,
+              "version": 2,
+              "prior_value": "#x000000000000000c",
+              "value": "n3_i12_v2",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 12,
+                "event": 13
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 11,
+                "event": 21
+              },
+              "prior_version": 2,
+              "version": 2,
+              "prior_value": "n3_i11_v7",
+              "value": "n3_i12_v3",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 12,
+                "event": 15
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 11,
+                "event": 21
+              },
+              "prior_version": 2,
+              "version": 3,
+              "prior_value": "n3_i11_v7",
+              "value": "n3_i12_v4",
+              "sort": "(_ BitVec 128)"
+            }
+          ],
+          "memory_effects": [],
+          "operand_symbols": [
+            {
+              "at": {
+                "instruction_id": 12,
+                "event": 1
+              },
+              "name": "reloc_hi",
+              "local_symbol": 0,
+              "symbol": "n3_i12_reloc_hi",
+              "width": 32
+            },
+            {
+              "at": {
+                "instruction_id": 12,
+                "event": 2
+              },
+              "name": "reloc_lo",
+              "local_symbol": 1,
+              "symbol": "n3_i12_reloc_lo",
+              "width": 32
+            }
+          ],
+          "memory_input": "n3_memory_in",
+          "memory_output": "n3_memory_in"
+        }
+      ]
+    },
+    {
+      "node_id": "n4",
+      "instruction_ids": [
+        14,
+        15
+      ],
+      "instructions": [
+        {
+          "id": 14,
+          "raw_trace": "instruction-14.itl",
+          "symbolic_trace": null,
+          "relocations": []
+        },
+        {
+          "id": 15,
+          "raw_trace": "instruction-15.itl",
+          "symbolic_trace": null,
+          "relocations": []
+        }
+      ],
+      "paths": [
+        {
+          "outcome": {
+            "kind": "retired"
+          },
+          "relation": "relation-0.smt2",
+          "inputs": [
+            {
+              "register": "PC",
+              "value": "n4_PC_in",
+              "version": 0,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n4_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n4_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n4_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "n4_r0_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n4_r1_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n4_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n4_r2_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n4_r3_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n4_r4_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n4_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n4_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n4_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n4_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n4_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "outputs": [
+            {
+              "register": "PC",
+              "value": "n4_i15_v1",
+              "version": 2,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n4_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n4_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n4_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "#x0000000000000002",
+              "version": 1,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n4_i14_v0",
+              "version": 1,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n4_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n4_r2_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n4_r3_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n4_r4_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n4_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n4_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n4_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n4_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n4_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "conditions": [
+            "(= HostLittleEndian n4_endian_in)",
+            "(= false n4_monomorphize_reads)",
+            "(= false n4_monomorphize_writes)",
+            "(= HostLittleEndian n4_endian_in)",
+            "(= n4_i14_v0 n4_r0_in)",
+            "(= n4_i14_v1 n4_PC_in)",
+            "(= HostLittleEndian n4_endian_in)",
+            "(= false n4_monomorphize_reads)",
+            "(= false n4_monomorphize_writes)",
+            "(= HostLittleEndian n4_endian_in)",
+            "(= n4_i15_v0 n4_i14_v2)"
+          ],
+          "bindings": [
+            {
+              "at": {
+                "instruction_id": 14,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n4_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 14,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n4_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 14,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n4_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 14,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n4_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 14,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r0",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n4_r0_in",
+              "value": "n4_i14_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 14,
+                "event": 11
+              },
+              "kind": "write",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n4_r1_in",
+              "value": "n4_i14_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 14,
+                "event": 13
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n4_PC_in",
+              "value": "n4_i14_v1",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 14,
+                "event": 15
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n4_PC_in",
+              "value": "n4_i14_v2",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 15,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n4_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 15,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n4_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 15,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n4_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 15,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n4_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 15,
+                "event": 9
+              },
+              "kind": "write",
+              "register": "r0",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n4_r0_in",
+              "value": "#x0000000000000002",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 15,
+                "event": 11
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 14,
+                "event": 15
+              },
+              "prior_version": 1,
+              "version": 1,
+              "prior_value": "n4_i14_v2",
+              "value": "n4_i15_v0",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 15,
+                "event": 13
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 14,
+                "event": 15
+              },
+              "prior_version": 1,
+              "version": 2,
+              "prior_value": "n4_i14_v2",
+              "value": "n4_i15_v1",
+              "sort": "(_ BitVec 128)"
+            }
+          ],
+          "memory_effects": [],
+          "operand_symbols": [],
+          "memory_input": "n4_memory_in",
+          "memory_output": "n4_memory_in"
+        }
+      ]
+    },
+    {
+      "node_id": "n5",
+      "instruction_ids": [
+        17,
+        18,
+        19,
+        20
+      ],
+      "instructions": [
+        {
+          "id": 17,
+          "raw_trace": "instruction-17.itl",
+          "symbolic_trace": null,
+          "relocations": []
+        },
+        {
+          "id": 18,
+          "raw_trace": "instruction-18.itl",
+          "symbolic_trace": null,
+          "relocations": []
+        },
+        {
+          "id": 19,
+          "raw_trace": "instruction-19.itl",
+          "symbolic_trace": null,
+          "relocations": []
+        },
+        {
+          "id": 20,
+          "raw_trace": "instruction-20.itl",
+          "symbolic_trace": null,
+          "relocations": []
+        }
+      ],
+      "paths": [
+        {
+          "outcome": {
+            "kind": "halted",
+            "at": {
+              "instruction_id": 19,
+              "event": 25
+            },
+            "code": "Illegal_Instruction",
+            "detail": "\"memory store failed\""
+          },
+          "relation": "relation-0.smt2",
+          "inputs": [
+            {
+              "register": "PC",
+              "value": "n5_PC_in",
+              "version": 0,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n5_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n5_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n5_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "n5_r0_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n5_r1_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n5_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n5_r2_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n5_r3_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n5_r4_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n5_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n5_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n5_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n5_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n5_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "outputs": [
+            {
+              "register": "PC",
+              "value": "n5_i18_v11",
+              "version": 2,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n5_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n5_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n5_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "n5_r0_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n5_r1_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n5_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n5_i18_v9",
+              "version": 2,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n5_r3_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n5_r4_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n5_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n5_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n5_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n5_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n5_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "conditions": [
+            "(= HostLittleEndian n5_endian_in)",
+            "(= false n5_monomorphize_reads)",
+            "(= false n5_monomorphize_writes)",
+            "(= HostLittleEndian n5_endian_in)",
+            "(= n5_i17_v0 n5_r1_in)",
+            "(= false n5_monomorphize_reads)",
+            "(= n5_i17_v3 (concat (select n5_memory_in (bvadd n5_i17_v2 (_ bv3 64))) (select n5_memory_in (bvadd n5_i17_v2 (_ bv2 64))) (select n5_memory_in (bvadd n5_i17_v2 (_ bv1 64))) (select n5_memory_in n5_i17_v2)))",
+            "(= n5_i17_v5 n5_PC_in)",
+            "(= HostLittleEndian n5_endian_in)",
+            "(= false n5_monomorphize_reads)",
+            "(= false n5_monomorphize_writes)",
+            "(= HostLittleEndian n5_endian_in)",
+            "(= n5_i18_v0 n5_i17_v4)",
+            "(= n5_i18_v10 n5_i17_v6)",
+            "(= HostLittleEndian n5_endian_in)",
+            "(= false n5_monomorphize_reads)",
+            "(= false n5_monomorphize_writes)",
+            "(= HostLittleEndian n5_endian_in)",
+            "(= n5_i19_v0 n5_r1_in)",
+            "(= n5_i19_v3 n5_i18_v9)",
+            "(= false n5_monomorphize_writes)",
+            "n5_i19_v7"
+          ],
+          "bindings": [
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_r1_in",
+              "value": "n5_i17_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 16
+              },
+              "kind": "read",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 20
+              },
+              "kind": "write",
+              "register": "r2",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n5_r2_in",
+              "value": "n5_i17_v4",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 22
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_PC_in",
+              "value": "n5_i17_v5",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 24
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n5_PC_in",
+              "value": "n5_i17_v6",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r2",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 17,
+                "event": 20
+              },
+              "prior_version": 1,
+              "version": 1,
+              "prior_value": "n5_i17_v4",
+              "value": "n5_i18_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 20
+              },
+              "kind": "write",
+              "register": "r2",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 17,
+                "event": 20
+              },
+              "prior_version": 1,
+              "version": 2,
+              "prior_value": "n5_i17_v4",
+              "value": "n5_i18_v9",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 22
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 17,
+                "event": 24
+              },
+              "prior_version": 1,
+              "version": 1,
+              "prior_value": "n5_i17_v6",
+              "value": "n5_i18_v10",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 24
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 17,
+                "event": 24
+              },
+              "prior_version": 1,
+              "version": 2,
+              "prior_value": "n5_i17_v6",
+              "value": "n5_i18_v11",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_r1_in",
+              "value": "n5_i19_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 14
+              },
+              "kind": "read",
+              "register": "r2",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 18,
+                "event": 20
+              },
+              "prior_version": 2,
+              "version": 2,
+              "prior_value": "n5_i18_v9",
+              "value": "n5_i19_v3",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 19
+              },
+              "kind": "read",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            }
+          ],
+          "memory_effects": [
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 18
+              },
+              "kind": "read",
+              "address": "n5_i17_v2",
+              "value": "n5_i17_v3",
+              "width_bytes": 4,
+              "access": "(_ struct (|size| (_ bv4 128 )) (|access_kind| ( |AK_explicit| (_ struct (|strength| |AS_normal|) (|variety| |AV_plain|) ) )) (|pa| v2) (|translation| (_ unit )) (|tag| false) (|va| ( |None| (_ unit ) )) )",
+              "before": "n5_memory_in",
+              "after": "n5_memory_in",
+              "success": null
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 21
+              },
+              "kind": "write",
+              "address": "n5_i19_v2",
+              "value": "n5_i19_v4",
+              "width_bytes": 4,
+              "access": "(_ struct (|tag| ( |None| (_ unit ) )) (|va| ( |None| (_ unit ) )) (|translation| (_ unit )) (|value| ( |Some| v4 )) (|access_kind| ( |AK_explicit| (_ struct (|strength| |AS_normal|) (|variety| |AV_plain|) ) )) (|size| (_ bv4 128 )) (|pa| v2) )",
+              "before": "n5_memory_in",
+              "after": "memory_1",
+              "success": "n5_i19_v5"
+            }
+          ],
+          "operand_symbols": [],
+          "memory_input": "n5_memory_in",
+          "memory_output": "memory_1"
+        },
+        {
+          "outcome": {
+            "kind": "retired"
+          },
+          "relation": "relation-1.smt2",
+          "inputs": [
+            {
+              "register": "PC",
+              "value": "n5_PC_in",
+              "version": 0,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n5_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n5_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n5_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "n5_r0_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n5_r1_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n5_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n5_r2_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n5_r3_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n5_r4_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n5_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n5_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n5_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n5_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n5_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "outputs": [
+            {
+              "register": "PC",
+              "value": "n5_i20_v1",
+              "version": 4,
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "register": "__monomorphize_reads",
+              "value": "n5_monomorphize_reads",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "__monomorphize_writes",
+              "value": "n5_monomorphize_writes",
+              "version": 0,
+              "sort": "Bool"
+            },
+            {
+              "register": "host_endian",
+              "value": "n5_endian_in",
+              "version": 0,
+              "sort": "Endian"
+            },
+            {
+              "register": "r0",
+              "value": "#x0000000000000001",
+              "version": 1,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r1",
+              "value": "n5_r1_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r10",
+              "value": "n5_r10_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r2",
+              "value": "n5_i18_v9",
+              "version": 2,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r3",
+              "value": "n5_r3_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r4",
+              "value": "n5_r4_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r5",
+              "value": "n5_r5_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r6",
+              "value": "n5_r6_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r7",
+              "value": "n5_r7_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r8",
+              "value": "n5_r8_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "register": "r9",
+              "value": "n5_r9_in",
+              "version": 0,
+              "sort": "(_ BitVec 64)"
+            }
+          ],
+          "conditions": [
+            "(= HostLittleEndian n5_endian_in)",
+            "(= false n5_monomorphize_reads)",
+            "(= false n5_monomorphize_writes)",
+            "(= HostLittleEndian n5_endian_in)",
+            "(= n5_i17_v0 n5_r1_in)",
+            "(= false n5_monomorphize_reads)",
+            "(= n5_i17_v3 (concat (select n5_memory_in (bvadd n5_i17_v2 (_ bv3 64))) (select n5_memory_in (bvadd n5_i17_v2 (_ bv2 64))) (select n5_memory_in (bvadd n5_i17_v2 (_ bv1 64))) (select n5_memory_in n5_i17_v2)))",
+            "(= n5_i17_v5 n5_PC_in)",
+            "(= HostLittleEndian n5_endian_in)",
+            "(= false n5_monomorphize_reads)",
+            "(= false n5_monomorphize_writes)",
+            "(= HostLittleEndian n5_endian_in)",
+            "(= n5_i18_v0 n5_i17_v4)",
+            "(= n5_i18_v10 n5_i17_v6)",
+            "(= HostLittleEndian n5_endian_in)",
+            "(= false n5_monomorphize_reads)",
+            "(= false n5_monomorphize_writes)",
+            "(= HostLittleEndian n5_endian_in)",
+            "(= n5_i19_v0 n5_r1_in)",
+            "(= n5_i19_v3 n5_i18_v9)",
+            "(= false n5_monomorphize_writes)",
+            "(not n5_i19_v7)",
+            "(= n5_i19_v8 n5_i18_v11)",
+            "(= HostLittleEndian n5_endian_in)",
+            "(= false n5_monomorphize_reads)",
+            "(= false n5_monomorphize_writes)",
+            "(= HostLittleEndian n5_endian_in)",
+            "(= n5_i20_v0 n5_i19_v9)"
+          ],
+          "bindings": [
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_r1_in",
+              "value": "n5_i17_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 16
+              },
+              "kind": "read",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 20
+              },
+              "kind": "write",
+              "register": "r2",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n5_r2_in",
+              "value": "n5_i17_v4",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 22
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_PC_in",
+              "value": "n5_i17_v5",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 24
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n5_PC_in",
+              "value": "n5_i17_v6",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r2",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 17,
+                "event": 20
+              },
+              "prior_version": 1,
+              "version": 1,
+              "prior_value": "n5_i17_v4",
+              "value": "n5_i18_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 20
+              },
+              "kind": "write",
+              "register": "r2",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 17,
+                "event": 20
+              },
+              "prior_version": 1,
+              "version": 2,
+              "prior_value": "n5_i17_v4",
+              "value": "n5_i18_v9",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 22
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 17,
+                "event": 24
+              },
+              "prior_version": 1,
+              "version": 1,
+              "prior_value": "n5_i17_v6",
+              "value": "n5_i18_v10",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 18,
+                "event": 24
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 17,
+                "event": 24
+              },
+              "prior_version": 1,
+              "version": 2,
+              "prior_value": "n5_i17_v6",
+              "value": "n5_i18_v11",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 10
+              },
+              "kind": "read",
+              "register": "r1",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_r1_in",
+              "value": "n5_i19_v0",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 14
+              },
+              "kind": "read",
+              "register": "r2",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 18,
+                "event": 20
+              },
+              "prior_version": 2,
+              "version": 2,
+              "prior_value": "n5_i18_v9",
+              "value": "n5_i19_v3",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 19
+              },
+              "kind": "read",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 26
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 18,
+                "event": 24
+              },
+              "prior_version": 2,
+              "version": 2,
+              "prior_value": "n5_i18_v11",
+              "value": "n5_i19_v8",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 28
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 18,
+                "event": 24
+              },
+              "prior_version": 2,
+              "version": 3,
+              "prior_value": "n5_i18_v11",
+              "value": "n5_i19_v9",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 20,
+                "event": 1
+              },
+              "kind": "assume",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 20,
+                "event": 2
+              },
+              "kind": "assume",
+              "register": "__monomorphize_reads",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_reads",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 20,
+                "event": 3
+              },
+              "kind": "assume",
+              "register": "__monomorphize_writes",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_monomorphize_writes",
+              "value": "false",
+              "sort": "Bool"
+            },
+            {
+              "at": {
+                "instruction_id": 20,
+                "event": 5
+              },
+              "kind": "read",
+              "register": "host_endian",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 0,
+              "prior_value": "n5_endian_in",
+              "value": "HostLittleEndian",
+              "sort": "Endian"
+            },
+            {
+              "at": {
+                "instruction_id": 20,
+                "event": 9
+              },
+              "kind": "write",
+              "register": "r0",
+              "accessors": [],
+              "prior_write": null,
+              "prior_version": 0,
+              "version": 1,
+              "prior_value": "n5_r0_in",
+              "value": "#x0000000000000001",
+              "sort": "(_ BitVec 64)"
+            },
+            {
+              "at": {
+                "instruction_id": 20,
+                "event": 11
+              },
+              "kind": "read",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 19,
+                "event": 28
+              },
+              "prior_version": 3,
+              "version": 3,
+              "prior_value": "n5_i19_v9",
+              "value": "n5_i20_v0",
+              "sort": "(_ BitVec 128)"
+            },
+            {
+              "at": {
+                "instruction_id": 20,
+                "event": 13
+              },
+              "kind": "write",
+              "register": "PC",
+              "accessors": [],
+              "prior_write": {
+                "instruction_id": 19,
+                "event": 28
+              },
+              "prior_version": 3,
+              "version": 4,
+              "prior_value": "n5_i19_v9",
+              "value": "n5_i20_v1",
+              "sort": "(_ BitVec 128)"
+            }
+          ],
+          "memory_effects": [
+            {
+              "at": {
+                "instruction_id": 17,
+                "event": 18
+              },
+              "kind": "read",
+              "address": "n5_i17_v2",
+              "value": "n5_i17_v3",
+              "width_bytes": 4,
+              "access": "(_ struct (|size| (_ bv4 128 )) (|access_kind| ( |AK_explicit| (_ struct (|strength| |AS_normal|) (|variety| |AV_plain|) ) )) (|pa| v2) (|translation| (_ unit )) (|tag| false) (|va| ( |None| (_ unit ) )) )",
+              "before": "n5_memory_in",
+              "after": "n5_memory_in",
+              "success": null
+            },
+            {
+              "at": {
+                "instruction_id": 19,
+                "event": 21
+              },
+              "kind": "write",
+              "address": "n5_i19_v2",
+              "value": "n5_i19_v4",
+              "width_bytes": 4,
+              "access": "(_ struct (|tag| ( |None| (_ unit ) )) (|va| ( |None| (_ unit ) )) (|translation| (_ unit )) (|value| ( |Some| v4 )) (|access_kind| ( |AK_explicit| (_ struct (|strength| |AS_normal|) (|variety| |AV_plain|) ) )) (|size| (_ bv4 128 )) (|pa| v2) )",
+              "before": "n5_memory_in",
+              "after": "memory_1",
+              "success": "n5_i19_v5"
+            }
+          ],
+          "operand_symbols": [],
+          "memory_input": "n5_memory_in",
+          "memory_output": "memory_1"
+        }
+      ]
+    }
+  ]
+}

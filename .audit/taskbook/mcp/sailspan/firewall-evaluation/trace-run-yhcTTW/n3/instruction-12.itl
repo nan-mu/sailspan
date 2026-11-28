@@ -1,0 +1,14 @@
+(trace
+  (assume-reg |host_endian| nil |HostLittleEndian|)
+  (assume-reg |__monomorphize_reads| nil false)
+  (assume-reg |__monomorphize_writes| nil false)
+  (define-enum |ebpf_host_endian| 2 (|HostLittleEndian| |HostBigEndian|))
+  (read-reg |host_endian| nil |HostLittleEndian|)
+  (define-enum |ldimm64_source| 7 (|LdImm64Constant| |LdImm64MapFd| |LdImm64MapIdx| |LdImm64MapValue| |LdImm64MapIdxValue| |LdImm64BtfId| |LdImm64Func|))
+  (read-reg |host_endian| nil |HostLittleEndian|)
+  (write-reg |r1| nil #x0000000000000000)
+  (declare-const v0 (_ BitVec 128)) ; SourceLoc { file: 8, line1: 90, char1: 7, line2: 90, char2: 13 }
+  (read-reg |PC| nil v0)
+  (define-const v1 (bvadd v0 #x00000000000000000000000000000002))
+  (write-reg |PC| nil v1)
+  (write-reg |sailspan_outcome| nil (|Retire_Success| (_ unit))))
