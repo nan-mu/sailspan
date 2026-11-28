@@ -1,3 +1,3 @@
 (executable
- (name compose)
- (libraries isla-lang pprint yojson))
+ (name summary)
+ (libraries isla-lang pprint yojson unix))

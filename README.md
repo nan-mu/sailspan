@@ -1,42 +1,25 @@
 # Sailspan
 
-Sailspan analyzes a little-endian ELF64 eBPF Object in two stages. Node
-Generation records its Instruction Table and partitions it into Nodes and
-Boundaries. Node Evaluation uses an independent Isla Trace for each ordinary
-instruction, then connects register and memory versions within each Node.
+Sailspan analyzes ordinary Nodes in a little-endian ELF64 eBPF Object. The
+Instruction Table gives stable Instruction IDs, source slots and relocations.
+The Node Artifact assigns those IDs to Nodes and Boundaries and records static
+Candidate Targets.
 
-## Run the firewall workflow
-
-Prepare the original release object and the pinned Sail, Isla and ITL tools.
-From the repository root, run the hand-written Ninja file.
-
-```sh
-ninja -v -f workflows/firewall/build.ninja
+```text
+eBPF Object → node-generate → Instruction Table + Node Artifact
+eBPF Object + both artifacts → node-prepare → ordered Node words
+Node words + Sail IR + ISA configuration → node-execute → native ITL
+Native ITL + Node provenance → isla-lang parser → Node Summary
 ```
 
-The two stages also run separately.
+Each Node uses one continuous Isla execution with its own symbolic register,
+PC and byte-memory inputs. Sail decodes and executes its ordinary instructions.
+The native tree carries register and memory effects, constraints and outcomes
+along both retired and halted paths.
 
-```sh
-target/debug/node-generate .work/firewall/firewall_bpf.o .work/firewall/generation
-target/debug/node-evaluate .work/firewall/firewall_bpf.o \
-  .work/firewall/generation/disassembly.json .work/firewall/generation/nodes.json \
-  .work/firewall/evaluation third_party/isla/target/debug/isla-footprint \
-  .work/firewall/ebpf.ir evaluation/ebpf.toml evaluation/_build/default/compose.exe \
-  .work/firewall/z3
-```
+Prepare the pinned tools and run the real firewall object with
+`ninja -v -f workflows/firewall/build.ninja`. [Firewall workflow](workflows/firewall/README.md)
 
-The workflow consumes 22 logical instructions in 23 slots. It evaluates the 16
-ordinary instructions in six Nodes. The six Boundaries retain their Candidate
-Targets in the Node Artifact. The evaluator checks the input object digest and
-instruction locations against the ELF and validates the recorded partition.
-
-[Prepare the release object and tools](workflows/firewall/README.md) ·
-[Evaluation model and evidence format](evaluation/README.md)
-
-## Tests
-
-`cargo test --locked` checks the ELF decoder, partition and both CLI artifact
-contracts. With the firewall toolchain prepared, run
-`cargo test --locked --test node_evaluation -- --ignored` to evaluate the real
-object and check the Node relations against independent bitvector and memory
-expectations.
+The Node Summary is the standard ITL plus a small source index. Its contract,
+address domain and relocation assumptions are documented with the executor.
+[Machine artifacts](evaluation/README.md)

@@ -23,12 +23,12 @@ for i in "${!sources[@]}"; do
   fi
 done
 "$SAIL" --plugin "$ISLA_PLUGIN" --isla \
-  --isla-preserve sailspan_footprint --isla-preserve sailspan_wide_footprint \
+  --isla-preserve sailspan_node \
   --strict-var --strict-bitvector --strict-exponentials --no-memo-z3 \
   "${sources[@]}" "$adapter/footprint.sail" -o "$out"
 {
   "$SAIL" --version
-  git -C "$repo" ls-tree HEAD -- third_party/isla third_party/isla-exporter third_party/islaris third_party/sail-ebpf
-  rg -F 'isla-lang.dev' "$repo/third_party/islaris/islaris.opam"
+  git -C "$repo" ls-tree HEAD -- third_party/isla third_party/isla-exporter third_party/sail-ebpf
+  printf '%s\n' 'isla-lang bda86c9f0bd28bbaa2481f50ddc986ede342805a'
   shasum -a 256 "$out.ir" "$SAIL" "$ISLA_PLUGIN" "$adapter/footprint.sail" "$adapter/lddw-words.patch"
 } > "$out.ir.manifest"

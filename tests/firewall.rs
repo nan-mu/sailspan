@@ -19,7 +19,8 @@ fn generation_cli_accepts_the_release_object_and_publishes_its_partition() {
     fs::write(&object, OBJECT).unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_node-generate"))
         .arg(&object)
-        .arg(&output)
+        .arg(output.join("disassembly.json"))
+        .arg(output.join("nodes.json"))
         .output()
         .unwrap();
     assert!(
@@ -107,7 +108,7 @@ fn published_firewall_object_round_trips_against_llvm() {
 fn assert_disassembly(table: &InstructionTable) {
     // llvm-readelf -h -S -s -r identifies xdp as the only nonempty executable
     // section and firewall as its entry. Section 2 (.text) has no instructions.
-    assert_eq!(table.schema_version, 3);
+    assert_eq!(table.schema_version, 4);
     assert_eq!(table.architecture, "ebpf");
     assert_eq!(table.endianness, "little");
     assert_eq!(
@@ -225,7 +226,7 @@ fn assert_partition(nodes: &NodeArtifact) {
         &[14, 15],
         &[17, 18, 19, 20],
     ];
-    assert_eq!(nodes.schema_version, 3);
+    assert_eq!(nodes.schema_version, 4);
     assert_eq!(nodes.nodes.len(), expected_nodes.len());
     for (index, (node, &instruction_ids)) in nodes.nodes.iter().zip(expected_nodes).enumerate() {
         assert_eq!(node.id, format!("n{index}"));
@@ -257,38 +258,94 @@ fn assert_partition(nodes: &NodeArtifact) {
 }
 
 #[test]
-fn evaluation_rejects_mismatched_and_forged_artifacts_before_using_tools() {
+fn preparation_extracts_wide_bytes_without_requiring_disassembly_text() {
     let temp = tempfile::tempdir().unwrap();
-    let object = temp.path().join("object.o");
-    let generated = temp.path().join("generation");
-    let evaluated = temp.path().join("evaluation");
+    let object = temp.path().join("firewall_bpf.o");
+    let table = temp.path().join("table.json");
+    let nodes = temp.path().join("nodes.json");
+    let prepared = temp.path().join("prepared.json");
     fs::write(&object, OBJECT).unwrap();
     assert!(
         Command::new(env!("CARGO_BIN_EXE_node-generate"))
-            .args([&object, &generated])
+            .args([&object, &table, &nodes])
             .status()
             .unwrap()
             .success()
     );
-    let table = generated.join("disassembly.json");
-    let nodes = generated.join("nodes.json");
+    // Keep the machine coordinates and digest valid, and remove the display
+    // field from every instruction. Selection must never consume assembly.
+    let mut without_display: serde_json::Value =
+        serde_json::from_slice(&fs::read(&table).unwrap()).unwrap();
+    for instruction in without_display["instructions"].as_array_mut().unwrap() {
+        instruction.as_object_mut().unwrap().remove("assembly");
+    }
+    let encoded_table = serde_json::to_vec(&without_display).unwrap();
+    fs::write(&table, &encoded_table).unwrap();
+    let mut artifact: NodeArtifact = serde_json::from_slice(&fs::read(&nodes).unwrap()).unwrap();
+    artifact.instruction_table_sha256 = format!("{:x}", Sha256::digest(&encoded_table));
+    fs::write(&nodes, serde_json::to_vec(&artifact).unwrap()).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_node-prepare"))
+        .args([&object, &table, &nodes])
+        .arg("n3")
+        .arg(&prepared)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let output: serde_json::Value = serde_json::from_slice(&fs::read(&prepared).unwrap()).unwrap();
+    let instructions = output["instructions"].as_array().unwrap();
+    assert_eq!(output["node_id"], "n3");
+    assert_eq!(instructions.len(), 3);
+    assert_eq!(instructions[2]["id"], 12);
+    assert_eq!(
+        instructions[2]["bytes"],
+        serde_json::json!([0x18, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    );
+    assert_eq!(
+        instructions[2]["relocations"][0]["symbol"]["name"],
+        "blacklist"
+    );
+}
+
+#[test]
+fn preparation_rejects_mismatched_and_forged_artifacts() {
+    let temp = tempfile::tempdir().unwrap();
+    let object = temp.path().join("object.o");
+    let table = temp.path().join("table.json");
+    let nodes = temp.path().join("nodes.json");
+    let prepared = temp.path().join("prepared.json");
+    fs::write(&object, OBJECT).unwrap();
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_node-generate"))
+            .args([&object, &table, &nodes])
+            .status()
+            .unwrap()
+            .success()
+    );
     let original_table = fs::read(&table).unwrap();
     let original_nodes = fs::read(&nodes).unwrap();
+    let publish = |instructions: &InstructionTable, mut artifact: NodeArtifact| {
+        let encoded = serde_json::to_vec(instructions).unwrap();
+        artifact.instruction_table_sha256 = format!("{:x}", Sha256::digest(&encoded));
+        fs::write(&table, encoded).unwrap();
+        fs::write(&nodes, serde_json::to_vec(&artifact).unwrap()).unwrap();
+    };
 
     let reject = |diagnostic| {
-        let fake = temp.path().join("unexpected-tool");
-        fs::create_dir_all(&evaluated).unwrap();
-        fs::write(evaluated.join("summaries.json"), "previous run").unwrap();
-        let call = Command::new(env!("CARGO_BIN_EXE_node-evaluate"))
-            .args([
-                &object, &table, &nodes, &evaluated, &fake, &fake, &fake, &fake, &fake,
-            ])
+        fs::write(&prepared, "previous run").unwrap();
+        let call = Command::new(env!("CARGO_BIN_EXE_node-prepare"))
+            .args([&object, &table, &nodes])
+            .arg("n3")
+            .arg(&prepared)
             .output()
             .unwrap();
         assert!(!call.status.success());
         let error = String::from_utf8_lossy(&call.stderr);
         assert!(error.contains(diagnostic), "{error}");
-        assert!(!evaluated.join("summaries.json").exists());
+        assert!(!prepared.exists());
     };
 
     // Truncation fails even when every referenced instruction was in the prefix.
@@ -306,10 +363,29 @@ fn evaluation_rejects_mismatched_and_forged_artifacts_before_using_tools() {
     // region of the object. The consumer checks coordinates against ELF itself.
     let mut forged: InstructionTable = serde_json::from_slice(&original_table).unwrap();
     forged.sections[0].file_offset += 8;
-    let forged = serde_json::to_vec(&forged).unwrap();
-    let mut artifact: NodeArtifact = serde_json::from_slice(&original_nodes).unwrap();
-    artifact.instruction_table_sha256 = format!("{:x}", Sha256::digest(&forged));
-    fs::write(&table, forged).unwrap();
-    fs::write(&nodes, serde_json::to_vec(&artifact).unwrap()).unwrap();
+    publish(&forged, serde_json::from_slice(&original_nodes).unwrap());
     reject("section 3 does not match the object");
+
+    // Both JSON files describe the same false Boundary. Only the original
+    // opcode establishes that it is conditional.
+    let mut forged: InstructionTable = serde_json::from_slice(&original_table).unwrap();
+    let mut artifact: NodeArtifact = serde_json::from_slice(&original_nodes).unwrap();
+    let Some(sailspan::Flow::Jump { conditional, .. }) = &mut forged.instructions[5].flow else {
+        panic!("expected a conditional branch");
+    };
+    *conditional = false;
+    artifact.boundaries[0].kind = BoundaryKind::UnconditionalJump;
+    artifact.boundaries[0].fallthrough = None;
+    publish(&forged, artifact);
+    reject("Boundary encoding differs from the object at ID 5");
+
+    // A repaired object digest cannot make nonzero reserved bits legal in an
+    // LDDW continuation. This changes slot 13, not the start at slot 12.
+    let mut bad_word = OBJECT.to_vec();
+    bad_word[64 + 13 * 8] = 1;
+    fs::write(&object, &bad_word).unwrap();
+    let mut forged: InstructionTable = serde_json::from_slice(&original_table).unwrap();
+    forged.object_sha256 = format!("{:x}", Sha256::digest(&bad_word));
+    publish(&forged, serde_json::from_slice(&original_nodes).unwrap());
+    reject("invalid LDDW continuation");
 }

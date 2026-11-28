@@ -1,8 +1,8 @@
 # Reproduce firewall Node Evaluation
 
-Run these commands from the root of a checkout with its submodules initialized.
-The recorded run used Rust 1.100.0, OCaml 4.14.2, the Islaris isla-lang pin, Sail
-0.20.1, Z3 5.1.0 and Ninja 1.13.2.
+Run these commands from the root of a checkout. The recorded runs used Rust
+1.100.0, Sail 0.20.1, OCaml 4.14.2, Dune 3.9.1 for the consumer, Z3 5.1.0
+and Ninja 1.13.2. The Isla library links to libz3.
 
 ## Prepare the original object
 
@@ -21,9 +21,7 @@ printf '%s  %s\n' d37ae51e9cf13b9d2ae7f893877dc3b7ada17e03d824a241cc90dba892dedc
 
 ## Build the tools
 
-Use the same native Sail compiler libraries to build the compiler and its
-exporter. The exporter submodule has its own pin because Sail 0.20.1 changed
-the compiler plugin API.
+Use the same Sail libraries for the native compiler and its exporter plugin.
 
 ```sh
 repo=$PWD
@@ -37,12 +35,12 @@ git clone --branch 0.20.1 --depth 1 https://github.com/rems-project/sail.git "$d
 export SAIL="$deps/sail/_build/default/src/bin/sail.exe"
 export SAIL_DIR="$deps/sail"
 export ISLA_PLUGIN="$repo/third_party/isla-exporter/isla-sail/_build/default/sail_plugin_isla.cmxs"
-evaluation/build-ir.sh .work/firewall/ebpf.ir
-cargo build --locked --bin isla-footprint --manifest-path third_party/isla/Cargo.toml
+evaluation/build-ir.sh .work/firewall/node-model.ir
+cargo build --locked
+cargo build --locked --manifest-path evaluation/Cargo.toml
 ```
 
-Build the ITL composer with the parser pin used by Islaris. This step requires
-the compiler/lexer toolchain and the isla-lang library.
+Build the standalone consumer with the pinned isla-lang native library.
 
 ```sh
 opam switch create sailspan-traces ocaml-base-compiler.4.14.2
@@ -51,27 +49,37 @@ opam pin add --no-action dune.3.9.1 git+https://github.com/ocaml/dune.git#3.9.1
 opam pin add --no-action isla-lang.dev \
   git+https://github.com/rems-project/isla-lang.git#bda86c9f0bd28bbaa2481f50ddc986ede342805a
 opam install dune.3.9.1 isla-lang ott.0.33 menhir.20240715 pprint.20230830 yojson.3.0.0
-(cd evaluation && dune build compose.exe)
-cargo build --locked
-ln -s "$(command -v z3)" .work/firewall/z3
+(cd evaluation && dune build summary.exe)
 ```
 
-## Generate and evaluate
+## Run
 
 ```sh
 ninja -v -f workflows/firewall/build.ninja
-cargo test --locked --test node_evaluation -- --ignored
+cargo test --locked
+cargo test --locked --test continuous_nodes -- --ignored
 ```
 
-The default Ninja target is `.work/firewall/evaluation/summaries.json`. Each
-stage depends on its actual executables and data files. Removing either
-generation artifact causes Ninja to rerun both stages. Both stages clear the
-previous summary before processing new inputs. The evaluator publishes a
-complete summary after all Nodes and paths have been checked. A subsequent
-invocation with unchanged inputs reports no work.
+The workflow publishes the six machine-readable results at
+`.work/firewall/continuous/n*/summary.json`. The rules declare each tool and
+machine artifact. The executable and output paths can be changed in the
+handwritten graph. If a stage fails, its downstream summary is invalidated
+before any replacement can be published.
 
-For each completed run, use the summary's `evidence_directory` relative to
-the output directory. Within it, the Node ID directory contains the original
-ITL, relocation variants, actual invocation logs and the SMT-LIB relation
-for each path. The toolchain record and the applied ISA configuration sit at
-the evidence root. [Summary fields and assumptions](../../evaluation/README.md)
+The four tools can run directly. For example, these commands produce n5's
+summary. Run `node-execute` with `--encoded` as a second output when a Node has
+an unresolved ELF LDDW relocation. Pass that additional ITL immediately
+before the summary output path.
+
+```sh
+w=.work/firewall
+o=$w/direct
+target/debug/node-generate "$w/firewall_bpf.o" "$o/instructions.json" "$o/nodes.json"
+target/debug/node-prepare "$w/firewall_bpf.o" "$o/instructions.json" "$o/nodes.json" n5 "$o/input.json"
+evaluation/target/debug/node-execute "$o/input.json" "$w/node-model.ir" evaluation/ebpf.toml "$o/node.itl"
+evaluation/_build/default/summary.exe "$o/input.json" "$o/node.itl" "$o/summary.json"
+```
+
+The executor defaults to a 20-second budget per Node. Use
+`--timeout=<seconds>` to choose a different budget for a direct execution.
+[Machine artifact contract](../../evaluation/README.md)

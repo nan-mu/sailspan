@@ -1,7 +1,7 @@
 use crate::artifact::{SLOT_BYTES, VERSION};
 use crate::{
-    Addend, Entry, Instruction, InstructionTable, ProgramSection, Relocation, Source, Symbol, ebpf,
-    sha256,
+    Addend, Entry, Instruction, InstructionTable, Node, ProgramSection, Relocation, Source, Symbol,
+    ebpf, sha256,
 };
 use anyhow::{Context, Result, bail, ensure};
 use object::{
@@ -36,56 +36,14 @@ pub fn disassemble(bytes: &[u8], source: Source) -> Result<InstructionTable> {
     })
 }
 
-pub(crate) fn verify_object(bytes: &[u8], table: &InstructionTable) -> Result<()> {
-    ensure!(
-        sha256(bytes) == table.object_sha256,
-        "eBPF Object digest mismatch"
-    );
-    let mut sections = table.sections.iter();
-    let mut instructions = table.instructions.iter();
-    scan_object(
-        bytes,
-        |section| {
-            ensure!(
-                sections.next() == Some(&section),
-                "Instruction Table section {} does not match the object",
-                section.index
-            );
-            Ok(())
-        },
-        |instruction| {
-            ensure!(
-                instructions.next() == Some(&instruction),
-                "Instruction ID {} does not match the object",
-                instruction.id
-            );
-            Ok(())
-        },
-    )?;
-    ensure!(
-        sections.next().is_none() && instructions.next().is_none(),
-        "extra sections or instructions in the Instruction Table"
-    );
-    Ok(())
-}
-
 fn scan_object(
     bytes: &[u8],
     mut visit_section: impl FnMut(ProgramSection) -> Result<()>,
     mut visit_instruction: impl FnMut(Instruction) -> Result<()>,
 ) -> Result<()> {
-    let file = object::read::elf::ElfFile64::<object::Endianness>::parse(bytes)
-        .context("parse ELF64 object")?;
-    ensure!(
-        file.architecture() == Architecture::Bpf && file.kind() == ObjectKind::Relocatable,
-        "expected a relocatable eBPF object"
-    );
-    ensure!(file.is_little_endian(), "big-endian eBPF is unsupported");
+    let file = parse_object(bytes)?;
 
-    let mut executable = file.sections().filter(|section| {
-        matches!(section.flags(), SectionFlags::Elf { sh_flags } if sh_flags & u64::from(object::elf::SHF_EXECINSTR) != 0)
-            && section.size() > 0
-    }).collect::<Vec<_>>();
+    let mut executable = file.sections().filter(is_executable).collect::<Vec<_>>();
     executable.sort_by_key(|section| section.index().0);
     ensure!(!executable.is_empty(), "no nonempty executable sections");
 
@@ -146,20 +104,7 @@ fn scan_object(
             "relocation outside section {name}"
         );
 
-        let mut entries = Vec::new();
-        for symbol in file.symbols().filter(|symbol| {
-            symbol.kind() == SymbolKind::Text && symbol.section_index() == Some(section.index())
-        }) {
-            ensure!(
-                symbol.address() % SLOT_BYTES == 0,
-                "unaligned function symbol in {name}"
-            );
-            entries.push(Entry {
-                slot: symbol.address() / SLOT_BYTES,
-                symbol: describe_symbol(&file, &symbol)?,
-            });
-        }
-        entries.sort_by_key(|entry| (entry.slot, entry.symbol.index));
+        let entries = section_entries(&file, section.index())?;
         visit_section(ProgramSection {
             index,
             name,
@@ -174,6 +119,144 @@ fn scan_object(
     );
 
     Ok(())
+}
+
+fn parse_object(bytes: &[u8]) -> Result<object::read::elf::ElfFile64<'_, object::Endianness>> {
+    let file = object::read::elf::ElfFile64::<object::Endianness>::parse(bytes)
+        .context("parse ELF64 object")?;
+    ensure!(
+        file.architecture() == Architecture::Bpf && file.kind() == ObjectKind::Relocatable,
+        "expected a relocatable eBPF object"
+    );
+    ensure!(file.is_little_endian(), "big-endian eBPF is unsupported");
+    Ok(file)
+}
+
+fn is_executable<'data>(section: &impl ObjectSection<'data>) -> bool {
+    matches!(section.flags(), SectionFlags::Elf { sh_flags }
+        if sh_flags & u64::from(object::elf::SHF_EXECINSTR) != 0)
+        && section.size() > 0
+}
+
+fn section_entries<'data>(
+    file: &impl Object<'data>,
+    index: object::SectionIndex,
+) -> Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    for symbol in file
+        .symbols()
+        .filter(|symbol| symbol.kind() == SymbolKind::Text && symbol.section_index() == Some(index))
+    {
+        ensure!(
+            symbol.address() % SLOT_BYTES == 0,
+            "unaligned function symbol"
+        );
+        entries.push(Entry {
+            slot: symbol.address() / SLOT_BYTES,
+            symbol: describe_symbol(file, &symbol)?,
+        });
+    }
+    entries.sort_by_key(|entry| (entry.slot, entry.symbol.index));
+    Ok(entries)
+}
+
+pub(crate) fn node_bytes<'a>(
+    bytes: &'a [u8],
+    table: &InstructionTable,
+    node: &Node,
+) -> Result<Vec<&'a [u8]>> {
+    ensure!(
+        sha256(bytes) == table.object_sha256,
+        "eBPF Object digest mismatch"
+    );
+    let file = parse_object(bytes)?;
+    ensure!(
+        file.sections().filter(is_executable).count() == table.sections.len(),
+        "invalid executable section count"
+    );
+    for saved in &table.sections {
+        let index = object::SectionIndex(saved.index);
+        let section = file.section_by_index(index)?;
+        let size = saved.slot_count * SLOT_BYTES;
+        ensure!(
+            is_executable(&section)
+                && section.name()? == saved.name
+                && section.size() == size
+                && section.file_range() == Some((saved.file_offset, size))
+                && section.data()?.len() as u64 == size
+                && section_entries(&file, index)? == saved.entries,
+            "Instruction Table section {} does not match the object",
+            saved.index
+        );
+    }
+
+    // The published table decides which records are Boundaries. Check their
+    // encoded kind and target operand without disassembling ordinary slots.
+    let locations: BTreeMap<_, _> = table.sections.iter().map(|s| (s.index, s)).collect();
+    for record in table.instructions.iter().filter(|item| item.flow.is_some()) {
+        let section = locations[&record.section_index];
+        ensure!(
+            ebpf::boundary_flow(instruction_bytes(bytes, section, record)?)? == record.flow,
+            "Boundary encoding differs from the object at ID {}",
+            record.id
+        );
+    }
+
+    let first = &table.instructions[node.instruction_ids[0]];
+    let section = file.section_by_index(object::SectionIndex(first.section_index))?;
+    let saved = locations[&first.section_index];
+    let data = section.data()?;
+    let mut relocations = core_relocations(&file)?
+        .remove(section.name()?)
+        .unwrap_or_default();
+    for (offset, reloc) in section.relocations() {
+        relocations.push(elf_relocation(&file, data, offset, reloc)?);
+    }
+    relocations.sort_by_key(Relocation::byte_offset);
+
+    node.instruction_ids
+        .iter()
+        .map(|&id| {
+            let instruction = &table.instructions[id];
+            let start = instruction.slot * SLOT_BYTES;
+            let end = start + u64::from(instruction.slot_count) * SLOT_BYTES;
+            let raw = instruction_bytes(bytes, saved, instruction)?;
+            ensure!(
+                ebpf::encoding_slots(raw)? == instruction.slot_count
+                    && !matches!(raw[0] & 7, 5 | 6),
+                "invalid ordinary instruction encoding at ID {id}"
+            );
+            ensure!(
+                relocations
+                    .iter()
+                    .filter(|r| (start..end).contains(&r.byte_offset()))
+                    .eq(instruction.relocations.iter()),
+                "instruction relocations differ from the object at ID {id}"
+            );
+            Ok(raw)
+        })
+        .collect()
+}
+
+fn instruction_bytes<'a>(
+    object: &'a [u8],
+    section: &ProgramSection,
+    instruction: &Instruction,
+) -> Result<&'a [u8]> {
+    let start = section
+        .file_offset
+        .checked_add(instruction.slot * SLOT_BYTES)
+        .context("instruction offset overflow")?;
+    let start = usize::try_from(start)?;
+    let width = usize::from(instruction.slot_count) * SLOT_BYTES as usize;
+    object
+        .get(
+            start
+                ..start
+                    .checked_add(width)
+                    .context("instruction range overflow")?,
+        )
+        .context("truncated instruction in object")
 }
 
 fn describe_symbol<'data>(

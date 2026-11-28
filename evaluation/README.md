@@ -1,62 +1,55 @@
-# Node Evaluation
+# Continuous Node Evaluation
 
-The Rust CLI validates the original object's SHA-256, streams its ELF sections
-and instruction records against the supplied Instruction Table, and checks the
-Node Artifact's digest, partition and references. An instruction's bytes come
-from `section.file_offset + 8 * instruction.slot`, with length
-`8 * instruction.slot_count`. The evaluator passes these bytes to Isla in
-an independent invocation for each Instruction ID.
+`node-execute` takes a prepared Node, Sail IR, the ISA configuration, and an
+output ITL path. The Rust driver initializes one Isla task with independent
+symbolic eBPF registers and a symbolic 128-bit architectural PC. The Sail
+adapter walks the supplied instruction vector using a concrete cursor. It
+calls the model's existing decoder and `execute`, announces one instruction
+per `Cycle`, and records the Sail execution result. A retired instruction
+continues in the same frame. Each other outcome ends that path. The last
+retired instruction completes the Node.
 
-## Sail and ITL
+The two-word LDDW adapter calls the original Sail matcher factored out into
+`decode_ldimm64_words` by a small patch applied during IR export. For an
+unresolved `R_BPF_64_64` relocation, the default execution uses named 32-bit
+symbols for the two immediate halves. The `--encoded` execution preserves the
+same Node with the original placeholder bytes. The firewall workflow keeps
+both n3 traces and the original `blacklist` relocation record. The four
+CO-RE records use encoded operands and retain their source identity. Target
+BTF, runtime offsets and map placement remain unresolved.
 
-The Sail adapter exposes the model's outcome as a Trace register. Single words
-follow `ext_decode` and `execute`. Wide inputs supply both words to the model's
-LDDW decoder. The small source patch extracts its existing two-word matcher
-into a callable function in a temporary copy of `program.sail`. This avoids
-the pinned exporter emitting its unsupported list constructor for a new
-Sail list while keeping the model's checks for the opcode, source and
-reserved fields.
+## Memory
 
-The ITL composer parses event trees and symbolic instruction segments with
-isla-lang's generated lexer, parser and AST, as in the earlier binding
-experiment. Each Node gets its own symbolic register and memory inputs.
-Per-instruction declarations use unique SMT names. Read events constrain the
-local declaration to the current value at the same state location. Writes
-advance that location's version and record their originating event. The
-current eBPF model uses scalar GPRs and PC without field accessors. A field
-accessor, an unhandled effect, a missing outcome or an incomplete tool run
-fails the evaluation.
+The config selects little-endian ordinary accesses and disables Isla's data
+address monomorphization. The callback shares a total, initially arbitrary
+byte memory over 64-bit addresses. Byte addresses advance modulo 2^64. The
+address domain models local effects and makes no assertion about Linux
+pointer bounds or access authorization.
 
-A byte array models the local memory state. Successful writes update its
-bytes and each read selects from the current version, using little-endian
-concatenation. Addresses remain symbolic, so SMT can account for aliasing.
-The pinned Sail backend leaves store success symbolic. The trace tree carries
-both outcomes, and a halted path keeps the attempted effect and predicate
-without executing the remaining instruction. For n5 the retired path contains
-the write and the halted path preserves the input array. Each emitted relation
-is checked for satisfiability.
+In native ITL, `(abstract-primop |sailspan_input_byte| value address)`
+associates a symbolic byte with its address in entry memory. All observations
+of equal addresses agree. Each read lane is constrained to its input byte or
+the last enabled overlapping store byte. A store updates the indicated bytes
+only under its `write-mem` success predicate. The failed write retains memory
+and, in the pinned Sail backend, halts before the next instruction. The byte
+overlay uses ordinary bitvector and Boolean constraints supported by the
+upstream ITL grammar. [Callback research and source pins](UPSTREAM.md)
 
-## Relocations and scope
+## Node Summary
 
-- The four CO-RE records preserve their type IDs, offsets, kinds and paths.
-  Their traces evaluate the encoded operands under the raw-object
-  interpretation. The target BTF and runtime offsets remain unresolved.
-- The `blacklist` relocation keeps both the concrete LDDW trace, whose encoded
-  placeholder is zero, and a second model trace that makes only the two
-  immediate halves symbolic. The latter defines the local effect of the
-  unresolved effective operand and carries the exact ELF relocation record.
-- The summary holds the Node and original Instruction IDs, typed path
-  outcomes, input and output terms, constraints, memory effects,
-  register-version bindings and relative evidence paths. Boundary execution
-  and cross-Node state are outside the Node Summary.
+The summary consumer uses isla-lang's native AST, lexer, parser and
+pretty-printer. It compares parse–print–parse structure after erasing parser
+locations, and checks path-scoped symbols, source opcodes, register
+dependencies, memory lanes and completion. The original ITL remains the
+persistent AST representation. The JSON index gives the Node ID, original
+object digest and endianness, ELF section, starting slot, ordered instruction
+IDs, slot widths, relocations and paths relative to the index.
 
-Model and exporter: [Sail eBPF](https://github.com/OpenSourceVerif/sail-ebpf/tree/767a79b954aeec91464303220a65f92008cbdb8f) ·
-[Sail 0.20.1](https://github.com/rems-project/sail/releases/tag/0.20.1) ·
-[Isla exporter](https://github.com/rems-project/isla/tree/f7426103f710f7c7f9191651c55b7a0320b87ce1/isla-sail)
-
-Runtime and parser: [Isla executor](https://github.com/rems-project/isla/tree/b8e614bda4a20e42c37d8b216853653133d04322) ·
-[isla-lang](https://github.com/rems-project/isla-lang/tree/bda86c9f0bd28bbaa2481f50ddc986ede342805a) ·
-[Islaris semantics and parser pin](https://github.com/rems-project/islaris/tree/c978e10f50db5c40f0fdf113f5f76a779782c6f9)
-
-Independent reference: [eBPF instruction set](https://docs.kernel.org/bpf/standardization/instruction-set.html) ·
-[BPF LLVM relocations](https://docs.kernel.org/bpf/llvm_reloc.html)
+Within a trace path, the ordinal of `instr` selects the corresponding
+instruction in that index. The leaves can end early after a modeled halt.
+The register input comes from the initial `assume-reg` bindings and each
+later per-path `write-reg` supplies its corresponding exit value. Registers
+without writes retain their entry values. The memory events, initial byte
+observations, and SMT definitions and assertions encode the memory relation
+and all local path conditions. The index and referenced ITL are sufficient
+for readback without the original ELF or executor.
