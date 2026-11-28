@@ -1,0 +1,22 @@
+--- program.sail
++++ program.sail
+@@ -66 +66,2 @@
+-function decode_ldimm64(code : list(ebpf_insn), pc : int, first : ebpf_insn) -> option(instruction) =
++// Expose the existing two-word decode independently of program-list construction.
++function decode_ldimm64_words(first : ebpf_insn, raw_second : ebpf_insn) -> option(instruction) =
+@@ -68,3 +69,2 @@
+-    match (ldimm64_source_of_bits(first[15 .. 12]), regidx_of_bits(first[11 .. 8]),
+-           fetch_code_word(code, pc + 1)) {
+-      (Some(source), Some(dst), Some(raw_second)) => {
++    match (ldimm64_source_of_bits(first[15 .. 12]), regidx_of_bits(first[11 .. 8])) {
++      (Some(source), Some(dst)) => {
+@@ -76 +76 @@
+-      (_, _, _) => None(),
++      (_, _) => None(),
+@@ -78,0 +79,6 @@
++
++function decode_ldimm64(code : list(ebpf_insn), pc : int, first : ebpf_insn) -> option(instruction) =
++  match fetch_code_word(code, pc + 1) {
++    Some(second) => decode_ldimm64_words(first, second),
++    None() => None(),
++  }

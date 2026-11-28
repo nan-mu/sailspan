@@ -1,6 +1,7 @@
 mod artifact;
 mod ebpf;
 mod elf;
+pub mod evaluation;
 mod nodes;
 mod release;
 

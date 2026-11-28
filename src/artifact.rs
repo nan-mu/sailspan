@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 pub(crate) const SLOT_BYTES: u64 = 8;
 const TABLE_FILE: &str = "disassembly.json";
 const NODE_FILE: &str = "nodes.json";
@@ -12,6 +12,7 @@ const NODE_FILE: &str = "nodes.json";
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
     Synthetic,
+    Object,
     Release {
         tag: String,
         asset: String,
@@ -159,7 +160,8 @@ impl InstructionTable {
     }
 }
 
-/// Publish both files together in a fresh directory.
+/// Publish the table before its digest-linked Node Artifact. Readers reject
+/// any incomplete or mismatched pair.
 pub fn write_artifacts(directory: &Path, table: &InstructionTable) -> Result<NodeArtifact> {
     let nodes = generate_nodes(table)?;
     let parent = directory
@@ -167,25 +169,30 @@ pub fn write_artifacts(directory: &Path, table: &InstructionTable) -> Result<Nod
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
-    ensure!(
-        !directory.exists(),
-        "output directory already exists: {}",
-        directory.display()
-    );
     let staging = tempfile::tempdir_in(parent)?;
     fs::write(staging.path().join(TABLE_FILE), table.json()?)?;
     let mut nodes_json = serde_json::to_vec_pretty(&nodes)?;
     nodes_json.push(b'\n');
     fs::write(staging.path().join(NODE_FILE), nodes_json)?;
-    fs::rename(staging.path(), directory)
-        .with_context(|| format!("publish artifacts to {}", directory.display()))?;
+    fs::create_dir_all(directory)?;
+    fs::rename(staging.path().join(TABLE_FILE), directory.join(TABLE_FILE))
+        .context("publish Instruction Table")?;
+    fs::rename(staging.path().join(NODE_FILE), directory.join(NODE_FILE))
+        .context("publish Node Artifact")?;
     Ok(nodes)
 }
 
 /// Read and validate the two typed artifacts. The table digest covers its exact file bytes.
 pub fn read_artifacts(directory: &Path) -> Result<(InstructionTable, NodeArtifact)> {
-    let table_json = fs::read(directory.join(TABLE_FILE)).context("read instruction table")?;
-    let nodes_json = fs::read(directory.join(NODE_FILE)).context("read node artifact")?;
+    read_artifact_files(&directory.join(TABLE_FILE), &directory.join(NODE_FILE))
+}
+
+pub(crate) fn read_artifact_files(
+    table_path: &Path,
+    nodes_path: &Path,
+) -> Result<(InstructionTable, NodeArtifact)> {
+    let table_json = fs::read(table_path).context("read instruction table")?;
+    let nodes_json = fs::read(nodes_path).context("read node artifact")?;
     let table: InstructionTable =
         serde_json::from_slice(&table_json).context("decode instruction table")?;
     let nodes: NodeArtifact =

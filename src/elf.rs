@@ -12,6 +12,68 @@ use std::collections::BTreeMap;
 
 /// Read and disassemble an original little-endian ELF64 eBPF relocatable object.
 pub fn disassemble(bytes: &[u8], source: Source) -> Result<InstructionTable> {
+    let mut sections = Vec::new();
+    let mut instructions = Vec::new();
+    scan_object(
+        bytes,
+        |section| {
+            sections.push(section);
+            Ok(())
+        },
+        |instruction| {
+            instructions.push(instruction);
+            Ok(())
+        },
+    )?;
+    Ok(InstructionTable {
+        schema_version: VERSION,
+        architecture: "ebpf".into(),
+        endianness: "little".into(),
+        source,
+        object_sha256: sha256(bytes),
+        sections,
+        instructions,
+    })
+}
+
+pub(crate) fn verify_object(bytes: &[u8], table: &InstructionTable) -> Result<()> {
+    ensure!(
+        sha256(bytes) == table.object_sha256,
+        "eBPF Object digest mismatch"
+    );
+    let mut sections = table.sections.iter();
+    let mut instructions = table.instructions.iter();
+    scan_object(
+        bytes,
+        |section| {
+            ensure!(
+                sections.next() == Some(&section),
+                "Instruction Table section {} does not match the object",
+                section.index
+            );
+            Ok(())
+        },
+        |instruction| {
+            ensure!(
+                instructions.next() == Some(&instruction),
+                "Instruction ID {} does not match the object",
+                instruction.id
+            );
+            Ok(())
+        },
+    )?;
+    ensure!(
+        sections.next().is_none() && instructions.next().is_none(),
+        "extra sections or instructions in the Instruction Table"
+    );
+    Ok(())
+}
+
+fn scan_object(
+    bytes: &[u8],
+    mut visit_section: impl FnMut(ProgramSection) -> Result<()>,
+    mut visit_instruction: impl FnMut(Instruction) -> Result<()>,
+) -> Result<()> {
     let file = object::read::elf::ElfFile64::<object::Endianness>::parse(bytes)
         .context("parse ELF64 object")?;
     ensure!(
@@ -28,8 +90,7 @@ pub fn disassemble(bytes: &[u8], source: Source) -> Result<InstructionTable> {
     ensure!(!executable.is_empty(), "no nonempty executable sections");
 
     let mut core = core_relocations(&file)?;
-    let mut sections = Vec::new();
-    let mut instructions = Vec::new();
+    let mut next_id = 0;
     for section in executable {
         let index = section.index().0;
         let name = section.name()?.to_owned();
@@ -68,15 +129,16 @@ pub fn disassemble(bytes: &[u8], source: Source) -> Result<InstructionTable> {
                 }
                 attached.push(relocation);
             }
-            instructions.push(Instruction {
-                id: instructions.len(),
+            visit_instruction(Instruction {
+                id: next_id,
                 section_index: index,
                 slot,
                 slot_count,
                 assembly,
                 flow,
                 relocations: attached,
-            });
+            })?;
+            next_id += 1;
             start = end;
         }
         ensure!(
@@ -98,28 +160,20 @@ pub fn disassemble(bytes: &[u8], source: Source) -> Result<InstructionTable> {
             });
         }
         entries.sort_by_key(|entry| (entry.slot, entry.symbol.index));
-        sections.push(ProgramSection {
+        visit_section(ProgramSection {
             index,
             name,
             file_offset,
             slot_count: section.size() / SLOT_BYTES,
             entries,
-        });
+        })?;
     }
     ensure!(
         core.is_empty(),
         "CO-RE relocation references an unknown or empty executable section"
     );
 
-    Ok(InstructionTable {
-        schema_version: VERSION,
-        architecture: "ebpf".into(),
-        endianness: "little".into(),
-        source,
-        object_sha256: sha256(bytes),
-        sections,
-        instructions,
-    })
+    Ok(())
 }
 
 fn describe_symbol<'data>(

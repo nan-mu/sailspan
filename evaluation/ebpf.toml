@@ -26,3 +26,5 @@ stride = "0x10"
 
 [registers.defaults]
 host_endian = "HostLittleEndian"
+__monomorphize_reads = false
+__monomorphize_writes = false

@@ -1,0 +1,24 @@
+# Run from the repository root. Prepare the pinned inputs and tools first.
+builddir = .work/firewall
+object = $builddir/firewall_bpf.o
+generator = target/debug/node-generate
+evaluator = target/debug/node-evaluate
+footprint = third_party/isla/target/debug/isla-footprint
+model = $builddir/ebpf.ir
+config = evaluation/ebpf.toml
+composer = evaluation/_build/default/compose.exe
+solver = $builddir/z3
+generation = $builddir/generation
+evaluation = $builddir/evaluation
+
+rule generate
+  command = "$generator" "$object" "$generation"
+  description = Generate firewall Instruction Table and Node Artifact
+
+rule evaluate
+  command = "$evaluator" "$object" "$generation/disassembly.json" "$generation/nodes.json" "$evaluation" "$footprint" "$model" "$config" "$composer" "$solver"
+  description = Evaluate firewall Nodes from the generated files
+
+build $generation/disassembly.json $generation/nodes.json: generate $object | $generator
+build $evaluation/summaries.json: evaluate $object $generation/disassembly.json $generation/nodes.json | $evaluator $footprint $model ${model}.manifest $config $composer $solver
+default $evaluation/summaries.json

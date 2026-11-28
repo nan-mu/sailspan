@@ -1,47 +1,42 @@
 # Sailspan
 
-Sailspan disassembles an original little-endian ELF64 eBPF object into an
-Instruction Table and partitions its instructions into Nodes and Boundaries.
-The partition includes unreachable instructions and records static Candidate
-Targets without evaluating branches.
+Sailspan analyzes a little-endian ELF64 eBPF Object in two stages. Node
+Generation records its Instruction Table and partitions it into Nodes and
+Boundaries. Node Evaluation uses an independent Isla Trace for each ordinary
+instruction, then connects register and memory versions within each Node.
 
-## Generate the firewall artifacts
+## Run the firewall workflow
 
-The release run used Rust/Cargo 1.100.0, p7zip 17.05 as `7z` on PATH,
-and Homebrew LLVM 23.1.1 for comparison. Download the pinned release asset,
-then run Sailspan using a fresh output directory.
+Prepare the original release object and the pinned Sail, Isla and ITL tools.
+From the repository root, run the hand-written Ninja file.
 
 ```sh
-curl -fL -o firewall.7z https://github.com/nan-mu/libbpf-mcu/releases/download/v0.1.2-rc.1/firewall.7z
-cargo run --locked -- firewall firewall.7z firewall-output
-cargo run --locked -- verify firewall-output
+ninja -v -f workflows/firewall/build.ninja
 ```
 
-The `firewall` command checks the archive SHA-256, locates exactly one
-`objects/firewall_bpf.o` member, and checks its size and SHA-256. It publishes
-both schema v2 JSON files in the output directory.
+The two stages also run separately.
 
-- `disassembly.json` holds the source identity and digest, nonempty executable
-  sections, function entries, and the numbered Instruction Table. Retrieve
-  an instruction's bytes from the matching object starting at
-  `section.file_offset + 8 * instruction.slot`, with length
-  `8 * instruction.slot_count`. LDDW occupies two slots under one ID.
-- `nodes.json` holds the SHA-256 of the exact Instruction Table file bytes
-  and Nodes and Boundaries that refer to its Instruction IDs. An unresolved
-  Candidate Target carries a diagnostic on its Boundary.
+```sh
+target/debug/node-generate .work/firewall/firewall_bpf.o .work/firewall/generation
+target/debug/node-evaluate .work/firewall/firewall_bpf.o \
+  .work/firewall/generation/disassembly.json .work/firewall/generation/nodes.json \
+  .work/firewall/evaluation third_party/isla/target/debug/isla-footprint \
+  .work/firewall/ebpf.ir evaluation/ebpf.toml evaluation/_build/default/compose.exe \
+  .work/firewall/z3
+```
 
-The `verify` command reads both files as Rust types and checks their association,
-versions, partition, and references. The library exposes the same pipeline through
-`ReleaseInput::extract`, `disassemble`, `generate_nodes`, `write_artifacts`, and
-`read_artifacts`. The decoder supports the instruction families needed by the
-pinned object and the structural tests. It reports unsupported encodings with
-their section and slot.
+The workflow consumes 22 logical instructions in 23 slots. It evaluates the 16
+ordinary instructions in six Nodes. The six Boundaries retain their Candidate
+Targets in the Node Artifact. The evaluator checks the input object digest and
+instruction locations against the ELF and validates the recorded partition.
 
-## Run the tests
+[Prepare the release object and tools](workflows/firewall/README.md) ·
+[Evaluation model and evidence format](evaluation/README.md)
 
-`cargo test --locked` runs synthetic unit tests and the firewall integration
-test. The integration test uses the exact release member in
-`tests/fixtures/firewall_bpf.o` and checks both generated files against
-expectations taken from LLVM 23.1.1. Each run checks the fixture digest and
-writes its artifacts in a temporary directory. The CLI commands above
-exercise archive selection and extraction.
+## Tests
+
+`cargo test --locked` checks the ELF decoder, partition and both CLI artifact
+contracts. With the firewall toolchain prepared, run
+`cargo test --locked --test node_evaluation -- --ignored` to evaluate the real
+object and check the Node relations against independent bitvector and memory
+expectations.
