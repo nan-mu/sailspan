@@ -65,10 +65,10 @@ cargo test --locked --test node_evaluation -- --ignored
 
 The default Ninja target is `.work/firewall/evaluation/summaries.json`. Each
 stage depends on its actual executables and data files. Removing either
-generation artifact causes Ninja to rerun both stages. A new evaluation
-clears its previous summary before checking the inputs, then publishes
-a complete summary only after all six Nodes and their paths have been checked.
-A successful subsequent invocation without changed inputs reports no work.
+generation artifact causes Ninja to rerun both stages. Both stages clear the
+previous summary before processing new inputs. The evaluator publishes a
+complete summary after all Nodes and paths have been checked. A subsequent
+invocation with unchanged inputs reports no work.
 
 For each completed run, use the summary's `evidence_directory` relative to
 the output directory. Within it, the Node ID directory contains the original

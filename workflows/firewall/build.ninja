@@ -12,7 +12,7 @@ generation = $builddir/generation
 evaluation = $builddir/evaluation
 
 rule generate
-  command = "$generator" "$object" "$generation"
+  command = rm -f "$evaluation/summaries.json" && "$generator" "$object" "$generation"
   description = Generate firewall Instruction Table and Node Artifact
 
 rule evaluate
