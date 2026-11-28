@@ -293,3 +293,67 @@ fn btf_string(strings: &[u8], offset: u32) -> Result<&str> {
     let string = std::ffi::CStr::from_bytes_until_nul(tail).context("unterminated BTF string")?;
     Ok(string.to_str()?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::disassemble;
+    use crate::{Addend, Relocation, Source, test_support::call_example};
+    use object::write::Object;
+    use object::{Architecture, BinaryFormat, Endianness, SectionKind};
+
+    #[test]
+    fn local_call_relocations_distinguish_symbol_value_and_implicit_addend() {
+        let table = disassemble(&call_example(), Source::Synthetic).unwrap();
+        // R_BPF_64_32 targets can use either a section symbol and an implicit
+        // displacement or a function symbol at a nonzero offset and zero addend.
+        for (index, expected_addend, expected_symbol_value) in [(0, 8, 0), (1, 0, 8)] {
+            let [
+                Relocation::Elf {
+                    addend: Addend::Implicit { value },
+                    symbol: Some(symbol),
+                    ..
+                },
+            ] = table.instructions[index].relocations.as_slice()
+            else {
+                panic!("missing call relocation at instruction {index}");
+            };
+            assert_eq!(
+                (*value, symbol.value),
+                (expected_addend, expected_symbol_value)
+            );
+        }
+    }
+
+    #[test]
+    fn truncated_core_relocations_are_rejected() {
+        let mut elf = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::Little);
+        let text = elf.add_section(Vec::new(), b"xdp".to_vec(), SectionKind::Text);
+        elf.append_section_data(text, &[0x95, 0, 0, 0, 0, 0, 0, 0], 8);
+        let btf = elf.add_section(Vec::new(), b".BTF".to_vec(), SectionKind::ReadOnlyData);
+        let mut btf_data = [0x0001_eb9fu32, 24, 0, 0, 0, 5]
+            .map(u32::to_le_bytes)
+            .concat();
+        btf_data.extend(b"\0xdp\0");
+        elf.append_section_data(btf, &btf_data, 4);
+
+        let ext = elf.add_section(Vec::new(), b".BTF.ext".to_vec(), SectionKind::ReadOnlyData);
+        let ext_data = [
+            0x0001_eb9fu32,
+            32,
+            0,
+            0,
+            0,
+            0,
+            0,
+            12, // CO-RE subsection follows header
+            16,
+            1,
+            1, // xdp group declares one record but has no record bytes
+        ]
+        .map(u32::to_le_bytes)
+        .concat();
+        elf.append_section_data(ext, &ext_data, 4);
+        let err = disassemble(&elf.write().unwrap(), Source::Synthetic).unwrap_err();
+        assert!(err.to_string().contains("truncated CO-RE records"));
+    }
+}

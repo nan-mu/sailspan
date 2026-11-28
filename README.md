@@ -37,4 +37,11 @@ versions, partition, and references. The library exposes the same pipeline throu
 pinned object and the structural tests. It reports unsupported encodings with
 their section and slot.
 
-Run the synthetic contract tests with `cargo test --locked`.
+## Run the tests
+
+`cargo test --locked` runs synthetic unit tests and the firewall integration
+test. The integration test uses the exact release member in
+`tests/fixtures/firewall_bpf.o` and checks both generated files against
+expectations taken from LLVM 23.1.1. Each run checks the fixture digest and
+writes its artifacts in a temporary directory. The CLI commands above
+exercise archive selection and extraction.

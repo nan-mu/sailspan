@@ -4,6 +4,9 @@ mod elf;
 mod nodes;
 mod release;
 
+#[cfg(test)]
+mod test_support;
+
 pub use artifact::{
     Addend, Boundary, BoundaryKind, Entry, Flow, Instruction, InstructionTable, Node, NodeArtifact,
     ProgramSection, Relocation, Source, Symbol, read_artifacts, write_artifacts,

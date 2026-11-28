@@ -207,3 +207,43 @@ pub fn read_artifacts(directory: &Path) -> Result<(InstructionTable, NodeArtifac
     );
     Ok((table, nodes))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{read_artifacts, write_artifacts};
+    use crate::{Source, disassemble, test_support::jump_example};
+    use std::fs;
+
+    #[test]
+    fn readback_preserves_typed_artifacts_and_rejects_invalid_ownership() {
+        let table = disassemble(&jump_example(2), Source::Synthetic).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("artifacts");
+        let mut artifact = write_artifacts(&output, &table).unwrap();
+        assert_eq!(read_artifacts(&output).unwrap(), (table, artifact.clone()));
+
+        // Whitespace leaves the table's JSON values intact but changes its file digest.
+        let table_file = output.join("disassembly.json");
+        let original = fs::read(&table_file).unwrap();
+        let mut tampered = original.clone();
+        tampered.push(b' ');
+        fs::write(&table_file, tampered).unwrap();
+        assert!(
+            read_artifacts(&output)
+                .unwrap_err()
+                .to_string()
+                .contains("digest mismatch")
+        );
+        fs::write(&table_file, original).unwrap();
+
+        let node_file = output.join("nodes.json");
+        // First use an unknown ID. Then use a valid ID already owned by another Node.
+        artifact.nodes[0].instruction_ids[1] = 99;
+        fs::write(&node_file, serde_json::to_vec(&artifact).unwrap()).unwrap();
+        assert!(read_artifacts(&output).is_err());
+
+        artifact.nodes[0].instruction_ids[1] = 3;
+        fs::write(&node_file, serde_json::to_vec(&artifact).unwrap()).unwrap();
+        assert!(read_artifacts(&output).is_err());
+    }
+}

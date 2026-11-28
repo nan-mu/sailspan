@@ -121,3 +121,16 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(u8, String, Option<Flow>)> {
     };
     Ok((1, assembly, flow))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Flow, decode};
+
+    #[test]
+    fn indirect_call_reads_the_register_nibble() {
+        // LLVM's bpfel encoding stores r3 in the low nibble and leaves imm zero.
+        let (_, assembly, flow) = decode(&[0x8d, 3, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(assembly, "callx r3");
+        assert_eq!(flow, Some(Flow::IndirectCall));
+    }
+}
