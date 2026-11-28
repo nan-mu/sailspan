@@ -96,15 +96,24 @@ let symbol = function
 
 type instruction = { id : int; bytes : int list; relocations : Yojson.Basic.t list }
 
+type memory_effect = Ordinary | Load of int | Store of int
+type store = { guard : int; address : unit exp; data : unit exp; width : int }
+type observed_byte = { address_id : int; value_id : int }
+
 type state = {
   scope : (ty option * Symbols.t) Ids.t;
+  definitions : unit exp Ids.t;
   regs : valu Registers.t;
   remaining : instruction list;
   cycle : bool;
-  active : bool;
+  active : memory_effect option;
   outcome : string option;
-  input_bytes : int list;
-  read_lanes : Symbols.t Ids.t;
+  entry_memory : observed_byte list;
+  input_bytes : observed_byte list;
+  memory_assertions : unit exp list;
+  stores : store list;
+  pending_store : int option;
+  store_success : bool option;
 }
 
 let add id binding state =
@@ -141,35 +150,93 @@ let check_opcode scope segments encoded instruction value =
       require (fst (find id scope) = Some (Ty_BitVec 32) && Symbols.mem id used)
         "effective opcode lost a relocation operand") ["hi"; "lo"])
 
-let track_read_lanes state assertion =
-  match state.input_bytes, assertion with
-  | entry :: _, Binop (Eq, Unop (Extract (hi, lo), Val (Val_Symbolic id, ()), ()), rhs, ())
-      when hi = lo + 7 && lo mod 8 = 0 && lo / 8 = List.length state.input_bytes - 1 ->
-      require (Symbols.mem entry (references state.scope rhs)) "read lane lost its entry byte";
-      let old = Option.value ~default:Symbols.empty (Ids.find_opt id state.read_lanes) in
-      { state with read_lanes = Ids.add id (Symbols.add (lo / 8) old) state.read_lanes }
-  | _ -> state
+let variable id = Val (Val_Symbolic id, ())
+let scalar = function
+  | RegVal_Base (Val_Symbolic _ | Val_Bits _ as value) -> Val (value, ())
+  | _ -> failwith "expected a scalar memory term"
+
+let eq lhs rhs = Binop (Eq, lhs, rhs, ())
+let neg term = Unop (Not, term, ())
+
+let byte_address address offset =
+  if offset = 0 then address else
+    let delta = Val (Val_Bits (Printf.sprintf "#x%016x" offset), ()) in
+    Manyop (Bvmanyarith Bvadd, [address; delta], ())
+
+let lane value offset = Unop (Extract (8 * offset + 7, 8 * offset), value, ())
+
+let memory_effect instruction =
+  let opcode = List.hd instruction.bytes in
+  let width = match opcode land 0x18 with 0 -> 4 | 8 -> 2 | 16 -> 1 | _ -> 8 in
+  match opcode land 7 with
+  | 1 -> Load width
+  | 2 | 3 -> Store width
+  | _ -> Ordinary
+
+(* Validate the constraints carried by the native tree against its memory
+   events. The address observations and stores supply the operands. No
+   expression is executed or rewritten by the consumer. *)
+let check_read state address result =
+  let stores = List.rev state.stores in
+  let check_byte history (offset, observation) =
+    let addr = variable observation.address_id in
+    let entry = variable observation.value_id in
+    require (Ids.find_opt observation.address_id state.definitions = Some (byte_address address offset))
+      "entry byte address differs from the read";
+    List.iter (fun prior ->
+      let alias = eq addr (variable prior.address_id) in
+      let equal_byte = eq entry (variable prior.value_id) in
+      let expected = Manyop (Or, [neg alias; equal_byte], ()) in
+      require (List.mem expected state.memory_assertions) "missing entry-memory alias constraint") history;
+    let stored = List.fold_left (fun latest store ->
+      List.init store.width Fun.id |> List.fold_left (fun latest offset ->
+        let equal_address = eq addr (byte_address store.address offset) in
+        let guard = Manyop (And, [variable store.guard; equal_address], ()) in
+        Ite (guard, lane store.data offset, latest, ())) latest) entry stores in
+    let lhs = lane result offset in
+    let rhs = List.find_map (function Binop (Eq, term, rhs, ()) when term = lhs -> Some rhs
+      | _ -> None) state.memory_assertions in
+    require (Option.is_some rhs) "read lacks lane constraints";
+    require (rhs = Some stored) "read lane differs from sequential memory";
+    observation :: history
+  in
+  List.rev state.input_bytes |> List.mapi (fun offset item -> (offset, item))
+  |> List.fold_left check_byte state.entry_memory
+
+let rec store_predicate definitions guard = function
+  | Val (Val_Symbolic id, ()) when id = guard -> Some true
+  | Val (Val_Symbolic id, ()) ->
+      Option.bind (Ids.find_opt id definitions) (store_predicate definitions guard)
+  | Unop (Not, term, ()) -> Option.map not (store_predicate definitions guard term)
+  | Binop (Eq, Val (Val_Bool value, ()), term, ())
+  | Binop (Eq, term, Val (Val_Bool value, ()), ()) ->
+      Option.map ((=) value) (store_predicate definitions guard term)
+  | _ -> None
 
 let step segments encoded state event =
   let check = check_value state.scope in
   match event with
   | Smt (DeclareConst (id, ty), ()) -> add id (Some ty, Symbols.empty) state
-  | Smt (DefineConst (id, exp), ()) -> add id (None, references state.scope exp) state
-  | Smt (Assert exp, ()) -> ignore (references state.scope exp); track_read_lanes state exp
+  | Smt (DefineConst (id, exp), ()) ->
+      let state = add id (None, references state.scope exp) state in
+      { state with definitions = Ids.add id exp state.definitions }
+  | Smt (Assert exp, ()) ->
+      ignore (references state.scope exp);
+      { state with memory_assertions = exp :: state.memory_assertions }
   | Smt (DefineEnum _, ()) | Branch _ -> state
   | Cycle () ->
-      require (not state.active && not state.cycle &&
+      require (state.active = None && not state.cycle &&
         (state.outcome = None || state.outcome = Some "Retire_Success"))
         "instruction cycle follows a nonretired outcome";
       if state.outcome = None then check_entry state;
-      { state with cycle = true }
+      { state with cycle = true; memory_assertions = [] }
   | Instr (value, ()) ->
-      require (state.cycle && not state.active) "missing instruction cycle";
+      require (state.cycle && state.active = None) "missing instruction cycle";
       (match state.remaining with
        | [] -> failwith "ITL executes beyond the prepared Node"
        | instruction :: remaining ->
            check_opcode state.scope segments encoded instruction value;
-           { state with remaining; cycle = false; active = true; outcome = None })
+           { state with remaining; cycle = false; active = Some (memory_effect instruction); outcome = None })
   | AssumeReg (name, Nil, value, ()) ->
       check value;
       (match Registers.find_opt name state.regs with
@@ -181,31 +248,47 @@ let step segments encoded state event =
         (Registers.find_opt name state.regs);
       state
   | WriteReg ("sailspan_outcome", Nil, RegVal_Constructor (code, detail), ()) ->
-      require (state.active && state.input_bytes = []) "missing active instruction or unfinished read";
+      require (state.active = Some Ordinary && state.input_bytes = [])
+        "missing active instruction or memory event";
+      require (state.pending_store = None) "store outcome is missing its fork";
+      Option.iter (fun success ->
+        require (if success then code = "Retire_Success" else
+          code = "Illegal_Instruction" && detail = RegVal_String "\"memory store failed\"")
+          "store path outcome differs from its success guard") state.store_success;
       check detail;
-      { state with active = false; outcome = Some code }
+      { state with active = None; outcome = Some code; store_success = None }
   | WriteReg (name, Nil, value, ()) ->
-      require state.active ("register write outside an instruction: " ^ name);
+      require (Option.is_some state.active) ("register write outside an instruction: " ^ name);
       check value;
       { state with regs = Registers.add name value state.regs }
   | AbstractPrimop ("sailspan_input_byte", value, ListArgs [addr], ()) ->
-      require state.active "memory observation outside an instruction";
+      require (match state.active with Some (Load _) -> true | _ -> false)
+        "memory observation outside a load";
       check addr;
       let id = symbol value in
       require (fst (find id state.scope) = Some (Ty_BitVec 8))
         "invalid entry memory byte";
-      { state with input_bytes = id :: state.input_bytes }
+      let byte = { address_id = symbol addr; value_id = id } in
+      require (not (List.mem byte state.input_bytes || List.mem byte state.entry_memory))
+        "duplicate entry-memory observation";
+      { state with input_bytes = byte :: state.input_bytes }
   | ReadMem (value, request, addr, bytes, None, ()) ->
       List.iter check [value; request; addr];
-      require (state.active && bytes > 0 && bytes = List.length state.input_bytes) "read lacks input byte observations";
-      let lanes = Option.value ~default:Symbols.empty (Ids.find_opt (symbol value) state.read_lanes) in
-      require (lanes = Symbols.of_list (List.init bytes Fun.id)) "read lacks lane constraints";
-      { state with input_bytes = []; read_lanes = Ids.empty }
+      require (state.active = Some (Load bytes) &&
+        bytes = List.length state.input_bytes &&
+        fst (find (symbol value) state.scope) = Some (Ty_BitVec (bytes * 8)))
+        "read lacks input byte observations";
+      let entry_memory = check_read state (scalar addr) (scalar value) in
+      { state with entry_memory; input_bytes = []; memory_assertions = []; active = Some Ordinary }
   | WriteMem (ok, request, addr, value, bytes, None, ()) ->
       List.iter check [ok; request; addr; value];
-      require (state.active && bytes > 0 && fst (find (symbol ok) state.scope) = Some Ty_Bool)
+      let guard = symbol ok in
+      require (state.active = Some (Store bytes) &&
+        fst (find guard state.scope) = Some Ty_Bool &&
+        List.for_all (fun store -> store.guard <> guard) state.stores)
         "write lacks an active instruction or a Boolean success flag";
-      state
+      let store = { guard; address = scalar addr; data = scalar value; width = bytes } in
+      { state with stores = store :: state.stores; active = Some Ordinary; pending_store = Some guard }
   | _ -> failwith "unsupported Node state effect"
 
 let validate instructions filename encoded =
@@ -218,23 +301,35 @@ let validate instructions filename encoded =
     "missing or unexpected relocation segments";
   require (Symbols.cardinal (Symbols.of_list (List.map snd segments)) = List.length segments)
     "aliased relocation segments";
-  let initial = { scope = Ids.empty; regs = Registers.empty; remaining = instructions;
-    cycle = false; active = false; outcome = None; input_bytes = []; read_lanes = Ids.empty } in
+  let initial = { scope = Ids.empty; definitions = Ids.empty; regs = Registers.empty;
+    remaining = instructions; cycle = false; active = None; outcome = None; entry_memory = [];
+    input_bytes = []; memory_assertions = []; stores = []; pending_store = None; store_success = None } in
   let rec leaves state (TreeTrace (events, fork)) =
     let state = List.fold_left (step segments encoded) state events in
     match fork with
     | End ->
-        require (not state.active && not state.cycle && state.outcome <> None)
+        require (state.active = None && not state.cycle && state.outcome <> None)
           "incomplete instruction at end of trace";
         let retired = state.outcome = Some "Retire_Success" in
         require (not retired || state.remaining = []) "retired trace omits prepared instructions";
         [retired]
     | Cases (_, children) ->
         require (List.length children >= 2) "incomplete fork";
-        List.concat_map (fun (TreeTrace (prefix, _) as child) ->
-          require (List.exists (function Smt (Assert _, _) -> true | _ -> false) prefix)
-            "fork branch lacks a constraint";
-          leaves state child) children
+        let first_assert (TreeTrace (prefix, _)) =
+          match List.find_map (function Smt (Assert term, _) -> Some term | _ -> None) prefix with
+          | Some term -> term
+          | None -> failwith "fork branch lacks a constraint"
+        in
+        let predicates = List.map first_assert children in
+        (match state.pending_store with
+         | None -> List.concat_map (leaves state) children
+         | Some guard ->
+             let outcomes = List.map (store_predicate state.definitions guard) predicates in
+             require (List.sort compare outcomes = [Some false; Some true])
+               "store fork must cover success and failure";
+             List.concat_map (fun (outcome, child) ->
+               leaves { state with pending_store = None; store_success = outcome } child)
+               (List.combine outcomes children))
   in
   require (List.exists Fun.id (leaves initial tree)) "Node has no retired path"
 

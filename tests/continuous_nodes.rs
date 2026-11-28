@@ -7,6 +7,11 @@ use std::{
     process::{Command, Stdio},
 };
 
+const STORE_AND_LOAD: [[u8; 8]; 2] = [
+    [0x63, 0x21, 0, 0, 0, 0, 0, 0],
+    [0x61, 0x13, 0, 0, 0, 0, 0, 0],
+];
+
 #[test]
 #[ignore = "requires the pinned Isla model and execution CLI"]
 fn register_node_runs_as_one_architectural_trace() {
@@ -49,12 +54,8 @@ fn register_node_runs_as_one_architectural_trace() {
 fn a_symbolic_store_and_load_share_memory_on_the_retired_path() {
     // ISA reference: *(u32 *)(r1 + 0) = w2; w3 = *(u32 *)(r1 + 0).
     // The backend also permits store failure, which must halt before the load.
-    let code = [
-        [0x63, 0x21, 0, 0, 0, 0, 0, 0],
-        [0x61, 0x13, 0, 0, 0, 0, 0, 0],
-    ];
     let directory = tempfile::tempdir().unwrap();
-    let trace = run_node(&code.concat(), directory.path());
+    let trace = run_node(&STORE_AND_LOAD.concat(), directory.path());
     assert_eq!(trace.matches("(write-mem ").count(), 1);
     assert_eq!(trace.matches("(read-mem ").count(), 1);
     assert!(trace.contains("memory store failed"));
@@ -76,6 +77,65 @@ fn a_symbolic_store_and_load_share_memory_on_the_retired_path() {
     );
     prove(&[prefix, halted], &format!("(not {ok})"));
     assert!(!halted.contains("(instr ") && !halted.contains("(write-reg |r3|"));
+}
+
+#[test]
+#[ignore = "requires the pinned Isla executor and isla-lang consumer"]
+fn summary_rejects_a_read_that_ignores_a_prior_store() {
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path();
+    let trace = run_node(&STORE_AND_LOAD.concat(), folder);
+    let lane = trace
+        .lines()
+        .find(|line| line.contains("(assert (= ((_ extract 7 0)"))
+        .unwrap();
+    let (lhs, _) = lane.split_once(") (ite ").unwrap();
+    let entry = trace
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("(abstract-primop |sailspan_input_byte| ")
+                .and_then(|args| args.split_once(' '))
+                .map(|(value, _)| value)
+        })
+        .unwrap();
+    // Keep a well-scoped and correctly sized lane assertion but use entry
+    // memory in place of the value written on this path.
+    let tampered = trace.replacen(lane, &format!("{lhs}) {entry}))"), 1);
+    rejects_modified_summary(
+        folder,
+        &tampered,
+        "read lane differs from sequential memory",
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned Isla executor and isla-lang consumer"]
+fn summary_rejects_the_absent_halt_branch_of_a_store() {
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path();
+    let trace = run_node(&STORE_AND_LOAD.concat(), folder);
+    let (prefix, retired, _) = store_fork(&trace);
+    let (before_fork, _) = prefix.split_once("(cases ").unwrap();
+    let (retired, _) = retired
+        .rsplit_once("(write-reg |sailspan_outcome| ")
+        .unwrap();
+    let tampered = format!(
+        "(trace{before_fork}{retired}(write-reg |sailspan_outcome| nil (|Retire_Success| (_ unit))))\n"
+    );
+    rejects_modified_summary(folder, &tampered, "store outcome is missing its fork");
+}
+
+fn rejects_modified_summary(folder: &Path, tampered: &str, diagnostic: &str) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let summary = folder.join("summary.json");
+    let native = folder.join("node.itl");
+    let mut consume = Command::new(repo.join("evaluation/_build/default/summary.exe"));
+    consume.args([&folder.join("prepared.json"), &native, &summary]);
+    succeeds(&mut consume);
+    fs::write(native, tampered).unwrap();
+    fails(&mut consume, diagnostic);
+    assert!(!summary.exists());
 }
 
 #[test]
@@ -255,6 +315,30 @@ fn ninja_runs_the_release_nodes_from_machine_inputs() {
             .arg(summary.strip_prefix(cwd).unwrap());
         command
     };
+    // A new tool path must change the build command even when it points to
+    // the same binary and its modification time stays unchanged.
+    std::os::unix::fs::symlink(
+        repo.join("evaluation/target/debug/node-execute"),
+        cwd.join("alternate-executor"),
+    )
+    .unwrap();
+    let changed_tool = cwd.join("changed-tool.ninja");
+    fs::write(
+        &changed_tool,
+        recipe.replace(
+            "executor = evaluation/target/debug/node-execute",
+            "executor = ./alternate-executor",
+        ),
+    )
+    .unwrap();
+    let rebuild = alternate(&changed_tool).arg("-v").output().unwrap();
+    let stdout = String::from_utf8_lossy(&rebuild.stdout);
+    assert!(
+        rebuild.status.success() && stdout.contains("\"./alternate-executor\""),
+        "{stdout}"
+    );
+    succeeds(&mut ninja);
+
     let failed_executor = cwd.join("failed-executor");
     fs::write(
         &failed_executor,
@@ -401,7 +485,8 @@ fn succeeds(command: &mut Command) {
         .unwrap_or_else(|error| panic!("{command:?}: {error}"));
     assert!(
         output.status.success(),
-        "{command:?}\n{}",
+        "{command:?}\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
 }

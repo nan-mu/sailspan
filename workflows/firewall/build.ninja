@@ -4,7 +4,7 @@ work = ${builddir}/continuous
 object = ${builddir}/firewall_bpf.o
 ir = ${builddir}/node-model.ir
 config = evaluation/ebpf.toml
-generator = target/debug/node-generate
+generate_tool = target/debug/node-generate
 prepare = target/debug/node-prepare
 executor = evaluation/target/debug/node-execute
 consumer = evaluation/_build/default/summary.exe
@@ -19,7 +19,7 @@ s4 = ${work}/n4/summary.json
 s5 = ${work}/n5/summary.json
 
 rule generate
-  command = rm -f "$s0" "$s1" "$s2" "$s3" "$s4" "$s5" $out && "$generator" $in $out
+  command = rm -f "$s0" "$s1" "$s2" "$s3" "$s4" "$s5" $out && "$generate_tool" $in $out
   description = Generate Instruction Table and Node Artifact
 
 rule prepare_node
@@ -34,7 +34,7 @@ rule summarize
   command = rm -f $out && "$consumer" $in $out
   description = Validate native ITL and index $out
 
-build $table $nodes: generate $object | $generator
+build $table $nodes: generate $object | $generate_tool
 
 build ${work}/n0/input.json: prepare_node $object $table $nodes | $prepare
   node_id = n0

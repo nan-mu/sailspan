@@ -39,8 +39,11 @@ upstream ITL grammar. [Callback research and source pins](UPSTREAM.md)
 
 The summary consumer uses isla-lang's native AST, lexer, parser and
 pretty-printer. It compares parse–print–parse structure after erasing parser
-locations, and checks path-scoped symbols, source opcodes, register
-dependencies, memory lanes and completion. The original ITL remains the
+locations, then checks path-scoped symbols, source opcodes and register
+dependencies. Each load lane must carry the entry-byte address, alias
+constraints and ordered write overlay specified by its memory events.
+Each store must fork into complementary success and failure predicates
+with the matching retirement or halt outcome. The original ITL remains the
 persistent AST representation. The JSON index gives the Node ID, original
 object digest and endianness, ELF section, starting slot, ordered instruction
 IDs, slot widths, relocations and paths relative to the index.
@@ -53,3 +56,6 @@ without writes retain their entry values. The memory events, initial byte
 observations, and SMT definitions and assertions encode the memory relation
 and all local path conditions. The index and referenced ITL are sufficient
 for readback without the original ELF or executor.
+
+The raw writer may reorder named fields within memory requests across
+runs. Each recorded tree retains the original output for that execution.
