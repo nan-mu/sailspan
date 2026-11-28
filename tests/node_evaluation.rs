@@ -1,4 +1,7 @@
-use sailspan::evaluation::{MemoryOperation, NodeSummaries, NodeSummary, Outcome, PathSummary};
+use sailspan::{
+    FIREWALL,
+    evaluation::{MemoryOperation, NodeSummaries, NodeSummary, Outcome, PathSummary},
+};
 use std::{
     fs,
     io::Write,
@@ -11,8 +14,12 @@ use std::{
 fn firewall_cli_evaluates_all_six_nodes_with_the_release_object() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let work = repo.join(".work/firewall");
-    let object = work.join("firewall_bpf.o");
     let temp = tempfile::tempdir().unwrap();
+    // Use the same published release as Ninja and check both the archive
+    // and the extracted member before either CLI sees the object.
+    let (bytes, _) = FIREWALL.extract(&work.join(FIREWALL.asset)).unwrap();
+    let object = temp.path().join("firewall_bpf.o");
+    fs::write(&object, bytes).unwrap();
     let generation = temp.path().join("generation");
     let evaluation = temp.path().join("evaluation");
     succeed(Command::new(env!("CARGO_BIN_EXE_node-generate")).args([&object, &generation]));
@@ -39,10 +46,7 @@ fn firewall_cli_evaluates_all_six_nodes_with_the_release_object() {
         &[17, 18, 19, 20],
     ];
     assert_eq!(summaries.nodes.len(), expected.len());
-    assert_eq!(
-        summaries.object_sha256,
-        "d37ae51e9cf13b9d2ae7f893877dc3b7ada17e03d824a241cc90dba892dedce4"
-    );
+    assert_eq!(summaries.object_sha256, FIREWALL.member_sha256);
     for (index, (node, ids)) in summaries.nodes.iter().zip(expected).enumerate() {
         assert_eq!(node.node_id, format!("n{index}"));
         assert_eq!(node.instruction_ids, ids);
