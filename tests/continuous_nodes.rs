@@ -27,10 +27,10 @@ fn register_node_runs_as_one_architectural_trace() {
     assert_eq!(trace.matches("(instr ").count(), 3);
     assert_eq!(trace.matches("(write-reg |PC|").count(), 3);
     assert_eq!(writes.len(), 3);
-    let added = writes[1].split_whitespace().last().unwrap();
-    assert_ne!(added, writes[0].split_whitespace().last().unwrap());
-    assert_eq!(added, writes[2].split_whitespace().last().unwrap());
-    assert!(trace.contains(&format!("(read-reg |r2| nil {added}")));
+    let added = register(writes[1], "write", "r2");
+    assert_ne!(added, register(writes[0], "write", "r2"));
+    assert_eq!(added, register(writes[2], "write", "r3"));
+    assert!(trace.contains(&format!("(read-reg |r2| nil {added})")));
     let r1 = register(&trace, "assume", "r1");
     let r2 = register(&trace, "write", "r2");
     let r3 = register(&trace, "write", "r3");
@@ -59,15 +59,7 @@ fn a_symbolic_store_and_load_share_memory_on_the_retired_path() {
     assert_eq!(trace.matches("(read-mem ").count(), 1);
     assert!(trace.contains("memory store failed"));
     assert!(trace.contains("abstract-primop |sailspan_input_byte|"));
-    let paths: Vec<_> = trace.split("(trace").skip(1).collect();
-    let [prefix, first, second] = paths.as_slice() else {
-        panic!("expected one binary write fork")
-    };
-    let (retired, halted) = if first.contains("memory store failed") {
-        (second, first)
-    } else {
-        (first, second)
-    };
+    let (prefix, retired, halted) = store_fork(&trace);
     let full_width = register(prefix, "assume", "r2");
     let loaded = register(retired, "write", "r3");
     let ok = prefix
@@ -87,6 +79,60 @@ fn a_symbolic_store_and_load_share_memory_on_the_retired_path() {
 }
 
 #[test]
+#[ignore = "requires the pinned Isla model and execution CLI"]
+fn loads_preserve_partial_overlap_and_disjoint_bytes() {
+    // Store 32 bits at r1, read the same 32 bits twice, then read a halfword
+    // at r4+1. r4 is independently symbolic, so both cases must be feasible.
+    let code = [
+        [0x63, 0x21, 0, 0, 0, 0, 0, 0],
+        [0x61, 0x13, 0, 0, 0, 0, 0, 0],
+        [0x61, 0x15, 0, 0, 0, 0, 0, 0],
+        [0x69, 0x46, 1, 0, 0, 0, 0, 0],
+    ];
+    let directory = tempfile::tempdir().unwrap();
+    let trace = run_node(&code.concat(), directory.path());
+    let (prefix, retired, _) = store_fork(&trace);
+    let r1 = register(prefix, "assume", "r1");
+    let r2 = register(prefix, "assume", "r2");
+    let r4 = register(prefix, "assume", "r4");
+    let r3 = register(retired, "write", "r3");
+    let r5 = register(retired, "write", "r5");
+    let r6 = register(retired, "write", "r6");
+    let input_bytes: Vec<_> = retired
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("(abstract-primop |sailspan_input_byte| ")
+                .and_then(|args| args.strip_suffix(')'))
+                .and_then(|args| args.split_once(' '))
+        })
+        .collect();
+    let [.., (low_byte, low_address), (high_byte, high_address)] = input_bytes.as_slice() else {
+        panic!("missing halfword entry bytes");
+    };
+    let path = &[prefix, retired];
+    prove(
+        path,
+        &format!(
+            "(and (= {r3} ((_ zero_extend 32) ((_ extract 31 0) {r2})))
+        (= {r5} {r3}) (= {low_address} (bvadd {r4} (_ bv1 64)))
+        (= {high_address} (bvadd {r4} (_ bv2 64))))"
+        ),
+    );
+    // At r4 = r1+2 only the low halfword byte overlaps the store.
+    prove_under(
+        path,
+        &format!("(= {r4} (bvadd {r1} (_ bv2 64)))"),
+        &format!("(= {r6} ((_ zero_extend 48) (concat {high_byte} ((_ extract 31 24) {r2}))))"),
+    );
+    prove_under(
+        path,
+        &format!("(= {r4} (bvadd {r1} (_ bv8 64)))"),
+        &format!("(= {r6} ((_ zero_extend 48) (concat {high_byte} {low_byte})))"),
+    );
+}
+
+#[test]
 #[ignore = "requires the pinned Isla executor and isla-lang consumer"]
 fn summary_reads_the_native_tree_and_rejects_a_missing_symbol() {
     let directory = tempfile::tempdir().unwrap();
@@ -101,7 +147,11 @@ fn summary_reads_the_native_tree_and_rejects_a_missing_symbol() {
     let output: serde_json::Value = serde_json::from_slice(&fs::read(&summary).unwrap()).unwrap();
     assert_eq!(output["itl"], "node.itl");
     assert_eq!(output["instructions"][0]["id"], 0);
-    let missing = trace.replace("(read-reg |r1| nil v1)", "(read-reg |r1| nil v100000)");
+    let input_symbol = register(&trace, "assume", "r1");
+    let missing = trace.replace(
+        &format!("(read-reg |r1| nil {input_symbol})"),
+        "(read-reg |r1| nil v100000)",
+    );
     assert_ne!(missing, trace);
     fs::write(native, missing).unwrap();
     let failed = consume.output().unwrap();
@@ -168,6 +218,90 @@ fn ninja_runs_the_release_nodes_from_machine_inputs() {
     let repeat = ninja.output().unwrap();
     assert!(repeat.status.success());
     assert!(String::from_utf8_lossy(&repeat.stdout).contains("no work to do"));
+
+    let node = work.join("continuous/n0");
+    let summary = node.join("summary.json");
+    let itl = node.join("node.itl");
+    let prepared = node.join("input.json");
+    let valid_prepared = fs::read(&prepared).unwrap();
+    let native = fs::read_to_string(&itl).unwrap();
+    ninja.arg(summary.strip_prefix(cwd).unwrap());
+
+    fs::write(&prepared, b"{}").unwrap();
+    fails(&mut ninja, "decode prepared Node");
+    assert!(!summary.exists() && !itl.exists());
+    fs::write(&prepared, &valid_prepared).unwrap();
+    succeeds(&mut ninja);
+
+    // Removing an assertion leaves syntactically valid ITL but erases the
+    // first lane's link to entry memory.
+    let dropped = native
+        .lines()
+        .find(|line| line.contains("(assert (= ((_ extract 7 0)"))
+        .unwrap();
+    fs::write(&itl, native.replacen(dropped, "", 1)).unwrap();
+    fails(&mut ninja, "read lacks lane constraints");
+    assert!(!summary.exists());
+    fs::write(&itl, native).unwrap();
+    succeeds(&mut ninja);
+
+    let recipe = fs::read_to_string(repo.join("workflows/firewall/build.ninja")).unwrap();
+    let alternate = |graph: &Path| {
+        let mut command = Command::new("ninja");
+        command
+            .current_dir(cwd)
+            .arg("-f")
+            .arg(graph)
+            .arg(summary.strip_prefix(cwd).unwrap());
+        command
+    };
+    let failed_executor = cwd.join("failed-executor");
+    fs::write(
+        &failed_executor,
+        "#!/bin/sh\necho rejected-test-executor >&2\nexit 86\n",
+    )
+    .unwrap();
+    fs::set_permissions(
+        &failed_executor,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let failure = cwd.join("failure.ninja");
+    fs::write(
+        &failure,
+        recipe.replace(
+            "executor = evaluation/target/debug/node-execute",
+            "executor = ./failed-executor",
+        ),
+    )
+    .unwrap();
+    fails(&mut alternate(&failure), "rejected-test-executor");
+    assert!(!summary.exists() && !itl.exists());
+    succeeds(&mut ninja);
+
+    let timeout = cwd.join("timeout.ninja");
+    fs::write(
+        &timeout,
+        recipe.replace("$in $out $mode", "$in $out $mode --timeout=0"),
+    )
+    .unwrap();
+    fs::write(&prepared, valid_prepared).unwrap();
+    fails(&mut alternate(&timeout), "Timeout");
+    assert!(!summary.exists() && !itl.exists());
+    succeeds(&mut ninja);
+}
+
+fn store_fork(trace: &str) -> (&str, &str, &str) {
+    let mut paths = trace.split("(trace").skip(1);
+    let prefix = paths.next().expect("store prefix");
+    let first = paths.next().expect("first outcome");
+    let second = paths.next().expect("second outcome");
+    assert!(paths.next().is_none(), "expected one binary write fork");
+    if first.contains("memory store failed") {
+        (prefix, second, first)
+    } else {
+        (prefix, first, second)
+    }
 }
 
 fn register(trace: &str, access: &str, name: &str) -> String {
@@ -184,6 +318,10 @@ fn register(trace: &str, access: &str, name: &str) -> String {
 // Test only. Reuse the original Isla SMT terms on one selected path and let
 // Z3 infer the type of each definition through a let binding.
 fn prove(path: &[&str], expected: &str) {
+    prove_under(path, "true", expected);
+}
+
+fn prove_under(path: &[&str], premise: &str, expected: &str) {
     let mut declarations = String::new();
     let mut definitions = Vec::new();
     let mut conditions = Vec::new();
@@ -201,7 +339,7 @@ fn prove(path: &[&str], expected: &str) {
     let prefix = conditions.join(" ");
     let query = |conclusion| {
         let formula = definitions.iter().rev().fold(
-            format!("(and true {prefix} {conclusion})"),
+            format!("(and {premise} {prefix} {conclusion})"),
             |inner, definition| format!("(let (({definition})) {inner})"),
         );
         let mut process = Command::new("z3")
@@ -266,4 +404,12 @@ fn succeeds(command: &mut Command) {
         "{command:?}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn fails(command: &mut Command, diagnostic: &str) {
+    let output = command.output().unwrap();
+    assert!(!output.status.success(), "{command:?}");
+    let combined = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(combined.contains(diagnostic), "{command:?}\n{combined}");
 }

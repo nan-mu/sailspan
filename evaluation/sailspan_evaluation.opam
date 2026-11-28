@@ -1,0 +1,21 @@
+opam-version: "2.0"
+synopsis: "Read and validate Sailspan Node ITL"
+maintainer: "Sailspan maintainers"
+authors: "Sailspan contributors"
+homepage: "https://github.com/nan-mu/sailspan"
+bug-reports: "https://github.com/nan-mu/sailspan/issues"
+dev-repo: "git+https://github.com/nan-mu/sailspan.git"
+depends: [
+  "ocaml" {= "4.14.2"}
+  "dune" {= "3.9.1"}
+  "isla-lang" {= "dev"}
+  "ott" {= "0.33"}
+  "menhir" {= "20240715"}
+  "pprint" {= "20230830"}
+  "yojson" {= "3.0.0"}
+]
+pin-depends: [
+  ["dune.3.9.1" "git+https://github.com/ocaml/dune.git#3.9.1"]
+  ["isla-lang.dev" "git+https://github.com/rems-project/isla-lang.git#bda86c9f0bd28bbaa2481f50ddc986ede342805a"]
+]
+build: [["dune" "build" "summary.exe"]]

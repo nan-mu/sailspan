@@ -26,7 +26,7 @@ Use one Isla task per Node. Have a small Sail entry point traverse the ordered l
 
 ## Source and parser checks
 
-`git submodule status --recursive` matched Isla `b8e614b`, Sail eBPF `767a79b`, the Isla exporter `f742610` and Islaris `c978e10`. The cached isla-lang source archive names `bda86c9f0bd28bbaa2481f50ddc986ede342805a` in its root and its `isla_lang.ott` matched the extracted source via `cmp`. The existing model IR declares `zPC : %i` and has the `read_mem`/`write_mem` externs taking the Sail request struct alongside address and size. Searching the Isla pin for `symbolic_read(` and `set_client_info` found the trait, registration and invocation, so the Node driver needs its own sequential implementation. [Pinned isla-lang dependency](https://github.com/rems-project/islaris/blob/c978e10f50db5c40f0fdf113f5f76a779782c6f9/islaris.opam#L25-L30).
+`git submodule status` matched Isla `b8e614b`, Sail eBPF `767a79b` and the Isla exporter `f742610`. The cached isla-lang source archive names `bda86c9f0bd28bbaa2481f50ddc986ede342805a` in its root and its `isla_lang.ott` matched the extracted source via `cmp`. The model IR declares `zPC : %i` and has the `read_mem`/`write_mem` externs taking the Sail request struct alongside address and size. Searching the Isla pin for `symbolic_read(` and `set_client_info` found the trait, registration and invocation. [Pinned isla-lang dependency](sailspan_evaluation.opam)
 
 Ran pinned isla-lang's `main.exe -t INPUT.itl`, extracted its pretty-printed ITL, ran the same parser on it again and byte-compared the two raw AST dumps and pretty outputs.
 

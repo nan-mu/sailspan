@@ -40,15 +40,13 @@ cargo build --locked
 cargo build --locked --manifest-path evaluation/Cargo.toml
 ```
 
-Build the standalone consumer with the pinned isla-lang native library.
+Build the standalone consumer with the versions and source pins in
+[`evaluation/sailspan_evaluation.opam`](../../evaluation/sailspan_evaluation.opam).
 
 ```sh
 opam switch create sailspan-traces ocaml-base-compiler.4.14.2
 eval "$(opam env --switch=sailspan-traces --set-switch)"
-opam pin add --no-action dune.3.9.1 git+https://github.com/ocaml/dune.git#3.9.1
-opam pin add --no-action isla-lang.dev \
-  git+https://github.com/rems-project/isla-lang.git#bda86c9f0bd28bbaa2481f50ddc986ede342805a
-opam install dune.3.9.1 isla-lang ott.0.33 menhir.20240715 pprint.20230830 yojson.3.0.0
+opam install --deps-only ./evaluation
 (cd evaluation && dune build summary.exe)
 ```
 
