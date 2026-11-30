@@ -114,7 +114,7 @@ fn modeled_store_load_and_register_copy_compose_in_one_node() {
                 bytes: word.to_vec(),
                 binding: None,
                 addend: 0,
-                unresolved_call: false,
+                symbolic_call_operand: false,
             })
             .collect(),
     };

@@ -8,7 +8,7 @@ fn step(slot: usize, bytes: [u8; 8]) -> Step {
         bytes: bytes.to_vec(),
         binding: None,
         addend: 0,
-        unresolved_call: false,
+        symbolic_call_operand: false,
     }
 }
 
@@ -114,7 +114,7 @@ fn jmp32_signed_comparison_uses_low_words() {
 fn unresolved_call_keeps_a_symbolic_operand() {
     let ir = std::fs::read_to_string("model/ebpf.ir").unwrap();
     let mut call = step(3, [0x85, 0x10, 0, 0, 0xff, 0xff, 0xff, 0xff]);
-    call.unresolved_call = true;
+    call.symbolic_call_operand = true;
     call.binding = Some(Binding {
         symbol_index: 7,
         name: "extern_fn".into(),
@@ -131,7 +131,8 @@ fn unresolved_call_keeps_a_symbolic_operand() {
     .unwrap()
     .unwrap();
     assert_eq!(paths.len(), 1);
-    assert_eq!(paths[0].result, "Unresolved_Call");
+    assert_eq!(paths[0].result, "Internal_Call_Request");
+    assert!(paths[0].symbolic_call_operand);
     let r = paths[0].relation.as_ref().unwrap();
     // The -1 relocation placeholder cannot become a resolved offset. An arbitrary
     // positive binding must flow from the input into the model's internal-call request.

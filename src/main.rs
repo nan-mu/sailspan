@@ -25,6 +25,15 @@ struct Outcome {
     model: PathResult,
     transfer: Option<&'static str>,
     destination: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call: Option<CallSite>,
+}
+
+#[derive(Serialize)]
+struct CallSite {
+    callee: Option<usize>,
+    continuation: Option<usize>,
+    operand_resolution: &'static str,
 }
 
 #[derive(Serialize)]
@@ -44,7 +53,7 @@ fn step(i: &Instruction, boundary: Option<&Boundary>, program: &Program) -> Resu
         bytes: i.bytes.clone(),
         binding: None,
         addend: 0,
-        unresolved_call: false,
+        symbolic_call_operand: false,
     };
     if i.relocations.is_empty() {
         return Ok(step);
@@ -81,7 +90,7 @@ fn step(i: &Instruction, boundary: Option<&Boundary>, program: &Program) -> Resu
             step.bytes[4..8].copy_from_slice(&delta.to_le_bytes());
         } else {
             step.binding = Some(binding()?);
-            step.unresolved_call = true;
+            step.symbolic_call_operand = true;
         }
     } else {
         bail!(
@@ -94,10 +103,11 @@ fn step(i: &Instruction, boundary: Option<&Boundary>, program: &Program) -> Resu
 }
 
 fn classify(
-    path: PathResult,
+    mut path: PathResult,
     boundary: Option<&Boundary>,
     slots: &HashMap<(usize, usize), usize>,
 ) -> Outcome {
+    let mut call = None;
     let (transfer, destination) = match boundary {
         _ if path.error.is_some() => (None, None),
         Some(b) if path.result == "Retire_Success" => {
@@ -107,9 +117,20 @@ fn classify(
                 .and_then(|s| slots.get(&(b.section, s)))
                 .copied();
             let label = match b.kind {
-                BoundaryKind::Conditional if b.target == b.next => "taken_or_fallthrough",
-                BoundaryKind::Conditional if dst.is_some() && dst == b.target => "taken",
-                BoundaryKind::Conditional if dst.is_some() && dst == b.next => "fallthrough",
+                BoundaryKind::Conditional => match path.comparison_taken {
+                    Some(true) => "taken",
+                    Some(false) => "fallthrough",
+                    None => {
+                        path.error =
+                            Some("model did not trace a conditional branch decision".into());
+                        return Outcome {
+                            model: path,
+                            transfer: None,
+                            destination: None,
+                            call: None,
+                        };
+                    }
+                },
                 BoundaryKind::Indirect if dst.is_some() && dst == b.next => "fallthrough",
                 BoundaryKind::Jump | BoundaryKind::Indirect => "jump",
                 _ => "other",
@@ -119,9 +140,18 @@ fn classify(
         Some(b)
             if matches!(
                 path.result.as_str(),
-                "Call_Request" | "Unresolved_Call" | "Internal_Call_Request" | "Tail_Call_Request"
+                "Call_Request" | "Internal_Call_Request" | "Tail_Call_Request"
             ) =>
         {
+            call = Some(CallSite {
+                callee: b.target,
+                continuation: b.next,
+                operand_resolution: if path.symbolic_call_operand {
+                    "link_time"
+                } else {
+                    "available"
+                },
+            });
             (Some("request"), b.next)
         }
         Some(_) if path.result == "Stack_Free_Request" => (Some("return"), None),
@@ -132,6 +162,7 @@ fn classify(
         model: path,
         transfer,
         destination,
+        call,
     }
 }
 

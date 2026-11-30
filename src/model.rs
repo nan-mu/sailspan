@@ -42,7 +42,7 @@ pub struct Step {
     pub bytes: Vec<u8>,
     pub binding: Option<Binding>,
     pub addend: i64,
-    pub unresolved_call: bool,
+    pub symbolic_call_operand: bool,
 }
 
 #[derive(Serialize)]
@@ -53,6 +53,10 @@ pub struct PathResult {
     pub detail: String,
     pub values: BTreeMap<String, String>,
     pub pc: Option<i128>,
+    #[serde(skip)]
+    pub comparison_taken: Option<bool>,
+    #[serde(skip)]
+    pub symbolic_call_operand: bool,
     pub relation: Option<Relation>,
     pub error: Option<String>,
 }
@@ -80,7 +84,12 @@ fn analyze_ir(ir: &str, items: &[Item]) -> Result<Vec<ItemResult>, String> {
         .map_err(|e| e.to_string())?;
     let types = IRTypeInfo::new(&defs);
     let pc = symbols.get("zPC").ok_or("model lacks PC register")?;
-    let config = local_config(pc);
+    let mut config = local_config(pc);
+    for function in ["finish_jmp_cmp", "jump_by_off16"] {
+        if let Some(id) = symbols.get(&zencode::encode(function)) {
+            config.trace_functions.insert(id);
+        }
+    }
     let arch = initialize_architecture(
         &mut defs,
         symbols,
@@ -251,7 +260,7 @@ fn instruction_words(
     if step.bytes.len() != expected {
         return Err(format!("invalid instruction length at slot {}", step.slot));
     }
-    if !step.unresolved_call
+    if !step.symbolic_call_operand
         && step.binding.is_some()
         && (step.bytes.len() != 16 || step.bytes[0] != 0x18)
     {
@@ -260,7 +269,7 @@ fn instruction_words(
     let mut words = Vec::new();
     for (i, chunk) in step.bytes.as_chunks::<8>().0.iter().enumerate() {
         let word = u64::from_le_bytes(*chunk);
-        let upper = if step.unresolved_call {
+        let upper = if step.symbolic_call_operand {
             Some(inputs[&call_label(step)])
         } else if let Some(binding) = &step.binding {
             let v = inputs[&format!("binding.{binding}")];
@@ -300,6 +309,23 @@ fn call_label(step: &Step) -> String {
     step.binding
         .as_ref()
         .map_or_else(|| "call.target".into(), |binding| format!("call.{binding}"))
+}
+
+// The pinned model calls finish_jmp_cmp for both arms and jump_by_off16
+// only for the taken arm. This trace survives even when both PCs are equal.
+fn comparison_taken(shared: &State, solver: &Solver<B129>) -> Option<bool> {
+    let mut comparison = false;
+    let mut jump = false;
+    for event in solver.trace().to_vec() {
+        if let smt::Event::Function { name, call: true } = event {
+            match shared.symtab.to_str(*name) {
+                "zfinish_jmp_cmp" => comparison = true,
+                "zjump_by_off16" => jump = true,
+                _ => {}
+            }
+        }
+    }
+    comparison.then_some(jump)
 }
 
 struct Branch<'a> {
@@ -484,7 +510,7 @@ fn run_entry<'a>(
     );
     inputs.insert("memory".into(), memory);
     for s in &item.steps {
-        if s.unresolved_call {
+        if s.symbolic_call_operand {
             fresh_input(&mut inputs, &mut solver, &call_label(s), 32);
         } else if let Some(b) = &s.binding {
             fresh_input(&mut inputs, &mut solver, &format!("binding.{b}"), 64);
@@ -540,6 +566,12 @@ fn run_entry<'a>(
                     instruction_ids: ids.clone(),
                     entry: if caller { "call_frame" } else { "local" }.into(),
                     pc: None,
+                    comparison_taken: if item.boundary {
+                        comparison_taken(shared, &solver)
+                    } else {
+                        None
+                    },
+                    symbolic_call_operand: step.symbolic_call_operand,
                     result: String::new(),
                     detail: String::new(),
                     values: BTreeMap::new(),
@@ -580,11 +612,6 @@ fn run_entry<'a>(
                         if let Some((v, loc)) = frame.get_exception() {
                             output.error =
                                 Some(format!("model exception at {loc}: {}", v.to_string(shared)));
-                        } else if step.unresolved_call {
-                            output.result = "Unresolved_Call".into();
-                            output
-                                .detail
-                                .push_str(" (call operand awaits link-time resolution)");
                         } else if output.result == "Retire_Success" && index + 1 < item.steps.len()
                         {
                             next.push(Branch {

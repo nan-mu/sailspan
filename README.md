@@ -23,7 +23,7 @@ Each node and boundary result refers back to its static item by ID. A path recor
 
 For this fixture the boundary at slot 17 has two destinations, slots 22 and 18. Substituting the output of slots 15–16 into that predicate makes the decision depend on the predecessor's entry `r0`. At slot 14 the model reports a helper request. Its destination denotes where execution may resume after the host services the request. A top-level exit carries the final `r0`. The same instruction with an internal caller yields the restored caller state and a stack-free request.
 
-The analysis assumes little-endian execution. `core_encoded_operands` lists Instruction IDs evaluated with the object's encoded CO-RE operands. An LDDW relocation uses the symbolic input `binding.<symbol_index>.<name>`. The ELF symbol index distinguishes local symbols with the same spelling. Unresolved call operands are identified in the boundary result. The output describes local execution, including possible model exceptions. The program does not execute helpers or enumerate whole-program paths.
+The analysis assumes little-endian execution. `core_encoded_operands` lists Instruction IDs evaluated with the object's encoded CO-RE operands. An LDDW relocation uses the symbolic input `binding.<symbol_index>.<name>`. The ELF symbol index distinguishes local symbols with the same spelling. A call path preserves the model request kind. Its `call` field records the callee Instruction ID when known, the continuation ID, and whether the immediate awaits link-time resolution. The output describes local execution, including possible model exceptions. The program does not execute helpers or enumerate whole-program paths.
 
 ## Rebuild the model
 
