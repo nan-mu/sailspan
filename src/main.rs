@@ -57,9 +57,14 @@ fn step(i: &Instruction, boundary: Option<&Boundary>, program: &Program) -> Resu
         "unsupported relocation offset {}",
         reloc.offset
     );
+    let binding = || -> Result<model::Binding> {
+        Ok(model::Binding {
+            symbol_index: reloc.symbol_index.context("relocation has no ELF symbol")?,
+            name: reloc.symbol.clone(),
+        })
+    };
     if i.bytes[0] == 0x18 && reloc.kind == object::elf::R_BPF_64_64 {
-        ensure!(!reloc.symbol.is_empty(), "unnamed LDDW relocation");
-        step.binding = Some(reloc.symbol.clone());
+        step.binding = Some(binding()?);
         step.addend = if reloc.implicit_addend {
             i64::from(i32::from_le_bytes(i.bytes[4..8].try_into()?))
         } else {
@@ -75,7 +80,7 @@ fn step(i: &Instruction, boundary: Option<&Boundary>, program: &Program) -> Resu
             let delta = i32::try_from(target.slot as i64 - i.slot as i64 - 1)?;
             step.bytes[4..8].copy_from_slice(&delta.to_le_bytes());
         } else {
-            step.binding = Some(reloc.symbol.clone());
+            step.binding = Some(binding()?);
             step.unresolved_call = true;
         }
     } else {
@@ -277,3 +282,7 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "main/tests.rs"]
+mod tests;

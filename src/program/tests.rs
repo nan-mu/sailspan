@@ -78,8 +78,9 @@ fn listing_preserves_comparison_width_sign_and_register_operands() {
 }
 
 #[test]
-fn jumps_and_entries_must_land_on_a_logical_start() {
+fn jump_into_a_continuation_and_truncated_lddw_are_rejected() {
     let first = [0x18, 1, 0, 0, 0, 0, 0, 0];
+    // JA at slot 0 skips the first half of the LDDW at slots 1–2.
     let wide_continuation = [0; 8];
     let err = inspect(&elf(&[
         [0x05, 0, 1, 0, 0, 0, 0, 0],
@@ -140,4 +141,33 @@ fn unreadable_call_relocation_table_is_an_error() {
     let sh_offset = table + rel * 64 + 24;
     bytes[sh_offset..sh_offset + 8].copy_from_slice(&u64::MAX.to_le_bytes());
     assert!(inspect(&bytes).is_err());
+}
+
+#[test]
+fn function_entry_cannot_start_at_an_lddw_continuation() {
+    use object::write::{Symbol, SymbolSection};
+    let mut elf =
+        object::write::Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::Little);
+    let code = elf.add_section(vec![], b"xdp".to_vec(), SectionKind::Text);
+    let mut lddw = [0; 16];
+    lddw[0] = 0x18;
+    elf.append_section_data(code, &lddw, 8);
+    // An ELF function symbol designates the second word as an entry even
+    // though the object contains no jump instruction.
+    elf.add_symbol(Symbol {
+        name: b"middle".to_vec(),
+        value: 8,
+        size: 8,
+        kind: SymbolKind::Text,
+        scope: object::SymbolScope::Compilation,
+        weak: false,
+        section: SymbolSection::Section(code),
+        flags: object::SymbolFlags::None,
+    });
+    let error = inspect(&elf.write().unwrap()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("xdp: invalid function entry at slot 1")
+    );
 }

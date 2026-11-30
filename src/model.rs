@@ -24,11 +24,23 @@ pub struct Item {
     pub boundary: bool,
 }
 
+/// A relocation symbol in this object’s ELF symbol table.
+pub struct Binding {
+    pub symbol_index: usize,
+    pub name: String,
+}
+
+impl std::fmt::Display for Binding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.symbol_index, self.name)
+    }
+}
+
 pub struct Step {
     pub id: usize,
     pub slot: usize,
     pub bytes: Vec<u8>,
-    pub binding: Option<String>,
+    pub binding: Option<Binding>,
     pub addend: i64,
     pub unresolved_call: bool,
 }
@@ -285,7 +297,9 @@ fn instruction_words(
 }
 
 fn call_label(step: &Step) -> String {
-    format!("call.{}", step.binding.as_deref().unwrap_or("target"))
+    step.binding
+        .as_ref()
+        .map_or_else(|| "call.target".into(), |binding| format!("call.{binding}"))
 }
 
 struct Branch<'a> {

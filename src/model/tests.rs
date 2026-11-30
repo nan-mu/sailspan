@@ -115,7 +115,10 @@ fn unresolved_call_keeps_a_symbolic_operand() {
     let ir = std::fs::read_to_string("model/ebpf.ir").unwrap();
     let mut call = step(3, [0x85, 0x10, 0, 0, 0xff, 0xff, 0xff, 0xff]);
     call.unresolved_call = true;
-    call.binding = Some("extern_fn".into());
+    call.binding = Some(Binding {
+        symbol_index: 7,
+        name: "extern_fn".into(),
+    });
     let paths = analyze(
         &ir,
         &[Item {
@@ -132,7 +135,7 @@ fn unresolved_call_keeps_a_symbolic_operand() {
     let r = paths[0].relation.as_ref().unwrap();
     // The -1 relocation placeholder cannot become a resolved offset. An arbitrary
     // positive binding must flow from the input into the model's internal-call request.
-    let premise = format!("(= {} #x00000007)", r.inputs["call.extern_fn"]);
+    let premise = format!("(= {} #x00000007)", r.inputs["call.7.extern_fn"]);
     assert_eq!(solve_path(r, std::slice::from_ref(&premise)), "sat");
     assert_eq!(
         solve_path(

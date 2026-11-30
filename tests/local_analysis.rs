@@ -291,7 +291,12 @@ fn check_nodes(report: &Value) {
                     regs.insert("r1", plus(&r1, 34));
                 }
                 3 => {
-                    let binding = rel.input("binding.blacklist");
+                    let reloc =
+                        &table.iter().find(|row| row["slot"] == 12).unwrap()["relocations"][0];
+                    let binding = rel.input(&format!(
+                        "binding.{}.blacklist",
+                        number(&reloc["symbol_index"])
+                    ));
                     solver.check(
                         "nonzero blacklist binding",
                         &format!("(= {binding} {})", literal(0x1000)),
