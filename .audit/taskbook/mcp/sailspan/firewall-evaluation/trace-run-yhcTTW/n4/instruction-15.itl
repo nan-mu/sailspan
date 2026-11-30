@@ -1,0 +1,15 @@
+(trace
+  (assume-reg |host_endian| nil |HostLittleEndian|)
+  (assume-reg |__monomorphize_reads| nil false)
+  (assume-reg |__monomorphize_writes| nil false)
+  (define-enum |ebpf_host_endian| 2 (|HostLittleEndian| |HostBigEndian|))
+  (read-reg |host_endian| nil |HostLittleEndian|)
+  (define-enum |alu_code| 14 (|ADD| |SUB| |MUL| |DIV_OR_SDIV| |OR| |AND| |LSH| |RSH| |NEG| |MOD_OR_SMOD| |XOR| |MOV_OR_MOVSX| |ARSH| |END|))
+  (define-enum |src_kind| 2 (|SRC_K| |SRC_X|))
+  (define-enum |alu_class| 2 (|ALU32| |ALU64|))
+  (write-reg |r0| nil #x0000000000000002)
+  (declare-const v0 (_ BitVec 128)) ; SourceLoc { file: 4, line1: 31, char1: 7, line2: 31, char2: 13 }
+  (read-reg |PC| nil v0)
+  (define-const v1 (bvadd v0 #x00000000000000000000000000000001))
+  (write-reg |PC| nil v1)
+  (write-reg |sailspan_outcome| nil (|Retire_Success| (_ unit))))

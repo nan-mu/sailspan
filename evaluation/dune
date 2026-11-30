@@ -1,0 +1,3 @@
+(executable
+ (name summary)
+ (libraries isla-lang pprint yojson unix))

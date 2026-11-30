@@ -97,8 +97,7 @@ fn index_instructions(table: &InstructionTable) -> Result<Locations> {
                 instruction.id == id
                     && instruction.slot == slot
                     && (1..=2).contains(&width)
-                    && (width == 1 || instruction.flow.is_none())
-                    && !instruction.assembly.is_empty(),
+                    && (width == 1 || instruction.flow.is_none()),
                 "invalid instruction {id} in section {}",
                 section.index
             );
@@ -143,6 +142,71 @@ fn index_instructions(table: &InstructionTable) -> Result<Locations> {
         "instructions outside ordered executable sections"
     );
     Ok(locations)
+}
+
+/// Check the published ownership and control references in place.
+pub(crate) fn validate_partition(table: &InstructionTable, artifact: &NodeArtifact) -> Result<()> {
+    let locations = index_instructions(table)?;
+    let mut starts = BTreeSet::new();
+    for section in &table.sections {
+        for entry in &section.entries {
+            starts.insert(locations[&(section.index, entry.slot)]);
+        }
+    }
+
+    let mut owners = vec![false; table.instructions.len()];
+    let mut boundaries = artifact.boundaries.iter().enumerate();
+    for instruction in &table.instructions {
+        if let Some(flow) = &instruction.flow {
+            let (index, boundary) = boundaries.next().context("missing Boundary reference")?;
+            let expected = classify(instruction, flow, &locations, index);
+            ensure!(*boundary == expected, "invalid Boundary references or kind");
+            starts.extend(boundary.targets.iter().copied());
+            owners[instruction.id] = true;
+        }
+    }
+    ensure!(boundaries.next().is_none(), "unexpected Boundary reference");
+
+    let mut previous_node_end = None;
+    for (index, node) in artifact.nodes.iter().enumerate() {
+        ensure!(node.id == format!("n{index}"), "invalid Node ID");
+        let mut previous: Option<usize> = None;
+        for &id in &node.instruction_ids {
+            let instruction = table
+                .instructions
+                .get(id)
+                .context("invalid Node reference")?;
+            ensure!(!owners[id], "duplicate instruction ownership at ID {id}");
+            ensure!(instruction.flow.is_none(), "Boundary in Node");
+            if let Some(prior) = previous {
+                ensure!(
+                    id == prior + 1
+                        && instruction.section_index == table.instructions[prior].section_index
+                        && !starts.contains(&id),
+                    "noncontiguous Node or interior entry at ID {id}"
+                );
+            } else {
+                ensure!(
+                    previous_node_end.is_none_or(|end| id > end),
+                    "out-of-order Node"
+                );
+                let needs_start = id == 0
+                    || table.instructions[id - 1].section_index != instruction.section_index
+                    || table.instructions[id - 1].flow.is_some()
+                    || starts.contains(&id);
+                ensure!(needs_start, "unexpected Node split at ID {id}");
+            }
+            owners[id] = true;
+            previous = Some(id);
+        }
+        ensure!(previous.is_some(), "empty Node");
+        previous_node_end = previous;
+    }
+    ensure!(
+        owners.into_iter().all(|owned| owned),
+        "unowned instruction ID"
+    );
+    Ok(())
 }
 
 fn classify(

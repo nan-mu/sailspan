@@ -1,0 +1,3 @@
+ninja: Entering directory `/private/tmp/sailspan-generation-failure.XRp1QM'
+[1/1] "target/debug/node-evaluate" ".work/firewall/firewall_bpf.o" ".work/firewall/generation/disassembly.json" ".work/firewall/generation/nodes.json" ".work/firewall/evaluation" "third_party/isla/target/debug/isla-footprint" ".work/firewall/ebpf.ir" "evaluation/ebpf.toml" "evaluation/_build/default/compose.exe" ".work/firewall/z3"
+evaluated 6 Nodes

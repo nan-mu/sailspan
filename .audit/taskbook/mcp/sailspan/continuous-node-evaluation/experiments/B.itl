@@ -1,0 +1,96 @@
+(trace
+  (declare-const v0 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v1 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v2 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v3 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v4 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v5 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v6 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v7 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v8 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v9 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v10 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v11 (_ BitVec 128)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (assume-reg |PC| nil v11)
+  (assume-reg |host_endian| nil |HostLittleEndian|)
+  (assume-reg |r0| nil v0)
+  (assume-reg |r1| nil v1)
+  (assume-reg |r2| nil v2)
+  (assume-reg |r3| nil v3)
+  (assume-reg |r4| nil v4)
+  (assume-reg |r5| nil v5)
+  (assume-reg |r6| nil v6)
+  (assume-reg |r7| nil v7)
+  (assume-reg |r8| nil v8)
+  (assume-reg |r9| nil v9)
+  (assume-reg |r10| nil v10)
+  (assume-reg |__monomorphize_reads| nil false)
+  (assume-reg |__monomorphize_writes| nil false)
+  (cycle)
+  (instr #x0000000000002163)
+  (define-enum |ebpf_host_endian| 2 (|HostLittleEndian| |HostBigEndian|))
+  (read-reg |host_endian| nil |HostLittleEndian|)
+  (define-enum |mem_mode| 5 (|PROBE_MEM| |PROBE_MEMSX| |MEM| |MEMSX| |ATOMIC|))
+  (define-enum |mem_size| 4 (|MemWord| |MemHalf| |MemByte| |MemDouble|))
+  (define-enum |mem_class| 4 (|LD| |LDX| |ST| |STX|))
+  (read-reg |r1| nil v1)
+  (define-const v31 ((_ zero_extend 64) v1))
+  (define-const v32 ((_ extract 63 0) v31))
+  (read-reg |r2| nil v2)
+  (define-const v33 ((_ extract 31 0) v2))
+  (define-enum |write_kind| 3 (|Write_plain| |Write_release| |Write_atomic_rmw|))
+  (define-enum |Access_strength| 3 (|AS_normal| |AS_rel_or_acq| |AS_acq_rcpc|))
+  (define-enum |Access_variety| 3 (|AV_plain| |AV_exclusive| |AV_atomic_rmw|))
+  (read-reg |__monomorphize_writes| nil false)
+  (declare-const v46 Bool) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (write-mem v46 (_ struct (|value| (|Some| v33)) (|size| (_ bv4 128)) (|access_kind| (|AK_explicit| (_ struct (|variety| |AV_plain|) (|strength| |AS_normal|)))) (|va| (|None| (_ unit))) (|tag| (|None| (_ unit))) (|pa| v32) (|translation| (_ unit))) v32 v33 4)
+  (define-const v47 (= v46 true))
+  (define-const v48 (not v47))
+  (cases "mem/mem_interface.sail 98:2 - 102:3"
+    (trace
+      (assert v48)
+      (write-reg |sailspan_outcome| nil (|Illegal_Instruction| "memory store failed")))
+    (trace
+      (assert (not v48))
+      (read-reg |PC| nil v11)
+      (define-const v49 (bvadd v11 #x00000000000000000000000000000001))
+      (write-reg |PC| nil v49)
+      (write-reg |sailspan_outcome| nil (|Retire_Success| (_ unit)))
+      (cycle)
+      (instr #x0000000000001361)
+      (read-reg |host_endian| nil |HostLittleEndian|)
+      (read-reg |r1| nil v1)
+      (define-const v50 ((_ zero_extend 64) v1))
+      (define-const v51 ((_ extract 63 0) v50))
+      (define-enum |read_kind| 3 (|Read_plain| |Read_acquire| |Read_atomic_rmw|))
+      (read-reg |__monomorphize_reads| nil false)
+      (declare-const v56 (_ BitVec 32)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+      (define-const v57 v51)
+      (declare-const v58 (_ BitVec 8)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+      (abstract-primop |sailspan_input_byte| v58 v57)
+      (assert (= ((_ extract 7 0) v56) (ite (and v46 (= v57 (bvadd v32 #x0000000000000003))) ((_ extract 31 24) v33) (ite (and v46 (= v57 (bvadd v32 #x0000000000000002))) ((_ extract 23 16) v33) (ite (and v46 (= v57 (bvadd v32 #x0000000000000001))) ((_ extract 15 8) v33) (ite (and v46 (= v57 v32)) ((_ extract 7 0) v33) v58))))))
+      (define-const v59 (bvadd v51 #x0000000000000001))
+      (declare-const v60 (_ BitVec 8)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+      (abstract-primop |sailspan_input_byte| v60 v59)
+      (assert (or (not (= v59 v57)) (= v60 v58)))
+      (assert (= ((_ extract 15 8) v56) (ite (and v46 (= v59 (bvadd v32 #x0000000000000003))) ((_ extract 31 24) v33) (ite (and v46 (= v59 (bvadd v32 #x0000000000000002))) ((_ extract 23 16) v33) (ite (and v46 (= v59 (bvadd v32 #x0000000000000001))) ((_ extract 15 8) v33) (ite (and v46 (= v59 v32)) ((_ extract 7 0) v33) v60))))))
+      (define-const v61 (bvadd v51 #x0000000000000002))
+      (declare-const v62 (_ BitVec 8)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+      (abstract-primop |sailspan_input_byte| v62 v61)
+      (assert (or (not (= v61 v57)) (= v62 v58)))
+      (assert (or (not (= v61 v59)) (= v62 v60)))
+      (assert (= ((_ extract 23 16) v56) (ite (and v46 (= v61 (bvadd v32 #x0000000000000003))) ((_ extract 31 24) v33) (ite (and v46 (= v61 (bvadd v32 #x0000000000000002))) ((_ extract 23 16) v33) (ite (and v46 (= v61 (bvadd v32 #x0000000000000001))) ((_ extract 15 8) v33) (ite (and v46 (= v61 v32)) ((_ extract 7 0) v33) v62))))))
+      (define-const v63 (bvadd v51 #x0000000000000003))
+      (declare-const v64 (_ BitVec 8)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+      (abstract-primop |sailspan_input_byte| v64 v63)
+      (assert (or (not (= v63 v57)) (= v64 v58)))
+      (assert (or (not (= v63 v59)) (= v64 v60)))
+      (assert (or (not (= v63 v61)) (= v64 v62)))
+      (assert (= ((_ extract 31 24) v56) (ite (and v46 (= v63 (bvadd v32 #x0000000000000003))) ((_ extract 31 24) v33) (ite (and v46 (= v63 (bvadd v32 #x0000000000000002))) ((_ extract 23 16) v33) (ite (and v46 (= v63 (bvadd v32 #x0000000000000001))) ((_ extract 15 8) v33) (ite (and v46 (= v63 v32)) ((_ extract 7 0) v33) v64))))))
+      (read-mem v56 (_ struct (|size| (_ bv4 128)) (|va| (|None| (_ unit))) (|tag| false) (|pa| v51) (|translation| (_ unit)) (|access_kind| (|AK_explicit| (_ struct (|variety| |AV_plain|) (|strength| |AS_normal|))))) v51 4)
+      (define-const v65 ((_ zero_extend 32) v56))
+      (write-reg |r3| nil v65)
+      (read-reg |PC| nil v49)
+      (define-const v66 (bvadd v49 #x00000000000000000000000000000001))
+      (write-reg |PC| nil v66)
+      (write-reg |sailspan_outcome| nil (|Retire_Success| (_ unit))))))

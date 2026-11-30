@@ -1,0 +1,84 @@
+# Run from the repository root after preparing the pinned object and tools.
+builddir = .work/firewall
+work = ${builddir}/continuous
+object = ${builddir}/firewall_bpf.o
+ir = ${builddir}/node-model.ir
+config = evaluation/ebpf.toml
+generate_tool = target/debug/node-generate
+prepare = target/debug/node-prepare
+executor = evaluation/target/debug/node-execute
+consumer = evaluation/_build/default/summary.exe
+table = ${work}/instructions.json
+nodes = ${work}/nodes.json
+
+s0 = ${work}/n0/summary.json
+s1 = ${work}/n1/summary.json
+s2 = ${work}/n2/summary.json
+s3 = ${work}/n3/summary.json
+s4 = ${work}/n4/summary.json
+s5 = ${work}/n5/summary.json
+
+rule generate
+  command = rm -f "$s0" "$s1" "$s2" "$s3" "$s4" "$s5" $out && "$generate_tool" $in $out
+  description = Generate Instruction Table and Node Artifact
+
+rule prepare_node
+  command = rm -f "$summary" $out && "$prepare" $in "$node_id" $out
+  description = Prepare $node_id from ELF slots
+
+rule execute_node
+  command = rm -f "$summary" $out && "$executor" $in $out $mode
+  description = Execute $out in Isla
+
+rule summarize
+  command = rm -f $out && "$consumer" $in $out
+  description = Validate native ITL and index $out
+
+build $table $nodes: generate $object | $generate_tool
+
+build ${work}/n0/input.json: prepare_node $object $table $nodes | $prepare
+  node_id = n0
+  summary = $s0
+build ${work}/n0/node.itl: execute_node ${work}/n0/input.json $ir $config | $executor
+  summary = $s0
+build $s0: summarize ${work}/n0/input.json ${work}/n0/node.itl | $consumer
+
+build ${work}/n1/input.json: prepare_node $object $table $nodes | $prepare
+  node_id = n1
+  summary = $s1
+build ${work}/n1/node.itl: execute_node ${work}/n1/input.json $ir $config | $executor
+  summary = $s1
+build $s1: summarize ${work}/n1/input.json ${work}/n1/node.itl | $consumer
+
+build ${work}/n2/input.json: prepare_node $object $table $nodes | $prepare
+  node_id = n2
+  summary = $s2
+build ${work}/n2/node.itl: execute_node ${work}/n2/input.json $ir $config | $executor
+  summary = $s2
+build $s2: summarize ${work}/n2/input.json ${work}/n2/node.itl | $consumer
+
+build ${work}/n3/input.json: prepare_node $object $table $nodes | $prepare
+  node_id = n3
+  summary = $s3
+build ${work}/n3/node.itl: execute_node ${work}/n3/input.json $ir $config | $executor
+  summary = $s3
+build ${work}/n3/encoded.itl: execute_node ${work}/n3/input.json $ir $config | $executor
+  mode = --encoded
+  summary = $s3
+build $s3: summarize ${work}/n3/input.json ${work}/n3/node.itl ${work}/n3/encoded.itl | $consumer
+
+build ${work}/n4/input.json: prepare_node $object $table $nodes | $prepare
+  node_id = n4
+  summary = $s4
+build ${work}/n4/node.itl: execute_node ${work}/n4/input.json $ir $config | $executor
+  summary = $s4
+build $s4: summarize ${work}/n4/input.json ${work}/n4/node.itl | $consumer
+
+build ${work}/n5/input.json: prepare_node $object $table $nodes | $prepare
+  node_id = n5
+  summary = $s5
+build ${work}/n5/node.itl: execute_node ${work}/n5/input.json $ir $config | $executor
+  summary = $s5
+build $s5: summarize ${work}/n5/input.json ${work}/n5/node.itl | $consumer
+
+default $s0 $s1 $s2 $s3 $s4 $s5

@@ -1,0 +1,63 @@
+(trace
+  (declare-const v0 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v1 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v2 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v3 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v4 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v5 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v6 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v7 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v8 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v9 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v10 (_ BitVec 64)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (declare-const v11 (_ BitVec 128)) ; SourceLoc { file: -1, line1: 0, char1: 0, line2: 0, char2: 0 }
+  (assume-reg |PC| nil v11)
+  (assume-reg |host_endian| nil |HostLittleEndian|)
+  (assume-reg |r0| nil v0)
+  (assume-reg |r1| nil v1)
+  (assume-reg |r2| nil v2)
+  (assume-reg |r3| nil v3)
+  (assume-reg |r4| nil v4)
+  (assume-reg |r5| nil v5)
+  (assume-reg |r6| nil v6)
+  (assume-reg |r7| nil v7)
+  (assume-reg |r8| nil v8)
+  (assume-reg |r9| nil v9)
+  (assume-reg |r10| nil v10)
+  (assume-reg |__monomorphize_reads| nil false)
+  (assume-reg |__monomorphize_writes| nil false)
+  (cycle)
+  (instr #x0000000c000001b7)
+  (define-enum |ebpf_host_endian| 2 (|HostLittleEndian| |HostBigEndian|))
+  (read-reg |host_endian| nil |HostLittleEndian|)
+  (define-enum |alu_code| 14 (|ADD| |SUB| |MUL| |DIV_OR_SDIV| |OR| |AND| |LSH| |RSH| |NEG| |MOD_OR_SMOD| |XOR| |MOV_OR_MOVSX| |ARSH| |END|))
+  (define-enum |src_kind| 2 (|SRC_K| |SRC_X|))
+  (define-enum |alu_class| 2 (|ALU32| |ALU64|))
+  (write-reg |r1| nil #x000000000000000c)
+  (read-reg |PC| nil v11)
+  (define-const v36 (bvadd v11 #x00000000000000000000000000000001))
+  (write-reg |PC| nil v36)
+  (write-reg |sailspan_outcome| nil (|Retire_Success| (_ unit)))
+  (cycle)
+  (instr #x000000000000120f)
+  (read-reg |host_endian| nil |HostLittleEndian|)
+  (read-reg |r2| nil v2)
+  (read-reg |r1| nil #x000000000000000c)
+  (define-const v37 ((_ zero_extend 64) v2))
+  (define-const v38 (bvadd v37 #x0000000000000000000000000000000c))
+  (define-const v39 ((_ extract 63 0) v38))
+  (write-reg |r2| nil v39)
+  (read-reg |PC| nil v36)
+  (define-const v40 (bvadd v36 #x00000000000000000000000000000001))
+  (write-reg |PC| nil v40)
+  (write-reg |sailspan_outcome| nil (|Retire_Success| (_ unit)))
+  (cycle)
+  (instr #x00000000000000000000000000000118)
+  (read-reg |host_endian| nil |HostLittleEndian|)
+  (define-enum |ldimm64_source| 7 (|LdImm64Constant| |LdImm64MapFd| |LdImm64MapIdx| |LdImm64MapValue| |LdImm64MapIdxValue| |LdImm64BtfId| |LdImm64Func|))
+  (read-reg |host_endian| nil |HostLittleEndian|)
+  (write-reg |r1| nil #x0000000000000000)
+  (read-reg |PC| nil v40)
+  (define-const v49 (bvadd v40 #x00000000000000000000000000000002))
+  (write-reg |PC| nil v49)
+  (write-reg |sailspan_outcome| nil (|Retire_Success| (_ unit))))

@@ -1,0 +1,7 @@
+baseline: accepted (exit 0, index written)
+f1-lane-entry: rejected (exit 1, no index): Failure("read lane differs from sequential memory")
+f1-all-entry: rejected (exit 1, no index): Failure("read lane differs from sequential memory")
+baseline: accepted (exit 0, index written)
+f2-no-halt: rejected (exit 1, no index): Failure("store outcome is missing its fork")
+f2-halt-only: rejected (exit 1, no index): Failure("store fork must cover success and failure")
+f2-swapped: rejected (exit 1, no index): Failure("store path outcome differs from its success guard")

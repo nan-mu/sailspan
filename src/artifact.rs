@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 4;
 pub(crate) const SLOT_BYTES: u64 = 8;
 const TABLE_FILE: &str = "disassembly.json";
 const NODE_FILE: &str = "nodes.json";
@@ -12,6 +12,7 @@ const NODE_FILE: &str = "nodes.json";
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
     Synthetic,
+    Object,
     Release {
         tag: String,
         asset: String,
@@ -107,6 +108,7 @@ pub struct Instruction {
     pub section_index: usize,
     pub slot: u64,
     pub slot_count: u8,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub assembly: String,
     pub flow: Option<Flow>,
     pub relocations: Vec<Relocation>,
@@ -159,33 +161,75 @@ impl InstructionTable {
     }
 }
 
-/// Publish both files together in a fresh directory.
+/// Publish the table before its digest-linked Node Artifact. Readers reject
+/// any incomplete or mismatched pair.
 pub fn write_artifacts(directory: &Path, table: &InstructionTable) -> Result<NodeArtifact> {
+    write_artifact_files(
+        &directory.join(TABLE_FILE),
+        &directory.join(NODE_FILE),
+        table,
+    )
+}
+
+pub fn write_artifact_files(
+    table_path: &Path,
+    nodes_path: &Path,
+    table: &InstructionTable,
+) -> Result<NodeArtifact> {
+    ensure!(table_path != nodes_path, "artifact outputs must differ");
     let nodes = generate_nodes(table)?;
-    let parent = directory
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
-    ensure!(
-        !directory.exists(),
-        "output directory already exists: {}",
-        directory.display()
-    );
-    let staging = tempfile::tempdir_in(parent)?;
-    fs::write(staging.path().join(TABLE_FILE), table.json()?)?;
     let mut nodes_json = serde_json::to_vec_pretty(&nodes)?;
     nodes_json.push(b'\n');
-    fs::write(staging.path().join(NODE_FILE), nodes_json)?;
-    fs::rename(staging.path(), directory)
-        .with_context(|| format!("publish artifacts to {}", directory.display()))?;
+    let table_file = stage_output(table_path, &table.json()?)?;
+    let nodes_file = stage_output(nodes_path, &nodes_json)?;
+    table_file
+        .persist(table_path)
+        .context("publish Instruction Table")?;
+    nodes_file
+        .persist(nodes_path)
+        .context("publish Node Artifact")?;
     Ok(nodes)
+}
+
+pub(crate) fn stage_output(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(bytes)?;
+    Ok(file)
+}
+
+/// Invalidate a stage's previous output while protecting its input paths.
+pub fn invalidate_output(output: &Path, protected: &[&Path]) -> Result<()> {
+    let existing = output.canonicalize().ok();
+    for input in protected {
+        ensure!(
+            output != *input && (existing.is_none() || existing != input.canonicalize().ok()),
+            "output path aliases an input"
+        );
+    }
+    match fs::remove_file(output) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("invalidate previous output"),
+    }
 }
 
 /// Read and validate the two typed artifacts. The table digest covers its exact file bytes.
 pub fn read_artifacts(directory: &Path) -> Result<(InstructionTable, NodeArtifact)> {
-    let table_json = fs::read(directory.join(TABLE_FILE)).context("read instruction table")?;
-    let nodes_json = fs::read(directory.join(NODE_FILE)).context("read node artifact")?;
+    read_artifact_files(&directory.join(TABLE_FILE), &directory.join(NODE_FILE))
+}
+
+pub(crate) fn read_artifact_files(
+    table_path: &Path,
+    nodes_path: &Path,
+) -> Result<(InstructionTable, NodeArtifact)> {
+    let table_json = fs::read(table_path).context("read instruction table")?;
+    let nodes_json = fs::read(nodes_path).context("read node artifact")?;
     let table: InstructionTable =
         serde_json::from_slice(&table_json).context("decode instruction table")?;
     let nodes: NodeArtifact =
@@ -199,12 +243,7 @@ pub fn read_artifacts(directory: &Path) -> Result<(InstructionTable, NodeArtifac
         nodes.instruction_table_sha256 == digest,
         "instruction table digest mismatch"
     );
-    let mut expected = generate_nodes(&table)?;
-    expected.instruction_table_sha256 = digest;
-    ensure!(
-        nodes == expected,
-        "node artifact does not match the instruction table's partition or references"
-    );
+    crate::nodes::validate_partition(&table, &nodes).context("invalid partition or references")?;
     Ok((table, nodes))
 }
 

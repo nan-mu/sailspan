@@ -1,0 +1,10 @@
+Command: ninja -v -f /Volumes/SSD/.t3/worktrees/sailspan/task-pr2-islaris-symbol-e9d262503a42e6ca/workflows/firewall/build.ninja
+[1/20] rm -f ".work/firewall/continuous/n0/summary.json" ".work/firewall/continuous/n1/summary.json" ".work/firewall/continuous/n2/summary.json" ".work/firewall/continuous/n3/summary.json" ".work/firewall/continuous/n4/summary.json" ".work/firewall/continuous/n5/summary.json" .work/firewall/continuous/instructions.json .work/firewall/continuous/nodes.json && "target/debug/node-generate" .work/firewall/firewall_bpf.o .work/firewall/continuous/instructions.json .work/firewall/continuous/nodes.json
+FAILED: [code=1] .work/firewall/continuous/instructions.json .work/firewall/continuous/nodes.json
+rm -f ".work/firewall/continuous/n0/summary.json" ".work/firewall/continuous/n1/summary.json" ".work/firewall/continuous/n2/summary.json" ".work/firewall/continuous/n3/summary.json" ".work/firewall/continuous/n4/summary.json" ".work/firewall/continuous/n5/summary.json" .work/firewall/continuous/instructions.json .work/firewall/continuous/nodes.json && "target/debug/node-generate" .work/firewall/firewall_bpf.o .work/firewall/continuous/instructions.json .work/firewall/continuous/nodes.json
+Error: parse ELF64 object
+
+Caused by:
+    Invalid ELF header size or alignment
+ninja: build stopped: subcommand failed.
+Exit: 1
