@@ -1,15 +1,15 @@
 //! Executes a linked machine image one instruction at a time using the XDP Jib ABI.
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 use isla_lib::{
     bitvector::{BV, b129::B129},
-    executor::{LocalFrame, TaskState},
+    executor::LocalFrame,
     init::initialize_architecture,
     ir::{AssertionMode, IRTypeInfo, Name, SharedState, Symtab, Val},
     ir_lexer::new_ir_lexer,
     ir_parser::IrParser,
     smt::{
-        self, Checkpoint, SmtResult, Solver,
+        self, Solver,
         smtlib::{Exp, Ty, bits64},
     },
     source_loc::SourceLoc,
@@ -18,12 +18,13 @@ use isla_lib::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    equivalence::{Execution, Input, Obligation, Observation, Path},
-    model::{call_model, local_config, name, panic_detail},
+    equivalence::{Execution, Input, Observation},
+    model::{local_config, name, panic_detail},
     relation::{self, Inputs},
 };
 
 pub(crate) mod image;
+mod local;
 mod maps;
 mod portable;
 mod vector;
@@ -132,14 +133,6 @@ pub fn inputs(limits: &Limits) -> Vec<Input> {
 type Value = Val<B129>;
 type State<'a> = SharedState<'a, B129>;
 type Frame<'a> = LocalFrame<'a, B129>;
-
-struct Branch<'a> {
-    frame: Frame<'a>,
-    checkpoint: Checkpoint<B129>,
-    observations: Vec<Observation>,
-    steps: usize,
-    predecessor: Option<u64>,
-}
 
 fn bv(value: u64, width: u32) -> Value {
     Val::Bits(B129::new(value, width))
@@ -416,150 +409,18 @@ fn execute_inner(
         }
     }
 
-    let event = name(shared, "xdp_event")?;
-    let second_event = name(shared, "xdp_event2").ok();
-    let task_state = TaskState::new();
-    let mut pending = VecDeque::from([Branch {
-        frame,
-        checkpoint: smt::checkpoint(&mut solver),
-        observations: vec![],
-        steps: 0,
-        predecessor: None,
-    }]);
-    let mut execution = Execution {
-        paths: vec![],
-        obligations: vec![],
-    };
-    let mut expanded = 0;
-    while let Some(branch) = pending.pop_front() {
-        let Branch {
+    local::compose(
+        shared,
+        &image,
+        limits,
+        &shared_inputs,
+        isa,
+        pc,
+        local::MachineState {
             frame,
-            checkpoint,
-            observations,
-            steps,
-            predecessor,
-        } = branch;
-        let ctx = smt::Context::new(smt::Config::new());
-        let mut solver = Solver::from_checkpoint(&ctx, checkpoint);
-        let address = reg(&frame, pc).and_then(as_u64);
-        let instruction = address.and_then(|address| image.instructions.get(&address));
-        let location = instruction.map(|i| i.file_offset).or(predecessor);
-        let unresolved = |detail, solver: &Solver<B129>| Obligation {
-            pc: location,
-            detail,
-            relation: relation::capture(shared, solver, &shared_inputs, &BTreeMap::new()).ok(),
-        };
-        match solver.check_sat(SourceLoc::unknown()) {
-            SmtResult::Unsat => continue,
-            SmtResult::Unknown => {
-                execution
-                    .obligations
-                    .push(unresolved("Isla solver returned unknown".into(), &solver));
-                continue;
-            }
-            SmtResult::Sat => {}
-        }
-        if expanded >= limits.max_paths || steps >= limits.max_steps {
-            let detail = if expanded >= limits.max_paths {
-                "path exploration budget exhausted"
-            } else {
-                "execution step budget exhausted at a reachable continuation"
-            };
-            execution
-                .obligations
-                .push(unresolved(detail.into(), &solver));
-            continue;
-        }
-        let Some(instruction) = instruction else {
-            let detail = match address {
-                None => "symbolic program counter requires a target resolution proof".into(),
-                Some(addr) => format!("program counter {addr:#x} has no instruction in the image"),
-            };
-            execution.obligations.push(unresolved(detail, &solver));
-            continue;
-        };
-        if let Some(reason) = &instruction.unresolved {
-            execution
-                .obligations
-                .push(unresolved(reason.clone(), &solver));
-            continue;
-        }
-        expanded += 1;
-        let outcomes = call_model(
-            shared,
-            &frame,
-            &task_state,
-            smt::checkpoint(&mut solver),
-            "xdp_step",
-            &[
-                bv(isa, 8),
-                bv(instruction.word, 64),
-                bv(instruction.extra, 64),
-            ],
-        )?;
-        for (outcome, checkpoint) in outcomes {
-            let ctx = smt::Context::new(smt::Config::new());
-            let mut solver = Solver::from_checkpoint(&ctx, checkpoint);
-            let mut observations = observations.clone();
-            match solver.check_sat(SourceLoc::unknown()) {
-                SmtResult::Unsat => continue,
-                SmtResult::Unknown => {
-                    execution
-                        .obligations
-                        .push(unresolved("Isla solver returned unknown".into(), &solver));
-                    continue;
-                }
-                SmtResult::Sat => {}
-            }
-            let (ret, frame) = match outcome {
-                Ok(pair) => pair,
-                Err(detail) => {
-                    execution.obligations.push(unresolved(detail, &solver));
-                    continue;
-                }
-            };
-            if !matches!(ret, Val::Unit) {
-                return Err("xdp_step did not return unit".into());
-            }
-            if let Some((v, loc)) = frame.get_exception() {
-                execution.obligations.push(unresolved(
-                    format!("model exception at {loc}: {}", v.to_string(shared)),
-                    &solver,
-                ));
-                continue;
-            }
-            let events = [Some(event), second_event]
-                .into_iter()
-                .flatten()
-                .map(|event| observation(shared, reg(&frame, event), instruction.file_offset))
-                .filter_map(Result::transpose)
-                .collect::<Result<Vec<_>, _>>();
-            let events = match events {
-                Ok(events) => events,
-                Err(detail) => {
-                    execution.obligations.push(unresolved(detail, &solver));
-                    continue;
-                }
-            };
-            let terminal = events.iter().any(|(_, terminal)| *terminal);
-            observations.extend(events.into_iter().map(|(event, _)| event));
-            if terminal {
-                execution.paths.push(Path {
-                    relation: relation::capture(shared, &solver, &shared_inputs, &BTreeMap::new())?,
-                    observations,
-                });
-                continue;
-            }
-            pending.push_back(Branch {
-                frame,
-                checkpoint: smt::checkpoint(&mut solver),
-                observations,
-                steps: steps + 1,
-                predecessor: Some(instruction.file_offset),
-            });
-        }
-    }
-    Ok(execution)
+            checkpoint: smt::checkpoint(&mut solver),
+        },
+    )
 }
 
 fn reg<'a>(frame: &'a Frame<'_>, register: Name) -> Option<&'a Value> {

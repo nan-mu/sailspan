@@ -258,3 +258,51 @@ fn released_case_swap_compilers_preserve_actions_but_can_reorder_writes() {
         }
     }
 }
+
+#[test]
+fn packet_bounds_errors_compare_by_type_after_prior_observations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let image = |offset: u32| {
+        let path = tmp.path().join(format!("offset-{offset}.bin"));
+        // lw t0,0(a0) obtains data. lbu a0,offset(t0) faults on an empty packet.
+        let words = [0x00052283u32, 0x0002c503 | offset << 20, 0x00008067];
+        fs::write(
+            &path,
+            words
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        json!({"program":path,"model":artifact("drop")["model"],"binding":{"isa":"rv32","entry":"0"}})
+    };
+    let report =
+        run_pair(json!({"left":image(0),"right":image(1),"contract":{"max_packet_length":0}}));
+    assert_eq!(
+        report["result"]["verdict"], "equivalent",
+        "{}",
+        report["result"]["obligations"]
+    );
+}
+
+#[test]
+fn contradictory_packet_lengths_are_invalid_above_model_capacity() {
+    let report = compare(
+        "drop",
+        "drop",
+        json!({"min_packet_length":4098,"max_packet_length":4097}),
+    );
+    assert_eq!(report["result"]["verdict"], "invalid_contract");
+}
+
+#[test]
+fn exit_boundary_consumes_register_state_from_the_spill_node() {
+    let report = compare("drop", "spill", json!({"max_packet_length": 0}));
+    assert_eq!(report["result"]["verdict"], "equivalent", "{report}");
+    let spill = &report["composition"]["right"];
+    assert_eq!(spill["node_evaluations"], 1);
+    assert_eq!(spill["node_relations"], 1);
+    assert_eq!(spill["boundary_evaluations"], 1);
+    assert_eq!(spill["boundary_relations"], 1);
+    assert!(spill["machine_steps"].as_u64().unwrap() > 2);
+}

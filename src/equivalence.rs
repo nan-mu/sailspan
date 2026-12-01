@@ -22,8 +22,18 @@ pub struct Contract {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Execution {
+    pub composition: Composition,
     pub paths: Vec<Path>,
     pub obligations: Vec<Obligation>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Composition {
+    pub node_evaluations: usize,
+    pub boundary_evaluations: usize,
+    pub node_relations: usize,
+    pub boundary_relations: usize,
+    pub machine_steps: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -162,7 +172,15 @@ fn differences(left: &[Observation], right: &[Observation]) -> String {
     }
     let mut differences = Vec::new();
     for (left, right) in left.iter().zip(right) {
-        if left.kind != right.kind || left.fields.keys().ne(right.fields.keys()) {
+        if left.kind != right.kind {
+            return "true".into();
+        }
+        // A runtime fault's observable identity is its type. The concrete trace
+        // also preserves the attempted offset and width for source diagnosis.
+        if left.kind == "runtime_packet_bounds" {
+            continue;
+        }
+        if left.fields.keys().ne(right.fields.keys()) {
             return "true".into();
         }
         for (key, left) in &left.fields {
@@ -396,7 +414,7 @@ fn evaluate(
     let first_difference = left_trace
         .iter()
         .zip(&right_trace)
-        .position(|(l, r)| l.kind != r.kind || l.fields != r.fields)
+        .position(|(l, r)| differences(std::slice::from_ref(l), std::slice::from_ref(r)) != "false")
         .unwrap_or(left_trace.len().min(right_trace.len()));
     if first_difference == left_trace.len() && first_difference == right_trace.len() {
         return Err("pinned witness did not reproduce the observation difference".into());

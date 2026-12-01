@@ -102,6 +102,7 @@ impl<'a> Loaded<'a> {
             self.layout.as_deref(),
         )
         .unwrap_or_else(|detail| Execution {
+            composition: Default::default(),
             paths: Vec::new(),
             obligations: vec![Obligation {
                 pc: None,
@@ -256,6 +257,7 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>) -> Result<()> {
         };
         let a = left.execute(&limits, values.as_ref());
         let b = right.execute(&limits, values.as_ref());
+        evidence["composition"] = json!({"left": a.composition, "right": b.composition});
         let report = equivalence::verify_with_replay(&contract, &a, &b, |model| {
             let input = concrete(model).map_err(|e| e.to_string())?;
             Ok((

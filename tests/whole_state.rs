@@ -124,3 +124,26 @@ fn internal_call_restores_continuation_and_returns_the_leaf_result() {
     let result = compare(ebpf("pass", false), ebpf("internal_call", false), None);
     assert_eq!(result["verdict"], "equivalent", "{}", result["obligations"]);
 }
+
+#[test]
+fn a_missing_lookup_event_register_leaves_a_model_obligation() {
+    let dir = tempfile::tempdir().unwrap();
+    let altered = dir.path().join("incomplete.ir");
+    let ir = fs::read_to_string(model()).unwrap();
+    assert!(ir.contains("zxdp_event2"));
+    fs::write(&altered, ir.replace("zxdp_event2", "zmissing_lookup_event")).unwrap();
+    let valid = ebpf("helper_pass", true);
+    let mut incomplete = valid.clone();
+    incomplete["model"] = json!(altered);
+    for other in [valid, incomplete.clone()] {
+        let result = compare(incomplete.clone(), other, Some("array"));
+        assert_eq!(result["verdict"], "undecided");
+        assert!(
+            result["obligations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["detail"].as_str().unwrap().contains("xdp_event2"))
+        );
+    }
+}

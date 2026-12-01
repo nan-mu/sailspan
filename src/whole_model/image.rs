@@ -12,9 +12,15 @@ pub(crate) struct Instruction {
     pub unresolved: Option<String>,
 }
 
+pub(super) enum Region {
+    Node(Vec<u64>),
+    Boundary,
+}
+
 pub(crate) struct Image {
     pub entry: u64,
     pub instructions: BTreeMap<u64, Instruction>,
+    pub(super) regions: BTreeMap<u64, Region>,
     pub rodata: Option<(u64, Vec<u8>)>,
 }
 
@@ -157,9 +163,25 @@ impl Image {
                 },
             );
         }
+        let mut regions = BTreeMap::new();
+        for node in &object.nodes {
+            let body: Vec<_> = node
+                .instructions
+                .iter()
+                .map(|&id| address(&object.instructions[id]))
+                .collect();
+            regions.insert(body[0], Region::Node(body));
+        }
+        for boundary in &object.boundaries {
+            regions.insert(
+                address(&object.instructions[boundary.instruction]),
+                Region::Boundary,
+            );
+        }
         Ok(Self {
             entry,
             instructions,
+            regions,
             rodata: None,
         })
     }
@@ -218,7 +240,7 @@ impl Image {
             ),
             None => (fallback_code.as_slice(), machine, None),
         };
-        let instructions = code
+        let instructions: BTreeMap<_, _> = code
             .iter()
             .flat_map(|range| {
                 range.clone().step_by(2).map(move |offset| {
@@ -253,6 +275,10 @@ impl Image {
             .collect();
         Ok(Self {
             entry: binding.code_base + entry,
+            regions: instructions
+                .keys()
+                .map(|&pc| (pc, Region::Boundary))
+                .collect(),
             instructions,
             rodata,
         })

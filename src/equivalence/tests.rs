@@ -39,6 +39,7 @@ fn path(condition: &str, fields: &str, visible_write: bool) -> Path {
 
 fn execution(paths: Vec<Path>) -> Execution {
     Execution {
+        composition: Default::default(),
         paths,
         obligations: Vec::new(),
     }

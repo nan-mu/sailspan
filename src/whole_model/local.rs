@@ -1,0 +1,338 @@
+//! Evaluate a local relation against an incoming symbolic machine state.
+use std::collections::{BTreeMap, VecDeque};
+
+use isla_lib::{
+    bitvector::b129::B129,
+    executor::TaskState,
+    ir::Name,
+    smt::{self, Checkpoint, SmtResult, Solver},
+    source_loc::SourceLoc,
+};
+
+use super::{
+    Frame, Limits, State, Value, as_u64, bv,
+    image::{Image, Region},
+    name, observation, reg,
+};
+use crate::{
+    equivalence::{Execution, Obligation, Observation, Path},
+    model::call_model,
+    relation::{self, Inputs},
+};
+
+/// The frame carries typed registers, object contents and call state. The
+/// checkpoint is the immutable SMT prefix in which its symbols are defined.
+/// A successor may allocate fresh symbols in that prefix. Sibling suffixes
+/// are scoped by their separate checkpoints and renamed on export.
+pub(super) struct MachineState<'a> {
+    pub frame: Frame<'a>,
+    pub checkpoint: Checkpoint<B129>,
+}
+
+struct LocalInput<'a> {
+    state: MachineState<'a>,
+    remaining_steps: usize,
+}
+
+enum Transfer<'a> {
+    Continue {
+        state: Box<MachineState<'a>>,
+        target: Option<u64>,
+    },
+    Terminate(Checkpoint<B129>),
+    Unresolved {
+        detail: String,
+        checkpoint: Checkpoint<B129>,
+    },
+}
+
+struct LocalOutput<'a> {
+    transfer: Transfer<'a>,
+    observations: Vec<Observation>,
+    consumed_steps: usize,
+    location: u64,
+}
+
+struct Evaluator<'a, 'b> {
+    shared: &'b State<'a>,
+    image: &'b Image,
+    isa: u64,
+    pc: Name,
+    events: [Name; 2],
+    task: TaskState<B129>,
+    remaining_expansions: usize,
+}
+
+impl<'a> Evaluator<'a, '_> {
+    fn boundary(
+        &mut self,
+        address: u64,
+        input: LocalInput<'a>,
+    ) -> Result<Vec<LocalOutput<'a>>, String> {
+        self.instruction(address, input)
+    }
+
+    fn node(
+        &mut self,
+        addresses: &[u64],
+        input: LocalInput<'a>,
+    ) -> Result<Vec<LocalOutput<'a>>, String> {
+        let mut completed = Vec::new();
+        let mut frontier = vec![(input, Vec::new(), 0)];
+        for (index, &address) in addresses.iter().enumerate() {
+            let mut next = Vec::new();
+            for (input, prefix, steps) in frontier {
+                let remaining = input.remaining_steps;
+                for mut output in self.instruction(address, input)? {
+                    output.observations.splice(..0, prefix.iter().cloned());
+                    let consumed_in_instruction = output.consumed_steps;
+                    output.consumed_steps += steps;
+                    match output.transfer {
+                        Transfer::Continue {
+                            state,
+                            target: Some(target),
+                        } if addresses.get(index + 1) == Some(&target) => {
+                            next.push((
+                                LocalInput {
+                                    state: *state,
+                                    remaining_steps: remaining - consumed_in_instruction,
+                                },
+                                output.observations,
+                                output.consumed_steps,
+                            ));
+                        }
+                        _ => completed.push(output),
+                    }
+                }
+            }
+            frontier = next;
+        }
+        Ok(completed)
+    }
+
+    fn instruction(
+        &mut self,
+        address: u64,
+        input: LocalInput<'a>,
+    ) -> Result<Vec<LocalOutput<'a>>, String> {
+        let instruction = &self.image.instructions[&address];
+        if reg(&input.state.frame, self.pc).and_then(as_u64) != Some(address) {
+            return Err(format!(
+                "local input PC does not identify instruction {address:#x}"
+            ));
+        }
+        let location = instruction.file_offset;
+        let fail = |detail, checkpoint| LocalOutput {
+            transfer: Transfer::Unresolved { detail, checkpoint },
+            observations: Vec::new(),
+            consumed_steps: 0,
+            location,
+        };
+        let ctx = smt::Context::new(smt::Config::new());
+        let mut solver = Solver::from_checkpoint(&ctx, input.state.checkpoint);
+        let issue = match solver.check_sat(SourceLoc::unknown()) {
+            SmtResult::Unsat => return Ok(Vec::new()),
+            SmtResult::Unknown => Some("Isla solver returned unknown"),
+            SmtResult::Sat if self.remaining_expansions == 0 => {
+                Some("path exploration budget exhausted")
+            }
+            SmtResult::Sat if input.remaining_steps == 0 => {
+                Some("execution step budget exhausted at a reachable continuation")
+            }
+            SmtResult::Sat => instruction.unresolved.as_deref(),
+        };
+        if let Some(detail) = issue {
+            return Ok(vec![fail(detail.into(), smt::checkpoint(&mut solver))]);
+        }
+        self.remaining_expansions -= 1;
+        let outcomes = call_model(
+            self.shared,
+            &input.state.frame,
+            &self.task,
+            smt::checkpoint(&mut solver),
+            "xdp_step",
+            &[
+                bv(self.isa, 8),
+                bv(instruction.word, 64),
+                bv(instruction.extra, 64),
+            ],
+        )?;
+        let mut exits = Vec::new();
+        for (outcome, checkpoint) in outcomes {
+            let ctx = smt::Context::new(smt::Config::new());
+            let mut solver = Solver::from_checkpoint(&ctx, checkpoint);
+            match solver.check_sat(SourceLoc::unknown()) {
+                SmtResult::Unsat => continue,
+                SmtResult::Unknown => {
+                    exits.push(fail(
+                        "Isla solver returned unknown".into(),
+                        smt::checkpoint(&mut solver),
+                    ));
+                    continue;
+                }
+                SmtResult::Sat => {}
+            }
+            let (ret, frame) = match outcome {
+                Ok(pair) => pair,
+                Err(detail) => {
+                    exits.push(fail(detail, smt::checkpoint(&mut solver)));
+                    continue;
+                }
+            };
+            if !matches!(ret, Value::Unit) {
+                return Err("xdp_step did not return unit".into());
+            }
+            if let Some((value, loc)) = frame.get_exception() {
+                exits.push(fail(
+                    format!("model exception at {loc}: {}", value.to_string(self.shared)),
+                    smt::checkpoint(&mut solver),
+                ));
+                continue;
+            }
+            let events = self
+                .events
+                .into_iter()
+                .map(|event| observation(self.shared, reg(&frame, event), location))
+                .filter_map(Result::transpose)
+                .collect::<Result<Vec<_>, _>>();
+            let events = match events {
+                Ok(events) => events,
+                Err(detail) => {
+                    exits.push(fail(detail, smt::checkpoint(&mut solver)));
+                    continue;
+                }
+            };
+            let valid = match events.as_slice() {
+                [] => true,
+                [(event, _)] => !matches!(event.kind.as_str(), "helper_call" | "map_lookup"),
+                [(call, false), (result, false)] => {
+                    call.kind == "helper_call" && result.kind == "map_lookup"
+                }
+                _ => false,
+            };
+            if !valid {
+                exits.push(fail(
+                    "invalid Sail observation sequence".into(),
+                    smt::checkpoint(&mut solver),
+                ));
+                continue;
+            }
+            let checkpoint = smt::checkpoint(&mut solver);
+            let transfer = if events.iter().any(|(_, terminal)| *terminal) {
+                Transfer::Terminate(checkpoint)
+            } else {
+                let target = reg(&frame, self.pc).and_then(as_u64);
+                Transfer::Continue {
+                    state: Box::new(MachineState { frame, checkpoint }),
+                    target,
+                }
+            };
+            exits.push(LocalOutput {
+                transfer,
+                observations: events.into_iter().map(|(event, _)| event).collect(),
+                consumed_steps: 1,
+                location,
+            });
+        }
+        Ok(exits)
+    }
+}
+
+pub(super) fn compose<'a>(
+    shared: &State<'a>,
+    image: &Image,
+    limits: &Limits,
+    inputs: &Inputs,
+    isa: u64,
+    pc: Name,
+    initial: MachineState<'a>,
+) -> Result<Execution, String> {
+    let mut evaluator = Evaluator {
+        shared,
+        image,
+        pc,
+        isa,
+        events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
+        task: TaskState::new(),
+        remaining_expansions: limits.max_paths,
+    };
+    let capture = |checkpoint| {
+        let ctx = smt::Context::new(smt::Config::new());
+        let solver = Solver::from_checkpoint(&ctx, checkpoint);
+        relation::capture(shared, &solver, inputs, &BTreeMap::new())
+    };
+    let mut pending = VecDeque::from([(
+        image.entry,
+        LocalInput {
+            state: initial,
+            remaining_steps: limits.max_steps,
+        },
+        Vec::new(),
+        None,
+    )]);
+    let mut execution = Execution::default();
+    while let Some((address, input, prefix, predecessor)) = pending.pop_front() {
+        let remaining = input.remaining_steps;
+        let outputs = match image.regions.get(&address) {
+            Some(Region::Node(body)) => {
+                execution.composition.node_evaluations += 1;
+                let outputs = evaluator.node(body, input)?;
+                execution.composition.node_relations += outputs.len();
+                outputs
+            }
+            Some(Region::Boundary) => {
+                execution.composition.boundary_evaluations += 1;
+                let outputs = evaluator.boundary(address, input)?;
+                execution.composition.boundary_relations += outputs.len();
+                outputs
+            }
+            None => {
+                execution.obligations.push(Obligation {
+                    pc: predecessor,
+                    detail: format!("program counter {address:#x} is not a node or boundary entry"),
+                    relation: capture(input.state.checkpoint).ok(),
+                });
+                continue;
+            }
+        };
+        for output in outputs {
+            let mut observations = prefix.clone();
+            observations.extend(output.observations);
+            match output.transfer {
+                Transfer::Continue {
+                    state,
+                    target: Some(target),
+                } => pending.push_back((
+                    target,
+                    LocalInput {
+                        state: *state,
+                        remaining_steps: remaining - output.consumed_steps,
+                    },
+                    observations,
+                    Some(output.location),
+                )),
+                Transfer::Continue {
+                    state,
+                    target: None,
+                } => execution.obligations.push(Obligation {
+                    pc: Some(output.location),
+                    detail: "symbolic program counter requires a target resolution proof".into(),
+                    relation: capture(state.checkpoint).ok(),
+                }),
+                Transfer::Terminate(checkpoint) => execution.paths.push(Path {
+                    relation: capture(checkpoint)?,
+                    observations,
+                }),
+                Transfer::Unresolved { detail, checkpoint } => {
+                    execution.obligations.push(Obligation {
+                        pc: Some(output.location),
+                        detail,
+                        relation: capture(checkpoint).ok(),
+                    })
+                }
+            }
+        }
+    }
+    execution.composition.machine_steps = limits.max_paths - evaluator.remaining_expansions;
+    Ok(execution)
+}

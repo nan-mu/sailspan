@@ -35,14 +35,16 @@ nonoverlapping and within the target address width.
 | 1 | Finish | 32-bit XDP action zero-extended to value |
 | 2 | Packet write | Byte offset, width, value |
 | 3 | Context write | Byte offset, width, value |
-| 4 | Packet bounds runtime error | Byte offset, width |
+| 4 | Packet bounds runtime error | Attempted byte offset and width, for diagnostics |
 | 5 | Unsupported operation | Instruction in value |
 | 6 | Helper invocation | Helper ID in value, map ID, logical key |
 | 7 | Map lookup result | Map ID, logical key, hit in width |
 | 8 | Map entry read | Map ID, logical key, byte offset, width, value |
 | 9 | Map entry write | Map ID, logical key, byte offset, width, value |
 
-A lookup emits kind 6 in `xdp_event` and kind 7 in `xdp_event2`, in that order.
+The comparison uses the type of a terminal error and all observations leading
+up to it. A lookup emits kind 6 in `xdp_event` and kind 7 in `xdp_event2`,
+in that order. Both event registers belong to the model interface.
 The eBPF instruction calls helper 1. The RV32 call targets a bound dispatcher
 address with the helper ID, map handle, and key pointer in a0 through a2.
 The map's key is a little-endian 32-bit value read from the stack or bound
@@ -71,3 +73,24 @@ invocation owns the packet and map throughout the execution.
 - [RFC 9669 BPF instruction encodings and semantics](https://www.rfc-editor.org/rfc/rfc9669.html)
 - [RV32I version 2.1](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html)
 - [RISC-V compressed extension version 2.0](https://docs.riscv.org/reference/isa/v20260120/unpriv/c-st-ext.html)
+
+## Local relations and control flow
+
+Whole-program execution uses the ELF partition's eBPF nodes and control-flow
+boundaries. A node evaluator extends an incoming Isla frame and SMT checkpoint
+through its straight-line body. Its local result gives a state at the outgoing
+edge, a terminal observation, or a remaining proof obligation, together with
+the observations emitted in that node. Boundary evaluation uses the same
+Sail step ABI and returns the actual model-selected continuation and state. A
+boundary therefore receives the node's register, memory and object updates.
+RV32 conservatively uses a singleton transfer at each legal fetch address.
+
+The evaluators specialize each local relation against its incoming state so
+that object bindings, call frames and earlier branch constraints remain
+available to Sail. Each successor SMT checkpoint extends its predecessor
+prefix. Sibling checkpoints keep their private symbols scoped to separate
+relations, and the verifier renames those symbols when combining their
+queries. Composition follows the returned model PC, preserves the ordered
+observations, and reports a reachable unknown PC or exhausted budget as an
+obligation. The report counts node and boundary evaluations, their returned
+relations, and the machine steps evaluated.
