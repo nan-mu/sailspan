@@ -58,3 +58,10 @@ Both model rebuilds matched the digests at the reviewed commit. The reviewer rep
 
 The primary agent reran the original reviewer's three model/contract cases, both fault comparisons and its cross-ISA positive and negative controls. The negative control passed standalone replay. At the repaired code commit `cargo test --locked` passed 54 tests, and formatting and Clippy passed. All eight release pairs and all four standalone counterexample replays passed with the verdicts in the table above. The updated archives contain the per-side composition counts.
 A separate Z3 process reproduced the saved satisfiability result for each of the 76 archived SMT-LIB queries.
+
+## Input consistency at large bounds
+
+An independent Astra recheck at `b32d1ae` reproduced the four repaired cases above. A newly compiled cross-ISA branch pair carried symbolic registers, memory and prior writes across region boundaries. Changing one branch produced a replayable difference at the second write. The reviewer also reran both case_swap release comparisons, all 54 tests, independent XOR queries, and a one-bit Sail perturbation on each ISA. It found a remaining input-validation defect: pinning length to zero with a minimum of one, or pinning an eight-bit context byte to 256, changed from invalid to undecided when only the declared maximum grew past the model capacity.
+
+The formal entry now submits the same contract predicates to Z3 at every packet bound. For a capacity-only obligation it can omit declarations for unconstrained packet bytes, since each has an inhabited eight-bit type. All referenced bytes and the other input fields retain their constraints. Native regressions cover both review cases and conflicting or consistent pins at byte 900000000. The large-bound regression checks that the saved evidence includes the contract satisfiability query.
+The primary agent reran the two original failures and both small-bound controls, the branch pair and its negative standalone replay. All produced the independent expected results. The native suite passed all 55 tests and Clippy passed.

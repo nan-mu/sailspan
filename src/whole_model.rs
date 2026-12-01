@@ -110,11 +110,20 @@ impl Default for Limits {
 }
 
 pub fn inputs(limits: &Limits) -> Vec<Input> {
+    inputs_with_packet_offsets(limits, 0..limits.packet_capacity)
+}
+
+/// Build the shared input vocabulary using the specified packet-byte offsets.
+/// A contract-only query needs declarations only for the bytes it constrains.
+pub fn inputs_with_packet_offsets(
+    limits: &Limits,
+    offsets: impl IntoIterator<Item = usize>,
+) -> Vec<Input> {
     std::iter::once(Input {
         name: "packet_length".into(),
         width: 64,
     })
-    .chain((0..limits.packet_capacity).map(|i| Input {
+    .chain(offsets.into_iter().map(|i| Input {
         name: format!("packet_{i}"),
         width: 8,
     }))

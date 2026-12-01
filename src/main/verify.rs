@@ -169,104 +169,95 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>) -> Result<()> {
             Ok(report)
         })
         .transpose()?;
-    // No input may be dropped merely to fit the model's backing object.
-    if limits.packet_capacity > whole_model::MAX_PACKET_LENGTH {
-        let impossible = domain.min_packet_length > domain.max_packet_length
-            || domain
-                .fixed_bytes
-                .keys()
-                .any(|i| *i >= domain.max_packet_length);
-        let (verdict, detail) = if impossible {
-            (
-                "invalid_contract",
-                "contract has no legal packet length".to_owned(),
-            )
-        } else {
-            (
-                "undecided",
-                format!(
-                    "model supports packets up to {} bytes, contract requires {}",
-                    whole_model::MAX_PACKET_LENGTH,
-                    limits.packet_capacity
-                ),
-            )
-        };
-        evidence["result"] = json!({"verdict":verdict,"obligations":[{"pc":null,"detail":detail,"relation":null}],
-            "queries":[],"counterexample":null});
+    let inputs = if limits.packet_capacity > whole_model::MAX_PACKET_LENGTH {
+        // Unconstrained byte variables can be omitted from a satisfiability
+        // query. Execution reports the backing-object limit before allocating it.
+        let pinned_offsets = domain
+            .fixed_inputs
+            .keys()
+            .filter_map(|name| name.strip_prefix("packet_")?.parse::<usize>().ok());
+        let offsets: std::collections::BTreeSet<_> = domain
+            .fixed_bytes
+            .keys()
+            .copied()
+            .chain(pinned_offsets)
+            .filter(|offset| *offset < limits.packet_capacity)
+            .collect();
+        whole_model::inputs_with_packet_offsets(&limits, offsets)
     } else {
-        let inputs = whole_model::inputs(&limits);
-        let mut predicates = vec![
-            format!(
-                "(bvule packet_length (_ bv{} 64))",
-                domain.max_packet_length
-            ),
-            format!(
-                "(bvuge packet_length (_ bv{} 64))",
-                domain.min_packet_length
-            ),
-        ];
-        for (key, value) in &domain.fixed_inputs {
-            let field = inputs
-                .iter()
-                .find(|f| &f.name == key)
-                .with_context(|| format!("unknown logical input {key}"))?;
-            ensure!(
-                field.width > 0 && field.width <= 64,
-                "invalid width for {key}"
-            );
-            if field.width < 64 && *value >= 1u64 << field.width {
-                predicates.push("false".into());
-            } else {
-                predicates.push(format!("(= {key} (_ bv{value} {}))", field.width));
-            }
+        whole_model::inputs(&limits)
+    };
+    let mut predicates = vec![
+        format!(
+            "(bvule packet_length (_ bv{} 64))",
+            domain.max_packet_length
+        ),
+        format!(
+            "(bvuge packet_length (_ bv{} 64))",
+            domain.min_packet_length
+        ),
+    ];
+    for (key, value) in &domain.fixed_inputs {
+        let field = inputs
+            .iter()
+            .find(|f| &f.name == key)
+            .with_context(|| format!("unknown logical input {key}"))?;
+        ensure!(
+            field.width > 0 && field.width <= 64,
+            "invalid width for {key}"
+        );
+        if field.width < 64 && *value >= 1u64 << field.width {
+            predicates.push("false".into());
+        } else {
+            predicates.push(format!("(= {key} (_ bv{value} {}))", field.width));
         }
-        if let Some(map) = &domain.map {
-            predicates.push(map.predicate());
-        }
-        for (offset, byte) in &domain.fixed_bytes {
-            if *offset >= domain.max_packet_length {
-                predicates.push("false".into());
-                break;
-            }
-            predicates.push(format!("(bvugt packet_length (_ bv{offset} 64))"));
-            predicates.push(format!("(= packet_{offset} (_ bv{byte} 8))"));
-        }
-        let values = saved
-            .as_ref()
-            .map(|report| -> Result<_> {
-                let input: BTreeMap<String, String> =
-                    serde_json::from_value(report["result"]["counterexample"]["input"].clone())?;
-                let values = concrete(&input)?;
-                ensure!(values.len() == inputs.len(), "witness input has wrong size");
-                for field in &inputs {
-                    let value = values
-                        .get(&field.name)
-                        .with_context(|| format!("missing witness field {}", field.name))?;
-                    ensure!(
-                        field.width == 64 || *value < (1u64 << field.width),
-                        "witness value out of range"
-                    );
-                    predicates.push(format!("(= {} (_ bv{value} {}))", field.name, field.width));
-                }
-                Ok(values)
-            })
-            .transpose()?;
-        let contract = Contract {
-            inputs,
-            predicate: format!("(and {})", predicates.join(" ")),
-        };
-        let a = left.execute(&limits, values.as_ref());
-        let b = right.execute(&limits, values.as_ref());
-        evidence["composition"] = json!({"left": a.composition, "right": b.composition});
-        let report = equivalence::verify_with_replay(&contract, &a, &b, |model| {
-            let input = concrete(model).map_err(|e| e.to_string())?;
-            Ok((
-                left.execute(&limits, Some(&input)),
-                right.execute(&limits, Some(&input)),
-            ))
-        });
-        evidence["result"] = serde_json::to_value(report)?;
     }
+    if let Some(map) = &domain.map {
+        predicates.push(map.predicate());
+    }
+    for (offset, byte) in &domain.fixed_bytes {
+        if *offset >= domain.max_packet_length {
+            predicates.push("false".into());
+            break;
+        }
+        predicates.push(format!("(bvugt packet_length (_ bv{offset} 64))"));
+        predicates.push(format!("(= packet_{offset} (_ bv{byte} 8))"));
+    }
+    let values = saved
+        .as_ref()
+        .map(|report| -> Result<_> {
+            let input: BTreeMap<String, String> =
+                serde_json::from_value(report["result"]["counterexample"]["input"].clone())?;
+            let values = concrete(&input)?;
+            ensure!(values.len() == inputs.len(), "witness input has wrong size");
+            for field in &inputs {
+                let value = values
+                    .get(&field.name)
+                    .with_context(|| format!("missing witness field {}", field.name))?;
+                ensure!(
+                    field.width == 64 || *value < (1u64 << field.width),
+                    "witness value out of range"
+                );
+                predicates.push(format!("(= {} (_ bv{value} {}))", field.name, field.width));
+            }
+            Ok(values)
+        })
+        .transpose()?;
+    let contract = Contract {
+        inputs,
+        predicate: format!("(and {})", predicates.join(" ")),
+    };
+    let a = left.execute(&limits, values.as_ref());
+    let b = right.execute(&limits, values.as_ref());
+    evidence["composition"] = json!({"left": a.composition, "right": b.composition});
+    let report = equivalence::verify_with_replay(&contract, &a, &b, |model| {
+        let input = concrete(model).map_err(|e| e.to_string())?;
+        Ok((
+            left.execute(&limits, Some(&input)),
+            right.execute(&limits, Some(&input)),
+        ))
+    });
+    evidence["result"] = serde_json::to_value(report)?;
     if let Some(old) = saved {
         ensure!(
             evidence["result"]["verdict"] == "different"

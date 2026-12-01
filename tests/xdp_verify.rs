@@ -296,6 +296,34 @@ fn contradictory_packet_lengths_are_invalid_above_model_capacity() {
 }
 
 #[test]
+fn oversized_packet_contracts_check_all_pins_before_model_capacity() {
+    for (extra, expected) in [
+        (
+            json!({"min_packet_length":1,"fixed_inputs":{"packet_length":0}}),
+            "invalid_contract",
+        ),
+        (json!({"fixed_inputs":{"ctx_8":256}}), "invalid_contract"),
+        (
+            json!({"fixed_inputs":{"packet_900000000":1},"fixed_bytes":{"900000000":2}}),
+            "invalid_contract",
+        ),
+        (
+            json!({"fixed_inputs":{"packet_900000000":2},"fixed_bytes":{"900000000":2}}),
+            "undecided",
+        ),
+    ] {
+        let mut contract = extra;
+        contract["max_packet_length"] = json!(1000000000);
+        let report = compare("drop", "drop", contract);
+        assert_eq!(report["result"]["verdict"], expected, "{report}");
+        assert_eq!(
+            report["result"]["queries"][0]["purpose"],
+            "contract satisfiability"
+        );
+    }
+}
+
+#[test]
 fn exit_boundary_consumes_register_state_from_the_spill_node() {
     let report = compare("drop", "spill", json!({"max_packet_length": 0}));
     assert_eq!(report["result"]["verdict"], "equivalent", "{report}");
