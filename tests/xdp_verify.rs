@@ -385,3 +385,38 @@ fn portable_interpreter_executes_the_image_bytes_and_checks_fetch_boundaries() {
     );
     assert_eq!(run_image(&[0x18], 0)["result"]["verdict"], "undecided");
 }
+
+#[test]
+fn fixed_length_still_shares_free_protocol_bytes_between_programs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xdp/v0.1.3/case_mark");
+    let mut pair: Value =
+        serde_json::from_slice(&fs::read(root.join("llvm-aot.pair.json")).unwrap()).unwrap();
+    for side in ["left", "right"] {
+        for member in ["program", "model", "layout"] {
+            if let Some(relative) = pair[side][member].as_str() {
+                pair[side][member] = json!(root.join(relative));
+            }
+        }
+    }
+    // Fix the high EtherType byte. The low byte and packet payload stay shared
+    // and symbolic. Marking requires IPv4, and its final data byte is at 81.
+    for (len, high, expected) in [
+        (82, 8, "different"),
+        (82, 0, "equivalent"),
+        (81, 8, "equivalent"),
+    ] {
+        pair["contract"] =
+            json!({"min_packet_length":len,"max_packet_length":len,"fixed_bytes":{"12":high}});
+        let result = run_pair(pair.clone());
+        assert_eq!(
+            result["result"]["verdict"], expected,
+            "{}",
+            result["result"]["obligations"]
+        );
+        if expected == "different" {
+            let input = &result["result"]["counterexample"]["input"];
+            assert_eq!(input["packet_12"], "#x08");
+            assert_eq!(input["packet_13"], "#x00");
+        }
+    }
+}
