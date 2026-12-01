@@ -9,6 +9,7 @@ Run `verify` with a JSON pair manifest. Paths in the manifest are relative to th
 ```sh
 cargo run --locked -- verify tests/fixtures/xdp/pair.json > difference.json
 cargo run --locked -- replay tests/fixtures/xdp/pair.json difference.json > replay.json
+cargo run --locked -- check-certificate tests/fixtures/xdp/pair.json difference.json > checked.json
 cargo run --locked -- verify tests/fixtures/xdp/v0.1.3/case_swap/llvm-aot.pair.json > case-swap.json
 ```
 
@@ -20,7 +21,7 @@ Each side supplies `program`, `model` and `binding`. eBPF accepts a little-endia
 
 The common contract includes:
 
-* `max_packet_length` (required) and `min_packet_length` (default zero), both inclusive in bytes. The current model can represent up to 4096 packet bytes. Larger target bounds leave a model obligation.
+* `max_packet_length` (required) and `min_packet_length` (default zero), both inclusive in bytes. The current model can represent up to 8258 packet bytes. Larger target bounds leave a model obligation.
 * `fixed_bytes` optionally maps packet offsets to concrete bytes. Each such byte must exist in the packet. All other bytes and the length range over their legal values.
 * At the manifest root, `witness_inputs` optionally names a JSON file mapping logical input names to candidate values. Unlisted inputs remain free within the contract. The verifier checks candidate admissibility and searches that subdomain for a difference. If it finds none, the verdict is `undecided`.
 * `map` optionally declares a logical map identity, kind, entry count and value width. Initial values and hash key presence are shared symbolic inputs. A helper lookup takes its key from the current state. Repeated accesses see earlier writes. The contract assumes exclusive access during the invocation.

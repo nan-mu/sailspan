@@ -1,6 +1,6 @@
 # Complete v0.1.3 release matrix
 
-The matrix compares each released eBPF ELF against all three published images (LLVM AOT, JIT, and the interpreter's map-indexed eBPF stream). Each pair uses the released entry offset, program-specific layout, a shared input state and strict ordered XDP observations. The runner checks every saved SMT query in a separate Z3 process. Each reported difference must also survive the standalone replay command.
+The matrix compares each released eBPF ELF against all three published images (LLVM AOT, JIT, and the interpreter's map-indexed eBPF stream). Each pair uses the released entry offset, program-specific layout, a shared input state and strict ordered XDP observations. The runner checks every saved SMT query in a separate Z3 process. Each reported difference must also pass standalone replay and certificate checking. The runner saves the certificate queries alongside the verification report and rechecks them in separate Z3 processes.
 
 Fetch the 13 archives listed in `assets.tsv` from the [v0.1.3 release](https://github.com/nan-mu/libbpf-mcu/releases/tag/v0.1.3). Run in the repository root with Python 3.11+, 7-Zip, LLVM's `llvm-readelf` and `llvm-objcopy`, Z3 and the Cargo toolchain:
 
@@ -13,7 +13,7 @@ python3 scripts/release_matrix.py /tmp/libbpf-mcu-v013 /tmp/sailspan-v013-result
 
 Supply a new results directory for each run. The script verifies the archive hashes against the release asset digests and checks every indexed member's size and hash. It inventories all extracted files, including each C source, index and build report. For all 13 RV32 relocatable objects, it reconstructs the released base-zero LLVM AOT image from the ELF code, license and map sections, including the ELF relocations for map addresses and helper calls. It independently reconstructs each interpreter image from its ELF XDP section and map relocations. The resulting images must match the release bytes exactly.
 
-The five network workloads use packet lengths 0 through 1518. The eight EXB2 workloads use 0 through 8258, covering their required 8258-byte request and all shorter packets. Each of these also has three supplemental empty-packet comparisons to exercise the executable length-rejection path. The matrix preserves the 256-entry hash map for firewall and the 256-entry array for just_tx. An `undecided` result records open obligations and carries no equivalence claim.
+The five network workloads use packet lengths 0 through 1518. The eight EXB2 workloads use 0 through 8258, covering their required 8258-byte request and all shorter packets. Each of these also has three supplemental empty-packet comparisons to exercise the executable length-rejection path. The eight EXB2 LLVM AOT comparisons use candidate requests in separate input files. Their original contracts remain in the manifests. The empty-packet controls execute without those candidates. The matrix preserves the 256-entry hash map for firewall and the 256-entry array for just_tx. An `undecided` result records open obligations and carries no equivalence claim.
 
 The output includes the pinned model and verifier used for that run, 63 independent pair manifests and compressed formal reports, SHA-256 inventory, and a verdict and replay summary. To inspect and repeat a witness, for example:
 

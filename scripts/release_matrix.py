@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 import tomllib
 
+from exb2_witness_pairs import CASES, logical_input
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "tests/fixtures/xdp/v0.1.3/assets.tsv"
@@ -154,7 +156,11 @@ def prepare(archive, size, sha, output):
         pair = output / f"{name}-{mode['name']}.pair.json"
         manifest = {"contract": contract, "left": left, "right": right,
                     "max_steps": 2048, "max_paths": 16384}
-        write_json(pair, manifest)
+        candidate = {}
+        if capacity and mode["name"] == "llvm-aot":
+            candidate["witness_inputs"] = f"{name}.input.json"
+            write_json(output / candidate["witness_inputs"], logical_input(CASES[name]))
+        write_json(pair, {**manifest, **candidate})
         pairs.append(pair)
         if capacity:
             # This supplemental domain reaches only the EXB2 length rejection.
@@ -165,29 +171,40 @@ def prepare(archive, size, sha, output):
             "interpreter_image_reconstructed": True}, pairs
 
 
+def recheck_queries(pair, queries):
+    for query in queries:
+        solved = subprocess.check_output(["z3", "-in", "-smt2"], text=True, input=query["smtlib"])
+        require(solved.splitlines()[0] == query["result"].splitlines()[0], (pair, query["purpose"]))
+
+
 def verify(binary, pair):
     report = subprocess.check_output([binary, "verify", pair])
     destination = pair.with_suffix("").with_suffix(".json.gz")
     destination.write_bytes(gzip.compress(report, mtime=0))
     data = json.loads(report)
     result = data["result"]
-    for query in result["queries"]:
-        solved = subprocess.run(["z3", "-in", "-smt2"], text=True, input=query["smtlib"],
-                                stdout=subprocess.PIPE, check=True)
-        require(solved.stdout.splitlines()[0] == query["result"].splitlines()[0],
-                (pair, query["purpose"]))
+    recheck_queries(pair, result["queries"])
+    certificate_queries = []
     replayed = False
     if result["verdict"] == "different":
         with tempfile.NamedTemporaryFile() as file:
             file.write(report)
             file.flush()
             replay = json.loads(subprocess.check_output([binary, "replay", pair, file.name]))
+            checked = subprocess.check_output([binary, "check-certificate", pair, file.name])
+            certificate = json.loads(checked)
+            require(certificate["checked"] is True, pair)
+            certificate_queries = certificate["queries"]
+            recheck_queries(pair, certificate_queries)
+            certificate_path = destination.with_suffix("").with_suffix(".certificate.json.gz")
+            certificate_path.write_bytes(gzip.compress(checked, mtime=0))
         require(replay["result"]["counterexample"] == result["counterexample"], pair)
         replayed = True
     summary = {"verdict": result["verdict"], "standalone_replay": replayed,
                "independently_rechecked_queries": len(result["queries"]),
                "obligations": [o["detail"] for o in result["obligations"]]}
     if replayed:
+        summary["certificate_queries"] = len(certificate_queries)
         summary["first_difference"] = result["counterexample"]["first_difference"]
     stem = pair.name.removesuffix(".pair.json")
     print(f"{stem}: {summary['verdict']}", flush=True)

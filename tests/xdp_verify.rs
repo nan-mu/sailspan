@@ -308,9 +308,36 @@ fn contradictory_packet_lengths_are_invalid_above_model_capacity() {
     let report = compare(
         "drop",
         "drop",
-        json!({"min_packet_length":4098,"max_packet_length":4097}),
+        json!({"min_packet_length":sailspan::whole_model::MAX_PACKET_LENGTH + 2,
+               "max_packet_length":sailspan::whole_model::MAX_PACKET_LENGTH + 1}),
     );
     assert_eq!(report["result"]["verdict"], "invalid_contract");
+}
+
+#[test]
+fn full_size_packet_can_end_at_the_context_boundary() {
+    let length = sailspan::whole_model::MAX_PACKET_LENGTH;
+    let packet_base = 0x20000;
+    for (overlap, expected) in [(0, "equivalent"), (1, "undecided")] {
+        let bind = |entry| {
+            let mut side = artifact(entry);
+            side["binding"]["packet_base"] = json!(packet_base);
+            side["binding"]["ctx_base"] = json!(packet_base + length - overlap);
+            side
+        };
+        let report = run_pair(json!({
+            "left": bind("drop"), "right": bind("spill"),
+            "contract": {"max_packet_length": length}
+        }));
+        assert_eq!(report["result"]["verdict"], expected);
+        if overlap != 0 {
+            assert!(
+                report["result"]["obligations"]
+                    .to_string()
+                    .contains("overlap")
+            );
+        }
+    }
 }
 
 #[test]

@@ -11,6 +11,13 @@ from pathlib import Path
 from exb2_concrete import CASES, SIZE, request
 
 
+def logical_input(case):
+    packet = request(case)
+    pins = {f"packet_{offset}": byte for offset, byte in enumerate(packet)}
+    pins.update({f"ctx_{offset}": 0 for offset in range(8, 16)}, packet_length=len(packet))
+    return pins
+
+
 def prepare(matrix, model, output):
     output.mkdir(parents=True, exist_ok=True)
     for name, case in CASES.items():
@@ -23,9 +30,7 @@ def prepare(matrix, model, output):
             for key in ("program", "layout", "checker"):
                 if artifact.get(key):
                     artifact[key] = str((matrix / artifact[key]).resolve(strict=True))
-        packet = request(case)
-        pins = {f"packet_{offset}": byte for offset, byte in enumerate(packet)}
-        pins.update({f"ctx_{offset}": 0 for offset in range(8, 16)}, packet_length=len(packet))
+        pins = logical_input(case)
         pair["witness_inputs"] = f"{name}.input.json"
         (output / pair["witness_inputs"]).write_text(json.dumps(pins) + "\n")
         (output / f"{name}.pair.json").write_text(json.dumps(pair, indent=2) + "\n")
