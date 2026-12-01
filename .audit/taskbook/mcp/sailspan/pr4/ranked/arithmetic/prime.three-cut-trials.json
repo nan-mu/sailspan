@@ -1,0 +1,98 @@
+{
+  "prime.initial": {
+    "verdict": "undecided",
+    "equal_step": {
+      "established": {
+        "entry_pc": 0,
+        "instructions": 326
+      }
+    },
+    "left": {
+      "max_machine_steps": "373930932715774",
+      "entry_segment": {
+        "cut_paths": 1,
+        "finish_paths": 12,
+        "max_cut_steps": 169,
+        "max_finish_steps": 146
+      },
+      "cut_segments": {
+        "1616": {
+          "cut_paths": 2,
+          "finish_paths": 2,
+          "max_cut_steps": 32,
+          "max_finish_steps": 75
+        },
+        "2176": {
+          "cut_paths": 3,
+          "finish_paths": 2,
+          "max_cut_steps": 34,
+          "max_finish_steps": 77
+        },
+        "2256": {
+          "cut_paths": 5,
+          "finish_paths": 4,
+          "max_cut_steps": 42,
+          "max_finish_steps": 85
+        }
+      }
+    },
+    "right": {
+      "unavailable": "PC 0x9d0: Isla solver returned unknown"
+    },
+    "obligations": [
+      {
+        "detail": "right ranked termination or operation coverage is unproved",
+        "pc": null,
+        "relation": null
+      }
+    ]
+  },
+  "prime.trace": {
+    "verdict": "undecided",
+    "equal_step": {
+      "established": {
+        "entry_pc": 0,
+        "instructions": 326
+      }
+    },
+    "left": {
+      "max_machine_steps": "373930932715774",
+      "entry_segment": {
+        "cut_paths": 1,
+        "finish_paths": 12,
+        "max_cut_steps": 169,
+        "max_finish_steps": 146
+      },
+      "cut_segments": {
+        "1616": {
+          "cut_paths": 2,
+          "finish_paths": 2,
+          "max_cut_steps": 32,
+          "max_finish_steps": 75
+        },
+        "2176": {
+          "cut_paths": 3,
+          "finish_paths": 2,
+          "max_cut_steps": 34,
+          "max_finish_steps": 77
+        },
+        "2256": {
+          "cut_paths": 5,
+          "finish_paths": 4,
+          "max_cut_steps": 42,
+          "max_finish_steps": 85
+        }
+      }
+    },
+    "right": {
+      "unavailable": "PC 0x808: Isla solver returned unknown"
+    },
+    "obligations": [
+      {
+        "detail": "right ranked termination or operation coverage is unproved",
+        "pc": null,
+        "relation": null
+      }
+    ]
+  }
+}
