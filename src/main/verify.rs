@@ -47,6 +47,7 @@ struct Pair {
     witness_inputs: Option<PathBuf>,
     max_steps: Option<usize>,
     max_paths: Option<usize>,
+    jit_boundaries: Option<PathBuf>,
     loop_invariant: Option<whole_model::LoopInvariant>,
     ranked_certificate: Option<PathBuf>,
 }
@@ -187,6 +188,24 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
     if let Some(candidate) = &candidate {
         evidence["witness_inputs"] = json!(candidate);
     }
+    let mut jit_validation = None;
+    if let Some(path) = pair.jit_boundaries.as_ref().filter(|_| replay.is_none()) {
+        let offsets: Vec<u64> = serde_json::from_slice(&fs::read(dir.join(path))?)
+            .with_context(|| format!("invalid JIT boundary offsets in {}", path.display()))?;
+        evidence["jit_steps"] = match whole_model::validate_jit_steps(
+            left.step_inputs(),
+            right.step_inputs(),
+            &limits,
+            &offsets,
+        ) {
+            Ok(validation) => {
+                let evidence = json!({"validation": &validation});
+                jit_validation = Some(validation);
+                evidence
+            }
+            Err(detail) => json!({"unavailable": detail}),
+        };
+    }
     evidence["load_time"] = json!({
         "left": left.checker.as_deref().map(|ir| sailspan::checker::check(ir,&left.code,&left.side.binding,limits.max_paths)),
         "right": right.checker.as_deref().map(|ir| sailspan::checker::check(ir,&right.code,&right.side.binding,limits.max_paths))
@@ -304,6 +323,26 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
         };
         let left_proof = prove(&left);
         let right_proof = prove(&right);
+        if let (Ok(termination), Some(jit)) = (&left_proof, &jit_validation) {
+            let mut uncovered = termination.modeled_pcs.clone();
+            let mut memory_premises = Vec::new();
+            for rule in &jit.rules {
+                if rule.result.is_ok()
+                    && uncovered.remove(&rule.ebpf_pc)
+                    && rule.condition.is_some()
+                {
+                    memory_premises.push(rule.ebpf_pc);
+                }
+            }
+            evidence["jit_composition"] = json!({
+                "source_terminates": true,
+                "entry": jit.entry,
+                "full_domain_layout": jit.full_domain_layout,
+                "uncovered_source_pcs": uncovered,
+                "reachable_conditional_memory_pcs": memory_premises,
+                "remaining": jit.remaining,
+            });
+        }
         if !equal_steps {
             missing.push("eBPF machine step identity is unproved");
         }

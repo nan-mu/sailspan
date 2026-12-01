@@ -26,6 +26,8 @@ use crate::{
 
 mod identity;
 pub(crate) mod image;
+mod jit;
+pub use jit::{JitRule, JitValidation, validate_jit_steps};
 mod local;
 pub use identity::{EqualStep, equal_ebpf_steps};
 mod maps;

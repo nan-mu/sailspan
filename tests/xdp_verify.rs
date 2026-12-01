@@ -474,3 +474,53 @@ fn fixed_protocol_header_leaves_the_payload_free_to_change_the_action() {
     assert_eq!(report["contract"]["fixed_bytes"], json!({"0": 0x42}));
     assert_eq!(report["contract"]["fixed_inputs"], json!({}));
 }
+
+#[test]
+fn jit_rules_recheck_published_native_bytes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture = root.join("tests/fixtures/xdp/v0.1.3/just_drop");
+    let tmp = tempfile::tempdir().unwrap();
+    let boundaries = tmp.path().join("boundaries.json");
+    // The last EXIT reaches the common epilogue directly. The equal last
+    // offsets leave its fragment empty before the epilogue.
+    fs::write(&boundaries, "[64, 72, 72]").unwrap();
+    let program = fixture.join("images/jit.bin");
+    let model = root.join("model/xdp.ir");
+    let mut pair = json!({
+        "left": {
+            "program": fixture.join("objects/just_drop_bpf.o"),
+            "model": model,
+            "binding": {"isa": "ebpf", "entry": "xdp"}
+        },
+        "right": {
+            "program": program,
+            "layout": fixture.join("images/jit.json"),
+            "model": model,
+            "binding": {"isa": "rv32", "entry": "0"}
+        },
+        "contract": {"max_packet_length": 0},
+        "jit_boundaries": boundaries
+    });
+    let report = run_pair(pair.clone());
+    let rules = &report["jit_steps"]["validation"]["rules"];
+    assert_eq!(
+        report["jit_steps"]["validation"]["entry"],
+        json!({"Ok": null})
+    );
+    assert_eq!(rules.as_array().unwrap().len(), 2);
+    assert_eq!(rules[0]["result"], json!({"Ok": null}));
+    assert_eq!(rules[1]["result"], json!({"Ok": null}));
+
+    // Change the immediate in the native return-action definition. The
+    // layout and boundary hints still parse but the local register relation fails.
+    let mut bytes = fs::read(&program).unwrap();
+    bytes[66] ^= 0x10;
+    let changed = tmp.path().join("changed.bin");
+    fs::write(&changed, bytes).unwrap();
+    pair["right"]["program"] = json!(changed);
+    let report = run_pair(pair);
+    assert_eq!(
+        report["jit_steps"]["validation"]["rules"][0]["result"],
+        json!({"Err": "countermodel to local eBPF register relation"})
+    );
+}
