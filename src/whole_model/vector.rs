@@ -1,5 +1,5 @@
 //! Lower ordinary symbolic lookups to balanced selection trees and use an SMT
-//! array for the free packet vector at ranked cutpoints.
+//! array for the free packet bytes at ranked entry and cutpoints.
 use isla_lib::{
     bitvector::BV,
     bitvector::b129::B129,
@@ -18,7 +18,7 @@ use std::collections::HashSet;
 
 use super::MAX_PACKET_LENGTH;
 
-pub(super) fn install(defs: &mut [Def<Name, B129>], array_packet_at_cuts: bool) {
+pub(super) fn install(defs: &mut [Def<Name, B129>], array_packet: bool) {
     let byte_vector =
         |ty: &Ty<Name>| matches!(ty, Ty::Vector(item) if matches!(item.as_ref(), Ty::Bits(8)));
     let mut byte_access = HashSet::new();
@@ -30,7 +30,7 @@ pub(super) fn install(defs: &mut [Def<Name, B129>], array_packet_at_cuts: bool) 
                 if op == "vector_access"
                     && matches!(args.first(), Some(Ty::Vector(_) | Ty::FixedVector(..))) =>
             {
-                if array_packet_at_cuts
+                if array_packet
                     && matches!(args.as_slice(), [vector, Ty::I128] if byte_vector(vector))
                     && matches!(result, Ty::Bits(8))
                 {
@@ -39,7 +39,7 @@ pub(super) fn install(defs: &mut [Def<Name, B129>], array_packet_at_cuts: bool) 
                 Some(*id)
             }
             Def::Extern(id, false, op, args, result)
-                if array_packet_at_cuts
+                if array_packet
                     && op == "vector_update"
                     && matches!(args.as_slice(), [vector, Ty::I128, Ty::Bits(8)]
                         if byte_vector(vector))
@@ -77,7 +77,7 @@ pub(super) fn install(defs: &mut [Def<Name, B129>], array_packet_at_cuts: bool) 
 
 /// Only ranked execution of the reviewed IR installs an array symbol in the
 /// packet register. Its finite projection has exactly the free bytes of the
-/// original havoc vector. All other vectors retain their normal representation.
+/// original packet vector. All other vectors retain their normal representation.
 pub(super) fn arbitrary_packet(solver: &mut Solver<B129>) -> Val<B129> {
     use smtlib::Ty::{Array, BitVec};
     Val::Symbolic(solver.declare_const(

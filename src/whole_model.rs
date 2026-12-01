@@ -359,7 +359,7 @@ fn with_initial<T>(
     binding: &Binding,
     limits: &Limits,
     concrete: Option<&BTreeMap<String, u64>>,
-    array_packet_at_cuts: bool,
+    array_packet: bool,
     run: impl for<'ir> FnOnce(
         &State<'ir>,
         &Inputs,
@@ -368,11 +368,14 @@ fn with_initial<T>(
         local::MachineState<'ir>,
     ) -> Result<T, String>,
 ) -> Result<(T, Pins), String> {
+    if array_packet && concrete.is_some() {
+        return Err("the ranked packet array requires unpinned inputs".into());
+    }
     let mut symbols = Symtab::new();
     let mut defs = IrParser::new()
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
-    vector::install(&mut defs, array_packet_at_cuts);
+    vector::install(&mut defs, array_packet);
     let extent_register = symbols.get(&zencode::encode("xdp_packet_extent"));
     if extent_register.is_none() && limits.packet_capacity > LEGACY_PACKET_EXTENT {
         return Err("model lacks extended packet storage".into());
@@ -400,7 +403,11 @@ fn with_initial<T>(
     let ctx = smt::Context::new(smt::Config::new());
     let mut solver = Solver::new(&ctx);
     let mut shared_inputs = Inputs::new();
-    let input_layout = inputs(limits);
+    let input_layout = if array_packet {
+        inputs_with_packet_offsets(limits, [])
+    } else {
+        inputs(limits)
+    };
     let pinned = |key: &str| concrete.and_then(|values| values.get(key)).copied();
     let mut pinned_conditions = String::new();
     let mut pinned_declarations = String::new();
@@ -451,17 +458,24 @@ fn with_initial<T>(
             Box::new(bits64(limits.packet_capacity as u64, 64)),
         )),
     }
-    let mut packet = vec![
-        bv(0, 8);
-        if extent_register.is_some() {
-            MAX_PACKET_LENGTH
-        } else {
-            LEGACY_PACKET_EXTENT
+    let packet = if array_packet {
+        // Each live byte starts free in the original entry domain. The length
+        // constraint and Sail's access checks exclude bytes beyond the capacity.
+        vector::arbitrary_packet(&mut solver)
+    } else {
+        let mut bytes = vec![
+            bv(0, 8);
+            if extent_register.is_some() {
+                MAX_PACKET_LENGTH
+            } else {
+                LEGACY_PACKET_EXTENT
+            }
+        ];
+        for (i, slot) in bytes.iter_mut().take(limits.packet_capacity).enumerate() {
+            *slot = value(&format!("packet_{i}"));
         }
-    ];
-    for (i, slot) in packet.iter_mut().take(limits.packet_capacity).enumerate() {
-        *slot = value(&format!("packet_{i}"));
-    }
+        Val::Vector(bytes)
+    };
     let mut context = vec![bv(0, 8); 16];
     for (i, slot) in context.iter_mut().enumerate().skip(8) {
         *slot = value(&format!("ctx_{i}"));
@@ -497,7 +511,7 @@ fn with_initial<T>(
         ("xdp_ctx_base", bv(binding.ctx_base, 64)),
         ("xdp_stack_top", bv(binding.stack_top, 64)),
         ("xdp_len", value("packet_length")),
-        ("xdp_packet", Val::Vector(packet)),
+        ("xdp_packet", packet),
         ("xdp_ctx_extra", Val::Vector(context)),
         ("xdp_stack", Val::Vector(vec![bv(0, 8); STACK_SIZE])),
     ] {

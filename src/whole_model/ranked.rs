@@ -542,6 +542,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ranked_entry_preserves_equal_reads_at_a_symbolic_packet_index() {
+        let mut words = [
+            0x0000_0000_0000_1261u64, // w2 = *(u32 *)(r1 + 0)
+            0x0000_0000_0004_1161,    // w1 = *(u32 *)(r1 + 4)
+            0x0000_0000_0000_23bf,    // r3 = r2
+            0x0000_0100_0000_0307,    // r3 += 256
+            0x0000_0000_0005_132d,    // if r3 > r1 goto slot 10
+            0x0000_0000_0000_2371,    // w3 = *(u8 *)(r2 + 0)
+            0x0000_0000_0000_320f,    // r2 += r3
+            0x0000_0000_0000_2071,    // w0 = *(u8 *)(r2 + 0)
+            0x0000_0000_0000_2471,    // w4 = *(u8 *)(r2 + 0)
+            0x0000_0000_0001_405e,    // if w0 != w4 goto slot 11
+            0x95,                     // exit
+            0x0000_0000_0100_2071,    // w0 = *(u8 *)(r2 + 256)
+            0x95,                     // exit
+        ];
+        let layout = r#"{
+            "schema":"libbpf-mcu.portable-image.v1","program":"test","mode":"ebpf",
+            "base":0,"entry_offset":0,"alignment":8,"maps":[],"fixups":[],
+            "regions":[{"name":"xdp","kind":"code","offset":0,"size":104,"alignment":8}]
+        }"#;
+        let certificate = RankedCertificate {
+            cuts: BTreeMap::new(),
+            rank_bounds: Vec::new(),
+        };
+        let binding = Binding::new(Isa::Ebpf, "0".into());
+        let check = |words: &[u64]| {
+            let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            prove_ranked_ebpf(
+                include_str!("../../model/xdp.ir"),
+                &bytes,
+                &binding,
+                Some(layout),
+                &Limits {
+                    packet_capacity: 256,
+                    ..Limits::default()
+                },
+                &certificate,
+            )
+        };
+        let proof = check(&words).unwrap();
+        assert_eq!(proof.entry_segment.finish_paths, 2);
+        assert!(!proof.modeled_pcs.contains(&88));
+        words[9] = 0x0000_0000_0001_401e; // if w0 == w4 goto slot 11
+        assert!(
+            check(&words)
+                .unwrap_err()
+                .contains("runtime_packet_bounds at PC 0x58")
+        );
+    }
+
+    #[test]
     fn packet_array_preserves_ordered_sail_observations() {
         use crate::whole_model::{image::Image, vector::arbitrary_packet};
         use std::{
