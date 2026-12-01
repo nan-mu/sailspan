@@ -398,6 +398,56 @@
     "standalone_replay": true,
     "verdict": "different"
   },
+  "copy-ebpf": {
+    "baseline": "undecided",
+    "independently_rechecked_queries": 1,
+    "left": {
+      "checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
+      "layout_sha256": null,
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
+    },
+    "manifest": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "left": {
+        "binding": {
+          "entry": "xdp",
+          "isa": "ebpf",
+          "packet_base": 131072
+        },
+        "model": "xdp.ir",
+        "program": "artifacts/copy/objects/copy_bpf.o"
+      },
+      "max_paths": 16384,
+      "max_steps": 2048,
+      "ranked_certificate": "copy-ranked.json",
+      "right": {
+        "binding": {
+          "entry": "0",
+          "isa": "ebpf",
+          "packet_base": 131072
+        },
+        "layout": "artifacts/copy/images/ebpf.json",
+        "model": "xdp.ir",
+        "program": "artifacts/copy/images/ebpf.bin"
+      }
+    },
+    "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+    "obligations": [],
+    "report": "reports/copy-ebpf.json.gz",
+    "right": {
+      "checker_sha256": null,
+      "layout_sha256": "fee51bb4d3679f320c43f66e8deb9ad15e4025eeabf12c6b23ca0a0f9d97a54c",
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b"
+    },
+    "solver": "Z3 version 5.1.0 - 64 bit",
+    "standalone_replay": false,
+    "termination_queries": 10,
+    "verdict": "equivalent"
+  },
   "copy-llvm-aot": {
     "baseline": "undecided",
     "certificate": "reports/copy-llvm-aot.certificate.json.gz",
