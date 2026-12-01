@@ -214,3 +214,15 @@ bytes, layout and original packet capacity independently of that budget.
 To repeat this supplemental pass, add the appropriate `jit_boundaries`
 as above and set `max_steps` to 1. These seven runs returned `undecided`
 for the whole-program question.
+
+The relocation-aware checker at `7348848` rechecked 3,080 local rules
+across the other seven JITs with the same one-step whole-program budget.
+The counts were 505 for bsort, 343 for copy, 380 for fletcher32, 519 for
+log2, 559 for matmul, 326 for prime and 448 for strcmp. All local rules
+passed. The whole-program verdict remained `undecided` in these controls.
+
+A third noop control kept both release programs and the contract fixed.
+In a copy of the native boundary array, changing the second offset from
+72 to 76 preserved alignment and strict ordering. Running `verify` with
+that array produced a countermodel for the ordered access address at
+eBPF byte PC 8, and the whole-program verdict was `undecided`.

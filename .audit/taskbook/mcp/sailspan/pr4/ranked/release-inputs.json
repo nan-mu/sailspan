@@ -179,7 +179,16 @@
       "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
       "layout": "328e82a695a1a6c770ea22007f6cf831192beb43a30e29b6fed7780337890e87"
     },
-    "empty_certificate": [],
+    "empty_certificate": [
+      {
+        "error": "reachable cycle without a cut at PC 0x780",
+        "side": "elf"
+      },
+      {
+        "error": "reachable cycle without a cut at PC 0x780",
+        "side": "interpreter"
+      }
+    ],
     "one_step_control": {
       "equal_step": {
         "established": {

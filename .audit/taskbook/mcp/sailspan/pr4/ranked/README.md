@@ -19,7 +19,7 @@ The checker requires linked step identity and successful Sail operation coverage
 | strcmp | `equivalent`, 448 identical linked instructions. Each side has one entry path to a cut, 15 entry paths to exit, and a bound of 29,267,054,903 steps. All 15 CLI queries rechecked in Z3. [Summary](strcmp-regression.json), [full CLI report](strcmp-release-report.json.gz). |
 | noop | Existing single-loop CLI path still reported equivalent on both release images. [Regression summary](noop-regression.json). |
 
-The earlier empty-certificate controls located cycles reachable from the original input domain. The per-row reports above use the subsequently checked invariants to discharge their termination obligations.
+With an empty certificate (`{"cuts": {}, "rank_bounds": []}`), the released strcmp pair returned `undecided` at byte PC `0x780` on each side. The earlier empty-certificate controls located cycles reachable from the original input domain. The per-row reports above use the subsequently checked invariants to discharge their termination obligations.
 
 A one-step CLI control established linked step identity for all seven pairs and returned `undecided` for each with the reduced budget.
 
