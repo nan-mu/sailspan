@@ -165,6 +165,9 @@ def prepare(archive, size, sha, output):
                 "header_pc": 1368, "counter_register": 6, "limit_register": 5,
                 "max_iterations": 65536, "packet_length": 8258, "packet_register": 2,
             }
+        if name == "copy" and is_ebpf:
+            proof_inputs["ranked_certificate"] = "copy-ranked.json"
+            shutil.copyfile(ASSETS.parent / "copy-ranked.json", output / "copy-ranked.json")
         write_json(pair, {**manifest, **proof_inputs})
         pairs.append(pair)
         if capacity:
