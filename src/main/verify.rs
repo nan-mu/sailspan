@@ -94,6 +94,15 @@ impl<'a> Loaded<'a> {
         })
     }
 
+    fn step_inputs(&self) -> (&str, &[u8], &Binding, Option<&str>) {
+        (
+            &self.model,
+            &self.code,
+            &self.side.binding,
+            self.layout.as_deref(),
+        )
+    }
+
     fn execute(&self, limits: &Limits, input: Option<&BTreeMap<String, u64>>) -> Execution {
         whole_model::execute_with_layout(
             &self.model,
@@ -151,6 +160,16 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>) -> Result<()> {
     }
     let mut evidence =
         json!({"left":left.evidence(),"right":right.evidence(),"contract":domain,"limits":limits});
+    if matches!(
+        (left.side.binding.isa, right.side.binding.isa),
+        (whole_model::Isa::Ebpf, whole_model::Isa::Ebpf)
+    ) {
+        let check = whole_model::equal_ebpf_steps(left.step_inputs(), right.step_inputs(), &limits);
+        evidence["equal_step"] = match check {
+            Ok(proof) => json!({"established": proof}),
+            Err(detail) => json!({"unavailable": detail}),
+        };
+    }
     evidence["load_time"] = json!({
         "left": left.checker.as_deref().map(|ir| sailspan::checker::check(ir,&left.code,&left.side.binding,limits.max_paths)),
         "right": right.checker.as_deref().map(|ir| sailspan::checker::check(ir,&right.code,&right.side.binding,limits.max_paths))

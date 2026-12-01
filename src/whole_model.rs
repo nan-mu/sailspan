@@ -23,8 +23,10 @@ use crate::{
     relation::{self, Inputs},
 };
 
+mod identity;
 pub(crate) mod image;
 mod local;
+pub use identity::{EqualStep, equal_ebpf_steps};
 mod maps;
 mod portable;
 mod vector;
