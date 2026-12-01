@@ -1,6 +1,6 @@
 # Full-domain release verification
 
-The [verified comparisons](verified.json) contain 25 original-domain rows for model `e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db`. Twelve are equivalent and thirteen have an observable difference. The [empty-packet controls](short-controls.json) contain 24 supplemental comparisons. Each row links to its compressed verification report, including the solver queries. For every difference there is also a compressed report from a separate certificate-checking process. Each saved query was run in a fresh Z3 process. Fourteen EXB2 interpreter and JIT full-domain comparisons remain open.
+The [verified comparisons](verified.json) contain 31 original-domain rows for model `e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db`. Eighteen are equivalent and thirteen have an observable difference. The [empty-packet controls](short-controls.json) contain 24 supplemental comparisons. Each row links to its compressed verification report, including the solver queries. For every difference there is also a compressed report from a separate certificate-checking process. Each saved query was run in a fresh Z3 process. The eight full-domain EXB2 JIT comparisons remain open.
 
 The five network programs use the original inclusive packet length range 0–1518. The two firewall comparisons against the interpreter image and LLVM AOT cover the entire 256-slot hash-map contract. At the first differing observation for the JIT image, both executions read the same map key, one with width four and the other with width one. Both return action 1. The independently runnable [hash-slot obligations](hash-slots.smt2) check the occupancy mask and tagged-key representation. Both negated lemmas are unsatisfiable.
 
@@ -18,7 +18,7 @@ For the released matmul ELF/AOT pair, remove `packet_64` through `packet_67` fro
 
 ## Shorter packets across the EXB2 interpreter and JIT
 
-All [16 additional comparisons](shorter-packets.json) returned `equivalent` for every packet length from 0 through 8257 and unconstrained packet bytes and context. Each report contains both coverage checks and the unsatisfiable difference query. To reproduce, copy each original EXB2 interpreter or JIT pair manifest next to its source, set only `contract.max_packet_length` to 8257, and run `sailspan verify`. The model reserves one fewer address at the end of the packet range for this control. The 8258-byte inputs require a separate proof, supplied here for the noop and copy interpreters.
+All [16 additional comparisons](shorter-packets.json) returned `equivalent` for every packet length from 0 through 8257 and unconstrained packet bytes and context. Each report contains both coverage checks and the unsatisfiable difference query. To reproduce, copy each original EXB2 interpreter or JIT pair manifest next to its source, set only `contract.max_packet_length` to 8257, and run `sailspan verify`. The model reserves one fewer address at the end of the packet range for this control. The 8258-byte inputs require a separate proof, supplied here for all eight interpreters.
 
 ## Noop interpreter on the entire original domain
 
@@ -37,3 +37,18 @@ The review found two byte representations of a compiler-generated unused paramet
 ## Copy interpreter on the entire original domain
 
 The [release report](reports/copy-ebpf.json.gz) links the actual ELF and packed interpreter and verifies the lexicographic rank at byte PCs 1504 and 1768. Each side checks 308 instruction positions and 324 control-flow edges. The tuple of ranks bounds execution by 17,989,841,130 modeled steps. This is an analytical upper bound over the original domain. Ten induction queries returned unsatisfiable in fresh Z3 processes. The [ranked audit](../ranked/README.md) gives the candidate, the failing inner-rank control and the packet-array memory semantics used at the cuts. An independent reviewer re-solved the contract query and all ten induction queries. The archive records the visited PCs and edges. Reconstructing the edge set and online index-bound checks requires rerunning the CLI.
+
+## All eight EXB2 interpreter images
+
+All eight generated release manifests returned `equivalent` with free packet contents, packet length 0–8258 and the original bindings. For each row the linked source and packed instruction streams agree. Both termination traversals checked the actual Sail transitions from the entry and the invariant cuts. The [verified comparisons](verified.json) include the report, ABI, hashes and certificate selection for each pair. The following counts are for the combined checker. The final column totals induction queries from both images. Each query was checked in a separate Z3 invocation.
+
+| Workload | PCs per image | Edges per image | Induction queries |
+| --- | ---: | ---: | ---: |
+| bsort | 462 | 482 | 22 |
+| copy | 308 | 324 | 10 |
+| fletcher32 | 379 | 399 | 20 |
+| log2 | 519 | 567 | 210 |
+| matmul | 516 | 535 | 18 |
+| noop | 251 | 264 | 4 |
+| prime | 326 | 344 | 26 |
+| strcmp | 410 | 430 | 14 |
