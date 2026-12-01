@@ -140,7 +140,7 @@ fn concrete(input: &BTreeMap<String, String>) -> Result<BTreeMap<String, u64>> {
         .collect()
 }
 
-pub(super) fn run(manifest: &Path, replay: Option<&Path>) -> Result<()> {
+pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     let pair: Pair = serde_json::from_slice(&fs::read(manifest)?)?;
     let dir = manifest.parent().unwrap_or(Path::new("."));
     let left = Loaded::read(dir, &pair.left)?;
@@ -259,7 +259,9 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>) -> Result<()> {
                     field.width == 64 || *value < (1u64 << field.width),
                     "witness value out of range"
                 );
-                predicates.push(format!("(= {} (_ bv{value} {}))", field.name, field.width));
+                if !check {
+                    predicates.push(format!("(= {} (_ bv{value} {}))", field.name, field.width));
+                }
             }
             Ok(values)
         })
@@ -268,6 +270,21 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>) -> Result<()> {
         inputs,
         predicate: format!("(and {})", predicates.join(" ")),
     };
+    if check {
+        let claim = serde_json::from_value(
+            saved.context("missing certificate")?["result"]["counterexample"].clone(),
+        )?;
+        let a = left.execute(&limits, None);
+        let b = right.execute(&limits, None);
+        let queries = equivalence::check_certificate(&contract, &a, &b, &claim)
+            .map_err(anyhow::Error::msg)?;
+        serde_json::to_writer_pretty(
+            std::io::stdout().lock(),
+            &json!({"checked": true, "queries": queries}),
+        )?;
+        println!();
+        return Ok(());
+    }
     let a = left.execute(&limits, values.as_ref());
     let b = right.execute(&limits, values.as_ref());
     evidence["composition"] = json!({"left": a.composition, "right": b.composition});
@@ -278,6 +295,14 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>) -> Result<()> {
             right.execute(&limits, Some(&input)),
         ))
     });
+    evidence["solver"] = String::from_utf8(
+        std::process::Command::new("z3")
+            .arg("-version")
+            .output()?
+            .stdout,
+    )?
+    .trim()
+    .into();
     evidence["result"] = serde_json::to_value(report)?;
     if let Some(old) = saved {
         ensure!(

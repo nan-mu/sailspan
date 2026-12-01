@@ -304,9 +304,12 @@ mod verify;
 
 fn dispatch(args: &[PathBuf]) -> Result<()> {
     match args {
-        [cmd, manifest] if cmd == Path::new("verify") => verify::run(manifest, None),
+        [cmd, manifest] if cmd == Path::new("verify") => verify::run(manifest, None, false),
         [cmd, manifest, report] if cmd == Path::new("replay") => {
-            verify::run(manifest, Some(report))
+            verify::run(manifest, Some(report), false)
+        }
+        [cmd, manifest, report] if cmd == Path::new("check-certificate") => {
+            verify::run(manifest, Some(report), true)
         }
         _ => analyze(args),
     }

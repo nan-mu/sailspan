@@ -42,7 +42,7 @@ pub struct Path {
     pub observations: Vec<Observation>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Observation {
     pub kind: String,
     pub pc: u64,
@@ -72,7 +72,7 @@ pub struct Query {
     pub result: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Counterexample {
     pub input: BTreeMap<String, String>,
     pub left: Vec<Observation>,
@@ -191,6 +191,15 @@ fn differences(left: &[Observation], right: &[Observation]) -> String {
         }
     }
     or(&differences)
+}
+
+fn opposite_first_difference(left: &[Observation], right: &[Observation], first: usize) -> String {
+    let left_event = left.get(first..=first).unwrap_or_default();
+    let right_event = right.get(first..=first).unwrap_or_default();
+    or(&[
+        differences(&left[..first], &right[..first]),
+        format!("(not {})", differences(left_event, right_event)),
+    ])
 }
 
 fn check_obligations(
@@ -403,6 +412,9 @@ fn evaluate(
     for (name, value) in &input {
         pinned.push_str(&format!("(assert (= {name} {value}))\n"));
     }
+    if !report.query("fixed input satisfies contract", pinned.clone())? {
+        return Err("witness input violates the contract".into());
+    }
     let left_trace = concrete_trace(report, &pinned, "left witness", &left[i])?;
     let right_trace = concrete_trace(report, &pinned, "right witness", &right[j])?;
     let fresh_model_execution = replay.is_some();
@@ -418,6 +430,22 @@ fn evaluate(
         .unwrap_or(left_trace.len().min(right_trace.len()));
     if first_difference == left_trace.len() && first_difference == right_trace.len() {
         return Err("pinned witness did not reproduce the observation difference".into());
+    }
+    let l = &left[i];
+    let r = &right[j];
+    let pair = format!(
+        "{pinned}{}{}(assert {})\n(assert {})\n",
+        l.relation.commands, r.relation.commands, l.relation.predicate, r.relation.predicate,
+    );
+    if !report.query("fixed input dual reachability", pair.clone())? {
+        return Err("witness paths are not jointly reachable".into());
+    }
+    let opposing = opposite_first_difference(&l.observations, &r.observations, first_difference);
+    if report.query(
+        "fixed input opposite first difference",
+        format!("{pair}(assert {opposing})\n"),
+    )? {
+        return Err("witness paths permit an opposing first difference".into());
     }
     report.counterexample = Some(Counterexample {
         input,
@@ -519,6 +547,100 @@ fn concrete_trace(
     Ok(trace)
 }
 
+/// Check a fixed claim against regenerated symbolic paths. Archived SMT scripts
+/// and solver results are never used as inputs.
+pub fn check_certificate(
+    contract: &Contract,
+    left: &Execution,
+    right: &Execution,
+    claim: &Counterexample,
+) -> Result<Vec<Query>, String> {
+    let inputs = declarations(contract)?;
+    let predicate = smt::term(&contract.predicate)?;
+    let mut pinned = String::from("(set-option :timeout 10000)\n");
+    for (name, sort) in &inputs {
+        pinned.push_str(&format!("(declare-const {name} {sort})\n"));
+    }
+    pinned.push_str(&format!("(assert {predicate})\n"));
+    if claim.input.len() != contract.inputs.len() {
+        return Err("certificate input has wrong size".into());
+    }
+    for field in &contract.inputs {
+        let value = claim
+            .input
+            .get(&field.name)
+            .ok_or_else(|| format!("missing certificate input {}", field.name))?;
+        let width = value
+            .strip_prefix("#x")
+            .filter(|digits| digits.bytes().all(|digit| digit.is_ascii_hexdigit()))
+            .map(|digits| digits.len().saturating_mul(4))
+            .or_else(|| {
+                value
+                    .strip_prefix("#b")
+                    .filter(|digits| digits.bytes().all(|digit| matches!(digit, b'0' | b'1')))
+                    .map(str::len)
+            });
+        if width != Some(field.width as usize) {
+            return Err(format!("invalid certificate input {}", field.name));
+        }
+        pinned.push_str(&format!("(assert (= {} {value}))\n", field.name));
+    }
+    if !claim
+        .left
+        .iter()
+        .chain(&claim.right)
+        .flat_map(|event| event.fields.values())
+        .all(|value| {
+            let valid = |digits: &str, radix: u32| {
+                !digits.is_empty() && digits.chars().all(|digit| digit.is_digit(radix))
+            };
+            value
+                .strip_prefix("#x")
+                .is_some_and(|digits| valid(digits, 16))
+                || value
+                    .strip_prefix("#b")
+                    .is_some_and(|digits| valid(digits, 2))
+        })
+    {
+        return Err("certificate observation fields must be bit-vector literals".into());
+    }
+    let first = claim.first_difference;
+    if first > claim.left.len().min(claim.right.len())
+        || first == claim.left.len().max(claim.right.len())
+    {
+        return Err("certificate has an invalid first difference".into());
+    }
+    let mut report = Report {
+        verdict: Verdict::Undecided,
+        obligations: Vec::new(),
+        queries: Vec::new(),
+        counterexample: None,
+    };
+    if !report.query("fixed input satisfies contract", pinned.clone())? {
+        return Err("certificate input violates the contract".into());
+    }
+    for (side, execution, expected) in [("left", left, &claim.left), ("right", right, &claim.right)]
+    {
+        confirm_trace(
+            &mut report,
+            &pinned,
+            &inputs,
+            execution,
+            expected,
+            side,
+            true,
+        )?;
+    }
+    let opposing = opposite_first_difference(&claim.left, &claim.right, first);
+    if report.query(
+        "opposite of certified first difference",
+        format!("{pinned}(assert {opposing})\n"),
+    )? {
+        return Err("certificate has an invalid first difference".into());
+    }
+    Ok(report.queries)
+}
+
 fn confirm_replay(
     report: &mut Report,
     pinned: &str,
@@ -526,6 +648,18 @@ fn confirm_replay(
     replay: &Execution,
     expected: &[Observation],
     side: &str,
+) -> Result<(), String> {
+    confirm_trace(report, pinned, inputs, replay, expected, side, false)
+}
+
+fn confirm_trace(
+    report: &mut Report,
+    pinned: &str,
+    inputs: &BTreeMap<String, String>,
+    replay: &Execution,
+    expected: &[Observation],
+    side: &str,
+    exact: bool,
 ) -> Result<(), String> {
     let pending = report.obligations.len();
     check_obligations(pinned, replay, side, inputs, report);
@@ -546,7 +680,28 @@ fn confirm_replay(
             query.clone(),
         )? {
             feasible = true;
-            let difference = differences(&path.observations, expected);
+            let difference = if exact {
+                if path.observations.len() != expected.len() {
+                    "true".into()
+                } else {
+                    let mut terms = Vec::new();
+                    for (actual, claimed) in path.observations.iter().zip(expected) {
+                        if actual.pc != claimed.pc
+                            || actual.kind != claimed.kind
+                            || actual.fields.keys().ne(claimed.fields.keys())
+                        {
+                            terms.push("true".into());
+                            break;
+                        }
+                        terms.extend(actual.fields.iter().map(|(key, value)| {
+                            format!("(distinct {value} {})", claimed.fields[key])
+                        }));
+                    }
+                    or(&terms)
+                }
+            } else {
+                differences(&path.observations, expected)
+            };
             if report.query(
                 &format!("{side} replay path {i} divergence"),
                 format!("{query}(assert {difference})\n"),

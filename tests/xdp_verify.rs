@@ -123,6 +123,24 @@ fn verify_and_replay_the_packet_witness_in_separate_processes() {
     );
     let report: Value = serde_json::from_slice(&replay.stdout).unwrap();
     assert_eq!(report["result"]["verdict"], "different");
+
+    let check = || run(&[Path::new("check-certificate"), &pair, &witness]);
+    let accepted = check();
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    let mut forged: Value = serde_json::from_slice(&verify.stdout).unwrap();
+    let claim = &mut forged["result"]["counterexample"];
+    let first = claim["first_difference"].as_u64().unwrap() as usize;
+    let event = &mut claim["left"][first];
+    let pc = event["pc"].as_u64().unwrap();
+    event["pc"] = json!(pc + 1);
+    fs::write(&witness, serde_json::to_vec(&forged).unwrap()).unwrap();
+    let rejected = check();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("observations differ"));
 }
 
 #[test]
