@@ -15,3 +15,7 @@ To reproduce one row, start with its generated pair manifest. Read the correspon
 ## Symbolic matrix input control
 
 For the released matmul ELF/AOT pair, remove `packet_64` through `packet_67` from the generated candidate input file. This leaves the entire first matrix word symbolic and fixes the other 8263 logical input fields. The normal verification entry returned a witness with the word equal to zero. Both machines wrote 14 to scratch offset 96 in each of two rounds. Repeating with that word fixed to 1 and 2 produced 19 and 24 respectively, matching the low byte of the first dot product. Fixing the word to 256 selected the invalid-element path and neither machine wrote to offset 96. Both traces contained 41 observations on this input and 73 on each of the three valid inputs. Each run used the original release contract, ABI and binaries.
+
+## Shorter packets across the EXB2 interpreter and JIT
+
+All [16 additional comparisons](shorter-packets.json) returned `equivalent` for every packet length from 0 through 8257 and unconstrained packet bytes and context. Each report contains both coverage checks and the unsatisfiable difference query. To reproduce, copy each original EXB2 interpreter or JIT pair manifest next to its source, set only `contract.max_packet_length` to 8257, and run `sailspan verify`. The model reserves one fewer address at the end of the packet range for this control. The 8258-byte inputs remain a separate obligation for each full-domain judgment.
