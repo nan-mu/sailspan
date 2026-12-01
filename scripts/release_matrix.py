@@ -156,11 +156,16 @@ def prepare(archive, size, sha, output):
         pair = output / f"{name}-{mode['name']}.pair.json"
         manifest = {"contract": contract, "left": left, "right": right,
                     "max_steps": 2048, "max_paths": 16384}
-        candidate = {}
+        proof_inputs = {}
         if capacity and mode["name"] == "llvm-aot":
-            candidate["witness_inputs"] = f"{name}.input.json"
-            write_json(output / candidate["witness_inputs"], logical_input(CASES[name]))
-        write_json(pair, {**manifest, **candidate})
+            proof_inputs["witness_inputs"] = f"{name}.input.json"
+            write_json(output / proof_inputs["witness_inputs"], logical_input(CASES[name]))
+        if name == "noop" and is_ebpf:
+            proof_inputs["loop_invariant"] = {
+                "header_pc": 1368, "counter_register": 6, "limit_register": 5,
+                "max_iterations": 65536, "packet_length": 8258, "packet_register": 2,
+            }
+        write_json(pair, {**manifest, **proof_inputs})
         pairs.append(pair)
         if capacity:
             # This supplemental domain reaches only the EXB2 length rejection.
@@ -184,6 +189,11 @@ def verify(binary, pair):
     data = json.loads(report)
     result = data["result"]
     recheck_queries(pair, result["queries"])
+    termination_queries = []
+    if result["verdict"] == "equivalent" and "termination" in data:
+        for side in ("left", "right"):
+            termination_queries.extend(data["termination"][side]["established"]["queries"])
+        recheck_queries(pair, termination_queries)
     certificate_queries = []
     replayed = False
     if result["verdict"] == "different":
@@ -203,6 +213,8 @@ def verify(binary, pair):
     summary = {"verdict": result["verdict"], "standalone_replay": replayed,
                "independently_rechecked_queries": len(result["queries"]),
                "obligations": [o["detail"] for o in result["obligations"]]}
+    if termination_queries:
+        summary["termination_queries"] = len(termination_queries)
     if replayed:
         summary["certificate_queries"] = len(certificate_queries)
         summary["first_difference"] = result["counterexample"]["first_difference"]

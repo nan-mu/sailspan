@@ -447,7 +447,7 @@ mod tests {
                 include_str!("../../model/xdp.ir"),
                 &bytes,
                 &binding,
-                Some(&layout),
+                Some(layout),
                 &limits,
                 &hint,
             )
