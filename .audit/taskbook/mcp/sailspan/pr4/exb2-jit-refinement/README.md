@@ -14,7 +14,11 @@ The relation also fixes the RV32 stack and frame pointers and the callee-save
 slots. Other RV32 registers enter each rule with arbitrary 32-bit values.
 A rule checks both Sail successors with the same symbolic eBPF registers,
 including the destination of each taken or untaken branch. At EXIT it checks
-the action and restored caller state. Each native fragment must reach the
+the action, stack pointer, return-address sentinel and original values of
+s0–s7 from the specified Sail entry. The native invocation starts with the
+remaining registers zero except its bound context and stack pointers. The
+caller-state check is limited to these listed registers and this initial
+state. Each native fragment must reach the
 related boundary within its own bounded execution. No bound on the number of
 visits to an eBPF boundary enters a local query. Thus a successful rule can be
 applied again at a back edge, whenever its memory premises hold.
@@ -91,7 +95,7 @@ field to its JIT pair before running `verify`:
 
 The archived gzip files contain the full local validation, artifact hashes,
 and, for noop, the source proof and the coverage comparison. The other
-seven archived runs used a zero-iteration loop hint to skip whole-program
+seven original archived runs used a zero-iteration loop hint to skip whole-program
 exploration after local validation. The local queries use the original
 bindings and contract capacity and do not depend on the loop hint.
 
@@ -114,3 +118,15 @@ frame, and compose the local rules through all reachable paths to the
 terminal observations. The noop certificate supplies source termination.
 The other seven programs still need whole-domain reachability and
 termination proofs.
+
+## Integrated rerun
+
+The merged verifier reproduced the 251 noop rules with its actual loop
+invariant. The layout check passed and 112 distinct reachable memory PCs
+retained their premises. For the other seven workloads the CLI reproduced
+all recorded rule and entry checks with an ordinary one-step exploration
+budget and no loop hint. The fragment checker uses the actual program
+bytes, layout and original packet capacity independently of that budget.
+To repeat this supplemental pass, add the appropriate `jit_boundaries`
+as above and set `max_steps` to 1. These seven runs returned `undecided`
+for the whole-program question.
