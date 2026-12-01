@@ -170,9 +170,28 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>) -> Result<()> {
         .transpose()?;
     // No input may be dropped merely to fit the model's backing object.
     if limits.packet_capacity > whole_model::MAX_PACKET_LENGTH {
-        evidence["result"] = json!({"verdict":"undecided","obligations":[
-            format!("model supports packets up to {} bytes, contract requires {}",whole_model::MAX_PACKET_LENGTH,limits.packet_capacity)
-        ]});
+        let impossible = domain.min_packet_length > domain.max_packet_length
+            || domain
+                .fixed_bytes
+                .keys()
+                .any(|i| *i >= domain.max_packet_length);
+        let (verdict, detail) = if impossible {
+            (
+                "invalid_contract",
+                "contract has no legal packet length".to_owned(),
+            )
+        } else {
+            (
+                "undecided",
+                format!(
+                    "model supports packets up to {} bytes, contract requires {}",
+                    whole_model::MAX_PACKET_LENGTH,
+                    limits.packet_capacity
+                ),
+            )
+        };
+        evidence["result"] = json!({"verdict":verdict,"obligations":[{"pc":null,"detail":detail,"relation":null}],
+            "queries":[],"counterexample":null});
     } else {
         let inputs = whole_model::inputs(&limits);
         let mut predicates = vec![
@@ -245,12 +264,14 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>) -> Result<()> {
             ))
         });
         evidence["result"] = serde_json::to_value(report)?;
-        if let Some(old) = saved {
-            ensure!(
-                old["result"]["counterexample"] == evidence["result"]["counterexample"],
-                "replay did not reproduce the recorded observations and first difference"
-            );
-        }
+    }
+    if let Some(old) = saved {
+        ensure!(
+            evidence["result"]["verdict"] == "different"
+                && evidence["result"]["counterexample"].is_object()
+                && old["result"]["counterexample"] == evidence["result"]["counterexample"],
+            "replay did not reproduce the recorded observations and first difference"
+        );
     }
     serde_json::to_writer_pretty(std::io::stdout().lock(), &evidence).map_err(|e| anyhow!(e))?;
     println!();

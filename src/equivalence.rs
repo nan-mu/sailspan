@@ -301,6 +301,17 @@ fn evaluate(
     }
     check_obligations(&base, left, "left", &inputs, report);
     check_obligations(&base, right, "right", &inputs, report);
+    // A difference only needs a single fully resolved shared input. Exclude
+    // the entire input projection of each reachable, unfinished model path.
+    let mut witness_domain = base.clone();
+    for (i, obligation) in report.obligations.iter().enumerate() {
+        let Some(relation) = &obligation.relation else {
+            return Ok(());
+        };
+        let path = BoundRelation::new(relation, &format!("__pending_{i}"), &inputs)?;
+        witness_domain.push_str(&path.commands);
+        witness_domain.push_str(&format!("(assert (not {}))\n", path.coverage));
+    }
     let left_fresh = prepare(left, "__left_fresh", &inputs)?;
     let right_fresh = prepare(right, "__right_fresh", &inputs)?;
     let left = prepare(left, "__left", &inputs)?;
@@ -345,13 +356,7 @@ fn evaluate(
         }
     }
 
-    // An unresolved path may introduce additional allowed observations or
-    // invalidate the claimed behavior at the witness.
-    if !report.obligations.is_empty() {
-        return Ok(());
-    }
-
-    let mut cross = PairQuery::new(&base, &left, &right);
+    let mut cross = PairQuery::new(&witness_domain, &left, &right);
     for (i, left) in left.iter().enumerate() {
         for (j, right) in right.iter().enumerate() {
             cross.add(i, j, left, right);
@@ -363,7 +368,9 @@ fn evaluate(
     let indices = std::mem::take(&mut cross.indices);
     let query = cross.finish();
     if !report.query("cross-program difference", query.clone())? {
-        report.verdict = Verdict::Equivalent;
+        if report.obligations.is_empty() {
+            report.verdict = Verdict::Equivalent;
+        }
         return Ok(());
     }
     let mut values = model_values(report, "shared counterexample input", query, &terms)?;

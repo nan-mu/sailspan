@@ -178,3 +178,26 @@ fn evidence_omits_unused_inputs_and_factors_branch_pairs() {
             .all(|q| !q.smtlib.contains("unused_packet_"))
     );
 }
+
+#[test]
+fn a_witness_can_exclude_an_unfinished_path_on_other_inputs() {
+    let left = execution(vec![path("true", "#x02", false)]);
+    let mut right = execution(vec![path("(= v1 #x00)", "#x01", false)]);
+    right.obligations.push(Obligation {
+        pc: Some(34),
+        detail: "unmodeled helper".into(),
+        relation: Some(path("(distinct v1 #x00)", "#x00", false).relation),
+    });
+    let result = verify_with_replay(&contract("true"), &left, &right, |_| {
+        Ok((left.clone(), right.clone()))
+    });
+    assert!(
+        matches!(result.verdict, Verdict::Different),
+        "{:?}",
+        result.obligations
+    );
+    assert_eq!(
+        result.counterexample.unwrap().input["packet_length"],
+        "#x00"
+    );
+}

@@ -187,3 +187,74 @@ fn compares_published_drop_program_across_both_machine_representations() {
         );
     }
 }
+
+#[test]
+fn replay_requires_a_concrete_difference_for_the_requested_domain() {
+    let pair = json!({"left":artifact("drop"),"right":artifact("drop"),"contract":{"max_packet_length":10000}});
+    let mut report = run_pair(pair.clone());
+    assert_eq!(report["result"]["verdict"], "undecided");
+    report["result"]["verdict"] = json!("different");
+    let tmp = tempfile::tempdir().unwrap();
+    let manifest = tmp.path().join("pair.json");
+    let witness = tmp.path().join("report.json");
+    fs::write(&manifest, pair.to_string()).unwrap();
+    fs::write(&witness, report.to_string()).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_sailspan"))
+        .arg("replay")
+        .arg(manifest)
+        .arg(witness)
+        .output()
+        .unwrap();
+    assert!(!run.status.success());
+}
+
+#[test]
+fn register_indirect_jump_cannot_be_proved_by_following_fallthrough() {
+    let mut side = artifact("drop");
+    let mut file = fs::read(side["program"].as_str().unwrap()).unwrap();
+    let program = sailspan::program::inspect(&file).unwrap();
+    let entry = program
+        .sections
+        .iter()
+        .flat_map(|s| &s.entries)
+        .find(|e| e.name == "drop")
+        .unwrap();
+    let offset = program.instructions[entry.instruction].file_offset as usize;
+    file[offset..offset + 8].copy_from_slice(&[0x0d, 0, 0, 0, 0, 0, 0, 0]);
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("jump.o");
+    fs::write(&path, file).unwrap();
+    side["program"] = json!(path);
+    let report = run_pair(json!({"left":side,"right":side,"contract":{"max_packet_length":1}}));
+    assert_eq!(report["result"]["verdict"], "undecided");
+}
+
+#[test]
+fn released_case_swap_compilers_preserve_actions_but_can_reorder_writes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xdp/v0.1.3/case_swap");
+    for (mode, expected) in [("jit", "equivalent"), ("llvm-aot", "different")] {
+        let run = Command::new(env!("CARGO_BIN_EXE_sailspan"))
+            .arg("verify")
+            .arg(root.join(format!("{mode}.pair.json")))
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(
+            report["result"]["verdict"], expected,
+            "{}",
+            report["result"]["obligations"]
+        );
+        if mode == "llvm-aot" {
+            // The release disassembly stores byte 81 first on eBPF and byte 40 on AOT.
+            let w = &report["result"]["counterexample"];
+            assert_eq!(w["first_difference"], 0);
+            assert_eq!(w["left"][0]["fields"]["offset"], "#x0000000000000051");
+            assert_eq!(w["right"][0]["fields"]["offset"], "#x0000000000000028");
+        }
+    }
+}

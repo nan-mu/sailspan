@@ -255,7 +255,10 @@ function bpf_step(w : bits(64), extra : bits(64)) -> unit = {
   else if w[7..5] == 0b011 & cls == 0b011 then { let _ = access(a+offset,width,true,get_reg(s),w); () }
   else if cls == 0b101 | cls == 0b110 then {
     let disp = if cls == 0b110 & op == 0x0 then imm else offset;
-    if op == 0x0 then xdp_pc = xdp_pc + (disp << 3)
+    if op == 0x0 then {
+      if w[7..0] == 0x05 | w[7..0] == 0x06 then xdp_pc = xdp_pc + (disp << 3)
+      else bad(w)
+    }
     else if op == 0x8 | op == 0x9 | op == 0xe | op == 0xf then bad(w)
     else {
       let aa : bits(64) = if cls != 0b110 then a else if op == 0x6 | op == 0x7 | op == 0xc | op == 0xd then sign_extend(a[31..0]) else zero_extend(a[31..0]);
