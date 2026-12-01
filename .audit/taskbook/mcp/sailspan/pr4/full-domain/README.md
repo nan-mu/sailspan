@@ -53,6 +53,12 @@ All eight generated release manifests returned `equivalent` with free packet con
 | prime | 326 | 344 | 26 |
 | strcmp | 410 | 430 | 14 |
 
+### Independent interpreter review
+
+An independent reviewer rebuilt the CLI from clean commit `83eb753`, extracted the eight released interpreters, checked their bytes against the ELF objects and reran all eight proofs. The decompressed verification reports matched the archived reports byte for byte. Separate Z3 processes returned `unsat` for all 324 induction queries and `sat` for all eight contracts. All 3,345 modeled control-flow edges agreed with their release instruction encodings. Thirty executions with the pinned upstream interpreter visited all 25 cuts and 2,701 distinct edges across the programs. Three CLI controls exercised an incorrect stride, a constant rank and a missing cut. Each produced `undecided` on the original program pair. [Independent report](interpreter-review.md)
+
+The [review archive](interpreter-review.tar.gz) contains the original scripts, query logs, concrete traces and negative-control reports. To repeat the review, unpack it into a temporary directory, copy its five Python scripts to a fresh output directory and run the commands in the report from the repository root. Supply the directory containing the release archives to `run.py prepare`. For `traces.py`, set its `build_interpreter` checkout argument to your local libbpf-mcu repository containing commit `ce6693a`. The review's eight positive reports are preserved in [reports](reports/) under the names `<workload>-ebpf.json.gz`.
+
 ## Noop JIT on the entire original domain
 
 The [combined report](reports/noop-jit.json.gz) discharges source termination, the native entry relation, stack relocation, reachable memory and register premises, instruction refinement and native termination. It records 162 prestate memory checks at 120 distinct source PCs. The original eBPF stack top is `0x4000`, and the corresponding native data-stack top is `0x3fb0`. The native step bound is 159,406,848. The release runner rechecked all 438 solver queries in separate Z3 processes. Changing the offset of the native packet store or overlapping the frame and full packet caused the CLI to return `undecided`. The [composition notes](../exb2-jit-refinement/README.md#noop-full-domain-composition) include the commands and the precise entry-state assumptions.
