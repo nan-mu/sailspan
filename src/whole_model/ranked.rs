@@ -315,6 +315,7 @@ fn arbitrary_cut<'a>(
     let mut frame = unfreeze_frame(&freeze_frame(&initial.frame));
     let ctx = smt::Context::new(smt::Config::new());
     let mut solver = Solver::new(&ctx);
+    let packet = super::super::vector::arbitrary_packet(&mut solver);
     let mut fresh =
         |width| Value::Symbolic(solver.declare_const(Ty::BitVec(width), SourceLoc::unknown()));
     let mut regs: Vec<_> = (0..32).map(|_| fresh(64)).collect();
@@ -348,10 +349,7 @@ fn arbitrary_cut<'a>(
         ("xdp_pc", bv(pc, 64)),
         ("xdp_len", length),
         ("xdp_regs", Value::Vector(regs)),
-        (
-            "xdp_packet",
-            Value::Vector((0..MAX_PACKET_LENGTH).map(|_| fresh(8)).collect()),
-        ),
+        ("xdp_packet", packet),
         ("xdp_stack", Value::Vector(stack)),
         (
             "xdp_ctx_extra",
@@ -431,6 +429,7 @@ pub fn prove_ranked_ebpf(
             binding,
             limits,
             None,
+            true,
             |shared, _, isa, pc, initial| {
                 let mut evaluator = Evaluator {
                     shared,
@@ -536,6 +535,140 @@ pub fn prove_ranked_ebpf(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packet_array_preserves_ordered_sail_observations() {
+        use crate::whole_model::{image::Image, vector::arbitrary_packet};
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+
+        let words = [
+            0x0000_0011_0000_0672u64, // *(u8 *)(r6 + 0) = 0x11
+            0x0000_0022_0000_0672,    // *(u8 *)(r6 + 0) = 0x22
+            0x0000_0000_0000_6071,    // w0 = *(u8 *)(r6 + 0)
+            0x0000_0000_0001_0673,    // *(u8 *)(r6 + 1) = w0
+            0x0000_0000_0002_6071,    // w0 = *(u8 *)(r6 + 2)
+            0x95,                     // exit
+        ];
+        let bytes: Vec<_> = words.into_iter().flat_map(u64::to_le_bytes).collect();
+        let layout = r#"{
+            "schema":"libbpf-mcu.portable-image.v1","program":"test","mode":"ebpf",
+            "base":0,"entry_offset":0,"alignment":8,"maps":[],"fixups":[],
+            "regions":[{"name":"xdp","kind":"code","offset":0,"size":48,"alignment":8}]
+        }"#;
+        let binding = Binding::new(Isa::Ebpf, "0".into());
+        let image = Image::load_with_layout(&bytes, &binding, Some(layout), None).unwrap();
+        let limits = Limits {
+            packet_capacity: MAX_PACKET_LENGTH,
+            ..Limits::default()
+        };
+        with_initial(
+            include_str!("../../model/xdp.ir"),
+            &image,
+            &binding,
+            &limits,
+            None,
+            true,
+            |shared, _, isa, pc, mut state| {
+                let loc = SourceLoc::unknown();
+                let ctx = smt::Context::new(smt::Config::new());
+                let mut solver = Solver::new(&ctx);
+                let packet = arbitrary_packet(&mut solver);
+                let offset = solver.declare_const(Ty::BitVec(64), loc);
+                solver.assert(Term::Bvule(
+                    Box::new(Term::Var(offset)),
+                    Box::new(bits64(MAX_PACKET_LENGTH as u64 - 3, 64)),
+                ));
+                let addr = solver.define_const(
+                    Term::Bvadd(
+                        Box::new(bits64(binding.packet_base, 64)),
+                        Box::new(Term::Var(offset)),
+                    ),
+                    loc,
+                );
+                let mut regs = vector(shared, &state, "xdp_regs")?.to_vec();
+                regs[6] = Value::Symbolic(addr);
+                for (ident, value) in [
+                    ("xdp_packet", packet.clone()),
+                    ("xdp_regs", Value::Vector(regs)),
+                    ("xdp_len", bv(MAX_PACKET_LENGTH as u64, 64)),
+                ] {
+                    state
+                        .frame
+                        .regs_mut()
+                        .assign(name(shared, ident)?, value, shared);
+                }
+                state.checkpoint = smt::checkpoint(&mut solver);
+                let mut evaluator = Evaluator {
+                    shared,
+                    image: &image,
+                    isa,
+                    pc,
+                    events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
+                    task: TaskState::new(),
+                    remaining_expansions: 16,
+                };
+                let mut outputs = evaluator.node(
+                    &[0, 8, 16, 24, 32, 40],
+                    LocalInput {
+                        state,
+                        remaining_steps: 6,
+                    },
+                )?;
+                assert_eq!(outputs.len(), 1);
+                let output = outputs.pop().unwrap();
+                let Transfer::Terminate(checkpoint) = output.transfer else {
+                    panic!("Sail did not reach exit");
+                };
+                let [first, second, third, finish] = output.observations.as_slice() else {
+                    panic!("unexpected Sail observations: {:?}", output.observations);
+                };
+                for event in [first, second, third] {
+                    assert_eq!(event.kind, "packet_write");
+                    assert_eq!(event.fields["width"], "#x01");
+                }
+                assert_eq!(finish.kind, "finish");
+                let expected = format!(
+                    "(and (= {} v{offset}) (= {} #x0000000000000011)
+                          (= {} v{offset}) (= {} #x0000000000000022)
+                          (= {} (bvadd v{offset} (_ bv1 64))) (= {} #x0000000000000022)
+                          (= {} ((_ zero_extend 56)
+                            (select {} ((_ zero_extend 64) (bvadd v{offset} (_ bv2 64)))))))",
+                    first.fields["offset"],
+                    first.fields["value"],
+                    second.fields["offset"],
+                    second.fields["value"],
+                    third.fields["offset"],
+                    third.fields["value"],
+                    finish.fields["action"],
+                    relation::value_expr(&packet)?,
+                );
+                let solver = Solver::from_checkpoint(&ctx, checkpoint);
+                let trace =
+                    relation::capture(shared, &solver, &Default::default(), &Default::default())?;
+                let mut z3 = Command::new("z3")
+                    .args(["-in", "-smt2"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                writeln!(
+                    z3.stdin.take().unwrap(),
+                    "{}(assert {})\n(assert (not {expected}))\n(check-sat)",
+                    trace.smtlib,
+                    trace.predicate
+                )
+                .unwrap();
+                let result = z3.wait_with_output().unwrap();
+                assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "unsat");
+                assert!(result.status.success());
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
 
     #[test]
     fn checks_rank_across_two_cuts_and_rejects_missing_progress() {

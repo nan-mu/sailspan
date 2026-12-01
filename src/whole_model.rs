@@ -315,6 +315,7 @@ fn execute_inner(
         binding,
         limits,
         concrete,
+        false,
         |shared, inputs, isa, pc, state| {
             local::compose(shared, &image, limits, inputs, isa, pc, state)
         },
@@ -358,6 +359,7 @@ fn with_initial<T>(
     binding: &Binding,
     limits: &Limits,
     concrete: Option<&BTreeMap<String, u64>>,
+    array_packet_at_cuts: bool,
     run: impl for<'ir> FnOnce(
         &State<'ir>,
         &Inputs,
@@ -370,7 +372,7 @@ fn with_initial<T>(
     let mut defs = IrParser::new()
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
-    vector::install(&mut defs);
+    vector::install(&mut defs, array_packet_at_cuts);
     let extent_register = symbols.get(&zencode::encode("xdp_packet_extent"));
     if extent_register.is_none() && limits.packet_capacity > LEGACY_PACKET_EXTENT {
         return Err("model lacks extended packet storage".into());

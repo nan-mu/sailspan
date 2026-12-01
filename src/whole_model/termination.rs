@@ -308,6 +308,7 @@ pub fn prove_ebpf_termination(
             binding,
             limits,
             None,
+            false,
             |shared, _, isa, pc, initial| {
                 let mut evaluator = Evaluator {
                     shared,
