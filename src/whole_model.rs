@@ -35,7 +35,9 @@ mod maps;
 mod portable;
 mod vector;
 pub use local::ranked::{RankedCertificate, RankedProof, prove_ranked_ebpf};
-pub use local::termination::{LoopInvariant, Termination, prove_ebpf_termination};
+pub use local::termination::{
+    LoopInvariant, Termination, prove_ebpf_termination, prove_ebpf_termination_for_jit,
+};
 pub use maps::{MapBinding, MapContract, MapKind};
 
 fn is_reviewed_model(ir: &str) -> bool {

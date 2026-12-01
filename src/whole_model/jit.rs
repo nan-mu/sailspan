@@ -1,6 +1,9 @@
 //! Local translation validation for the mapless libbpf-mcu RV32 ABI.
 //! Candidate boundaries select bytes. Both sides' transitions come from Jib.
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 use isla_lib::{
     bitvector::b129::B129,
@@ -26,13 +29,18 @@ use super::{
     name, reg,
 };
 use crate::{
+    equivalence::Query,
     model::{call_model, local_config, panic_detail},
-    relation::value_smt,
+    relation::{self, value_smt},
 };
 
+mod memory;
+pub use memory::JitMemory;
+
 const RETURN_ADDRESS: u64 = 0xffff_ffff;
+const MAX_FRAGMENT_STEPS: usize = 128;
 const FRAME: u64 = 592;
-const BPF_STACK: u64 = 512;
+pub(super) const BPF_STACK: u64 = 512;
 const SAVED: [usize; 9] = [1, 8, 9, 18, 19, 20, 21, 22, 23];
 // Low and high words. R6–R9 instead use distinct private spill locations.
 const PAIRS: [(usize, usize); 11] = [
@@ -55,7 +63,111 @@ pub struct JitValidation {
     pub entry: Result<(), String>,
     pub rules: Vec<JitRule>,
     pub full_domain_layout: Result<(), String>,
-    pub remaining: Vec<String>,
+    pub stack_relocation: StackRelocation,
+    pub entry_queries: Vec<Query>,
+}
+
+impl JitValidation {
+    /// Check the premises of forward simulation after a successful source
+    /// entry/cut proof. The caller supplies coverage and memory checks from
+    /// that same traversal of the bound source program.
+    pub fn compose<'a>(
+        &'a self,
+        source_pcs: &BTreeSet<u64>,
+        memory: Option<&'a JitMemory>,
+    ) -> JitComposition<'a> {
+        let mut uncovered = source_pcs.clone();
+        let mut unchecked_memory = Vec::new();
+        for rule in &self.rules {
+            if rule.result.is_ok()
+                && uncovered.remove(&rule.ebpf_pc)
+                && rule.condition.is_some()
+                && !memory.is_some_and(|proof| proof.checked_objects.contains_key(&rule.ebpf_pc))
+            {
+                unchecked_memory.push(rule.ebpf_pc);
+            }
+        }
+        let mut remaining = Vec::new();
+        if self.entry.is_err() {
+            remaining.push("JIT invocation prologue does not establish the state relation");
+        }
+        if self.full_domain_layout.is_err() {
+            remaining.push("JIT layout is unproved for the original domain");
+        }
+        if !uncovered.is_empty() {
+            remaining.push("reachable eBPF PCs lack a successful JIT step rule");
+        }
+        if !unchecked_memory.is_empty() || !memory.is_some_and(|proof| proof.failures.is_empty()) {
+            remaining
+                .push("JIT memory or register premises are unproved at reachable source prestates");
+        }
+        JitComposition {
+            established: remaining.is_empty(),
+            source_terminates: true,
+            entry: &self.entry,
+            full_domain_layout: &self.full_domain_layout,
+            uncovered_source_pcs: uncovered,
+            unchecked_memory_pcs: unchecked_memory,
+            memory_premise_failures: memory.map(|proof| proof.failures.as_slice()),
+            remaining,
+        }
+    }
+
+    pub fn native_step_bound(&self, source_steps: u64) -> u128 {
+        // Each source step runs one native fragment, plus the entry prologue.
+        (u128::from(source_steps) + 1) * MAX_FRAGMENT_STEPS as u128
+    }
+}
+
+#[derive(Serialize)]
+pub struct JitComposition<'a> {
+    pub established: bool,
+    source_terminates: bool,
+    entry: &'a Result<(), String>,
+    full_domain_layout: &'a Result<(), String>,
+    uncovered_source_pcs: BTreeSet<u64>,
+    unchecked_memory_pcs: Vec<u64>,
+    memory_premise_failures: Option<&'a [String]>,
+    pub remaining: Vec<&'static str>,
+}
+
+/// Byte addresses used by the release frame. The ranges are half-open.
+#[derive(Serialize)]
+pub struct StackRelocation {
+    source_data: Range<u64>,
+    native_data: Range<u64>,
+    native_private: Range<u64>,
+}
+
+impl StackRelocation {
+    fn new(source_top: u64, native_top: u64) -> Result<Self, String> {
+        let source_base = source_top
+            .checked_sub(BPF_STACK)
+            .ok_or("source data stack underflows")?;
+        let native_base = native_top
+            .checked_sub(FRAME)
+            .ok_or("JIT frame underflows")?;
+        let data_end = native_base + BPF_STACK;
+        let private_start = native_top - 17 * 4;
+        if data_end > private_start || !native_top.is_multiple_of(16) {
+            return Err("JIT data stack overlaps the aligned save and spill area".into());
+        }
+        Ok(Self {
+            source_data: source_base..source_top,
+            native_data: native_base..data_end,
+            native_private: private_start..native_top,
+        })
+    }
+
+    fn translate(&self, address: Term) -> Term {
+        Exp::Bvadd(
+            Box::new(address),
+            Box::new(bits64(
+                self.native_data.start.wrapping_sub(self.source_data.start),
+                64,
+            )),
+        )
+    }
 }
 
 #[derive(Serialize)]
@@ -67,6 +179,51 @@ pub struct JitRule {
     pub rv32_end_offset: u64,
     pub condition: Option<&'static str>,
     pub result: Result<(), String>,
+    pub queries: Vec<Query>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub(super) struct MemoryAccess {
+    pub base: usize,
+    pub displacement: i16,
+    pub width: u32,
+    pub write: bool,
+}
+
+impl MemoryAccess {
+    pub(super) fn decode(word: u64) -> Option<Self> {
+        let opcode = word & 255;
+        let class = opcode & 7;
+        if opcode & 0xe0 != 0x60 || !matches!(class, 1..=3) {
+            return None;
+        }
+        let write = class != 1;
+        Some(Self {
+            base: ((word >> if write { 8 } else { 12 }) & 15) as usize,
+            displacement: (word >> 16) as i16,
+            width: match (opcode >> 3) & 3 {
+                0 => 4,
+                1 => 2,
+                2 => 1,
+                _ => 8,
+            },
+            write,
+        })
+    }
+
+    pub(super) fn requires_stack(self) -> bool {
+        self.write && self.width > 1
+    }
+
+    pub(super) fn address(self, registers: &[Value]) -> Result<Term, String> {
+        let base = registers
+            .get(self.base)
+            .ok_or("invalid memory base register")?;
+        Ok(Exp::Bvadd(
+            Box::new(term(base)?),
+            Box::new(bits64(i64::from(self.displacement) as u64, 64)),
+        ))
+    }
 }
 
 type Term = Exp<Sym>;
@@ -309,12 +466,30 @@ fn equals(a: &Value, b: &Value) -> Result<Term, String> {
     Ok(eq(term(a)?, term(b)?))
 }
 
-fn prove(solver: &mut Solver<B129>, checks: Vec<(&str, Term)>) -> Result<(), String> {
+fn prove(
+    shared: &State,
+    solver: &mut Solver<B129>,
+    checks: Vec<(&str, Term)>,
+    purpose: String,
+) -> Result<Query, String> {
     let conjunction = checks.iter().fold(Exp::Bool(true), |acc, (_, expr)| {
         Exp::And(Box::new(acc), Box::new(expr.clone()))
     });
-    match solver.check_sat_with(&Exp::Not(Box::new(conjunction)), SourceLoc::unknown()) {
-        SmtResult::Unsat => Ok(()),
+    let negated = Exp::Not(Box::new(conjunction));
+    match solver.check_sat_with(&negated, SourceLoc::unknown()) {
+        SmtResult::Unsat => {
+            solver.assert(negated);
+            let relation =
+                relation::capture(shared, solver, &Default::default(), &Default::default())?;
+            Ok(Query {
+                purpose,
+                smtlib: format!(
+                    "{}(assert {})\n(check-sat)\n",
+                    relation.smtlib, relation.predicate
+                ),
+                result: "unsat".into(),
+            })
+        }
         SmtResult::Unknown => Err("solver returned unknown on the negated rule".into()),
         SmtResult::Sat => {
             for (description, expr) in checks {
@@ -336,6 +511,7 @@ struct Validator<'a, 'b> {
     epilogue: u64,
     code_end: u64,
     ctx_base: u64,
+    stack: &'b StackRelocation,
 }
 
 impl<'a> Validator<'a, '_> {
@@ -460,7 +636,7 @@ impl<'a> Validator<'a, '_> {
             }
             let allowed = (start..end).contains(&pc)
                 || (finishing && (self.epilogue..self.code_end).contains(&pc));
-            if count == 128 || !allowed || !pc.is_multiple_of(4) {
+            if count == MAX_FRAGMENT_STEPS || !allowed || !pc.is_multiple_of(4) {
                 return Err(format!(
                     "native path does not reach its related boundary (at {pc:#x})"
                 ));
@@ -536,7 +712,7 @@ impl<'a> Validator<'a, '_> {
                     if access.width == width && access.write == writing =>
                 {
                     if let Some(addr) = private {
-                        if as_u64(&access.address) != Some(addr) {
+                        if as_u64(&access.address) != Some(addr) || addr % 4 != 0 {
                             return Err(
                                 "Sail private access address disagrees with its prediction".into(),
                             );
@@ -563,7 +739,7 @@ impl<'a> Validator<'a, '_> {
         Ok(())
     }
 
-    fn entry(&self, entry: u64, first: u64) -> Result<(), String> {
+    fn entry(&self, entry: u64, first: u64, queries: &mut Vec<Query>) -> Result<(), String> {
         let ctx = context();
         let mut solver = Solver::new(&ctx);
         let mut registers = vec![bv(0, 64); 32];
@@ -589,7 +765,7 @@ impl<'a> Validator<'a, '_> {
             for i in 0..11 {
                 let expected = match i {
                     1 => self.ctx_base,
-                    10 => self.top - FRAME + BPF_STACK,
+                    10 => self.stack.native_data.end,
                     _ => 0,
                 };
                 checks.push((
@@ -597,10 +773,12 @@ impl<'a> Validator<'a, '_> {
                     eq(self.native_pair(i, &native)?, bits64(expected, 64)),
                 ));
             }
-            prove(
+            queries.push(prove(
+                self.jib.shared,
                 &mut Solver::from_checkpoint(&ctx, native.checkpoint),
                 checks,
-            )?;
+                format!("JIT invocation prologue at RV32 PC {entry:#x}"),
+            )?);
         }
         Ok(())
     }
@@ -612,7 +790,7 @@ impl<'a> Validator<'a, '_> {
         start: u64,
         end: u64,
         boundaries: &BTreeMap<u64, u64>,
-    ) -> (Option<&'static str>, Result<(), String>) {
+    ) -> (Option<&'static str>, Result<(), String>, Vec<Query>) {
         let ctx = context();
         let mut solver = Solver::new(&ctx);
         let mut left_registers = vec![bv(0, 64); 32];
@@ -628,10 +806,10 @@ impl<'a> Validator<'a, '_> {
         let mut private = self.private();
         for (i, bpf) in left_registers.iter_mut().enumerate().take(11) {
             if i == 10 {
-                *bpf = bv(self.top - FRAME + BPF_STACK, 64);
+                *bpf = bv(self.stack.source_data.end, 64);
                 self.set_pair(
                     i,
-                    bpf.clone(),
+                    bv(self.stack.native_data.end, 64),
                     bv(0, 64),
                     &mut right_registers,
                     &mut private,
@@ -646,22 +824,26 @@ impl<'a> Validator<'a, '_> {
         }
         let memory = fresh(&mut solver, 64);
         let opcode = insn.word & 255;
-        let memory_class = opcode & 0xe0 == 0x60 && matches!(opcode & 7, 1..=3);
-        let width = match (opcode >> 3) & 3 {
-            0 => 4,
-            1 => 2,
-            2 => 1,
-            _ => 8,
-        };
-        let split_write = memory_class && opcode & 7 != 1 && width > 1;
-        let mut condition = memory_class.then_some("the complete access is defined in the shared packet, context or 512-byte data stack, outside the JIT save and spill slots, and fits RV32");
+        let access = MemoryAccess::decode(insn.word);
+        let width = access.map_or(0, |access| access.width);
+        let condition = access.map(|shape| {
+            if shape.base == 10 {
+                "the complete r10-relative access stays in the relocated 512-byte stack"
+            } else {
+                "the complete access is defined in the common packet or context and fits RV32"
+            }
+        });
+        let mut queries = Vec::new();
         let result = (|| {
             // Calls and helpers change state besides the machine register file
             // and the one memory access currently handled by the checker.
             if opcode == 0x85 {
                 return Err("eBPF calls and helpers are outside this checker".into());
             }
-            let read = if memory_class && opcode & 7 == 1 {
+            if access.is_some_and(|shape| shape.base != 10 && shape.requires_stack()) {
+                return Err("split store requires a direct data-stack reference".into());
+            }
+            let read = if access.is_some_and(|shape| !shape.write) {
                 define(
                     &mut solver,
                     zext(slice(term(&memory)?, 0, width * 8), width * 8),
@@ -669,6 +851,9 @@ impl<'a> Validator<'a, '_> {
             } else {
                 bv(0, 64)
             };
+            let expected_address = access
+                .map(|shape| shape.address(&left_registers))
+                .transpose()?;
             let left = self.jib.step(
                 self.jib.frame(pc, left_registers),
                 smt::checkpoint(&mut solver),
@@ -681,52 +866,39 @@ impl<'a> Validator<'a, '_> {
                     .access
                     .as_ref()
                     .map(|access| (access.width, access.write))
-                    != memory_class.then_some((width, opcode & 7 != 1))
+                    != access.map(|shape| (shape.width, shape.write))
                 {
                     return Err("unexpected eBPF memory transition".into());
                 }
                 let left_regs = self.jib.registers(&step.frame)?;
                 let mut solver = Solver::from_checkpoint(&ctx, step.checkpoint);
-                if let Some(access) = &step.access {
-                    let addr = term(&access.address)?;
-                    {
-                        let upper = self.top - FRAME + BPF_STACK;
+                let mut native_address = None;
+                if let (Some(shape), Some(access)) = (access, &step.access) {
+                    let source_addr = term(&access.address)?;
+                    if shape.base == 10 {
+                        let upper = self.stack.source_data.end;
                         let range = Exp::And(
                             Box::new(Exp::Bvuge(
-                                Box::new(addr.clone()),
-                                Box::new(bits64(upper - BPF_STACK, 64)),
+                                Box::new(source_addr.clone()),
+                                Box::new(bits64(self.stack.source_data.start, 64)),
                             )),
                             Box::new(Exp::Bvule(
-                                Box::new(addr.clone()),
+                                Box::new(source_addr.clone()),
                                 Box::new(bits64(upper - u64::from(width), 64)),
                             )),
                         );
-                        match solver.check_sat_with(
-                            &Exp::Not(Box::new(range.clone())),
-                            SourceLoc::unknown(),
-                        ) {
-                            SmtResult::Unsat => condition = None,
-                            SmtResult::Sat if split_write => {
-                                condition =
-                                    Some("the complete store stays in the 512-byte data stack");
-                            }
-                            SmtResult::Sat => {}
-                            SmtResult::Unknown => {
-                                return Err("unknown eBPF data-stack containment".into());
-                            }
-                        }
-                        // A split store has equal bytes but distinct observation
-                        // widths on a packet or context. Only stack splits close.
-                        if split_write {
-                            solver.assert(range);
-                        }
+                        solver.assert(range);
                     }
-                    if !split_write {
-                        solver.assert(Exp::Bvule(
-                            Box::new(addr),
-                            Box::new(bits64(u64::from(u32::MAX) - u64::from(width - 1), 64)),
-                        ));
-                    }
+                    let addr = if shape.base == 10 {
+                        self.stack.translate(source_addr)
+                    } else {
+                        source_addr
+                    };
+                    solver.assert(Exp::Bvule(
+                        Box::new(addr.clone()),
+                        Box::new(bits64(u64::from(u32::MAX) - u64::from(width - 1), 64)),
+                    ));
+                    native_address = Some(addr);
                     if solver.check_sat(SourceLoc::unknown()) != SmtResult::Sat {
                         return Err(
                             "could not establish a nonempty local access precondition".into()
@@ -753,14 +925,32 @@ impl<'a> Validator<'a, '_> {
                     self.follow(initial, start, end, target, &memory, step.finish.is_some())?
                 {
                     let mut checks = Vec::new();
-                    compare_access(step.access.as_ref(), &native.accesses, &mut checks)?;
+                    if let (Some(access), Some(expected)) = (&step.access, &expected_address) {
+                        checks.push((
+                            "Sail source effective address",
+                            eq(term(&access.address)?, expected.clone()),
+                        ));
+                    }
+                    compare_access(
+                        step.access.as_ref().zip(native_address.clone()),
+                        &native.accesses,
+                        &mut checks,
+                    )?;
                     match (&step.finish, finish) {
                         (None, None) => {
                             checks.extend(self.stable(&native)?);
                             for (i, reg) in left_regs.iter().enumerate().take(11) {
+                                let expected = term(reg)?;
                                 checks.push((
                                     "eBPF register relation",
-                                    eq(term(reg)?, self.native_pair(i, &native)?),
+                                    eq(
+                                        if i == 10 {
+                                            self.stack.translate(expected)
+                                        } else {
+                                            expected
+                                        },
+                                        self.native_pair(i, &native)?,
+                                    ),
                                 ));
                             }
                         }
@@ -774,31 +964,33 @@ impl<'a> Validator<'a, '_> {
                             for r in SAVED {
                                 let expected = if r == 1 { RETURN_ADDRESS } else { 0 };
                                 checks.push((
-                                    "returned callee-save register",
+                                    "returned invocation register",
                                     equals(&registers[r], &bv(expected, 64))?,
                                 ));
                             }
                         }
                         _ => return Err("terminal observation disagreement".into()),
                     }
-                    prove(
+                    queries.push(prove(
+                        self.jib.shared,
                         &mut Solver::from_checkpoint(&ctx, native.checkpoint),
                         checks,
-                    )?;
+                        format!("JIT refinement of eBPF PC {pc:#x} at RV32 PC {start:#x}"),
+                    )?);
                 }
             }
             Ok(())
         })();
-        (condition, result)
+        (condition, result, queries)
     }
 }
 
 fn compare_access(
-    left: Option<&Access>,
+    left: Option<(&Access, Term)>,
     right: &[Access],
     checks: &mut Vec<(&'static str, Term)>,
 ) -> Result<(), String> {
-    let Some(left) = left else {
+    let Some((left, start)) = left else {
         return if right.is_empty() {
             Ok(())
         } else {
@@ -806,7 +998,6 @@ fn compare_access(
         };
     };
     let mut offset = 0;
-    let start = term(&left.address)?;
     for access in right {
         if access.write != left.write || offset + access.width > left.width {
             return Err("native shared access has a different width or direction".into());
@@ -823,6 +1014,16 @@ fn compare_access(
             "ordered access address",
             eq(term(&access.address)?, address),
         ));
+        if access.width > 1 {
+            let alignment_bits = access.width.trailing_zeros();
+            checks.push((
+                "native alignment",
+                eq(
+                    slice(term(&access.address)?, 0, alignment_bits),
+                    bits64(0, alignment_bits),
+                ),
+            ));
+        }
         if access.write {
             checks.push((
                 "ordered write bytes",
@@ -878,15 +1079,14 @@ fn validate(
     }
     if left.packet_base != right.packet_base
         || left.ctx_base != right.ctx_base
-        || right.stack_top < FRAME
         || right.stack_top > u64::from(u32::MAX)
-        || !right.stack_top.is_multiple_of(16)
     {
         return Err(
             "the local rules require common packet and context bases and a representable JIT stack"
                 .into(),
         );
     }
+    let stack = StackRelocation::new(left.stack_top, right.stack_top)?;
     let left_image = Image::load(elf, left)?;
     let image = Image::load_with_layout(machine, right, right_layout, None)?;
     // Validate the current backing model's layout. Packet capacity and the
@@ -895,20 +1095,14 @@ fn validate(
         packet_capacity: 0,
         ..Limits::default()
     };
+    super::validate_binding(left, &backing_layout, elf.len())?;
     super::validate_binding(right, &backing_layout, machine.len())?;
-    let left_data_stack = right.stack_top - FRAME + BPF_STACK;
-    let relocated = Binding {
-        stack_top: left_data_stack,
-        ..left.clone()
-    };
     let full_domain_layout = if limits.packet_capacity > super::MAX_PACKET_LENGTH {
         Err("packet domain exceeds Sail backing capacity".into())
     } else {
         super::validate_binding(left, limits, elf.len())
-            .and_then(|_| super::validate_binding(&relocated, limits, elf.len()))
             .and_then(|_| super::validate_binding(right, limits, machine.len()))
     };
-    super::validate_binding(&relocated, &backing_layout, elf.len())?;
     let empty_exit = left_image
         .instructions
         .last_key_value()
@@ -979,14 +1173,16 @@ fn validate(
         epilogue: right.code_base + offsets[offsets.len() - 1],
         code_end: right.code_base + machine.len() as u64,
         ctx_base: right.ctx_base,
+        stack: &stack,
     };
-    let entry = check.entry(image.entry, first);
+    let mut entry_queries = Vec::new();
+    let entry = check.entry(image.entry, first, &mut entry_queries);
     let rules: Vec<_> = left_image
         .instructions
         .iter()
         .zip(offsets.windows(2))
         .map(|((&pc, insn), offsets)| {
-            let (condition, result) = check.rule(
+            let (condition, result, queries) = check.rule(
                 pc,
                 insn,
                 right.code_base + offsets[0],
@@ -1001,25 +1197,16 @@ fn validate(
                 rv32_end_offset: offsets[1],
                 condition,
                 result,
+                queries,
             }
         })
         .collect();
-    let mut remaining = vec![
-        "Establish each listed memory precondition on all reachable states under the original contract, including the initial data-stack relation and valid object bounds.".into(),
-        "Establish the backing-model capacity and concrete object layouts for the full packet domain.".into(),
-        "Establish termination for the original contract separately from the local forward simulation.".into(),
-    ];
-    if left.stack_top != right.stack_top - FRAME + BPF_STACK {
-        remaining.push(format!(
-            "The entry rule uses eBPF data-stack top {:#x}; justify relocation from manifest stack top {:#x} or supply matched private stack bindings.",
-            right.stack_top - FRAME + BPF_STACK, left.stack_top,
-        ));
-    }
     Ok(JitValidation {
-        model: "Sail xdp_step with factored access calls",
+        model: "Sail xdp_step with factored access calls and the Sail invocation initial registers",
         entry,
         rules,
         full_domain_layout,
-        remaining,
+        stack_relocation: stack,
+        entry_queries,
     })
 }

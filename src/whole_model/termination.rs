@@ -17,8 +17,8 @@ use crate::{equivalence::Query, relation};
 
 use super::{
     super::{
-        Binding, Isa, Limits, MAX_PACKET_LENGTH, STACK_SIZE, checked_image, panic_detail,
-        with_initial,
+        Binding, Isa, Limits, MAX_PACKET_LENGTH, STACK_SIZE, checked_image, jit::JitMemory,
+        panic_detail, with_initial,
     },
     Evaluator, LocalInput, MachineState, Transfer,
 };
@@ -55,6 +55,8 @@ pub struct Termination {
     pub logical_packet_capacity: usize,
     pub modeled_packet_prefix: usize,
     pub queries: Vec<Query>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jit_memory: Option<JitMemory>,
 }
 
 type Term = Exp<Sym>;
@@ -135,14 +137,17 @@ struct Coverage {
 
 fn walk<'a>(
     evaluator: &mut Evaluator<'a, '_>,
-    start: u64,
     cut: u64,
     initial: MachineState<'a>,
     max_steps: usize,
     coverage: &mut Coverage,
+    mut before: impl FnMut(u64, u64, &MachineState<'a>),
     mut at_cut: impl FnMut(u64, &MachineState<'a>) -> Result<(), String>,
 ) -> Result<Segment, String> {
     let mut segment = Segment::default();
+    let start = reg(&initial.frame, evaluator.pc)
+        .and_then(super::as_u64)
+        .ok_or("symbolic segment start PC")?;
     let mut pending = vec![(start, initial, BTreeSet::new())];
     while let Some((pc, state, mut trail)) = pending.pop() {
         if !trail.insert(pc) {
@@ -158,6 +163,7 @@ fn walk<'a>(
                 "call outside the certificate semantics at PC {pc:#x}"
             ));
         }
+        before(pc, inst.word, &state);
         let steps = trail.len();
         let output = evaluator.instruction(
             pc,
@@ -262,6 +268,29 @@ pub fn prove_ebpf_termination(
     limits: &Limits,
     hint: &LoopInvariant,
 ) -> Result<Termination, String> {
+    prove_termination(ir, machine, binding, layout, limits, hint, false)
+}
+
+pub fn prove_ebpf_termination_for_jit(
+    ir: &str,
+    machine: &[u8],
+    binding: &Binding,
+    layout: Option<&str>,
+    limits: &Limits,
+    hint: &LoopInvariant,
+) -> Result<Termination, String> {
+    prove_termination(ir, machine, binding, layout, limits, hint, true)
+}
+
+fn prove_termination(
+    ir: &str,
+    machine: &[u8],
+    binding: &Binding,
+    layout: Option<&str>,
+    limits: &Limits,
+    hint: &LoopInvariant,
+    for_jit: bool,
+) -> Result<Termination, String> {
     if !super::super::is_reviewed_model(ir) {
         return Err("termination checker requires the reviewed XDP model".into());
     }
@@ -323,13 +352,18 @@ pub fn prove_ebpf_termination(
                     arbitrary_cut(&evaluator, &initial, binding, hint)?;
                 let mut coverage = Coverage::default();
                 let mut queries = Vec::new();
+                let mut jit_memory = for_jit.then(JitMemory::default);
                 let entry_segment = walk(
                     &mut evaluator,
-                    image.entry,
                     hint.header_pc,
                     initial,
                     limits.max_steps,
                     &mut coverage,
+                    |pc, word, state| {
+                        if let Some(memory) = &mut jit_memory {
+                            memory.check(shared, state, binding, pc, word, "entry");
+                        }
+                    },
                     |pc, state| {
                         let (claim, counter) = invariant(shared, state, binding, hint)?;
                         queries.push(prove(
@@ -348,10 +382,14 @@ pub fn prove_ebpf_termination(
                 let loop_segment = walk(
                     &mut evaluator,
                     hint.header_pc,
-                    hint.header_pc,
                     loop_state,
                     limits.max_steps,
                     &mut coverage,
+                    |pc, word, state| {
+                        if let Some(memory) = &mut jit_memory {
+                            memory.check(shared, state, binding, pc, word, "cut");
+                        }
+                    },
                     |pc, state| {
                         let (claim, counter) = invariant(shared, state, binding, hint)?;
                         queries.push(prove(
@@ -387,6 +425,7 @@ pub fn prove_ebpf_termination(
                     logical_packet_capacity: limits.packet_capacity,
                     modeled_packet_prefix: MAX_PACKET_LENGTH,
                     queries,
+                    jit_memory,
                 })
             },
         )

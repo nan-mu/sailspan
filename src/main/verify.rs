@@ -307,8 +307,13 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
         .transpose()?;
     let mut missing = Vec::new();
     if let Some(invariant) = &pair.loop_invariant {
-        let prove = |loaded: &Loaded| {
-            whole_model::prove_ebpf_termination(
+        let prove = |loaded: &Loaded, with_jit| {
+            let prove = if with_jit {
+                whole_model::prove_ebpf_termination_for_jit
+            } else {
+                whole_model::prove_ebpf_termination
+            };
+            prove(
                 &loaded.model,
                 &loaded.code,
                 &loaded.side.binding,
@@ -321,41 +326,36 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
             Ok(proof) => json!({"established": proof}),
             Err(detail) => json!({"unavailable": detail}),
         };
-        let left_proof = prove(&left);
-        let right_proof = prove(&right);
-        if let (Ok(termination), Some(jit)) = (&left_proof, &jit_validation) {
-            let mut uncovered = termination.modeled_pcs.clone();
-            let mut memory_premises = Vec::new();
-            for rule in &jit.rules {
-                if rule.result.is_ok()
-                    && uncovered.remove(&rule.ebpf_pc)
-                    && rule.condition.is_some()
-                {
-                    memory_premises.push(rule.ebpf_pc);
-                }
+        let left_proof = prove(&left, jit_validation.is_some());
+        let right_termination = if let (Ok(termination), Some(jit)) = (&left_proof, &jit_validation)
+        {
+            let composition =
+                jit.compose(&termination.modeled_pcs, termination.jit_memory.as_ref());
+            let established = composition.established;
+            missing.extend(composition.remaining.iter().copied());
+            evidence["jit_composition"] = json!(composition);
+            if established {
+                json!({"derived_from": "jit_composition", "max_machine_steps": jit.native_step_bound(termination.max_machine_steps)})
+            } else {
+                json!({"unavailable": "JIT composition obligations remain"})
             }
-            evidence["jit_composition"] = json!({
-                "source_terminates": true,
-                "entry": jit.entry,
-                "full_domain_layout": jit.full_domain_layout,
-                "uncovered_source_pcs": uncovered,
-                "reachable_conditional_memory_pcs": memory_premises,
-                "remaining": jit.remaining,
-            });
-        }
-        if !equal_steps {
-            missing.push("eBPF machine step identity is unproved");
-        }
-        if left_proof.is_err() {
-            missing.push("left termination or operation coverage is unproved");
-        }
-        if right_proof.is_err() {
-            missing.push("right termination or operation coverage is unproved");
-        }
+        } else {
+            if !equal_steps {
+                missing.push("eBPF machine step identity is unproved");
+            }
+            if left_proof.is_err() {
+                missing.push("left termination or operation coverage is unproved");
+            }
+            let right_proof = prove(&right, false);
+            if right_proof.is_err() {
+                missing.push("right termination or operation coverage is unproved");
+            }
+            export(right_proof)
+        };
         evidence["termination"] = json!({
             "invariant": invariant,
             "left": export(left_proof),
-            "right": export(right_proof),
+            "right": right_termination,
         });
     }
     if let Some(path) = &pair.ranked_certificate {

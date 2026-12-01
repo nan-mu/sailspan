@@ -18,6 +18,7 @@ from exb2_witness_pairs import CASES, logical_input
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "tests/fixtures/xdp/v0.1.3/assets.tsv"
+NOOP_JIT_OFFSETS = ROOT / ".audit/taskbook/mcp/sailspan/pr4/exb2-jit-refinement/offsets/noop.json"
 
 
 def digest(path):
@@ -160,11 +161,14 @@ def prepare(archive, size, sha, output):
         if capacity and mode["name"] == "llvm-aot":
             proof_inputs["witness_inputs"] = f"{name}.input.json"
             write_json(output / proof_inputs["witness_inputs"], logical_input(CASES[name]))
-        if name == "noop" and is_ebpf:
+        if name == "noop" and mode["name"] in ("ebpf", "jit"):
             proof_inputs["loop_invariant"] = {
                 "header_pc": 1368, "counter_register": 6, "limit_register": 5,
                 "max_iterations": 65536, "packet_length": 8258, "packet_register": 2,
             }
+            if mode["name"] == "jit":
+                proof_inputs["jit_boundaries"] = "noop-jit.boundaries.json"
+                shutil.copyfile(NOOP_JIT_OFFSETS, output / proof_inputs["jit_boundaries"])
         ranked = ASSETS.parent / f"{name}-ranked.json"
         if is_ebpf and ranked.is_file():
             proof_inputs["ranked_certificate"] = ranked.name
@@ -194,9 +198,23 @@ def verify(binary, pair):
     result = data["result"]
     recheck_queries(pair, result["queries"])
     termination_queries = []
+    jit_queries = []
     if result["verdict"] == "equivalent" and "termination" in data:
-        for side in ("left", "right"):
-            termination_queries.extend(data["termination"][side]["established"]["queries"])
+        termination = data["termination"]
+        source = termination["left"]["established"]
+        termination_queries.extend(source["queries"])
+        if termination["right"].get("derived_from") == "jit_composition":
+            require(data["jit_composition"]["established"], pair)
+            jit_queries.extend(source["jit_memory"]["queries"])
+            validation = data["jit_steps"]["validation"]
+            jit_queries.extend(validation["entry_queries"])
+            reached = set(source["modeled_pcs"])
+            for rule in validation["rules"]:
+                if rule["ebpf_pc"] in reached:
+                    jit_queries.extend(rule["queries"])
+            recheck_queries(pair, jit_queries)
+        else:
+            termination_queries.extend(termination["right"]["established"]["queries"])
         recheck_queries(pair, termination_queries)
     certificate_queries = []
     replayed = False
@@ -219,6 +237,8 @@ def verify(binary, pair):
                "obligations": [o["detail"] for o in result["obligations"]]}
     if termination_queries:
         summary["termination_queries"] = len(termination_queries)
+    if jit_queries:
+        summary["jit_queries"] = len(jit_queries)
     if replayed:
         summary["certificate_queries"] = len(certificate_queries)
         summary["first_difference"] = result["counterexample"]["first_difference"]
