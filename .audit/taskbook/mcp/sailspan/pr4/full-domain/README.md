@@ -23,3 +23,13 @@ All [16 additional comparisons](shorter-packets.json) returned `equivalent` for 
 ## Noop interpreter on the entire original domain
 
 The release runner compares the two actual loaded eBPF instruction streams and checks termination on the ELF and packed interpreter image separately. Each side covers 251 instruction PCs and 264 edges, including the back edge at the loop cut. The verified upper bound is 1,245,365 modeled steps per invocation. The original contract is satisfiable. Four exported induction queries were rechecked in separate Z3 processes and returned unsatisfiable. Reducing the proposed iteration bound from 65,536 to one made the loop-entry obligation satisfiable on both sides, and the CLI returned `undecided`. The [full report](reports/noop-ebpf.json.gz) records the proof and the independent load-time checker result. This is a bound for the Sail machine; the libbpf-mcu development oracle has its own one-million-step execution budget.
+
+## Independent review and model rebuild
+
+The [independent review](independent-review.md) covers all 13 release archives, 143 files, 39 contracts and the 24 decided comparisons. Its [CLI results](independent/cli.txt), [SMT query counts](independent/smt.txt), [complete AOT write-trace checks](independent/raw.txt) and [negative controls](independent/controls.txt) are archived here. To repeat the eight AOT checks, run the following from the repository root with the release matrix output directory and a libbpf-mcu checkout containing the pinned development interpreter.
+
+```sh
+python3 .audit/taskbook/mcp/sailspan/pr4/full-domain/independent/check_raw.py "$matrix" "$libbpf_mcu"
+```
+
+The review found two byte representations of a compiler-generated unused parameter. The build now stabilizes its spelling before installing the generated XDP model. Applying the generation step to both independent builds gave the archived SHA-256, as did two fresh Docker rebuilds. Changing the helper-call event value in the model still caused the termination checker to reject its digest. A control that used the previously unused parameter in the function body retained its original spelling.

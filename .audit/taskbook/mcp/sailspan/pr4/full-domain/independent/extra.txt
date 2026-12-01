@@ -1,0 +1,4 @@
+abi {'unavailable': 'shared mapless eBPF transition inputs required'} undecided
+operand {'unavailable': 'transition operands differ or are unresolved at 0x40/0x40'} undecided
+['helper_call', 'map_lookup', 'map_read', 'map_write', 'packet_write', 'packet_write', 'packet_write', 'packet_write', 'packet_write']
+1 left replay observations differ from the witness

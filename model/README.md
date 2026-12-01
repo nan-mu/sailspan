@@ -5,6 +5,8 @@ isla-sail 0.20.3 packages in a network-isolated compilation container. The same 
 whole-program entry. The older `ebpf.ir` remains the upstream model used by
 local instruction analysis.
 
+The rebuild uses Python 3 to stabilize the unused formal parameter of the compiler-generated observation constructor. Sail 0.20.3 emitted two names for that parameter from the same source. The generator preserves the function body, and the termination checker checks the complete generated file against the reviewed SHA-256.
+
 `xdp.sail` is a Sailspan implementation of the modeled eBPF and RV32IMC
 encodings. It uses the standard Sail prelude. Its XDP context handling
 develops the project’s earlier `references/prototype/xdp.sail` experiment.

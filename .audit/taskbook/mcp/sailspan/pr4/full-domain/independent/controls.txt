@@ -1,0 +1,9 @@
+rebuilt undecided termination checker requires the reviewed XDP model
+bound undecided loop entry invariant and zero initialization failed at PC 0x550: Sat
+omit 1 left replay observations differ from the witness
+
+pc 1 right replay observations differ from the witness
+
+index 1 certificate has an invalid first difference
+
+hash 1 replay right differs from original comparison

@@ -22,4 +22,7 @@ docker run --network none --rm -i "$(cat "$scratch/toolchain")" /bin/sh -ec '
     cat "$name.ir"
 ' sh "$name" "$@" < "$model_dir/$name.sail" > "$scratch/model.ir"
 test -s "$scratch/model.ir"
+if [ "$name" = xdp ]; then
+    python3 "$model_dir/normalize-xdp-jib.py" "$scratch/model.ir"
+fi
 cp "$scratch/model.ir" "$model_dir/$name.ir"
