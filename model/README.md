@@ -67,6 +67,7 @@ a shared logical input. The model provides 1024
 bytes of stack and up to 512 bytes of read-only image data. It models the
 bound RV32 return sentinel `0xfffffffe` after JALR clears the low bit.
 Unsigned eBPF MOD and RV32 REMU preserve the dividend on a zero divisor.
+Unsigned eBPF DIV returns zero and RV32 DIVU returns all ones on a zero divisor.
 The eBPF ALU form also clears the upper 32 bits.
 [BPF ISA](https://docs.kernel.org/bpf/standardization/instruction-set.html)
 [RISC-V M extension](https://docs.riscv.org/reference/isa/v20240411/unpriv/m-st-ext.html)
@@ -75,7 +76,7 @@ The model emits per-instruction observations with architectural width and
 order. It treats unsupported operations as unresolved proof obligations.
 Coverage excludes other helpers, wider contexts, unbound external storage,
 and all instructions without an implemented transition, including atomic
-operations, division, and RV32 privileged instructions. The model assumes the
+operations, signed division, and RV32 privileged instructions. The model assumes the
 invocation owns the packet and map throughout the execution.
 
 ## ISA references

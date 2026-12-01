@@ -205,6 +205,7 @@ function bpf_jump(op : bits(4), a : bits(64), b : bits(64)) -> bool =
   }
 
 // The unsigned operand values fit in the nonnegative half of Isla's i128.
+val unsigned_quotient = "tdiv_int" : (int, int) -> int
 val unsigned_remainder = "tmod_int" : (int, int) -> int
 
 function alu(op : bits(4), a : bits(64), b : bits(64), narrower : bool, word : bits(64)) -> bits(64) = {
@@ -213,6 +214,7 @@ function alu(op : bits(4), a : bits(64), b : bits(64), narrower : bool, word : b
     0x0 => a + b,
     0x1 => sub_bits(a,b),
     0x2 => get_slice_int(64, unsigned(a) * unsigned(b), 0),
+    0x3 => if b == sail_zeros(64) then sail_zeros(64) else get_slice_int(64,unsigned_quotient(unsigned(a),unsigned(b)),0),
     0x4 => a | b,
     0x5 => a & b,
     0x6 => a << shift,
@@ -388,6 +390,8 @@ function rv_step(w : bits(64)) -> unit = {
       if f7 == 0b0000000 | (f7 == 0b0100000 & (f == 0b000 | f == 0b101))
       then rv_set(d,rv_alu(f,f7 == 0b0100000,a,b))
       else if f7 == 0b0000001 & f == 0b000 then rv_set(d,get_slice_int(32,unsigned(a)*unsigned(b),0))
+      else if f7 == 0b0000001 & f == 0b101 then
+        rv_set(d,if b == 0x00000000 then 0xffffffff else get_slice_int(32,unsigned_quotient(unsigned(a),unsigned(b)),0))
       else if f7 == 0b0000001 & f == 0b111 then
         rv_set(d,if b == 0x00000000 then a else get_slice_int(32,unsigned_remainder(unsigned(a),unsigned(b)),0))
       else bad(w)
