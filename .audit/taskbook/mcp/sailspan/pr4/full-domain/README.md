@@ -1,6 +1,6 @@
 # Full-domain release verification
 
-The [verified comparisons](verified.json) contain 31 original-domain rows for model `e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db`. Eighteen are equivalent and thirteen have an observable difference. The [empty-packet controls](short-controls.json) contain 24 supplemental comparisons. Each row links to its compressed verification report, including the solver queries. For every difference there is also a compressed report from a separate certificate-checking process. Each saved query was run in a fresh Z3 process. The eight full-domain EXB2 JIT comparisons remain open.
+The [verified comparisons](verified.json) contain 32 original-domain rows for model `e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db`. Nineteen are equivalent and thirteen have an observable difference. The [empty-packet controls](short-controls.json) contain 24 supplemental comparisons. Each row links to its compressed verification report, including the solver queries. For every difference there is also a compressed report from a separate certificate-checking process. Each saved query was run in a fresh Z3 process. Seven full-domain EXB2 JIT comparisons remain open.
 
 The five network programs use the original inclusive packet length range 0–1518. The two firewall comparisons against the interpreter image and LLVM AOT cover the entire 256-slot hash-map contract. At the first differing observation for the JIT image, both executions read the same map key, one with width four and the other with width one. Both return action 1. The independently runnable [hash-slot obligations](hash-slots.smt2) check the occupancy mask and tagged-key representation. Both negated lemmas are unsatisfiable.
 
@@ -52,3 +52,7 @@ All eight generated release manifests returned `equivalent` with free packet con
 | noop | 251 | 264 | 4 |
 | prime | 326 | 344 | 26 |
 | strcmp | 410 | 430 | 14 |
+
+## Noop JIT on the entire original domain
+
+The [combined report](reports/noop-jit.json.gz) discharges source termination, the native entry relation, stack relocation, reachable memory and register premises, instruction refinement and native termination. It records 162 prestate memory checks at 120 distinct source PCs. The original eBPF stack top is `0x4000`, and the corresponding native data-stack top is `0x3fb0`. The native step bound is 159,406,848. The release runner rechecked all 438 solver queries in separate Z3 processes. Changing the offset of the native packet store or overlapping the frame and full packet caused the CLI to return `undecided`. The [composition notes](../exb2-jit-refinement/README.md#noop-full-domain-composition) include the commands and the precise entry-state assumptions.

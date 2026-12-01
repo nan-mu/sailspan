@@ -4,7 +4,9 @@ Intake `b7d0b542` asks for full-domain release verdicts. The local checks in
 this record establish conditional forward simulation for published instructions.
 The current model validates all 3,331 local rules and all eight prologues.
 The layout checks accept the original packet capacities through 8,258
-bytes. All eight full-domain JIT verdicts remain `undecided`.
+bytes. The [noop composition](#noop-full-domain-composition) closes one
+full-domain verdict. The original local-rule archives below record the
+earlier results.
 
 ## What the checker establishes
 
@@ -39,14 +41,11 @@ width as well. Matched defined memory calls yield the same shared object
 effects when reinstating the Sail callee. Its bounds and fault paths remain
 premises of the factored check.
 
-The local entry and exit rules use Sailspan's mapless invocation defaults.
-The released native prologue puts the eBPF frame pointer 80 bytes below the
-native incoming SP, so the local numeric register relation places the
-eBPF data stack at that address. The original manifests put both incoming
-stack tops at `0x4000`. The original logical stack correspondence still
-needs a relocation proof, or a paired binding with a separately justified
-relocation. The displayed entry check establishes the prologue and register
-relation for the aligned layout.
+The initial local-entry and exit rules used Sailspan's mapless invocation
+defaults. The native prologue puts the eBPF frame pointer 80 bytes below
+the incoming native SP. The original manifests put both incoming stack tops
+at `0x4000`. The composition below keeps those bindings and checks address
+translation in the local rules.
 
 ## Reproduction
 
@@ -75,9 +74,8 @@ done
 ```
 
 The CLI reports `jit_steps.validation` with each eBPF PC and ELF offset, opcode,
-native image range, conditional premise and result. A slot with a local error
-needs further proof. The separate `result.verdict` retains the original
-whole-program decision. [Recorded checks](results.json)
+native image range, conditional premise and result. The original local checks
+are recorded in [results.json](results.json).
 
 To reproduce the noop source termination and coverage comparison, add this
 field to its JIT pair before running `verify`:
@@ -99,27 +97,113 @@ seven original archived runs used a zero-iteration loop hint to skip whole-progr
 exploration after local validation. The local queries use the original
 bindings and contract capacity and do not depend on the loop hint.
 
-## Proof coverage and remaining obligations
+## Noop full-domain composition
 
 Prime's ALU32 DIV at PC `0x8b8` and MOD at PC `0x8e0` both pass in the
 current Sail model, including the native DIVU and REMU sequences and the
 zero-divisor cases.
 
-The noop eBPF source proof bounds execution by 1,245,365 machine steps
-over the original domain. Both induction queries returned `unsat` in
-separate Z3 processes. Every eBPF PC in that termination certificate has
-a successful JIT rule, and the entry and full-capacity layout checks pass.
-The verifier lists the 112 reachable conditional memory PCs in
-`jit_composition`.
+Normal `verify` returns `equivalent` on the original mapless contract for
+every length 0–8,258 and every packet and context value. The eBPF ELF, RV32
+image, layout and model SHA-256 hashes are in the
+[verification report](noop-composed.json.gz). The source walk covers 251
+instruction PCs and 264 edges. It discharges 117 memory prestate queries
+from entry and 45 from the inductive cut. Across the 120 distinct memory PCs,
+two access ctx, 110 access the packet and eight access the logical stack.
+The packet premises use the current length, ctx premises enforce the writable
+suffix, and the effective address and last byte must fit RV32. Each source
+effective-address formula is also compared against the argument passed to
+the reviewed Sail memory callee.
 
-For full-domain equivalence, discharge each reachable access premise,
-prove the correspondence between the original logical stack and the JIT
-frame, and compose the local rules through all reachable paths to the
-terminal observations. The noop certificate supplies source termination.
-The other seven programs still need whole-domain reachability and
-termination proofs.
+The register relation equates r0–r9 with their native pairs, including the
+r6–r9 spills, and maps source r10 `0x4000` to native r10 `0x3fb0`. The
+source stack byte range `[0x3e00, 0x4000)` corresponds to native
+`[0x3db0, 0x3fb0)` with a constant displacement of −80. The native save and
+spill slots occupy `[0x3fbc, 0x4000)`. The full native stack backing,
+packet, ctx and code are checked for overlap. Both data stacks start with
+zero bytes. The released prologue accesses only the save and spill slots,
+so the relation holds after it runs. The epilogue checks SP, the return
+address and x8, x9, x18–x23 for the modeled Sail invocation. The other
+unpaired native registers enter each fragment arbitrarily. The certificate
+claims preservation only for the listed registers of that invocation.
 
-## Integrated rerun
+For an r10 access, the local fragment checks the translated address and
+ordered bytes. Other accesses use the same packet or ctx address on both
+sides. A fragment may split an unobserved read into consecutive little-endian
+parts. Split stores are admitted for direct data-stack references, whose byte
+updates preserve the relocated stack relation. Observable packet and ctx
+stores keep the original access width and write value. These postconditions
+hold after each fragment, including between successive observable events and
+across the back edge. The source bound is 1,245,365 instructions. Each native
+fragment and the prologue take at most 128 steps, giving a native bound of
+159,406,848 modeled steps.
+
+### Recheck just the noop row
+
+Use the hashed `noop.7z` release archive and Python 3.11 or newer. The release
+runner checks the archive and indexed member hashes, reconstructs the
+interpreter and AOT images, and selects the original JIT bytes. It rechecks
+438 queries in separate Z3 processes, including two source induction queries,
+162 prestate queries, 273 native prologue and fragment queries, and the
+satisfiability of Φ.
+
+```sh
+cargo build --locked
+out=$(mktemp -d)
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=scripts python3.11 - /path/to/noop.7z "$out" <<'PY'
+import csv
+import shutil
+import sys
+from pathlib import Path
+
+import release_matrix as matrix
+
+archive, out = map(Path, sys.argv[1:])
+shutil.copyfile(matrix.ROOT / "model/xdp.ir", out / "xdp.ir")
+with matrix.ASSETS.open() as assets:
+    _, size, sha, _ = next(row for row in csv.reader(assets, delimiter="\t")
+                          if row[0] == "noop.7z")
+_, pairs = matrix.prepare(archive, int(size), sha.removeprefix("sha256:"), out)
+pair = next(path for path in pairs if path.name == "noop-jit.pair.json")
+_, result = matrix.verify(matrix.ROOT / "target/debug/sailspan", pair)
+assert result["verdict"] == "equivalent" and result["jit_queries"] == 435
+PY
+```
+
+The negative controls below use the manifest and extracted bytes from that
+run. The first increases the native packet-store displacement by one at
+file offset `0x134`. The local rule at eBPF PC `0x48` reports a countermodel
+to its ordered address check. The second overlaps the native stack backing
+with the full-size packet. The layout check fails while source termination
+and the local fragments still pass. Both comparisons return `undecided`.
+
+```sh
+python3.11 - "$out" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+out = Path(sys.argv[1])
+manifest = out / "noop-jit.pair.json"
+pair = json.loads(manifest.read_text())
+code = bytearray((out / pair["right"]["program"]).read_bytes())
+assert len(code) == 4192 and code[0x134] & 0x7f == 0x23
+code[0x134] ^= 0x80
+(out / "changed-store.bin").write_bytes(code)
+pair["right"]["program"] = "changed-store.bin"
+(out / "changed-store.pair.json").write_text(json.dumps(pair))
+
+pair = json.loads(manifest.read_text())
+pair["right"]["binding"]["stack_top"] = 0x22000
+(out / "overlapping-frame.pair.json").write_text(json.dumps(pair))
+PY
+for control in changed-store overlapping-frame; do
+    target/debug/sailspan verify "$out/$control.pair.json" |
+        jq -e 'select(.result.verdict == "undecided") | .jit_composition'
+done
+```
+
+## Earlier integrated local-rule check
 
 The merged verifier reproduced the 251 noop rules with its actual loop
 invariant. The layout check passed and 112 distinct reachable memory PCs

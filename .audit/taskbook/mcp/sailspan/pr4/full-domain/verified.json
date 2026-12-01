@@ -1594,6 +1594,66 @@
     "termination_queries": 4,
     "verdict": "equivalent"
   },
+  "noop-jit": {
+    "baseline": "undecided",
+    "independently_rechecked_queries": 1,
+    "jit_queries": 435,
+    "left": {
+      "checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
+      "layout_sha256": null,
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce"
+    },
+    "manifest": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "jit_boundaries": "noop-jit.boundaries.json",
+      "left": {
+        "binding": {
+          "entry": "xdp",
+          "isa": "ebpf",
+          "packet_base": 131072
+        },
+        "model": "xdp.ir",
+        "program": "artifacts/noop/objects/noop_bpf.o"
+      },
+      "loop_invariant": {
+        "counter_register": 6,
+        "header_pc": 1368,
+        "limit_register": 5,
+        "max_iterations": 65536,
+        "packet_length": 8258,
+        "packet_register": 2
+      },
+      "max_paths": 16384,
+      "max_steps": 2048,
+      "right": {
+        "binding": {
+          "code_base": 65536,
+          "entry": "0",
+          "isa": "rv32",
+          "packet_base": 131072
+        },
+        "layout": "artifacts/noop/images/jit.json",
+        "model": "xdp.ir",
+        "program": "artifacts/noop/images/jit.bin"
+      }
+    },
+    "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+    "obligations": [],
+    "report": "reports/noop-jit.json.gz",
+    "right": {
+      "checker_sha256": null,
+      "layout_sha256": "7e6be720be994b40e2c84410e10536cc9b14d1cb76a606a35b880d3cf0b8cc11",
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "14055df4d7c2371ce74e7c0d15b388f4fd1f2c3d01e1ae004aee706c6a1fa518"
+    },
+    "solver": "Z3 version 5.1.0 - 64 bit",
+    "standalone_replay": false,
+    "termination_queries": 2,
+    "verdict": "equivalent"
+  },
   "noop-llvm-aot": {
     "baseline": "undecided",
     "certificate": "reports/noop-llvm-aot.certificate.json.gz",
