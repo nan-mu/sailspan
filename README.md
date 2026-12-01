@@ -16,7 +16,7 @@ Read `result.verdict`. An `equivalent` result includes satisfiability of the sha
 
 The `load_time` field separately records the eBPF abstract checker's transitions and verdict for its Linux v6.12 XDP fragment. Runtime comparisons describe the supplied machine code under the bound initial state. The optional `checker` path selects a checker IR for an individual side. [Checker semantics and scope](model/checker.md)
 
-Each side supplies `program`, `model` and `binding`. eBPF accepts a little-endian relocatable ELF and a function or section name. RV32 accepts a little-endian image and a byte entry offset (a decimal or hexadecimal string). Supply `layout` for a portable release image so the loader resolves its code regions, data, map symbols and helper fixups. Each result identifies the original image, runtime model, checker and supplied layout by SHA-256. [Release manifest with map bindings](tests/fixtures/xdp/v0.1.3/just_tx/llvm-aot.pair.json)
+Each side supplies `program`, `model` and `binding`. eBPF accepts a little-endian relocatable ELF and a function or section name. A published map-indexed eBPF image instead uses its interpreter layout and decimal byte entry offset. The load-time checker applies to ELF inputs. The [v0.1.3 release matrix](tests/fixtures/xdp/v0.1.3/README.md) covers all three image formats. RV32 accepts a little-endian image and a byte entry offset (a decimal or hexadecimal string). Supply `layout` for a portable release image so the loader resolves its code regions, data, map symbols and helper fixups. Each result identifies the original image, runtime model, checker and supplied layout by SHA-256. [Release manifest with map bindings](tests/fixtures/xdp/v0.1.3/just_tx/llvm-aot.pair.json)
 
 The common contract includes:
 
