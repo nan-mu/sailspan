@@ -105,14 +105,25 @@ impl Image {
             let mut unresolved = None;
             match inst.core_relocations.as_slice() {
                 [] => {}
-                [reloc] if matches!(word & 0xff, 0x61..=0x63) => {
+                [reloc] if matches!(word & 0xff, 0x61..=0x63 | 0x69..=0x6b | 0xb7) => {
                     match program::xdp_core_offsets(machine, reloc) {
-                        Ok((local, offset)) if (word >> 16) as i16 == local => {
+                        Ok((local, offset, _))
+                            if word & 0xff == 0xb7
+                                && word & 0xffff_f000 == 0
+                                && (word >> 32) as i32 == i32::from(local) =>
+                        {
+                            word = (word & 0xffff_ffff) | (u64::from(offset as u16) << 32);
+                        }
+                        Ok((local, offset, width))
+                            if word & 0xff != 0xb7
+                                && width == (if word & 8 == 0 { 4 } else { 2 })
+                                && (word >> 16) as i16 == local =>
+                        {
                             word = (word & !(0xffff << 16)) | (u64::from(offset as u16) << 16);
                         }
-                        Ok((local, _)) => {
+                        Ok((local, _, _)) => {
                             unresolved = Some(format!(
-                                "CO-RE instruction displacement {} disagrees with local BTF offset {local}",
+                                "CO-RE instruction encoding or width disagrees with local BTF field at {local} (encoded displacement {})",
                                 (word >> 16) as i16
                             ))
                         }

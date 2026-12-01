@@ -193,3 +193,55 @@ fn a_core_relocation_checks_its_original_instruction() {
         assert!(report["obligations"].to_string().contains("CO-RE"));
     }
 }
+
+#[test]
+fn hash_lookup_checks_the_last_slot_of_a_full_table() {
+    use object::{Object, ObjectSection};
+    use sailspan::whole_model::{self, Binding, Limits, MapContract, MapKind};
+
+    let side = ebpf_hash("helper_pass");
+    let binding: Binding = serde_json::from_value(side["binding"].clone()).unwrap();
+    let mut machine = fs::read(fixture("hash-programs.o")).unwrap();
+    let elf = object::File::parse(machine.as_slice()).unwrap();
+    let (base, size) = elf.section_by_name(".maps").unwrap().file_range().unwrap();
+    assert_eq!(size, 16);
+    machine[base as usize + 12..base as usize + 16].copy_from_slice(&256u32.to_le_bytes());
+    let limits = Limits {
+        packet_capacity: 0,
+        map: Some(MapContract {
+            id: 1,
+            kind: MapKind::Hash,
+            entries: 256,
+            value_bytes: 4,
+        }),
+        ..Default::default()
+    };
+    let mut input = whole_model::inputs(&limits)
+        .into_iter()
+        .map(|field| (field.name, 0))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for i in 0..256 {
+        input.insert(format!("map_present_{i}"), 1);
+        input.insert(format!("map_key_{i}"), i + 1);
+    }
+    for (last, expected) in [(256, "#x00"), (0, "#x01")] {
+        input.insert("map_key_255".into(), last);
+        let execution = whole_model::execute(
+            &fs::read_to_string(model()).unwrap(),
+            &machine,
+            &binding,
+            &limits,
+            Some(&input),
+        )
+        .unwrap();
+        assert!(
+            execution.obligations.is_empty(),
+            "{:?}",
+            execution.obligations
+        );
+        assert_eq!(execution.paths.len(), 1);
+        let trace = &execution.paths[0].observations;
+        assert_eq!(trace[1].kind, "map_lookup");
+        assert_eq!(trace[1].fields["hit"], expected);
+    }
+}

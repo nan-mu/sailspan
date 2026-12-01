@@ -1,10 +1,7 @@
 use std::collections::BTreeMap;
 
 use isla_lib::{
-    smt::{
-        Solver,
-        smtlib::{Exp, bits64},
-    },
+    smt::{Solver, smtlib::Exp},
     source_loc::SourceLoc,
 };
 use serde::{Deserialize, Serialize};
@@ -13,7 +10,6 @@ use super::{Binding, Frame, Inputs, State, Value, bv, name};
 use crate::equivalence::Input;
 
 const SLOTS: usize = 256;
-const HASH_SLOTS: usize = 4;
 const STRIDE: u64 = 8;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -54,7 +50,7 @@ impl MapContract {
     pub(super) fn inputs(&self) -> impl Iterator<Item = Input> {
         let hash = matches!(self.kind, MapKind::Hash);
         let bytes = self.value_bytes.min(8);
-        (0..self.entries.min(self.capacity())).flat_map(move |i| {
+        (0..self.entries.min(SLOTS)).flat_map(move |i| {
             let value = Input {
                 name: value(i),
                 width: bytes * 8,
@@ -75,49 +71,31 @@ impl MapContract {
         })
     }
 
-    fn distinct_pairs(&self) -> impl Iterator<Item = (usize, usize)> {
-        let entries = if matches!(self.kind, MapKind::Hash) {
-            self.entries.min(HASH_SLOTS)
-        } else {
-            0
-        };
-        (0..entries).flat_map(move |i| (i + 1..entries).map(move |j| (i, j)))
-    }
-
-    /// The map representation permits at most one present slot for any key.
+    /// Present keys occupy the lower half of a 33-bit domain. Each empty
+    /// slot has its own tag in the upper half, so distinctness only constrains
+    /// the keys of simultaneously present slots.
     pub fn predicate(&self) -> String {
-        let terms: Vec<_> = self
-            .distinct_pairs()
-            .map(|(i, j)| {
+        if matches!(self.kind, MapKind::Array) || self.entries < 2 {
+            return "true".into();
+        }
+        let tags = (0..self.entries.min(SLOTS))
+            .map(|i| {
                 format!(
-                    "(=> (and (= {} #b1) (= {} #b1)) (distinct {} {}))",
+                    "(ite (= {} #b1) (concat #b0 {}) (_ bv{} 33))",
                     present(i),
-                    present(j),
                     key(i),
-                    key(j)
+                    (1u64 << 32) + i as u64
                 )
             })
-            .collect();
-        if terms.is_empty() {
-            "true".into()
-        } else {
-            format!("(and {})", terms.join(" "))
-        }
-    }
-
-    fn capacity(&self) -> usize {
-        match self.kind {
-            MapKind::Array => SLOTS,
-            MapKind::Hash => HASH_SLOTS,
-        }
+            .collect::<Vec<_>>();
+        format!("(distinct {})", tags.join(" "))
     }
 
     pub(super) fn validate(&self, binding: &MapBinding) -> Result<(), String> {
-        if self.entries == 0 || self.entries > self.capacity() || !matches!(self.value_bytes, 4 | 8)
-        {
+        if self.entries == 0 || self.entries > SLOTS || !matches!(self.value_bytes, 4 | 8) {
             return Err(format!(
                 "map contract requires 1–{} entries with 4 or 8 bytes per value",
-                self.capacity()
+                SLOTS
             ));
         }
         if binding.handle == 0
@@ -140,10 +118,6 @@ impl MapContract {
     }
 }
 
-fn eq(lhs: Exp<isla_lib::smt::Sym>, rhs: Exp<isla_lib::smt::Sym>) -> Exp<isla_lib::smt::Sym> {
-    Exp::Eq(Box::new(lhs), Box::new(rhs))
-}
-
 pub(super) fn init<'a>(
     shared: &State<'a>,
     frame: &mut Frame<'a>,
@@ -156,19 +130,9 @@ pub(super) fn init<'a>(
     let map = contract.zip(binding.map.as_ref());
     let mut keys = vec![bv(0, 32); SLOTS];
     let mut values = vec![bv(0, 64); SLOTS];
-    let mut presences = vec![Value::Bool(false); SLOTS];
+    let mut presences = vec![bv(0, 1); SLOTS];
     if let Some((contract, _)) = map {
         let sym = |key: &str| Exp::Var(inputs[key]);
-        let slot_present = |i| eq(sym(&present(i)), bits64(1, 1));
-        for (i, j) in contract.distinct_pairs() {
-            solver.assert(Exp::Or(
-                Box::new(Exp::Not(Box::new(Exp::And(
-                    Box::new(slot_present(i)),
-                    Box::new(slot_present(j)),
-                )))),
-                Box::new(Exp::Not(Box::new(eq(sym(&key(i)), sym(&key(j)))))),
-            ));
-        }
         for i in 0..contract.entries {
             let val_name = value(i);
             values[i] = match concrete {
@@ -182,7 +146,7 @@ pub(super) fn init<'a>(
             match contract.kind {
                 MapKind::Array => {
                     keys[i] = bv(i as u64, 32);
-                    presences[i] = Value::Bool(true);
+                    presences[i] = bv(1, 1);
                 }
                 MapKind::Hash => {
                     keys[i] = match concrete {
@@ -190,16 +154,16 @@ pub(super) fn init<'a>(
                         None => Value::Symbolic(inputs[&key(i)]),
                     };
                     presences[i] = match concrete {
-                        Some(fixed) => Value::Bool(fixed[&present(i)] != 0),
-                        None => Value::Symbolic(
-                            solver.define_const(slot_present(i), SourceLoc::unknown()),
-                        ),
+                        Some(fixed) => bv(fixed[&present(i)], 1),
+                        None => Value::Symbolic(inputs[&present(i)]),
                     };
                 }
             }
         }
     }
     let registers = [
+        ("xdp_last_map_ptr", bv(0, 64)),
+        ("xdp_last_map_key", bv(0, 32)),
         (
             "xdp_map_entries",
             bv(map.map_or(0, |(c, _)| c.entries as u64), 32),

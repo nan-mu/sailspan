@@ -17,11 +17,13 @@ register xdp_event : xdp_observation
 register xdp_event2 : xdp_observation
 register xdp_map_keys : vector(256,bits(32))
 register xdp_map_values : vector(256,bits(64))
-register xdp_map_present : vector(256,bool)
+register xdp_map_present : vector(256,bits(1))
 register xdp_map_base : bits(64)
 register xdp_map_values_base : bits(64)
 register xdp_map_id : bits(64)
 register xdp_map_entries : bits(32)
+register xdp_last_map_ptr : bits(64) = 0x0000000000000000
+register xdp_last_map_key : bits(32) = 0x00000000
 register xdp_map_is_array : bool
 register xdp_map_value_width : bits(8)
 register xdp_lookup_target : bits(64)
@@ -120,7 +122,8 @@ function access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64
     if unsigned(m) < 2048 then {
       let slot = unsigned(m[10..3]);
       let off = unsigned(m[2..0]);
-      if slot < unsigned(xdp_map_entries) & xdp_map_present[slot] & off+n <= unsigned(xdp_map_value_width) then {
+      let recent = xdp_last_map_ptr != sail_zeros(64) & unsigned(sub_bits(addr,xdp_last_map_ptr)) < 8;
+      if (recent | (slot < unsigned(xdp_map_entries) & xdp_map_present[slot] == 0b1)) & off+n <= unsigned(xdp_map_value_width) then {
         let old = xdp_map_values[slot];
         var updated = old;
         foreach (j from 0 to 7) {
@@ -136,7 +139,7 @@ function access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64
         if writing then xdp_map_values[slot] = updated;
         xdp_event = struct {kind = if writing then 0x09 else 0x08,
           offset = get_slice_int(64,off,0), width = get_slice_int(8,n,0),
-          value = result, map_id = xdp_map_id, key = xdp_map_keys[slot]}
+          value = result, map_id = xdp_map_id, key = if recent then xdp_last_map_key else xdp_map_keys[slot]}
       } else bad(word)
     } else bad(word)
   } else bad(word);
@@ -147,7 +150,8 @@ function lookup(handle : bits(64), key_addr : bits(64), word : bits(64)) -> bits
   let sp_offset = sub_bits(xdp_stack_top,key_addr);
   let ro_offset = unsigned(sub_bits(key_addr,xdp_rodata_base));
   let valid_key_ptr = (unsigned(sp_offset) >= 4 & unsigned(sp_offset) <= 1024) |
-                      (ro_offset < 512 & ro_offset+4 <= unsigned(xdp_rodata_len));
+                      (ro_offset < 512 & ro_offset+4 <= unsigned(xdp_rodata_len)) |
+                      (unsigned(sub_bits(key_addr,xdp_packet_base))+4 <= unsigned(xdp_len));
   if xdp_map_base == sail_zeros(64) | handle != xdp_map_base | valid_key_ptr == false then {
     bad(word);
     return(sail_zeros(64))
@@ -158,10 +162,23 @@ function lookup(handle : bits(64), key_addr : bits(64), word : bits(64)) -> bits
   if xdp_map_is_array then {
     if unsigned(key) < unsigned(xdp_map_entries) then
       ptr = xdp_map_values_base + (zero_extend(key) << 3)
-  } else foreach (i from 0 to 3) {
-    if xdp_map_present[i] & xdp_map_keys[i] == key then
-      ptr = xdp_map_values_base + get_slice_int(64,8*i,0)
+  } else {
+    var slot : bits(8) = 0x00;
+    var found : bits(1) = 0b0;
+    foreach (i from 0 to 255) {
+      if i < unsigned(xdp_map_entries) then {
+        let delta : bits(32) = xor_vec(xdp_map_keys[i],key);
+        let nonzero : bits(32) = delta | sub_bits(0x00000000,delta);
+        let hit = xdp_map_present[i] & not_vec(nonzero[31..31]);
+        let mask : bits(8) = sub_bits(0x00,zero_extend(hit));
+        slot = slot | (get_slice_int(8,i,0) & mask);
+        found = found | hit
+      }
+    };
+    if found == 0b1 then ptr = xdp_map_values_base + (zero_extend(slot) << 3)
   };
+  xdp_last_map_ptr = ptr;
+  xdp_last_map_key = key;
   xdp_event = struct {kind = 0x06, offset = sail_zeros(64), width = 0x04,
     value = 0x0000000000000001, map_id = xdp_map_id, key = key};
   xdp_event2 = struct {kind = 0x07, offset = sail_zeros(64),

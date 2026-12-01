@@ -47,10 +47,13 @@ up to it. A lookup emits kind 6 in `xdp_event` and kind 7 in `xdp_event2`,
 in that order. Both event registers belong to the model interface.
 The eBPF instruction calls helper 1. The RV32 call targets a bound dispatcher
 address with the helper ID, map handle, and key pointer in a0 through a2.
-The map's key is a little-endian 32-bit value read from the stack or bound
-read-only data. Lookup returns zero on a miss or an address into the selected
+The map's key is a little-endian 32-bit value read from the stack, bound
+read-only data, or four in-bounds packet bytes. Lookup returns zero on a miss or an address into the selected
 entry on a hit. The contract binds one logical map, with up to 256 densely
-indexed array entries or four hash entries. Aliases to an entry share the
+indexed array or hash entries. Present hash keys are unique. The lookup scans
+all active slots and records the matching slot and key. An access through the
+latest result can reuse that key because membership and keys remain fixed
+throughout an invocation; values remain mutable in the shared slot storage. Aliases to an entry share the
 same value storage.
 
 The step model supports little-endian integer loads and stores, integer

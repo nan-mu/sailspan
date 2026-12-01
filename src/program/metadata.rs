@@ -244,53 +244,74 @@ pub fn xdp_core_offset(bytes: &[u8], reloc: &CoreRelocation) -> Result<i16> {
     Ok(xdp_core_offsets(bytes, reloc)?.1)
 }
 
-/// Local displacement encoded by Clang and target displacement after relocation.
-/// This subset covers direct accesses to full-width 32-bit fields of xdp_md.
-pub(crate) fn xdp_core_offsets(bytes: &[u8], reloc: &CoreRelocation) -> Result<(i16, i16)> {
+/// Local and target offsets, plus the target scalar access width in bytes.
+pub(crate) fn xdp_core_offsets(bytes: &[u8], reloc: &CoreRelocation) -> Result<(i16, i16, u32)> {
     ensure!(reloc.kind == 0, "expected BPF_CORE_FIELD_BYTE_OFFSET");
-    let index: usize = reloc
+    let path = reloc
         .access
         .strip_prefix("0:")
-        .context("expected a direct context member")?
-        .parse()?;
+        .context("expected a structure member")?;
     let elf: ElfFile64 = ElfFile64::parse(bytes)?;
     let data = elf
         .section_by_name(".BTF")
         .context("missing .BTF")?
         .data()?;
     let table = BtfTable::parse(data)?;
-    let record = table.get(reloc.type_id)?;
-    ensure!(
-        btf_kind(record)? == 4 && string(table.strings, word(record, 0)?)? == "xdp_md",
-        "expected struct xdp_md"
-    );
-    let member = record[12..]
-        .as_chunks::<12>()
-        .0
-        .get(index)
-        .context("XDP field index outside local type")?;
-    let offset = word(member, 8)?;
-    ensure!(
-        word(record, 4)? >> 31 == 0 || offset >> 24 == 0,
-        "unsupported XDP bitfield"
-    );
-    let scalar = table.underlying(word(member, 4)?)?;
-    ensure!(
-        btf_kind(scalar)? == 1 && word(scalar, 8)? == 4 && word(scalar, 12)? == 32,
-        "XDP context field must be a 32-bit unsigned integer"
-    );
-    ensure!(
-        offset.is_multiple_of(8) && offset / 8 + 4 <= word(record, 8)?,
-        "invalid XDP field offset"
-    );
-    let target = match string(table.strings, word(member, 0)?)? {
-        "data" => 0,
-        "data_end" => 4,
-        "data_meta" => 8,
-        "ingress_ifindex" => 12,
-        name => bail!("unmodeled XDP member {name}"),
+    let mut record = table.get(reloc.type_id)?;
+    ensure!(btf_kind(record)? == 4, "expected a BTF structure");
+    let root = string(table.strings, word(record, 0)?)?;
+    let mut local = 0u32;
+    let mut names = Vec::new();
+    for component in path.split(':') {
+        ensure!(
+            matches!(btf_kind(record)?, 4 | 5),
+            "expected a struct or union"
+        );
+        let index: usize = component.parse()?;
+        let member = record[12..]
+            .as_chunks::<12>()
+            .0
+            .get(index)
+            .context("field outside local type")?;
+        let offset = word(member, 8)?;
+        ensure!(
+            word(record, 4)? >> 31 == 0 || offset >> 24 == 0,
+            "unsupported bitfield"
+        );
+        ensure!(offset.is_multiple_of(8), "non-byte field offset");
+        let name = string(table.strings, word(member, 0)?)?;
+        if !name.is_empty() {
+            names.push(name);
+        }
+        let child = table.underlying(word(member, 4)?)?;
+        ensure!(
+            matches!(btf_kind(child)?, 1 | 4 | 5),
+            "unsupported field type"
+        );
+        ensure!(
+            u64::from(offset / 8) + u64::from(word(child, 8)?) <= u64::from(word(record, 8)?),
+            "invalid field extent"
+        );
+        local = local
+            .checked_add(offset / 8)
+            .context("field offset overflow")?;
+        record = child;
+    }
+    let (target, width) = match (root, names.as_slice()) {
+        ("xdp_md", ["data"]) => (0, 4),
+        ("xdp_md", ["data_end"]) => (4, 4),
+        ("xdp_md", ["data_meta"]) => (8, 4),
+        ("xdp_md", ["ingress_ifindex"]) => (12, 4),
+        ("ethhdr", ["h_proto"]) => (12, 2),
+        ("iphdr", ["saddr"]) => (12, 4),
+        _ => bail!("unmodeled field in {root}"),
     };
-    Ok((i16::try_from(offset / 8)?, target))
+    ensure!(
+        btf_kind(record)? == 1 && word(record, 8)? == width && word(record, 12)? == width * 8,
+        "expected a {}-bit unsigned integer",
+        width * 8
+    );
+    Ok((i16::try_from(local)?, target, width))
 }
 
 struct BtfTable<'a> {
