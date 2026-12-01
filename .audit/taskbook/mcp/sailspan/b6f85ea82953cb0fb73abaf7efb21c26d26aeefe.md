@@ -1,0 +1,38 @@
+# PR4 prototype evidence
+
+The taskbook author supplied both experiments on branch `pr4`. Each result applies to its prototype entry and inputs. Whole-program coverage and equivalence require new evidence. [Original experiment record](https://gitea.nas.nan-mu.cc/mcp/sailspan/src/commit/b6f85ea82953cb0fb73abaf7efb21c26d26aeefe/tests/sail-symbolic-field.md)
+
+* **Checker experiment.** isla-lib executed the Jib model with digest `600438293dadbec2b61bbeed690bc7337c5b0b42836f71c8eb0ba0c8045dc621`. For instruction bytes `71 11 00 00 00 00 00 00` and packet pointer R1, all 255 positive byte ranges admitted the read and zero was rejected. Z3 4.13.0 ruled out both predicate mismatches. The resulting mask and value interval matched the Linux 6.1.176-1 observations for this transfer. Liveness and precision were outside that prototype.
+* **XDP object experiment.** The model with digest `0465c7923d7ceb0320a0456667ff92f44ad8a5464757e9791a525886c7f2f7a1` emitted ctx and packet reads and a pass action for byte 1. An unchecked empty read produced a bounds error. All six expected path predicates for the checked and unchecked programs matched by unsatisfiable exclusive-or queries. The input space comprised an empty or one-byte packet. Packet reads served as diagnostics.
+
+The implementation uses those results for the decision to carry typed operations through Sail and Jib. The prototype register count, addresses and packet length are specific to those experiments.
+
+## Primary verification on 90fd21a82096ee619053be7d7cf5ab9a4e92de4d
+
+The taskbook snapshot is `e4b7adc:taskbook.md`. The final clarification is `2cd9916:taskbook.md`. The maintainer waived the remote glossary read. All original scientific and delivery requirements remain active.
+
+On macOS arm64, Rust 1.100.0 and Z3 5.1.0, the primary agent cloned the implementation commit into an empty directory and ran both README regeneration scripts. The regenerated SHA-256 digests matched the committed XDP model (`42f1c17e380c7cd1b9e99b1767e9e55611dce0a67f5f2d4ee8cc5de7376f0910`) and load-time checker (`244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede`). From that checkout, `cargo test --locked` passed 46 tests, and `cargo run --locked -- verify tests/fixtures/xdp/pair.json` followed by `replay` reproduced the rare-byte witness. The original baseline passed 17 tests. The implementation also passed `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings`.
+
+The positive pairs exercise a stack spill, different control-flow shapes (short-circuit and bounded loop), logical scalar arguments in different registers, internal call/return, and cross-ISA map aliasing with different object bases. The negative pairs cover a rare packet byte, a restored write, swapped writes, an extra helper, different keys and context writes. Fixed injection cases cover an absent entry, an unsupported checker operation and a reachable exploration limit. Checker tests independently derive all eight combinations of packet-comparison orientation and check the strict zero-offset exception. The checker models a subset of Linux v6.12. Runtime proofs rely on the explicit machine input contract. See `model/checker.md` and `model/README.md` for supported transfers and limits.
+
+### Released artifacts
+
+Each row used the common 0–1518-byte packet contract. For just_tx, map 1 is a 256-entry array with symbolic 32-bit values. The primary agent ran `sailspan verify tests/fixtures/xdp/v0.1.3/<program>/<mode>.pair.json` on all eight pairs. All four differences also passed `sailspan replay` in a separate process. Each compressed JSON file under `pr4/` preserves the original formal entry's hashes, ABI, contract, load-time results, every Z3 query/response, and both concrete traces for a difference.
+
+| Original ELF | RV32 AOT | RV32 JIT | eBPF checker |
+| --- | --- | --- | --- |
+| just_drop | Equivalent | Equivalent | Accepted |
+| case_swap | Different, first write packet[81] vs packet[40] | Equivalent | Undecided at file offset 120 |
+| case_mark | Different, first write packet[81] vs packet[40] | Equivalent | Undecided at file offset 120 |
+| just_tx | Different, first differing write packet[6] vs packet[4] | Different, map value read width 4 vs 1 | See recorded diagnostic |
+
+Each differing trace ends in XDP_TX on both sides. Strict event order and access width are part of the contract. AOT/JIT conclusions apply to the hashed release artifacts and these specified entry bindings. JIT/eBPF for case_swap and case_mark exercise input-dependent control flow, packet bounds and ordered mutations. Completed runtime comparisons have zero pending obligations. Check a saved result and rerun its differential witness, for example:
+
+```sh
+gzip -dc .audit/taskbook/mcp/sailspan/pr4/just_tx-jit.json.gz > /tmp/just_tx-jit-report.json
+cargo run --locked -- replay tests/fixtures/xdp/v0.1.3/just_tx/jit.pair.json /tmp/just_tx-jit-report.json
+```
+
+During implementation, an XDP context-field read produced a symbolic packet-vector index and Isla's linear symbolic lookup overflowed the process stack. The primary agent traced the crash to `vector_access` and `Solver::translate_exp`. A balanced symbolic selection and direct modeled context reads preserve the contract and the original rare-byte and restore-byte tests now pass. The model author also rebuilt a temporary one-byte change to the emitted context write offset. The same machine program then produced a replayed first difference at offsets 12 and 13.
+
+The primary-agent verification of the three-layer implementation and the declared program pairs passed. Other helpers, larger objects/maps, eBPF call depth beyond one nested frame and unexplored reachable cycles retain model or proof obligations. Independent acceptance of the delivery snapshot is recorded separately.
