@@ -44,11 +44,11 @@ out=.work/arithmetic
 cargo build --offline --release
 llvm-objdump -d --no-show-raw-insn "$release/artifacts/log2/objects/log2_bpf.o"
 llvm-objdump -d --no-show-raw-insn "$release/artifacts/prime/objects/prime_bpf.o"
-python3 "$audit/prepare-pair.py" "$release" log2 "$audit/log2.staged.candidate.json" "$out/log2.staged.pair.json"
-python3 "$audit/prepare-pair.py" "$release" prime "$audit/prime.staged.candidate.json" "$out/prime.staged.pair.json"
+python3 "scripts/release_checks/prepare-pair.py" "$release" log2 "$audit/log2.staged.candidate.json" "$out/log2.staged.pair.json"
+python3 "scripts/release_checks/prepare-pair.py" "$release" prime "$audit/prime.staged.candidate.json" "$out/prime.staged.pair.json"
 target/release/sailspan verify "$out/log2.staged.pair.json" > "$out/log2.staged.json"
 target/release/sailspan verify "$out/prime.staged.pair.json" > "$out/prime.staged.json"
-python3 "$audit/recheck-queries.py" "$out/log2.staged.json" "$out/prime.staged.json"
+python3 "scripts/release_checks/recheck-queries.py" "$out/log2.staged.json" "$out/prime.staged.json"
 ```
 
 The report bounds count Sail machine steps and can be loose because the checker multiplies the rank space by the longest cut segment. Native runtime budgets and correctness against independent mathematical specifications are outside this comparison.

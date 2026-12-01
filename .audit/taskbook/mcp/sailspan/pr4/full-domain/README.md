@@ -29,7 +29,7 @@ The release runner compares the two actual loaded eBPF instruction streams and c
 The [independent review](independent-review.md) covers all 13 release archives, 143 files, 39 contracts and the 24 decided comparisons. Its [CLI results](independent/cli.txt), [SMT query counts](independent/smt.txt), [complete AOT write-trace checks](independent/raw.txt) and [negative controls](independent/controls.txt) are archived here. To repeat the eight AOT checks, run the following from the repository root with the release matrix output directory and a libbpf-mcu checkout containing the pinned development interpreter.
 
 ```sh
-python3 .audit/taskbook/mcp/sailspan/pr4/full-domain/independent/check_raw.py "$matrix" "$libbpf_mcu"
+python3 scripts/release_checks/check_raw.py "$matrix" "$libbpf_mcu"
 ```
 
 The review found two byte representations of a compiler-generated unused parameter. The build now stabilizes its spelling before installing the generated XDP model. Applying the generation step to both independent builds gave the archived SHA-256, as did two fresh Docker rebuilds. Changing the helper-call event value in the model still caused the termination checker to reject its digest. A control that used the previously unused parameter in the function body retained its original spelling.
@@ -57,7 +57,7 @@ All eight generated release manifests returned `equivalent` with free packet con
 
 An independent reviewer rebuilt the CLI from clean commit `83eb753`, extracted the eight released interpreters, checked their bytes against the ELF objects and reran all eight proofs. The decompressed verification reports matched the archived reports byte for byte. Separate Z3 processes returned `unsat` for all 324 induction queries and `sat` for all eight contracts. All 3,345 modeled control-flow edges agreed with their release instruction encodings. Thirty executions with the pinned upstream interpreter visited all 25 cuts and 2,701 distinct edges across the programs. Three CLI controls exercised an incorrect stride, a constant rank and a missing cut. Each produced `undecided` on the original program pair. [Independent report](interpreter-review.md)
 
-The [review archive](interpreter-review.tar.gz) contains the original scripts, query logs, concrete traces and negative-control reports. To repeat the review, unpack it into a temporary directory, copy its five Python scripts to a fresh output directory and run the commands in the report from the repository root. Supply the directory containing the release archives to `run.py prepare`. For `traces.py`, set its `build_interpreter` checkout argument to your local libbpf-mcu repository containing commit `ce6693a`. The review's eight positive reports are preserved in [reports](reports/) under the names `<workload>-ebpf.json.gz`.
+The [review archive](interpreter-review.tar.gz) contains the query logs, concrete traces and negative-control reports. To repeat the review, copy the five Python scripts from `scripts/release_checks/interpreters` to a fresh output directory and run the commands in the report from the repository root. Supply the directory containing the release archives to `run.py prepare`. For `traces.py`, set its `build_interpreter` checkout argument to your local libbpf-mcu repository containing commit `ce6693a`. The review's eight positive reports are preserved in [reports](reports/) under the names `<workload>-ebpf.json.gz`.
 
 ## Noop JIT on the entire original domain
 

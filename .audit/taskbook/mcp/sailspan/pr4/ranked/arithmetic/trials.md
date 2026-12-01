@@ -28,6 +28,6 @@ cargo build --offline --release --manifest-path .work/arithmetic/cab1167/Cargo.t
 cp target/release/sailspan .work/arithmetic/sailspan-cab1167
 .work/arithmetic/sailspan-cab1167 verify .work/arithmetic/log2.staged.pair.json > .work/arithmetic/log2.staged.cab1167.json
 .work/arithmetic/sailspan-cab1167 verify .work/arithmetic/prime.staged.pair.json > .work/arithmetic/prime.staged.cab1167.json
-python3 .audit/taskbook/mcp/sailspan/pr4/ranked/arithmetic/recheck-queries.py .work/arithmetic/log2.staged.cab1167.json > .work/arithmetic/log2.staged.cab1167.recheck.txt
-python3 .audit/taskbook/mcp/sailspan/pr4/ranked/arithmetic/recheck-queries.py .work/arithmetic/prime.staged.cab1167.json > .work/arithmetic/prime.staged.cab1167.recheck.txt
+python3 scripts/release_checks/recheck-queries.py .work/arithmetic/log2.staged.cab1167.json > .work/arithmetic/log2.staged.cab1167.recheck.txt
+python3 scripts/release_checks/recheck-queries.py .work/arithmetic/prime.staged.cab1167.json > .work/arithmetic/prime.staged.cab1167.recheck.txt
 ```
