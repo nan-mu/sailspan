@@ -48,6 +48,7 @@ struct Pair {
     max_steps: Option<usize>,
     max_paths: Option<usize>,
     loop_invariant: Option<whole_model::LoopInvariant>,
+    ranked_certificate: Option<PathBuf>,
 }
 
 struct Loaded<'a> {
@@ -144,6 +145,10 @@ fn concrete(input: &BTreeMap<String, String>) -> Result<BTreeMap<String, u64>> {
 
 pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     let pair: Pair = serde_json::from_slice(&fs::read(manifest)?)?;
+    ensure!(
+        pair.loop_invariant.is_none() || pair.ranked_certificate.is_none(),
+        "choose one termination certificate"
+    );
     let dir = manifest.parent().unwrap_or(Path::new("."));
     let left = Loaded::read(dir, &pair.left)?;
     let right = Loaded::read(dir, &pair.right)?;
@@ -314,6 +319,40 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
             "right": export(right_proof),
         });
     }
+    if let Some(path) = &pair.ranked_certificate {
+        let certificate: whole_model::RankedCertificate =
+            serde_json::from_slice(&fs::read(dir.join(path))?)?;
+        let prove = |loaded: &Loaded| {
+            whole_model::prove_ranked_ebpf(
+                &loaded.model,
+                &loaded.code,
+                &loaded.side.binding,
+                loaded.layout.as_deref(),
+                &limits,
+                &certificate,
+            )
+        };
+        let left_proof = prove(&left);
+        let right_proof = prove(&right);
+        if !equal_steps {
+            missing.push("eBPF machine step identity is unproved");
+        }
+        if left_proof.is_err() {
+            missing.push("left ranked termination or operation coverage is unproved");
+        }
+        if right_proof.is_err() {
+            missing.push("right ranked termination or operation coverage is unproved");
+        }
+        let export = |proof| match proof {
+            Ok(proof) => json!({"established": proof}),
+            Err(detail) => json!({"unavailable": detail}),
+        };
+        evidence["termination"] = json!({
+            "ranked_certificate": certificate,
+            "left": export(left_proof),
+            "right": export(right_proof),
+        });
+    }
     let witness_scope = replay_values.as_ref().or(candidate.as_ref());
     let mut initial = domain.fixed_inputs.clone();
     for (&offset, &byte) in &domain.fixed_bytes {
@@ -329,7 +368,10 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
     if let Some(pins) = witness_scope {
         initial.extend(pins.iter().map(|(key, &value)| (key.clone(), value)));
     }
-    let report = if pair.loop_invariant.is_some() && witness_scope.is_none() && !check {
+    let report = if (pair.loop_invariant.is_some() || pair.ranked_certificate.is_some())
+        && witness_scope.is_none()
+        && !check
+    {
         equivalence::verify_lockstep_contract(&contract, &missing)
     } else {
         let a = left.execute(&limits, Some(&initial));

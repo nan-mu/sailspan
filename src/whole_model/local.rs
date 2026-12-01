@@ -22,6 +22,8 @@ use crate::{
 
 #[path = "termination.rs"]
 pub(super) mod termination;
+#[path = "ranked.rs"]
+pub(super) mod ranked;
 
 /// The frame carries typed registers, object contents and call state. The
 /// checkpoint is the immutable SMT prefix in which its symbols are defined.

@@ -31,6 +31,7 @@ pub use identity::{EqualStep, equal_ebpf_steps};
 mod maps;
 mod portable;
 mod vector;
+pub use local::ranked::{RankedCertificate, RankedProof, prove_ranked_ebpf};
 pub use local::termination::{LoopInvariant, Termination, prove_ebpf_termination};
 pub use maps::{MapBinding, MapContract, MapKind};
 

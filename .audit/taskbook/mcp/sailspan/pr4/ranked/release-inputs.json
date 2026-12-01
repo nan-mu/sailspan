@@ -1,0 +1,204 @@
+{
+  "copy": {
+    "left": {
+      "program": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db"
+    },
+    "right": {
+      "program": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "layout": "fee51bb4d3679f320c43f66e8deb9ad15e4025eeabf12c6b23ca0a0f9d97a54c"
+    },
+    "one_step_control": {
+      "equal_step": {
+        "established": {
+          "entry_pc": 0,
+          "instructions": 343
+        }
+      },
+      "verdict": "undecided"
+    }
+  },
+  "bsort": {
+    "left": {
+      "program": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db"
+    },
+    "right": {
+      "program": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "layout": "d7e823f003cd550eb253c397fc09e17c6563f34a50ca027a6adf50b9b8793328"
+    },
+    "empty_certificate": [
+      {
+        "error": "reachable cycle without a cut at PC 0x6a8",
+        "side": "elf"
+      },
+      {
+        "error": "reachable cycle without a cut at PC 0x6a8",
+        "side": "interpreter"
+      }
+    ],
+    "one_step_control": {
+      "equal_step": {
+        "established": {
+          "entry_pc": 0,
+          "instructions": 505
+        }
+      },
+      "verdict": "undecided"
+    }
+  },
+  "fletcher32": {
+    "left": {
+      "program": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db"
+    },
+    "right": {
+      "program": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "layout": "2c3ac2a8ccfdeffc5db905058db6457d3dc1b02f37d17945771dede675c15524"
+    },
+    "empty_certificate": [
+      {
+        "error": "reachable cycle without a cut at PC 0x690",
+        "side": "elf"
+      },
+      {
+        "error": "reachable cycle without a cut at PC 0x690",
+        "side": "interpreter"
+      }
+    ],
+    "one_step_control": {
+      "equal_step": {
+        "established": {
+          "entry_pc": 0,
+          "instructions": 380
+        }
+      },
+      "verdict": "undecided"
+    }
+  },
+  "log2": {
+    "left": {
+      "program": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db"
+    },
+    "right": {
+      "program": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "layout": "259352da8eaf7a19a999346db0165ff657f785d57d7782ec6cb7ee10ddacf118"
+    },
+    "empty_certificate": [
+      {
+        "error": "reachable cycle without a cut at PC 0xb88",
+        "side": "elf"
+      },
+      {
+        "error": "reachable cycle without a cut at PC 0xb88",
+        "side": "interpreter"
+      }
+    ],
+    "one_step_control": {
+      "equal_step": {
+        "established": {
+          "entry_pc": 0,
+          "instructions": 519
+        }
+      },
+      "verdict": "undecided"
+    }
+  },
+  "matmul": {
+    "left": {
+      "program": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db"
+    },
+    "right": {
+      "program": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "layout": "66cf30b15890b0929dc5cb40a8b5677e2a6f5f8f7aff817642196b43facfdd09"
+    },
+    "empty_certificate": [
+      {
+        "error": "reachable cycle without a cut at PC 0x610",
+        "side": "elf"
+      },
+      {
+        "error": "reachable cycle without a cut at PC 0x610",
+        "side": "interpreter"
+      }
+    ],
+    "one_step_control": {
+      "equal_step": {
+        "established": {
+          "entry_pc": 0,
+          "instructions": 559
+        }
+      },
+      "verdict": "undecided"
+    }
+  },
+  "prime": {
+    "left": {
+      "program": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db"
+    },
+    "right": {
+      "program": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "layout": "96168234147f55f707cfa7c55bed468d08d6a72fc26e0dd2ce1fcc326a929afb"
+    },
+    "empty_certificate": [
+      {
+        "error": "reachable cycle without a cut at PC 0x650",
+        "side": "elf"
+      },
+      {
+        "error": "reachable cycle without a cut at PC 0x650",
+        "side": "interpreter"
+      }
+    ],
+    "one_step_control": {
+      "equal_step": {
+        "established": {
+          "entry_pc": 0,
+          "instructions": 326
+        }
+      },
+      "verdict": "undecided"
+    }
+  },
+  "strcmp": {
+    "left": {
+      "program": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db"
+    },
+    "right": {
+      "program": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "layout": "328e82a695a1a6c770ea22007f6cf831192beb43a30e29b6fed7780337890e87"
+    },
+    "empty_certificate": [],
+    "one_step_control": {
+      "equal_step": {
+        "established": {
+          "entry_pc": 0,
+          "instructions": 448
+        }
+      },
+      "verdict": "undecided"
+    }
+  },
+  "noop": {
+    "left": {
+      "program": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db"
+    },
+    "right": {
+      "program": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
+      "model": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "layout": "2f94efd78f3d8e324ee2ee6627c3e7531798161f93c0f46563367bdb82a327fa"
+    }
+  }
+}
