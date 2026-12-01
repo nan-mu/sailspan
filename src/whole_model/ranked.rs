@@ -161,6 +161,7 @@ enum Read {
     Length,
     Add(Box<Read>, Box<Read>),
     Sub(Box<Read>, Box<Read>),
+    Mul(Box<Read>, Box<Read>),
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -241,6 +242,10 @@ impl Read {
                 Box::new(b.eval(shared, state)?),
             ),
             Self::Sub(a, b) => Term::Bvsub(
+                Box::new(a.eval(shared, state)?),
+                Box::new(b.eval(shared, state)?),
+            ),
+            Self::Mul(a, b) => Term::Bvmul(
                 Box::new(a.eval(shared, state)?),
                 Box::new(b.eval(shared, state)?),
             ),
@@ -683,25 +688,25 @@ mod tests {
             "base":0,"entry_offset":0,"alignment":8,"maps":[],"fixups":[],
             "regions":[{"name":"xdp","kind":"code","offset":0,"size":32,"alignment":8}]
         }"#;
-        let certificate = serde_json::from_value(serde_json::json!({
+        let candidate = serde_json::json!({
             "rank_bounds": [6],
             "cuts": {
                 "8": {
                     "invariant": [{"lt": [{"low32": 0}, {"constant": 3}]}],
-                    "rank": [{"sub": [{"constant": 6}, {"add": [{"low32": 0}, {"low32": 0}]}]}]
+                    "rank": [{"sub": [{"constant": 6}, {"mul": [{"low32": 0}, {"constant": 2}]}]}]
                 },
                 "16": {
                     "invariant": [
                         {"le": [{"constant": 1}, {"low32": 0}]},
                         {"le": [{"low32": 0}, {"constant": 3}]}
                     ],
-                    "rank": [{"sub": [{"constant": 7}, {"add": [{"low32": 0}, {"low32": 0}]}]}]
+                    "rank": [{"sub": [{"constant": 7}, {"mul": [{"low32": 0}, {"constant": 2}]}]}]
                 }
             }
-        }))
-        .unwrap();
+        });
         let binding = Binding::new(Isa::Ebpf, "0".into());
-        let check = |words: &[u64]| {
+        let check = |words: &[u64], candidate| {
+            let certificate = serde_json::from_value(candidate).unwrap();
             let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
             prove_ranked_ebpf(
                 include_str!("../../model/xdp.ir"),
@@ -715,11 +720,22 @@ mod tests {
                 &certificate,
             )
         };
-        let proof = check(&words).unwrap();
+        let proof = check(&words, candidate.clone()).unwrap();
         assert_eq!(proof.cut_segments.len(), 2);
         assert_eq!(proof.queries.len(), 3);
         assert_eq!(proof.observations, BTreeSet::from(["finish".into()]));
+        let mut wrong_stride = candidate.clone();
+        wrong_stride["cuts"]["16"]["rank"][0]["sub"][1]["mul"][1]["constant"] = 1.into();
+        assert!(
+            check(&words, wrong_stride)
+                .unwrap_err()
+                .contains("decrease rank")
+        );
         words[1] = 4;
-        assert!(check(&words).unwrap_err().contains("decrease rank"));
+        assert!(
+            check(&words, candidate)
+                .unwrap_err()
+                .contains("decrease rank")
+        );
     }
 }

@@ -2,6 +2,8 @@
 
 The release bundle used here was `agent-pr4-xdp-equivalen-670f7377e73d6f02/.work/revision-integrated` under the T3 sailspan worktree directory. The main Git checkout had no `.work/revision-integrated` directory. [Input hashes and control results](release-inputs.json) identify the ELF, interpreter image, image layout, and Sail model used for each row.
 
+The bsort and matmul proofs are described in the [disassembly notes and reproduction commands](bsort-matmul.md). The [arithmetic audit](arithmetic/README.md) covers log2 and prime.
+
 The release runner copies the [certificate](../../../../../../tests/fixtures/xdp/v0.1.3/copy-ranked.json) next to the generated `copy-ebpf.pair.json`. Run `sailspan verify` on that manifest to reproduce the copy proof. The certificate uses linked byte PCs 1504 and 1768 and a lexicographic rank for the inner and outer loop. It carries the packet and stack pointers, packet length, loop bounds, and the stack spill of the packet metadata pointer at offset 968.
 
 The checker requires linked step identity and successful Sail operation coverage and rank checks on both images before the CLI can report equivalence. Step identity gives identical ordered observations, including write offsets and values and the final action, from the same initial state. An inductive segment can include states beyond those reached from entry, so the union of modeled PCs and edges describes checked coverage. The entry segment's cut encounters come from feasible entry paths.
@@ -9,10 +11,10 @@ The checker requires linked step identity and successful Sail operation coverage
 | Row | Experiment result |
 | --- | --- |
 | copy | Normal CLI reported `equivalent` on lengths 0–8258 with free packet and context bytes as specified by the contract. [Full CLI report](copy-ebpf.report.json.gz). |
-| bsort | Empty-certificate control found a cycle at byte PC `0x6a8` on both images. |
+| bsort | Full-domain multi-cut proof passed on both images. [Report](bsort.report.json.gz). |
 | fletcher32 | Empty-certificate control found a cycle at byte PC `0x690` on both images. |
 | log2 | Empty-certificate control found a cycle at byte PC `0xb88` on both images. |
-| matmul | Empty-certificate control found a cycle at byte PC `0x610` on both images. |
+| matmul | Full-domain multi-cut proof passed on both images. [Report](matmul.report.json.gz). |
 | prime | Empty-certificate control found a cycle at byte PC `0x650` on both images. |
 | strcmp | Empty-certificate control started. No completed result recorded. |
 | noop | Existing single-loop CLI path still reported equivalent on both release images. [Regression summary](noop-regression.json). |
