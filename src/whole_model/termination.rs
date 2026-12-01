@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use isla_lib::{
+    bitvector::b129::B129,
     executor::{freeze_frame, unfreeze_frame},
     primop_util::smt_value,
     smt::{
@@ -17,8 +18,8 @@ use crate::{equivalence::Query, relation};
 
 use super::{
     super::{
-        Binding, Isa, Limits, MAX_PACKET_LENGTH, STACK_SIZE, checked_image, jit::JitMemory,
-        panic_detail, with_initial,
+        Binding, InitialMode, Isa, JitMemory, JitValidation, Limits, MAX_PACKET_LENGTH, STACK_SIZE,
+        checked_image, panic_detail, with_initial,
     },
     Evaluator, LocalInput, MachineState, Transfer,
 };
@@ -141,7 +142,7 @@ fn walk<'a>(
     initial: MachineState<'a>,
     max_steps: usize,
     coverage: &mut Coverage,
-    mut before: impl FnMut(u64, u64, &MachineState<'a>),
+    mut observe: impl FnMut(u64, &MachineState<'a>, &Solver<B129>),
     mut at_cut: impl FnMut(u64, &MachineState<'a>) -> Result<(), String>,
 ) -> Result<Segment, String> {
     let mut segment = Segment::default();
@@ -163,13 +164,16 @@ fn walk<'a>(
                 "call outside the certificate semantics at PC {pc:#x}"
             ));
         }
-        before(pc, inst.word, &state);
         let steps = trail.len();
-        let output = evaluator.instruction(
+        let output = evaluator.instruction_observed(
             pc,
             LocalInput {
                 state,
                 remaining_steps: max_steps.saturating_sub(steps - 1),
+            },
+            |state, outcome| {
+                observe(pc, state, outcome);
+                Ok(())
             },
         )?;
         if output.is_empty() {
@@ -268,7 +272,7 @@ pub fn prove_ebpf_termination(
     limits: &Limits,
     hint: &LoopInvariant,
 ) -> Result<Termination, String> {
-    prove_termination(ir, machine, binding, layout, limits, hint, false)
+    prove_termination(ir, machine, binding, layout, limits, hint, None)
 }
 
 pub fn prove_ebpf_termination_for_jit(
@@ -278,8 +282,9 @@ pub fn prove_ebpf_termination_for_jit(
     layout: Option<&str>,
     limits: &Limits,
     hint: &LoopInvariant,
+    jit: &JitValidation,
 ) -> Result<Termination, String> {
-    prove_termination(ir, machine, binding, layout, limits, hint, true)
+    prove_termination(ir, machine, binding, layout, limits, hint, Some(jit))
 }
 
 fn prove_termination(
@@ -289,7 +294,7 @@ fn prove_termination(
     layout: Option<&str>,
     limits: &Limits,
     hint: &LoopInvariant,
-    for_jit: bool,
+    jit: Option<&JitValidation>,
 ) -> Result<Termination, String> {
     if !super::super::is_reviewed_model(ir) {
         return Err("termination checker requires the reviewed XDP model".into());
@@ -337,7 +342,11 @@ fn prove_termination(
             binding,
             limits,
             None,
-            false,
+            if jit.is_some() {
+                InitialMode::VectorJit
+            } else {
+                InitialMode::Vector
+            },
             |shared, _, isa, pc, initial| {
                 let mut evaluator = Evaluator {
                     shared,
@@ -352,18 +361,19 @@ fn prove_termination(
                     arbitrary_cut(&evaluator, &initial, binding, hint)?;
                 let mut coverage = Coverage::default();
                 let mut queries = Vec::new();
-                let mut jit_memory = for_jit.then(JitMemory::default);
+                let mut jit_memory = jit.map(|_| JitMemory::default());
+                let mut observe = |start, pc, state: &MachineState<'_>, outcome: &Solver<B129>| {
+                    if let (Some(memory), Some(jit)) = (&mut jit_memory, jit) {
+                        memory.observe(shared, state, outcome, binding, pc, start, jit);
+                    }
+                };
                 let entry_segment = walk(
                     &mut evaluator,
                     hint.header_pc,
                     initial,
                     limits.max_steps,
                     &mut coverage,
-                    |pc, word, state| {
-                        if let Some(memory) = &mut jit_memory {
-                            memory.check(shared, state, binding, pc, word, "entry");
-                        }
-                    },
+                    |pc, state, outcome| observe(image.entry, pc, state, outcome),
                     |pc, state| {
                         let (claim, counter) = invariant(shared, state, binding, hint)?;
                         queries.push(prove(
@@ -385,11 +395,7 @@ fn prove_termination(
                     loop_state,
                     limits.max_steps,
                     &mut coverage,
-                    |pc, word, state| {
-                        if let Some(memory) = &mut jit_memory {
-                            memory.check(shared, state, binding, pc, word, "cut");
-                        }
-                    },
+                    |pc, state, outcome| observe(hint.header_pc, pc, state, outcome),
                     |pc, state| {
                         let (claim, counter) = invariant(shared, state, binding, hint)?;
                         queries.push(prove(

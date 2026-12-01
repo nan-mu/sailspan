@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use isla_lib::{
+    bitvector::b129::B129,
     executor::{freeze_frame, unfreeze_frame},
     primop_util::smt_value,
     smt::{
@@ -14,7 +15,10 @@ use serde::{Deserialize, Serialize};
 use crate::{equivalence::Query, relation};
 
 use super::{
-    super::{Binding, Isa, Limits, MAX_PACKET_LENGTH, STACK_SIZE, panic_detail, with_initial},
+    super::{
+        Binding, InitialMode, Isa, JitMemory, JitValidation, Limits, MAX_PACKET_LENGTH, STACK_SIZE,
+        panic_detail, with_initial,
+    },
     Evaluator, LocalInput, MachineState, Transfer,
 };
 use super::{SmtResult, Solver, SourceLoc, State, TaskState, Value, bv, name, reg, smt};
@@ -38,6 +42,8 @@ pub struct RankedProof {
     pub logical_packet_capacity: usize,
     pub modeled_packet_prefix: usize,
     pub queries: Vec<Query>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jit_memory: Option<JitMemory>,
 }
 
 type Term = Exp<Sym>;
@@ -78,14 +84,17 @@ struct Coverage {
 
 fn walk<'a>(
     evaluator: &mut Evaluator<'a, '_>,
-    start: u64,
     cuts: &BTreeMap<u64, Cut>,
     initial: MachineState<'a>,
     max_steps: usize,
     coverage: &mut Coverage,
+    mut observe: impl FnMut(u64, &MachineState<'a>, &Solver<B129>),
     mut at_cut: impl FnMut(u64, u64, &MachineState<'a>) -> Result<(), String>,
 ) -> Result<Segment, String> {
     let mut segment = Segment::default();
+    let start = reg(&initial.frame, evaluator.pc)
+        .and_then(super::as_u64)
+        .ok_or("symbolic ranked segment start")?;
     let mut pending = vec![(start, initial, BTreeSet::new())];
     while let Some((pc, state, mut trail)) = pending.pop() {
         if !trail.insert(pc) {
@@ -102,11 +111,15 @@ fn walk<'a>(
             ));
         }
         let steps = trail.len();
-        let output = evaluator.instruction(
+        let output = evaluator.instruction_observed(
             pc,
             LocalInput {
                 state,
                 remaining_steps: max_steps.saturating_sub(steps - 1),
+            },
+            |state, outcome| {
+                observe(pc, state, outcome);
+                Ok(())
             },
         )?;
         if output.is_empty() {
@@ -115,7 +128,10 @@ fn walk<'a>(
         coverage.pcs.insert(pc);
         for result in output {
             for event in result.observations {
-                if !matches!(event.kind.as_str(), "packet_write" | "finish") {
+                if !matches!(
+                    event.kind.as_str(),
+                    "packet_write" | "context_write" | "finish"
+                ) {
                     return Err(format!("{} at PC {pc:#x}", event.kind));
                 }
                 coverage.events.insert(event.kind);
@@ -395,6 +411,32 @@ pub fn prove_ranked_ebpf(
     limits: &Limits,
     certificate: &RankedCertificate,
 ) -> Result<RankedProof, String> {
+    prove_ranked(ir, machine, binding, layout, limits, certificate, None)
+}
+
+/// Prove ranked execution with the memory requirements of the local rules
+/// validated on this same source image and binding.
+pub fn prove_ranked_ebpf_for_jit(
+    ir: &str,
+    machine: &[u8],
+    binding: &Binding,
+    layout: Option<&str>,
+    limits: &Limits,
+    certificate: &RankedCertificate,
+    jit: &JitValidation,
+) -> Result<RankedProof, String> {
+    prove_ranked(ir, machine, binding, layout, limits, certificate, Some(jit))
+}
+
+fn prove_ranked(
+    ir: &str,
+    machine: &[u8],
+    binding: &Binding,
+    layout: Option<&str>,
+    limits: &Limits,
+    certificate: &RankedCertificate,
+    jit: Option<&JitValidation>,
+) -> Result<RankedProof, String> {
     use super::super::{image::Image, validate_binding};
     if limits.packet_capacity > MAX_PACKET_LENGTH
         || !super::super::is_reviewed_model(ir)
@@ -434,7 +476,11 @@ pub fn prove_ranked_ebpf(
             binding,
             limits,
             None,
-            true,
+            if jit.is_some() {
+                InitialMode::RankedJit
+            } else {
+                InitialMode::Ranked
+            },
             |shared, _, isa, pc, initial| {
                 let mut evaluator = Evaluator {
                     shared,
@@ -451,13 +497,19 @@ pub fn prove_ranked_ebpf(
                 };
                 let mut coverage = Coverage::default();
                 let mut queries = Vec::new();
+                let mut jit_memory = jit.map(|_| JitMemory::default());
+                let mut observe = |start, pc, state: &MachineState<'_>, outcome: &Solver<B129>| {
+                    if let (Some(memory), Some(jit)) = (&mut jit_memory, jit) {
+                        memory.observe(shared, state, outcome, binding, pc, start, jit);
+                    }
+                };
                 let entry_segment = walk(
                     &mut evaluator,
-                    image.entry,
                     cuts,
                     initial,
                     limits.max_steps,
                     &mut coverage,
+                    |pc, state, outcome| observe(image.entry, pc, state, outcome),
                     |from, to, state| {
                         let (claim, _) = cuts[&to].evaluate(shared, state, bounds)?;
                         queries.push(prove(
@@ -482,11 +534,11 @@ pub fn prove_ranked_ebpf(
                     )?;
                     let segment = walk(
                         &mut evaluator,
-                        start,
                         cuts,
                         state,
                         limits.max_steps,
                         &mut coverage,
+                        |pc, state, outcome| observe(start, pc, state, outcome),
                         |from, to, state| {
                             let (invariant, next_rank) =
                                 cuts[&to].evaluate(shared, state, bounds)?;
@@ -524,6 +576,7 @@ pub fn prove_ranked_ebpf(
                     entry_segment,
                     cut_segments,
                     queries,
+                    jit_memory,
                     modeled_pcs: coverage.pcs,
                     modeled_edges: coverage.edges,
                     observations: coverage.events,
@@ -627,7 +680,7 @@ mod tests {
             &binding,
             &limits,
             None,
-            true,
+            InitialMode::Ranked,
             |shared, _, isa, pc, mut state| {
                 let loc = SourceLoc::unknown();
                 let ctx = smt::Context::new(smt::Config::new());

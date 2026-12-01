@@ -36,6 +36,7 @@ use crate::{
 
 mod memory;
 pub use memory::JitMemory;
+pub(super) use memory::install_access_trace;
 
 const RETURN_ADDRESS: u64 = 0xffff_ffff;
 const MAX_FRAGMENT_STEPS: usize = 128;
@@ -115,7 +116,14 @@ impl JitValidation {
 
     pub fn native_step_bound(&self, source_steps: u64) -> u128 {
         // Each source step runs one native fragment, plus the entry prologue.
-        (u128::from(source_steps) + 1) * MAX_FRAGMENT_STEPS as u128
+        self.checked_native_step_bound(source_steps.into())
+            .expect("u64 step bound fits u128")
+    }
+
+    pub fn checked_native_step_bound(&self, source_steps: u128) -> Option<u128> {
+        source_steps
+            .checked_add(1)?
+            .checked_mul(MAX_FRAGMENT_STEPS as u128)
     }
 }
 
@@ -178,6 +186,8 @@ pub struct JitRule {
     pub rv32_offset: u64,
     pub rv32_end_offset: u64,
     pub condition: Option<&'static str>,
+    memory: Option<MemoryAccess>,
+    pub native_access_alignment: u32,
     pub result: Result<(), String>,
     pub queries: Vec<Query>,
 }
@@ -209,10 +219,6 @@ impl MemoryAccess {
             },
             write,
         })
-    }
-
-    pub(super) fn requires_stack(self) -> bool {
-        self.write && self.width > 1
     }
 
     pub(super) fn address(self, registers: &[Value]) -> Result<Term, String> {
@@ -790,6 +796,7 @@ impl<'a> Validator<'a, '_> {
         start: u64,
         end: u64,
         boundaries: &BTreeMap<u64, u64>,
+        alignment: &mut u32,
     ) -> (Option<&'static str>, Result<(), String>, Vec<Query>) {
         let ctx = context();
         let mut solver = Solver::new(&ctx);
@@ -830,7 +837,7 @@ impl<'a> Validator<'a, '_> {
             if shape.base == 10 {
                 "the complete r10-relative access stays in the relocated 512-byte stack"
             } else {
-                "the complete access is defined in the common packet or context and fits RV32"
+                "the complete access is defined in the common packet or context, fits RV32 and meets the native alignment"
             }
         });
         let mut queries = Vec::new();
@@ -839,9 +846,6 @@ impl<'a> Validator<'a, '_> {
             // and the one memory access currently handled by the checker.
             if opcode == 0x85 {
                 return Err("eBPF calls and helpers are outside this checker".into());
-            }
-            if access.is_some_and(|shape| shape.base != 10 && shape.requires_stack()) {
-                return Err("split store requires a direct data-stack reference".into());
             }
             let read = if access.is_some_and(|shape| !shape.write) {
                 define(
@@ -934,8 +938,27 @@ impl<'a> Validator<'a, '_> {
                     compare_access(
                         step.access.as_ref().zip(native_address.clone()),
                         &native.accesses,
+                        access.is_some_and(|shape| shape.base == 10),
                         &mut checks,
                     )?;
+                    let mut solver = Solver::from_checkpoint(&ctx, native.checkpoint.clone());
+                    if let (Some(shape), Some(address)) = (access, &native_address) {
+                        let required = native
+                            .accesses
+                            .iter()
+                            .map(|access| access.width)
+                            .max()
+                            .unwrap_or(1);
+                        *alignment = (*alignment).max(required);
+                        if shape.base != 10 {
+                            solver.assert(aligned(address.clone(), required));
+                            if solver.check_sat(SourceLoc::unknown()) != SmtResult::Sat {
+                                return Err(
+                                    "could not establish a nonempty local alignment premise".into(),
+                                );
+                            }
+                        }
+                    }
                     match (&step.finish, finish) {
                         (None, None) => {
                             checks.extend(self.stable(&native)?);
@@ -973,7 +996,7 @@ impl<'a> Validator<'a, '_> {
                     }
                     queries.push(prove(
                         self.jib.shared,
-                        &mut Solver::from_checkpoint(&ctx, native.checkpoint),
+                        &mut solver,
                         checks,
                         format!("JIT refinement of eBPF PC {pc:#x} at RV32 PC {start:#x}"),
                     )?);
@@ -988,6 +1011,7 @@ impl<'a> Validator<'a, '_> {
 fn compare_access(
     left: Option<(&Access, Term)>,
     right: &[Access],
+    data_stack: bool,
     checks: &mut Vec<(&'static str, Term)>,
 ) -> Result<(), String> {
     let Some((left, start)) = left else {
@@ -997,6 +1021,9 @@ fn compare_access(
             Err("extra native access to a shared object".into())
         };
     };
+    if left.write && right.len() > 1 && !data_stack {
+        return Err("split packet or context store changes the ordered observations".into());
+    }
     let mut offset = 0;
     for access in right {
         if access.write != left.write || offset + access.width > left.width {
@@ -1015,13 +1042,9 @@ fn compare_access(
             eq(term(&access.address)?, address),
         ));
         if access.width > 1 {
-            let alignment_bits = access.width.trailing_zeros();
             checks.push((
                 "native alignment",
-                eq(
-                    slice(term(&access.address)?, 0, alignment_bits),
-                    bits64(0, alignment_bits),
-                ),
+                aligned(term(&access.address)?, access.width),
             ));
         }
         if access.write {
@@ -1039,6 +1062,14 @@ fn compare_access(
         return Err("native fragment does not access the complete eBPF byte range".into());
     }
     Ok(())
+}
+
+fn aligned(address: Term, width: u32) -> Term {
+    if width == 1 {
+        return Exp::Bool(true);
+    }
+    let bits = width.trailing_zeros();
+    eq(slice(address, 0, bits), bits64(0, bits))
 }
 
 type Side<'a> = (&'a str, &'a [u8], &'a Binding, Option<&'a str>);
@@ -1182,12 +1213,14 @@ fn validate(
         .iter()
         .zip(offsets.windows(2))
         .map(|((&pc, insn), offsets)| {
+            let mut alignment = 1;
             let (condition, result, queries) = check.rule(
                 pc,
                 insn,
                 right.code_base + offsets[0],
                 right.code_base + offsets[1],
                 &boundaries,
+                &mut alignment,
             );
             JitRule {
                 ebpf_pc: pc,
@@ -1196,6 +1229,8 @@ fn validate(
                 rv32_offset: offsets[0],
                 rv32_end_offset: offsets[1],
                 condition,
+                memory: MemoryAccess::decode(insn.word),
+                native_access_alignment: alignment,
                 result,
                 queries,
             }
@@ -1209,4 +1244,48 @@ fn validate(
         stack_relocation: stack,
         entry_queries,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_actual_split_stores_require_the_data_stack() {
+        let store = |width, address, value| Access {
+            address: bv(address, 64),
+            width,
+            write: true,
+            value: bv(value, 64),
+        };
+        let source = store(4, 0x20000, 0xa1b2c3d4);
+        let split = [store(2, 0x20000, 0xc3d4), store(2, 0x20002, 0xa1b2)];
+        let address = term(&source.address).unwrap();
+        let check = |fragment: &[Access], stack| {
+            let mut checks = Vec::new();
+            compare_access(
+                Some((&source, address.clone())),
+                fragment,
+                stack,
+                &mut checks,
+            )?;
+            let ctx = context();
+            let mut solver = Solver::<B129>::new(&ctx);
+            for (label, equality) in checks {
+                assert_eq!(
+                    solver.check_sat_with(&Exp::Not(Box::new(equality)), SourceLoc::unknown()),
+                    SmtResult::Unsat,
+                    "{label}"
+                );
+            }
+            Ok::<(), String>(())
+        };
+        check(std::slice::from_ref(&source), false).unwrap();
+        assert!(
+            check(&split, false)
+                .unwrap_err()
+                .contains("ordered observations")
+        );
+        check(&split, true).unwrap();
+    }
 }

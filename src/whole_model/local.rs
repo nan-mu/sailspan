@@ -120,6 +120,15 @@ impl<'a> Evaluator<'a, '_> {
         address: u64,
         input: LocalInput<'a>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
+        self.instruction_observed(address, input, |_, _| Ok(()))
+    }
+
+    fn instruction_observed(
+        &mut self,
+        address: u64,
+        input: LocalInput<'a>,
+        mut observe: impl FnMut(&MachineState<'a>, &Solver<B129>) -> Result<(), String>,
+    ) -> Result<Vec<LocalOutput<'a>>, String> {
         let instruction = &self.image.instructions[&address];
         if reg(&input.state.frame, self.pc).and_then(as_u64) != Some(address) {
             return Err(format!(
@@ -134,7 +143,7 @@ impl<'a> Evaluator<'a, '_> {
             location,
         };
         let ctx = smt::Context::new(smt::Config::new());
-        let mut solver = Solver::from_checkpoint(&ctx, input.state.checkpoint);
+        let mut solver = Solver::from_checkpoint(&ctx, input.state.checkpoint.clone());
         let issue = match solver.check_sat(SourceLoc::unknown()) {
             SmtResult::Unsat => return Ok(Vec::new()),
             SmtResult::Unknown => Some("Isla solver returned unknown"),
@@ -177,6 +186,7 @@ impl<'a> Evaluator<'a, '_> {
                 }
                 SmtResult::Sat => {}
             }
+            observe(&input.state, &solver)?;
             let (ret, frame) = match outcome {
                 Ok(pair) => pair,
                 Err(detail) => {

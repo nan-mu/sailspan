@@ -49,6 +49,59 @@
     "termination_queries": 22,
     "verdict": "equivalent"
   },
+  "bsort-jit": {
+    "baseline": "undecided",
+    "independently_rechecked_queries": 1,
+    "jit_queries": 843,
+    "left": {
+      "checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
+      "layout_sha256": null,
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449"
+    },
+    "manifest": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "jit_boundaries": "bsort-jit.boundaries.json",
+      "left": {
+        "binding": {
+          "entry": "xdp",
+          "isa": "ebpf",
+          "packet_base": 131072
+        },
+        "model": "xdp.ir",
+        "program": "artifacts/bsort/objects/bsort_bpf.o"
+      },
+      "max_paths": 16384,
+      "max_steps": 2048,
+      "ranked_certificate": "bsort-ranked.json",
+      "right": {
+        "binding": {
+          "code_base": 65536,
+          "entry": "0",
+          "isa": "rv32",
+          "packet_base": 131072
+        },
+        "layout": "artifacts/bsort/images/jit.json",
+        "model": "xdp.ir",
+        "program": "artifacts/bsort/images/jit.bin"
+      }
+    },
+    "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+    "obligations": [],
+    "report": "../exb2-jit-refinement/ranked-reports/bsort.json.gz",
+    "right": {
+      "checker_sha256": null,
+      "layout_sha256": "b240a1e8c1cfa27115f036a64e66a86a5a44172d1685a35ada56b1de96be4c5c",
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "f2907e050496c3013d2f6cb91cb944343257ad9746248a939835ca727030f236"
+    },
+    "solver": "Z3 version 5.1.0 - 64 bit",
+    "standalone_replay": false,
+    "termination_queries": 11,
+    "verdict": "equivalent"
+  },
   "bsort-llvm-aot": {
     "baseline": "undecided",
     "certificate": "reports/bsort-llvm-aot.certificate.json.gz",
@@ -498,6 +551,59 @@
     "termination_queries": 10,
     "verdict": "equivalent"
   },
+  "copy-jit": {
+    "baseline": "undecided",
+    "independently_rechecked_queries": 1,
+    "jit_queries": 591,
+    "left": {
+      "checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
+      "layout_sha256": null,
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
+    },
+    "manifest": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "jit_boundaries": "copy-jit.boundaries.json",
+      "left": {
+        "binding": {
+          "entry": "xdp",
+          "isa": "ebpf",
+          "packet_base": 131072
+        },
+        "model": "xdp.ir",
+        "program": "artifacts/copy/objects/copy_bpf.o"
+      },
+      "max_paths": 16384,
+      "max_steps": 2048,
+      "ranked_certificate": "copy-ranked.json",
+      "right": {
+        "binding": {
+          "code_base": 65536,
+          "entry": "0",
+          "isa": "rv32",
+          "packet_base": 131072
+        },
+        "layout": "artifacts/copy/images/jit.json",
+        "model": "xdp.ir",
+        "program": "artifacts/copy/images/jit.bin"
+      }
+    },
+    "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+    "obligations": [],
+    "report": "../exb2-jit-refinement/ranked-reports/copy.json.gz",
+    "right": {
+      "checker_sha256": null,
+      "layout_sha256": "9736c9c7a451a6ab56eab3fe44ca2749950a56bedbd9df74a62ba4d208dbc906",
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "749f4db5282f16a414198c2db7e3dd2f5fd556a28c3edb7b46d12f58a09b2aaf"
+    },
+    "solver": "Z3 version 5.1.0 - 64 bit",
+    "standalone_replay": false,
+    "termination_queries": 5,
+    "verdict": "equivalent"
+  },
   "copy-llvm-aot": {
     "baseline": "undecided",
     "certificate": "reports/copy-llvm-aot.certificate.json.gz",
@@ -836,6 +942,59 @@
     "solver": "Z3 version 5.1.0 - 64 bit",
     "standalone_replay": false,
     "termination_queries": 20,
+    "verdict": "equivalent"
+  },
+  "fletcher32-jit": {
+    "baseline": "undecided",
+    "independently_rechecked_queries": 1,
+    "jit_queries": 763,
+    "left": {
+      "checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
+      "layout_sha256": null,
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd"
+    },
+    "manifest": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "jit_boundaries": "fletcher32-jit.boundaries.json",
+      "left": {
+        "binding": {
+          "entry": "xdp",
+          "isa": "ebpf",
+          "packet_base": 131072
+        },
+        "model": "xdp.ir",
+        "program": "artifacts/fletcher32/objects/fletcher32_bpf.o"
+      },
+      "max_paths": 16384,
+      "max_steps": 2048,
+      "ranked_certificate": "fletcher32-ranked.json",
+      "right": {
+        "binding": {
+          "code_base": 65536,
+          "entry": "0",
+          "isa": "rv32",
+          "packet_base": 131072
+        },
+        "layout": "artifacts/fletcher32/images/jit.json",
+        "model": "xdp.ir",
+        "program": "artifacts/fletcher32/images/jit.bin"
+      }
+    },
+    "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+    "obligations": [],
+    "report": "../exb2-jit-refinement/ranked-reports/fletcher32.json.gz",
+    "right": {
+      "checker_sha256": null,
+      "layout_sha256": "9c7d628729025dbf61077ac8a32fee25fe61c92dfa2789f5f0615547cf93f029",
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "7b5a8b6d9c42430f92c747953116669aef0cabfa12f9bc9fe6635958962e64be"
+    },
+    "solver": "Z3 version 5.1.0 - 64 bit",
+    "standalone_replay": false,
+    "termination_queries": 10,
     "verdict": "equivalent"
   },
   "fletcher32-llvm-aot": {
@@ -1341,6 +1500,59 @@
     "termination_queries": 210,
     "verdict": "equivalent"
   },
+  "log2-jit": {
+    "baseline": "undecided",
+    "independently_rechecked_queries": 1,
+    "jit_queries": 949,
+    "left": {
+      "checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
+      "layout_sha256": null,
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc"
+    },
+    "manifest": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "jit_boundaries": "log2-jit.boundaries.json",
+      "left": {
+        "binding": {
+          "entry": "xdp",
+          "isa": "ebpf",
+          "packet_base": 131072
+        },
+        "model": "xdp.ir",
+        "program": "artifacts/log2/objects/log2_bpf.o"
+      },
+      "max_paths": 16384,
+      "max_steps": 2048,
+      "ranked_certificate": "log2-ranked.json",
+      "right": {
+        "binding": {
+          "code_base": 65536,
+          "entry": "0",
+          "isa": "rv32",
+          "packet_base": 131072
+        },
+        "layout": "artifacts/log2/images/jit.json",
+        "model": "xdp.ir",
+        "program": "artifacts/log2/images/jit.bin"
+      }
+    },
+    "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+    "obligations": [],
+    "report": "../exb2-jit-refinement/ranked-reports/log2.json.gz",
+    "right": {
+      "checker_sha256": null,
+      "layout_sha256": "10305dd82a104c4d6d651a756e43a8cc3f88e3eb978472e213b556e2dfd49ebd",
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "285026633f92b946de162aa4c62afb3ebb7d6cf1cab7e6c28017a65a7c02fe7e"
+    },
+    "solver": "Z3 version 5.1.0 - 64 bit",
+    "standalone_replay": false,
+    "termination_queries": 105,
+    "verdict": "equivalent"
+  },
   "log2-llvm-aot": {
     "baseline": "undecided",
     "certificate": "reports/log2-llvm-aot.certificate.json.gz",
@@ -1462,6 +1674,59 @@
     "solver": "Z3 version 5.1.0 - 64 bit",
     "standalone_replay": false,
     "termination_queries": 18,
+    "verdict": "equivalent"
+  },
+  "matmul-jit": {
+    "baseline": "undecided",
+    "independently_rechecked_queries": 1,
+    "jit_queries": 905,
+    "left": {
+      "checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
+      "layout_sha256": null,
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867"
+    },
+    "manifest": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "jit_boundaries": "matmul-jit.boundaries.json",
+      "left": {
+        "binding": {
+          "entry": "xdp",
+          "isa": "ebpf",
+          "packet_base": 131072
+        },
+        "model": "xdp.ir",
+        "program": "artifacts/matmul/objects/matmul_bpf.o"
+      },
+      "max_paths": 16384,
+      "max_steps": 2048,
+      "ranked_certificate": "matmul-ranked.json",
+      "right": {
+        "binding": {
+          "code_base": 65536,
+          "entry": "0",
+          "isa": "rv32",
+          "packet_base": 131072
+        },
+        "layout": "artifacts/matmul/images/jit.json",
+        "model": "xdp.ir",
+        "program": "artifacts/matmul/images/jit.bin"
+      }
+    },
+    "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+    "obligations": [],
+    "report": "../exb2-jit-refinement/ranked-reports/matmul.json.gz",
+    "right": {
+      "checker_sha256": null,
+      "layout_sha256": "b50ff812001182d063555afdb4bf8d1df7334c8bd620935e7aa6808d1aca6da2",
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "b03f8a25c0faa538ab7aa07a6b81244607ddc71d26b8ef7d5aa45c46d2541866"
+    },
+    "solver": "Z3 version 5.1.0 - 64 bit",
+    "standalone_replay": false,
+    "termination_queries": 9,
     "verdict": "equivalent"
   },
   "matmul-llvm-aot": {
@@ -1777,6 +2042,59 @@
     "termination_queries": 26,
     "verdict": "equivalent"
   },
+  "prime-jit": {
+    "baseline": "undecided",
+    "independently_rechecked_queries": 1,
+    "jit_queries": 534,
+    "left": {
+      "checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
+      "layout_sha256": null,
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3"
+    },
+    "manifest": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "jit_boundaries": "prime-jit.boundaries.json",
+      "left": {
+        "binding": {
+          "entry": "xdp",
+          "isa": "ebpf",
+          "packet_base": 131072
+        },
+        "model": "xdp.ir",
+        "program": "artifacts/prime/objects/prime_bpf.o"
+      },
+      "max_paths": 16384,
+      "max_steps": 2048,
+      "ranked_certificate": "prime-ranked.json",
+      "right": {
+        "binding": {
+          "code_base": 65536,
+          "entry": "0",
+          "isa": "rv32",
+          "packet_base": 131072
+        },
+        "layout": "artifacts/prime/images/jit.json",
+        "model": "xdp.ir",
+        "program": "artifacts/prime/images/jit.bin"
+      }
+    },
+    "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+    "obligations": [],
+    "report": "../exb2-jit-refinement/ranked-reports/prime.json.gz",
+    "right": {
+      "checker_sha256": null,
+      "layout_sha256": "2350b8b84a1fb231ca9c42499d9bf4cfa4685cce53258b24b07e7234339b5ff8",
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "a4fdd95248b839e0ee3e7f79967b7b7810af8cf0a2dd212176c6b863418defca"
+    },
+    "solver": "Z3 version 5.1.0 - 64 bit",
+    "standalone_replay": false,
+    "termination_queries": 13,
+    "verdict": "equivalent"
+  },
   "prime-llvm-aot": {
     "baseline": "undecided",
     "certificate": "reports/prime-llvm-aot.certificate.json.gz",
@@ -1898,6 +2216,59 @@
     "solver": "Z3 version 5.1.0 - 64 bit",
     "standalone_replay": false,
     "termination_queries": 14,
+    "verdict": "equivalent"
+  },
+  "strcmp-jit": {
+    "baseline": "undecided",
+    "independently_rechecked_queries": 1,
+    "jit_queries": 954,
+    "left": {
+      "checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
+      "layout_sha256": null,
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b"
+    },
+    "manifest": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "jit_boundaries": "strcmp-jit.boundaries.json",
+      "left": {
+        "binding": {
+          "entry": "xdp",
+          "isa": "ebpf",
+          "packet_base": 131072
+        },
+        "model": "xdp.ir",
+        "program": "artifacts/strcmp/objects/strcmp_bpf.o"
+      },
+      "max_paths": 16384,
+      "max_steps": 2048,
+      "ranked_certificate": "strcmp-ranked.json",
+      "right": {
+        "binding": {
+          "code_base": 65536,
+          "entry": "0",
+          "isa": "rv32",
+          "packet_base": 131072
+        },
+        "layout": "artifacts/strcmp/images/jit.json",
+        "model": "xdp.ir",
+        "program": "artifacts/strcmp/images/jit.bin"
+      }
+    },
+    "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+    "obligations": [],
+    "report": "../exb2-jit-refinement/ranked-reports/strcmp.json.gz",
+    "right": {
+      "checker_sha256": null,
+      "layout_sha256": "0f3458fbea24c1bb1580bb793b2920bc29e2efc4349e1687d8ef86a6c7429fac",
+      "model_sha256": "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db",
+      "program_sha256": "c88172b314b33207fa54a5cfcea283a5c238833641f050be6beade623ed71b12"
+    },
+    "solver": "Z3 version 5.1.0 - 64 bit",
+    "standalone_replay": false,
+    "termination_queries": 7,
     "verdict": "equivalent"
   },
   "strcmp-llvm-aot": {

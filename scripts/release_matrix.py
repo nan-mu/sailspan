@@ -18,7 +18,7 @@ from exb2_witness_pairs import CASES, logical_input
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "tests/fixtures/xdp/v0.1.3/assets.tsv"
-NOOP_JIT_OFFSETS = ROOT / ".audit/taskbook/mcp/sailspan/pr4/exb2-jit-refinement/offsets/noop.json"
+JIT_OFFSETS = ROOT / ".audit/taskbook/mcp/sailspan/pr4/exb2-jit-refinement/offsets"
 
 
 def digest(path):
@@ -166,13 +166,13 @@ def prepare(archive, size, sha, output):
                 "header_pc": 1368, "counter_register": 6, "limit_register": 5,
                 "max_iterations": 65536, "packet_length": 8258, "packet_register": 2,
             }
-            if mode["name"] == "jit":
-                proof_inputs["jit_boundaries"] = "noop-jit.boundaries.json"
-                shutil.copyfile(NOOP_JIT_OFFSETS, output / proof_inputs["jit_boundaries"])
         ranked = ASSETS.parent / f"{name}-ranked.json"
-        if is_ebpf and ranked.is_file():
+        if mode["name"] in ("ebpf", "jit") and ranked.is_file():
             proof_inputs["ranked_certificate"] = ranked.name
             shutil.copyfile(ranked, output / ranked.name)
+        if mode["name"] == "jit" and proof_inputs:
+            proof_inputs["jit_boundaries"] = f"{name}-jit.boundaries.json"
+            shutil.copyfile(JIT_OFFSETS / f"{name}.json", output / proof_inputs["jit_boundaries"])
         write_json(pair, {**manifest, **proof_inputs})
         pairs.append(pair)
         if capacity:

@@ -28,13 +28,15 @@ use crate::{
 mod identity;
 pub(crate) mod image;
 mod jit;
-pub use jit::{JitRule, JitValidation, validate_jit_steps};
+pub use jit::{JitMemory, JitRule, JitValidation, validate_jit_steps};
 mod local;
 pub use identity::{EqualStep, equal_ebpf_steps};
 mod maps;
 mod portable;
 mod vector;
-pub use local::ranked::{RankedCertificate, RankedProof, prove_ranked_ebpf};
+pub use local::ranked::{
+    RankedCertificate, RankedProof, prove_ranked_ebpf, prove_ranked_ebpf_for_jit,
+};
 pub use local::termination::{
     LoopInvariant, Termination, prove_ebpf_termination, prove_ebpf_termination_for_jit,
 };
@@ -317,7 +319,7 @@ fn execute_inner(
         binding,
         limits,
         concrete,
-        false,
+        InitialMode::Vector,
         |shared, inputs, isa, pc, state| {
             local::compose(shared, &image, limits, inputs, isa, pc, state)
         },
@@ -355,13 +357,21 @@ fn checked_image(
 
 type Pins = (BTreeMap<String, String>, String, String);
 
+#[derive(Clone, Copy)]
+enum InitialMode {
+    Vector,
+    VectorJit,
+    Ranked,
+    RankedJit,
+}
+
 fn with_initial<T>(
     ir: &str,
     image: &image::Image,
     binding: &Binding,
     limits: &Limits,
     concrete: Option<&BTreeMap<String, u64>>,
-    array_packet: bool,
+    mode: InitialMode,
     run: impl for<'ir> FnOnce(
         &State<'ir>,
         &Inputs,
@@ -370,6 +380,7 @@ fn with_initial<T>(
         local::MachineState<'ir>,
     ) -> Result<T, String>,
 ) -> Result<(T, Pins), String> {
+    let array_packet = matches!(mode, InitialMode::Ranked | InitialMode::RankedJit);
     if array_packet && concrete.is_some() {
         return Err("the ranked packet array requires unpinned inputs".into());
     }
@@ -378,6 +389,9 @@ fn with_initial<T>(
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
     vector::install(&mut defs, array_packet);
+    if matches!(mode, InitialMode::VectorJit | InitialMode::RankedJit) {
+        jit::install_access_trace(&mut defs, &mut symbols)?;
+    }
     let extent_register = symbols.get(&zencode::encode("xdp_packet_extent"));
     if extent_register.is_none() && limits.packet_capacity > LEGACY_PACKET_EXTENT {
         return Err("model lacks extended packet storage".into());

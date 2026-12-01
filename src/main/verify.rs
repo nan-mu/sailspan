@@ -307,13 +307,8 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
         .transpose()?;
     let mut missing = Vec::new();
     if let Some(invariant) = &pair.loop_invariant {
-        let prove = |loaded: &Loaded, with_jit| {
-            let prove = if with_jit {
-                whole_model::prove_ebpf_termination_for_jit
-            } else {
-                whole_model::prove_ebpf_termination
-            };
-            prove(
+        let prove = |loaded: &Loaded| {
+            whole_model::prove_ebpf_termination(
                 &loaded.model,
                 &loaded.code,
                 &loaded.side.binding,
@@ -326,7 +321,19 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
             Ok(proof) => json!({"established": proof}),
             Err(detail) => json!({"unavailable": detail}),
         };
-        let left_proof = prove(&left, jit_validation.is_some());
+        let left_proof = if let Some(jit) = &jit_validation {
+            whole_model::prove_ebpf_termination_for_jit(
+                &left.model,
+                &left.code,
+                &left.side.binding,
+                left.layout.as_deref(),
+                &limits,
+                invariant,
+                jit,
+            )
+        } else {
+            prove(&left)
+        };
         let right_termination = if let (Ok(termination), Some(jit)) = (&left_proof, &jit_validation)
         {
             let composition =
@@ -346,7 +353,7 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
             if left_proof.is_err() {
                 missing.push("left termination or operation coverage is unproved");
             }
-            let right_proof = prove(&right, false);
+            let right_proof = prove(&right);
             if right_proof.is_err() {
                 missing.push("right termination or operation coverage is unproved");
             }
@@ -371,25 +378,54 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
                 &certificate,
             )
         };
-        let left_proof = prove(&left);
-        let right_proof = prove(&right);
-        if !equal_steps {
-            missing.push("eBPF machine step identity is unproved");
-        }
+        let left_proof = if let Some(jit) = &jit_validation {
+            whole_model::prove_ranked_ebpf_for_jit(
+                &left.model,
+                &left.code,
+                &left.side.binding,
+                left.layout.as_deref(),
+                &limits,
+                &certificate,
+                jit,
+            )
+        } else {
+            prove(&left)
+        };
         if left_proof.is_err() {
             missing.push("left ranked termination or operation coverage is unproved");
         }
-        if right_proof.is_err() {
-            missing.push("right ranked termination or operation coverage is unproved");
-        }
-        let export = |proof| match proof {
+        let export = |proof: Result<whole_model::RankedProof, String>| match proof {
             Ok(proof) => json!({"established": proof}),
             Err(detail) => json!({"unavailable": detail}),
+        };
+        let right_termination = if let (Ok(termination), Some(jit)) = (&left_proof, &jit_validation)
+        {
+            let composition =
+                jit.compose(&termination.modeled_pcs, termination.jit_memory.as_ref());
+            let established = composition.established;
+            missing.extend(composition.remaining.iter().copied());
+            evidence["jit_composition"] = json!(composition);
+            if established {
+                let source_bound = termination.max_machine_steps.parse::<u128>()?;
+                let native_bound = jit.checked_native_step_bound(source_bound);
+                json!({"derived_from": "jit_composition", "max_machine_steps": native_bound.map(|bound| bound.to_string())})
+            } else {
+                json!({"unavailable": "JIT composition obligations remain"})
+            }
+        } else {
+            if !equal_steps {
+                missing.push("eBPF machine step identity is unproved");
+            }
+            let right_proof = prove(&right);
+            if right_proof.is_err() {
+                missing.push("right ranked termination or operation coverage is unproved");
+            }
+            export(right_proof)
         };
         evidence["termination"] = json!({
             "ranked_certificate": certificate,
             "left": export(left_proof),
-            "right": export(right_proof),
+            "right": right_termination,
         });
     }
     let witness_scope = replay_values.as_ref().or(candidate.as_ref());

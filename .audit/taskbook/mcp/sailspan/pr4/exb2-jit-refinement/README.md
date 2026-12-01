@@ -1,12 +1,8 @@
 # EXB2 JIT instruction-boundary refinement
 
-Intake `b7d0b542` asks for full-domain release verdicts. The local checks in
-this record establish conditional forward simulation for published instructions.
-The current model validates all 3,331 local rules and all eight prologues.
-The layout checks accept the original packet capacities through 8,258
-bytes. The [noop composition](#noop-full-domain-composition) closes one
-full-domain verdict. The original local-rule archives below record the
-earlier results.
+All eight published EXB2 JIT pairs pass the full-domain composition on
+packet lengths 0–8258. The seven ranked pairs have independently rechecked
+[reports and counts](ranked-results.json). Noop uses its single-loop proof.
 
 ## What the checker establishes
 
@@ -34,18 +30,18 @@ consecutive parts in little-endian order and reconstruct the same value.
 This applies to defined reads in the mapless, invocation-owned memory model
 where packet, context and data-stack reads have no observation. For a single
 object store the checker checks the same address, width and truncated value.
-A wide store is checked within the unobserved 512-byte data stack, where the
-same ordered byte updates establish the same post-state. Its validity as an
-observable packet or context write would require matching the observation
-width as well. Matched defined memory calls yield the same shared object
-effects when reinstating the Sail callee. Its bounds and fault paths remain
-premises of the factored check.
+One equal-width native store can agree on packet and context observations.
+Multiple native stores for one eBPF store agree only in the unobserved
+512-byte data stack, where they update the same ordered bytes. The checker
+gets the count and widths from native Sail calls. It rejects a packet or
+context split because it changes the ordered observations.
 
-The initial local-entry and exit rules used Sailspan's mapless invocation
-defaults. The native prologue puts the eBPF frame pointer 80 bytes below
-the incoming native SP. The original manifests put both incoming stack tops
-at `0x4000`. The composition below keeps those bindings and checks address
-translation in the local rules.
+The original manifests put both incoming stack tops at `0x4000`. The
+prologue establishes the native data stack 80 bytes below the incoming
+SP. The local rules translate direct eBPF r10 accesses by that displacement.
+The checked source byte range `[0x3e00, 0x4000)` maps to the native data
+range `[0x3db0, 0x3fb0)`. The native private spill and save range starts
+at `0x3fbc`. Packet and context addresses are shared across both bindings.
 
 ## Reproduction
 
@@ -60,25 +56,56 @@ actual instructions in Sail/Isla.
 
 Build with `cargo build --locked`. Prepare the release artifacts and their pair
 manifests with the [release matrix runner](../../../../../../tests/fixtures/xdp/v0.1.3/README.md).
-The following reproduces all eight checks without changing their packet
-contracts. Set `results` to the runner's output directory.
+The runner attaches the JIT boundaries and the appropriate ranked or
+single-loop certificate to each full-domain JIT manifest. It independently
+rechecks the successful source, memory, and native proof queries. Set
+`results` to the runner's output directory to reproduce the verifier reports.
 
 ```sh
-offsets="$PWD/.audit/taskbook/mcp/sailspan/pr4/exb2-jit-refinement/offsets"
 for workload in noop bsort copy fletcher32 log2 matmul prime strcmp; do
-    jq --arg path "$offsets/$workload.json" '.jit_boundaries = $path' \
-        "$results/$workload-jit.pair.json" > "$results/$workload-jit-steps.pair.json"
-    target/debug/sailspan verify "$results/$workload-jit-steps.pair.json" \
-        > "$results/$workload-jit-steps.report.json"
+    target/debug/sailspan verify "$results/$workload-jit.pair.json" \
+        > "$results/$workload-jit.report.json"
 done
 ```
 
 The CLI reports `jit_steps.validation` with each eBPF PC and ELF offset, opcode,
-native image range, conditional premise and result. The original local checks
-are recorded in [results.json](results.json).
+native image range, conditional premise and result. The CLI reports its
+whole-program verdict after `jit_composition` checks the original entry,
+layout, reachable rule coverage and every memory premise.
+
+The seven ranked reports contain 2,104 access proofs and 5,706 solver
+queries in total. Each query was replayed in a separate Z3 5.1.0 process.
+To recheck the archived reports from the repository root, run the following
+with Python 3.11 or later.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=scripts python3 - <<'PY'
+import gzip
+import json
+from pathlib import Path
+from release_matrix import recheck_queries
+
+audit = Path(".audit/taskbook/mcp/sailspan/pr4/exb2-jit-refinement")
+summary = json.loads((audit / "ranked-results.json").read_bytes())
+for name, row in summary["ranked_jit"].items():
+    with gzip.open(audit / row["archive"], "rt") as archive:
+        report = json.load(archive)
+    queries = list(report["result"]["queries"])
+    if row["verdict"] == "equivalent":
+        source = report["termination"]["left"]["established"]
+        validation = report["jit_steps"]["validation"]
+        queries.extend(source["queries"])
+        queries.extend(source["jit_memory"]["queries"])
+        queries.extend(validation["entry_queries"])
+        for rule in validation["rules"]:
+            queries.extend(rule["queries"])
+        assert len(queries) == sum(row["query_counts"].values())
+    recheck_queries(name, queries)
+PY
+```
 
 To reproduce the noop source termination and coverage comparison, add this
-field to its JIT pair before running `verify`:
+field before running `verify` if the pair predates the current release runner.
 
 ```json
 "loop_invariant": {
@@ -91,11 +118,30 @@ field to its JIT pair before running `verify`:
 }
 ```
 
-The archived gzip files contain the full local validation, artifact hashes,
-and, for noop, the source proof and the coverage comparison. The other
-seven original archived runs used a zero-iteration loop hint to skip whole-program
-exploration after local validation. The local queries use the original
-bindings and contract capacity and do not depend on the loop hint.
+## Proof coverage and negative controls
+
+Prime's ALU32 DIV at PC `0x8b8` and MOD at PC `0x8e0` both pass in the
+current Sail model, including the native DIVU and REMU sequences and the
+zero-divisor cases.
+
+The terminating source walks execute the unmodified Sail memory operation
+after recording the actual address, width and direction passed to it.
+Each `sail_accesses` entry identifies the original entry or cut segment,
+the linked PC, the SMT address, and the query that proves the effective
+address, complete object bounds and any shared native alignment premise.
+The query uses the SMT prefix before the access, so later Sail bounds
+guards cannot establish a premise retroactively. For packet accesses
+the upper bound is the actual input packet length. Context writes must
+lie in bytes 8–15.
+
+The existing ranked certificates pass as supplied. The [copy weak-cut
+report](ranked-reports/copy-weak.json.gz) removes the equality for the
+saved packet pointer at stack offset 968. The weakened cut permits an
+unsupported store at PC `0x8f8` and the verifier returns `undecided`.
+The `only_actual_split_stores_require_the_data_stack` regression checks
+one equal-width shared word store, rejects two halfword stores to that
+same shared address range, and accepts the two halfword stores in the
+data stack.
 
 ## Noop full-domain composition
 
