@@ -35,14 +35,18 @@ impl Image {
         layout: Option<&str>,
         map: Option<&MapContract>,
     ) -> Result<Self, String> {
-        match binding.isa {
-            Isa::Ebpf if layout.is_none() => Self::ebpf(machine, binding),
-            Isa::Ebpf => Err("portable layout given for an eBPF ELF object".into()),
-            Isa::Rv32 => Self::rv32(machine, binding, layout, map),
+        match (binding.isa, layout) {
+            (Isa::Ebpf, None) => Self::ebpf(machine, binding, map),
+            (Isa::Ebpf, Some(layout)) => portable::ebpf_image(layout, machine, binding, map),
+            (Isa::Rv32, _) => Self::rv32(machine, binding, layout, map),
         }
     }
 
-    fn ebpf(machine: &[u8], binding: &Binding) -> Result<Self, String> {
+    fn ebpf(
+        machine: &[u8],
+        binding: &Binding,
+        contract: Option<&MapContract>,
+    ) -> Result<Self, String> {
         let entry = &binding.entry;
         let elf = object::File::parse(machine).map_err(|e| e.to_string())?;
         let object = program::inspect(machine).map_err(|e| format!("{e:#}"))?;
@@ -101,10 +105,16 @@ impl Image {
             let mut unresolved = None;
             match inst.core_relocations.as_slice() {
                 [] => {}
-                [reloc] if matches!(word & 0xe7, 0x61..=0x63) => {
-                    match program::xdp_core_offset(machine, reloc) {
-                        Ok(offset) => {
+                [reloc] if matches!(word & 0xff, 0x61..=0x63) => {
+                    match program::xdp_core_offsets(machine, reloc) {
+                        Ok((local, offset)) if (word >> 16) as i16 == local => {
                             word = (word & !(0xffff << 16)) | (u64::from(offset as u16) << 16);
+                        }
+                        Ok((local, _)) => {
+                            unresolved = Some(format!(
+                                "CO-RE instruction displacement {} disagrees with local BTF offset {local}",
+                                (word >> 16) as i16
+                            ))
                         }
                         Err(error) => unresolved = Some(format!("CO-RE field binding: {error:#}")),
                     }
@@ -128,6 +138,29 @@ impl Image {
                     .and_then(|section| section.name().ok())
                     .is_some_and(|name| matches!(name, ".maps" | "maps"))
             {
+                if let Some(contract) = contract {
+                    let kind = match contract.kind {
+                        super::MapKind::Array => 2,
+                        super::MapKind::Hash => 1,
+                    };
+                    match program::elf_map_shape(machine, reloc) {
+                        Ok([ty, key, value, entries])
+                            if ty == kind
+                                && key == 4
+                                && value == contract.value_bytes
+                                && entries as usize == contract.entries => {}
+                        Ok(shape) => {
+                            unresolved = Some(format!(
+                                "map {} ELF declaration {shape:?} disagrees with contract",
+                                reloc.symbol
+                            ))
+                        }
+                        Err(error) => {
+                            unresolved =
+                                Some(format!("map {} ELF declaration: {error:#}", reloc.symbol))
+                        }
+                    }
+                }
                 // ELF links the map handle as a pseudo LDDW operand.
                 word = (word & 0x0000_0fff) | 0x1000 | (map.handle << 32);
                 extra = map.handle & 0xffff_ffff_0000_0000;

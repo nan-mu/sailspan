@@ -334,3 +334,36 @@ fn exit_boundary_consumes_register_state_from_the_spill_node() {
     assert_eq!(spill["boundary_relations"], 1);
     assert!(spill["machine_steps"].as_u64().unwrap() > 2);
 }
+
+#[test]
+fn portable_interpreter_executes_the_image_bytes_and_checks_fetch_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let code = dir.path().join("code.bin");
+    let layout = dir.path().join("layout.json");
+    let run_image =
+        |words: &[u64], entry: usize| {
+            let bytes: Vec<_> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            fs::write(&code, &bytes).unwrap();
+            fs::write(&layout, json!({
+            "schema":"libbpf-mcu.portable-image.v1","mode":"ebpf","program":"control",
+            "base":0,"entry_offset":entry,"alignment":8,"maps":[],"fixups":[],
+            "regions":[{"kind":"code","name":"xdp","alignment":8,"offset":0,"size":bytes.len()}]
+        }).to_string()).unwrap();
+            let mut right = artifact("drop");
+            right["program"] = json!(code);
+            right["layout"] = json!(layout);
+            right["binding"]["entry"] = json!(entry.to_string());
+            run_pair(
+                json!({"left":artifact("drop"),"right":right,"contract":{"max_packet_length":0}}),
+            )
+        };
+    let drop = [0x0000_0001_0000_00b7, 0x95];
+    assert_eq!(run_image(&drop, 0)["result"]["verdict"], "equivalent");
+    let pass = [0x0000_0002_0000_00b7, 0x95];
+    assert_eq!(run_image(&pass, 0)["result"]["verdict"], "different");
+    assert_eq!(
+        run_image(&[0x18, 0, 0x95], 8)["result"]["verdict"],
+        "undecided"
+    );
+    assert_eq!(run_image(&[0x18], 0)["result"]["verdict"], "undecided");
+}

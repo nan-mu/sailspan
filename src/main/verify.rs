@@ -66,7 +66,9 @@ impl<'a> Loaded<'a> {
                     fs::read_to_string(dir.join(path))
                         .with_context(|| path.display().to_string())?,
                 ),
-                None if matches!(side.binding.isa, whole_model::Isa::Ebpf) => {
+                None if matches!(side.binding.isa, whole_model::Isa::Ebpf)
+                    && side.layout.is_none() =>
+                {
                     Some(include_str!("../../model/checker.ir").to_owned())
                 }
                 None => None,

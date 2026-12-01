@@ -312,3 +312,96 @@ fn patch(kind: FixupKind, words: &mut [u32], value: u32) -> bool {
     }
     true
 }
+
+/// Decode the release interpreter stream. Its pseudo-LDDW immediate selects
+/// a map by index in the layout, independently of an ELF symbol relocation.
+pub(super) fn ebpf_image(
+    layout: &str,
+    machine: &[u8],
+    binding: &Binding,
+    contract: Option<&MapContract>,
+) -> Result<super::image::Image, String> {
+    use super::image::{Image, Instruction, Region as CodeRegion};
+    use std::collections::BTreeMap;
+    let layout: Layout = serde_json::from_str(layout).map_err(|e| format!("eBPF layout: {e}"))?;
+    let [code] = layout.regions.as_slice() else {
+        return Err("expected a single interpreter code region".into());
+    };
+    if layout.schema != "libbpf-mcu.portable-image.v1"
+        || layout.mode != "ebpf"
+        || layout.base != 0
+        || layout.alignment != 8
+        || code.kind != RegionKind::Code
+        || code.offset != 0
+        || code.alignment != 8
+        || code.size != machine.len()
+        || !code.size.is_multiple_of(8)
+        || !layout.fixups.is_empty()
+        || binding.entry.parse::<usize>().ok() != Some(layout.entry_offset)
+    {
+        return Err("unsupported interpreter layout, fixups or entry".into());
+    }
+    let handle = match (layout.maps.as_slice(), contract, binding.map.as_ref()) {
+        ([], None, None) => None,
+        ([map], Some(domain), Some(bound)) => {
+            let (ty, key) = match domain.kind {
+                MapKind::Array => (2, None),
+                MapKind::Hash => (1, Some(vec![32])),
+            };
+            if map.map_type != ty
+                || map.key_layout != key
+                || map.len != domain.entries
+                || domain.value_bytes.checked_mul(8)
+                    != map.value_layout.first().copied().map(u32::from)
+                || map.value_layout.len() != 1
+                || map.placeholder_bytes != 16
+                || bound.symbol.as_deref() != Some(&map.name)
+            {
+                return Err("interpreter map contract or binding disagrees with layout".into());
+            }
+            Some(bound.handle)
+        }
+        _ => return Err("unresolved interpreter map binding".into()),
+    };
+    let mut slots = machine.as_chunks::<8>().0.iter().enumerate();
+    let mut instructions = BTreeMap::new();
+    let mut regions = BTreeMap::new();
+    while let Some((slot, bytes)) = slots.next() {
+        let offset = slot as u64 * 8;
+        let mut word = u64::from_le_bytes(*bytes);
+        let mut extra = 0;
+        let mut unresolved = None;
+        if bytes[0] == 0x18 {
+            let (_, high) = slots.next().ok_or("truncated interpreter LDDW")?;
+            extra = u64::from_le_bytes(*high);
+            if bytes[1] >> 4 == 1 {
+                if let Some(handle) = handle.filter(|_| word >> 16 == 0 && extra == 0) {
+                    word |= handle << 32;
+                    extra = handle & 0xffff_ffff_0000_0000;
+                } else {
+                    unresolved = Some("unresolved interpreter LDDW map index".into());
+                }
+            }
+        }
+        instructions.insert(
+            offset,
+            Instruction {
+                word,
+                extra,
+                file_offset: offset,
+                unresolved,
+            },
+        );
+        regions.insert(offset, CodeRegion::Boundary);
+    }
+    let entry = layout.entry_offset as u64;
+    if !instructions.contains_key(&entry) {
+        return Err("interpreter entry does not identify an instruction".into());
+    }
+    Ok(Image {
+        entry,
+        instructions,
+        regions,
+        rodata: None,
+    })
+}

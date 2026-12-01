@@ -213,13 +213,14 @@ function bpf_step(w : bits(64), extra : bits(64)) -> unit = {
   let offset : bits(64) = sign_extend(w[31..16]);
   let imm : bits(64) = sign_extend(w[63..32]);
   let regsrc = w[3] == bitone;
+  let operand_ok = if regsrc then imm == sail_zeros(64) else s == 0;
   let b = if regsrc then get_reg(s) else imm;
   let a = get_reg(d);
   let width : range(1,8) = match w[4..3] { 0b00 => 4, 0b01 => 2, 0b10 => 1, _ => 8 };
   xdp_pc = xdp_pc + 8;
   if d > 10 | s > 10 then bad(w)
   else if w[7..0] == 0x18 then {
-    if (s == 0 | (s == 1 & (extra[63..32] @ w[63..32]) == xdp_map_base & xdp_map_base != sail_zeros(64))) & extra[31..0] == sail_zeros(32) then {
+    if d != 10 & offset == sail_zeros(64) & (s == 0 | (s == 1 & (extra[63..32] @ w[63..32]) == xdp_map_base & xdp_map_base != sail_zeros(64))) & extra[31..0] == sail_zeros(32) then {
       set_reg(d,extra[63..32] @ w[63..32]);
       xdp_pc = xdp_pc + 8
     } else bad(w)
@@ -247,19 +248,21 @@ function bpf_step(w : bits(64), extra : bits(64)) -> unit = {
     }
   } else if w == 0x0000000100000085 then set_reg(0,lookup(get_reg(1),get_reg(2),w))
   else if cls == 0b111 | cls == 0b100 then {
-    if offset != sail_zeros(64) then bad(w)
+    if d == 10 | offset != sail_zeros(64) | not_bool(operand_ok)
+       | (op == 0x8 & (regsrc | imm != sail_zeros(64))) then bad(w)
     else if cls == 0b100 then set_reg(d,alu(op,zero_extend(a[31..0]),zero_extend(b[31..0]),true,w))
     else set_reg(d,alu(op,a,b,false,w))
-  } else if w[7..5] == 0b011 & cls == 0b001 then set_reg(d,access(get_reg(s)+offset,width,false,sail_zeros(64),w))
-  else if w[7..5] == 0b011 & cls == 0b010 then { let _ = access(a+offset,width,true,imm,w); () }
-  else if w[7..5] == 0b011 & cls == 0b011 then { let _ = access(a+offset,width,true,get_reg(s),w); () }
+  } else if w[7..5] == 0b011 & cls == 0b001 & d != 10 & imm == sail_zeros(64) then set_reg(d,access(get_reg(s)+offset,width,false,sail_zeros(64),w))
+  else if w[7..5] == 0b011 & cls == 0b010 & s == 0 then { let _ = access(a+offset,width,true,imm,w); () }
+  else if w[7..5] == 0b011 & cls == 0b011 & imm == sail_zeros(64) then { let _ = access(a+offset,width,true,get_reg(s),w); () }
   else if cls == 0b101 | cls == 0b110 then {
     let disp = if cls == 0b110 & op == 0x0 then imm else offset;
     if op == 0x0 then {
-      if w[7..0] == 0x05 | w[7..0] == 0x06 then xdp_pc = xdp_pc + (disp << 3)
+      if d == 0 & s == 0 & ((w[7..0] == 0x05 & imm == sail_zeros(64)) |
+                             (w[7..0] == 0x06 & offset == sail_zeros(64))) then xdp_pc = xdp_pc + (disp << 3)
       else bad(w)
     }
-    else if op == 0x8 | op == 0x9 | op == 0xe | op == 0xf then bad(w)
+    else if not_bool(operand_ok) | op == 0x8 | op == 0x9 | op == 0xe | op == 0xf then bad(w)
     else {
       let aa : bits(64) = if cls != 0b110 then a else if op == 0x6 | op == 0x7 | op == 0xc | op == 0xd then sign_extend(a[31..0]) else zero_extend(a[31..0]);
       let bb : bits(64) = if cls != 0b110 then b else if op == 0x6 | op == 0x7 | op == 0xc | op == 0xd then sign_extend(b[31..0]) else zero_extend(b[31..0]);

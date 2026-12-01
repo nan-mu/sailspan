@@ -14,3 +14,7 @@ unconditionally PASS after the read. Both return ABORTED on a miss. The
 other entries independently check different keys, a helper call that leaves
 the action unchanged, distinct actions on a hit or miss, a context write,
 and a BPF subprogram returning through a callee stack frame.
+
+The legacy ELF map definition in `programs.o` declares a two-entry array.
+The same source compiled with `-DMAP_TYPE=1` produces `hash-programs.o`
+with a two-entry hash map. The hash cases exercise that independent object.

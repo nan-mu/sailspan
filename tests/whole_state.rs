@@ -19,6 +19,12 @@ fn ebpf(entry: &str, map: bool) -> Value {
     json!({"program": fixture("programs.o"), "model": model(), "binding": binding})
 }
 
+fn ebpf_hash(entry: &str) -> Value {
+    let mut side = ebpf(entry, true);
+    side["program"] = json!(fixture("hash-programs.o"));
+    side
+}
+
 fn rv32_alias() -> Value {
     json!({
         "program": fixture("rv32-alias.bin"),
@@ -71,7 +77,12 @@ fn different_bound_map_addresses_preserve_aliasing_and_read_after_write() {
     // call and hardcodes PASS following its load. The eBPF PASS depends on the
     // value observed through the second pointer after the write to the first.
     for kind in ["array", "hash"] {
-        let result = compare(ebpf("alias", true), rv32_alias(), Some(kind));
+        let left = if kind == "hash" {
+            ebpf_hash("alias")
+        } else {
+            ebpf("alias", true)
+        };
+        let result = compare(left, rv32_alias(), Some(kind));
         assert_eq!(
             result["verdict"], "equivalent",
             "{kind}: {}",
@@ -103,7 +114,7 @@ fn helper_is_observable_even_when_both_actions_are_pass() {
 #[test]
 fn same_hash_contract_lets_solver_find_hit_and_miss_witnesses() {
     for (entry, hit) in [("lookup_hit", "#x01"), ("lookup_miss", "#x00")] {
-        let result = compare(ebpf("helper_pass", true), ebpf(entry, true), Some("hash"));
+        let result = compare(ebpf_hash("helper_pass"), ebpf_hash(entry), Some("hash"));
         let value = witness(&result, 2);
         assert_eq!(value["left"][1]["fields"]["hit"], hit);
         assert_eq!(value["right"][1]["fields"]["hit"], hit);
@@ -145,5 +156,40 @@ fn a_missing_lookup_event_register_leaves_a_model_obligation() {
                 .iter()
                 .any(|o| o["detail"].as_str().unwrap().contains("xdp_event2"))
         );
+    }
+}
+
+#[test]
+fn incompatible_map_kind_leaves_a_binding_obligation() {
+    let result = compare(ebpf("alias", true), ebpf("alias", true), Some("hash"));
+    assert_eq!(result["verdict"], "undecided");
+    assert!(
+        result["obligations"]
+            .to_string()
+            .contains("ELF declaration")
+    );
+}
+
+#[test]
+fn a_core_relocation_checks_its_original_instruction() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = fixture("../xdp/v0.1.3/case_swap/objects/case_swap_bpf.o");
+    let original = fs::read(program).unwrap();
+    let image = sailspan::program::inspect(&original).unwrap();
+    let instruction = image
+        .instructions
+        .iter()
+        .find(|i| !i.core_relocations.is_empty())
+        .unwrap();
+    let pc = instruction.file_offset as usize;
+    let object = dir.path().join("changed.o");
+    let side = json!({"program":object,"model":model(),"binding":{"isa":"ebpf","entry":"xdp"}});
+    for (byte, mask) in [(2, 1), (0, 8)] {
+        let mut changed = original.clone();
+        changed[pc + byte] ^= mask;
+        fs::write(&object, changed).unwrap();
+        let report = compare(side.clone(), side.clone(), None);
+        assert_eq!(report["verdict"], "undecided");
+        assert!(report["obligations"].to_string().contains("CO-RE"));
     }
 }

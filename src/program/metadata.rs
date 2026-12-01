@@ -241,6 +241,12 @@ fn attach_core(
 /// model. A CO-RE access string indexes the *local* BTF struct. Resolve the
 /// member name before translating it to the target context's byte offset.
 pub fn xdp_core_offset(bytes: &[u8], reloc: &CoreRelocation) -> Result<i16> {
+    Ok(xdp_core_offsets(bytes, reloc)?.1)
+}
+
+/// Local displacement encoded by Clang and target displacement after relocation.
+/// This subset covers direct accesses to full-width 32-bit fields of xdp_md.
+pub(crate) fn xdp_core_offsets(bytes: &[u8], reloc: &CoreRelocation) -> Result<(i16, i16)> {
     ensure!(reloc.kind == 0, "expected BPF_CORE_FIELD_BYTE_OFFSET");
     let index: usize = reloc
         .access
@@ -252,49 +258,141 @@ pub fn xdp_core_offset(bytes: &[u8], reloc: &CoreRelocation) -> Result<i16> {
         .section_by_name(".BTF")
         .context("missing .BTF")?
         .data()?;
-    let hdr = header(data, 24)?;
-    let section = |field| -> Result<&[u8]> {
-        let start = hdr + word(data, field)? as usize;
-        data.get(start..start + word(data, field + 4)? as usize)
-            .context("invalid BTF section bounds")
+    let table = BtfTable::parse(data)?;
+    let record = table.get(reloc.type_id)?;
+    ensure!(
+        btf_kind(record)? == 4 && string(table.strings, word(record, 0)?)? == "xdp_md",
+        "expected struct xdp_md"
+    );
+    let member = record[12..]
+        .as_chunks::<12>()
+        .0
+        .get(index)
+        .context("XDP field index outside local type")?;
+    let offset = word(member, 8)?;
+    ensure!(
+        word(record, 4)? >> 31 == 0 || offset >> 24 == 0,
+        "unsupported XDP bitfield"
+    );
+    let scalar = table.underlying(word(member, 4)?)?;
+    ensure!(
+        btf_kind(scalar)? == 1 && word(scalar, 8)? == 4 && word(scalar, 12)? == 32,
+        "XDP context field must be a 32-bit unsigned integer"
+    );
+    ensure!(
+        offset.is_multiple_of(8) && offset / 8 + 4 <= word(record, 8)?,
+        "invalid XDP field offset"
+    );
+    let target = match string(table.strings, word(member, 0)?)? {
+        "data" => 0,
+        "data_end" => 4,
+        "data_meta" => 8,
+        "ingress_ifindex" => 12,
+        name => bail!("unmodeled XDP member {name}"),
     };
-    let mut types = section(8)?;
-    let strings = section(16)?;
-    for id in 1..=reloc.type_id {
-        let name = word(types, 0)?;
-        let info = word(types, 4)?;
-        let members = (info & 0xffff) as usize;
-        let kind = (info >> 24) & 0x1f;
-        let payload = match kind {
-            1 | 14 | 17 => 4,
-            3 => 12,
-            4 | 5 | 15 | 19 => members * 12,
-            6 | 13 => members * 8,
-            2 | 7..=12 | 16 | 18 => 0,
-            _ => bail!("unsupported BTF type kind {kind}"),
+    Ok((i16::try_from(offset / 8)?, target))
+}
+
+struct BtfTable<'a> {
+    records: Vec<&'a [u8]>,
+    strings: &'a [u8],
+}
+
+impl<'a> BtfTable<'a> {
+    fn parse(data: &'a [u8]) -> Result<Self> {
+        let hdr = header(data, 24)?;
+        let section = |field| -> Result<&[u8]> {
+            let start = hdr + word(data, field)? as usize;
+            data.get(start..start + word(data, field + 4)? as usize)
+                .context("invalid BTF section bounds")
         };
-        let size = 12 + payload;
-        let record = types.get(..size).context("truncated BTF type")?;
-        if id == reloc.type_id {
-            ensure!(
-                kind == 4 && string(strings, name)? == "xdp_md",
-                "expected struct xdp_md"
-            );
-            ensure!(index < members, "XDP field index outside local type");
-            let field = 12 + index * 12;
-            ensure!(
-                info >> 31 == 0 || word(record, field + 8)? >> 24 == 0,
-                "unsupported XDP bitfield"
-            );
-            return match string(strings, word(record, field)?)? {
-                "data" => Ok(0),
-                "data_end" => Ok(4),
-                "data_meta" => Ok(8),
-                "ingress_ifindex" => Ok(12),
-                member => bail!("unmodeled XDP member {member}"),
-            };
+        let strings = section(16)?;
+        let mut body = section(8)?;
+        let mut records = Vec::new();
+        while !body.is_empty() {
+            let record = btf_record(body)?;
+            records.push(record);
+            body = &body[record.len()..];
         }
-        types = &types[size..];
+        Ok(Self { records, strings })
     }
-    bail!("missing local XDP context type")
+
+    fn get(&self, id: u32) -> Result<&'a [u8]> {
+        id.checked_sub(1)
+            .and_then(|i| self.records.get(i as usize))
+            .copied()
+            .context("unknown BTF type ID")
+    }
+
+    fn underlying(&self, mut id: u32) -> Result<&'a [u8]> {
+        for _ in 0..self.records.len() {
+            let record = self.get(id)?;
+            if !matches!(btf_kind(record)?, 8..=11) {
+                return Ok(record);
+            }
+            id = word(record, 8)?;
+        }
+        bail!("cyclic BTF type alias")
+    }
+}
+
+fn btf_kind(record: &[u8]) -> Result<u32> {
+    Ok((word(record, 4)? >> 24) & 31)
+}
+
+fn btf_record(types: &[u8]) -> Result<&[u8]> {
+    let info = word(types, 4)?;
+    let members = (info & 0xffff) as usize;
+    let kind = (info >> 24) & 0x1f;
+    let payload = match kind {
+        1 | 14 | 17 => 4,
+        3 => 12,
+        4 | 5 | 15 | 19 => members * 12,
+        6 | 13 => members * 8,
+        2 | 7..=12 | 16 | 18 => 0,
+        _ => bail!("unsupported BTF type kind {kind}"),
+    };
+    types.get(..12 + payload).context("truncated BTF type")
+}
+
+mod maps;
+pub(crate) use maps::elf_map_shape;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_field_requires_the_modeled_unsigned_word_type() {
+        let bytes =
+            include_bytes!("../../tests/fixtures/xdp/v0.1.3/case_swap/objects/case_swap_bpf.o");
+        let image = inspect(bytes).unwrap();
+        let reloc = image
+            .instructions
+            .iter()
+            .flat_map(|i| &i.core_relocations)
+            .next()
+            .unwrap();
+        assert!(xdp_core_offsets(bytes, reloc).is_ok());
+        let elf: ElfFile64 = ElfFile64::parse(bytes.as_slice()).unwrap();
+        let section = elf.section_by_name(".BTF").unwrap();
+        let data = section.data().unwrap();
+        let table = BtfTable::parse(data).unwrap();
+        let record = table.get(reloc.type_id).unwrap();
+        let member: usize = reloc.access.strip_prefix("0:").unwrap().parse().unwrap();
+        let scalar = table
+            .underlying(word(record, 12 + 12 * member + 4).unwrap())
+            .unwrap();
+        let offset = scalar.as_ptr() as usize - data.as_ptr() as usize
+            + section.file_range().unwrap().0 as usize;
+        let mut changed = bytes.to_vec();
+        changed[offset + 8..offset + 12].copy_from_slice(&8u32.to_le_bytes());
+        changed[offset + 12..offset + 16].copy_from_slice(&64u32.to_le_bytes());
+        assert!(
+            xdp_core_offsets(&changed, reloc)
+                .unwrap_err()
+                .to_string()
+                .contains("32-bit unsigned")
+        );
+    }
 }
