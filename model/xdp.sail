@@ -31,11 +31,12 @@ register xdp_regs : vector(32, bits(64))
 register xdp_rodata_base : bits(64) = 0x0000000000000000
 register xdp_rodata_len : bits(64) = 0x0000000000000000
 register xdp_rodata : vector(512,bits(8))
-register xdp_packet : vector(4096, bits(8))
+register xdp_packet : vector(8258, bits(8))
 register xdp_stack : vector(1024, bits(8))
 register xdp_ctx_extra : vector(16, bits(8))
 register xdp_pc : bits(64)
 register xdp_len : bits(64)
+register xdp_packet_extent : bits(64) = 0x0000000000001000
 register xdp_packet_base : bits(64)
 register xdp_ctx_base : bits(64)
 register xdp_stack_top : bits(64)
@@ -62,13 +63,13 @@ function access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64
   let ro = sub_bits(addr,xdp_rodata_base);
   var result : bits(64) = sail_zeros(64);
   var written : bits(64) = sail_zeros(64);
-  if unsigned(p) < 4096 then {
-    if unsigned(p) + n > unsigned(xdp_len) | unsigned(p) + n > 4096 then emit(0x04, p, n, sail_zeros(64))
+  if unsigned(p) < unsigned(xdp_packet_extent) then {
+    if unsigned(p) + n > unsigned(xdp_len) | unsigned(p) + n > unsigned(xdp_packet_extent) then emit(0x04, p, n, sail_zeros(64))
     else foreach (j from 0 to 7) {
       if j < n then {
         let i = unsigned(p) + j;
         let byteval : bits(8) = truncate(input >> (8*j),8);
-        if i >= 0 & i < 4096 then {
+        if i >= 0 & i < 8258 then {
           if writing then xdp_packet[i] = byteval
           else result = result | (zero_extend(xdp_packet[i]) << (8*j))
         };
@@ -203,6 +204,9 @@ function bpf_jump(op : bits(4), a : bits(64), b : bits(64)) -> bool =
     _ => false
   }
 
+// The unsigned operand values fit in the nonnegative half of Isla's i128.
+val unsigned_remainder = "tmod_int" : (int, int) -> int
+
 function alu(op : bits(4), a : bits(64), b : bits(64), narrower : bool, word : bits(64)) -> bits(64) = {
   let shift = if narrower then unsigned(b[4..0]) else unsigned(b[5..0]);
   let result : bits(64) = match op {
@@ -214,6 +218,7 @@ function alu(op : bits(4), a : bits(64), b : bits(64), narrower : bool, word : b
     0x6 => a << shift,
     0x7 => a >> shift,
     0x8 => sub_bits(sail_zeros(64),a),
+    0x9 => if b == sail_zeros(64) then a else get_slice_int(64,unsigned_remainder(unsigned(a),unsigned(b)),0),
     0xa => xor_vec(a,b),
     0xb => b,
     0xc => if narrower then sail_arith_shiftright(sign_extend(a[31..0]),shift) else sail_arith_shiftright(a,shift),
@@ -383,6 +388,8 @@ function rv_step(w : bits(64)) -> unit = {
       if f7 == 0b0000000 | (f7 == 0b0100000 & (f == 0b000 | f == 0b101))
       then rv_set(d,rv_alu(f,f7 == 0b0100000,a,b))
       else if f7 == 0b0000001 & f == 0b000 then rv_set(d,get_slice_int(32,unsigned(a)*unsigned(b),0))
+      else if f7 == 0b0000001 & f == 0b111 then
+        rv_set(d,if b == 0x00000000 then a else get_slice_int(32,unsigned_remainder(unsigned(a),unsigned(b)),0))
       else bad(w)
     },
     _ => bad(w)

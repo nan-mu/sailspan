@@ -127,6 +127,7 @@ pub(super) fn init<'a>(
     inputs: &Inputs,
     concrete: Option<&BTreeMap<String, u64>>,
 ) -> Result<(), String> {
+    let pinned = |name: &str| concrete.and_then(|values| values.get(name)).copied();
     let map = contract.zip(binding.map.as_ref());
     let mut keys = vec![bv(0, 32); SLOTS];
     let mut values = vec![bv(0, 64); SLOTS];
@@ -135,8 +136,8 @@ pub(super) fn init<'a>(
         let sym = |key: &str| Exp::Var(inputs[key]);
         for i in 0..contract.entries {
             let val_name = value(i);
-            values[i] = match concrete {
-                Some(fixed) => bv(fixed[&val_name], 64),
+            values[i] = match pinned(&val_name) {
+                Some(value) => bv(value, 64),
                 None if contract.value_bytes == 4 => Value::Symbolic(solver.define_const(
                     Exp::ZeroExtend(32, Box::new(sym(&val_name))),
                     SourceLoc::unknown(),
@@ -149,12 +150,12 @@ pub(super) fn init<'a>(
                     presences[i] = bv(1, 1);
                 }
                 MapKind::Hash => {
-                    keys[i] = match concrete {
-                        Some(fixed) => bv(fixed[&key(i)], 32),
+                    keys[i] = match pinned(&key(i)) {
+                        Some(value) => bv(value, 32),
                         None => Value::Symbolic(inputs[&key(i)]),
                     };
-                    presences[i] = match concrete {
-                        Some(fixed) => bv(fixed[&present(i)], 1),
+                    presences[i] = match pinned(&present(i)) {
+                        Some(value) => bv(value, 1),
                         None => Value::Symbolic(inputs[&present(i)]),
                     };
                 }

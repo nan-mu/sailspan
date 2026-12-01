@@ -1,5 +1,6 @@
 //! Executes a linked machine image one instruction at a time using the XDP Jib ABI.
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
 use isla_lib::{
     bitvector::{BV, b129::B129},
@@ -86,7 +87,8 @@ impl Binding {
     }
 }
 
-pub const MAX_PACKET_LENGTH: usize = 4096;
+pub const MAX_PACKET_LENGTH: usize = 8258;
+const LEGACY_PACKET_EXTENT: usize = 4096;
 const STACK_SIZE: usize = 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -167,7 +169,24 @@ pub fn execute_with_layout(
     concrete: Option<&BTreeMap<String, u64>>,
     layout: Option<&str>,
 ) -> Result<Execution, String> {
-    std::panic::catch_unwind(|| execute_inner(ir, machine, binding, limits, concrete, layout))
+    if limits.packet_capacity <= MAX_PACKET_LENGTH
+        && concrete.is_some_and(|values| values.len() != inputs(limits).len())
+    {
+        return Err("concrete replay input has a different shape from the contract".into());
+    }
+    execute_with_pins(ir, machine, binding, limits, concrete, layout)
+}
+
+/// Execute with selected logical inputs bound to concrete initial values.
+pub fn execute_with_pins(
+    ir: &str,
+    machine: &[u8],
+    binding: &Binding,
+    limits: &Limits,
+    pins: Option<&BTreeMap<String, u64>>,
+    layout: Option<&str>,
+) -> Result<Execution, String> {
+    std::panic::catch_unwind(|| execute_inner(ir, machine, binding, limits, pins, layout))
         .map_err(panic_detail)?
 }
 
@@ -205,7 +224,7 @@ fn validate_binding(binding: &Binding, limits: &Limits, machine_len: usize) -> R
         .ok_or("stack base underflows")?;
     let packet_end = binding
         .packet_base
-        .checked_add(MAX_PACKET_LENGTH as u64)
+        .checked_add(limits.packet_capacity.max(LEGACY_PACKET_EXTENT) as u64)
         .ok_or("packet end overflows")?;
     let ctx_end = binding
         .ctx_base
@@ -284,6 +303,10 @@ fn execute_inner(
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
     vector::install(&mut defs);
+    let extent_register = symbols.get(&zencode::encode("xdp_packet_extent"));
+    if extent_register.is_none() && limits.packet_capacity > LEGACY_PACKET_EXTENT {
+        return Err("model lacks extended packet storage".into());
+    }
     let types = IRTypeInfo::new(&defs);
     let pc = symbols
         .get(&zencode::encode("xdp_pc"))
@@ -308,38 +331,64 @@ fn execute_inner(
     let mut solver = Solver::new(&ctx);
     let mut shared_inputs = Inputs::new();
     let input_layout = inputs(limits);
-    if concrete.is_some_and(|input| input.len() != input_layout.len()) {
-        return Err("concrete replay input has a different shape from the contract".into());
-    }
-    for input in &input_layout {
-        let var = solver.declare_const(Ty::BitVec(input.width), SourceLoc::unknown());
-        if let Some(concrete) = concrete {
-            let value = *concrete
-                .get(&input.name)
-                .ok_or_else(|| format!("missing concrete input {}", input.name))?;
+    let pinned = |key: &str| concrete.and_then(|values| values.get(key)).copied();
+    let mut pinned_conditions = String::new();
+    let mut pinned_declarations = String::new();
+    let mut pinned_inputs = BTreeMap::new();
+    for (index, input) in input_layout.iter().enumerate() {
+        if let Some(value) = pinned(&input.name) {
             if input.width < 64 && value >= 1u64 << input.width {
                 return Err(format!(
                     "concrete input {} exceeds its bit width",
                     input.name
                 ));
             }
-            solver.assert(Exp::Eq(
-                Box::new(Exp::Var(var)),
-                Box::new(bits64(value, input.width)),
-            ));
+            // Carry bindings in the exported path condition. The executor reads
+            // their literals and needs no solver declarations for these inputs.
+            let symbol = format!("pinned_{index}");
+            writeln!(
+                pinned_declarations,
+                "(declare-const {symbol} (_ BitVec {}))",
+                input.width
+            )
+            .unwrap();
+            write!(
+                pinned_conditions,
+                " (= {symbol} (_ bv{value} {}))",
+                input.width
+            )
+            .unwrap();
+            pinned_inputs.insert(input.name.clone(), symbol);
+        } else {
+            let var = solver.declare_const(Ty::BitVec(input.width), SourceLoc::unknown());
+            shared_inputs.insert(input.name.clone(), var);
         }
-        shared_inputs.insert(input.name.clone(), var);
     }
-    let value = |key: &str| match concrete {
-        Some(values) => bv(values[key], if key == "packet_length" { 64 } else { 8 }),
+    if concrete.is_some_and(|values| pinned_inputs.len() != values.len()) {
+        return Err("unknown pinned logical input".into());
+    }
+    let value = |key: &str| match pinned(key) {
+        Some(value) => bv(value, if key == "packet_length" { 64 } else { 8 }),
         None => Val::Symbolic(shared_inputs[key]),
     };
-    let length = shared_inputs["packet_length"];
-    solver.assert(Exp::Bvule(
-        Box::new(Exp::Var(length)),
-        Box::new(bits64(limits.packet_capacity as u64, 64)),
-    ));
-    let mut packet = vec![bv(0, 8); MAX_PACKET_LENGTH];
+    match pinned("packet_length") {
+        Some(length) if length > limits.packet_capacity as u64 => {
+            return Err("pinned packet length exceeds model packet capacity".into());
+        }
+        Some(_) => {}
+        None => solver.assert(Exp::Bvule(
+            Box::new(Exp::Var(shared_inputs["packet_length"])),
+            Box::new(bits64(limits.packet_capacity as u64, 64)),
+        )),
+    }
+    let mut packet = vec![
+        bv(0, 8);
+        if extent_register.is_some() {
+            MAX_PACKET_LENGTH
+        } else {
+            LEGACY_PACKET_EXTENT
+        }
+    ];
     for (i, slot) in packet.iter_mut().take(limits.packet_capacity).enumerate() {
         *slot = value(&format!("packet_{i}"));
     }
@@ -358,8 +407,8 @@ fn execute_inner(
     for (name, &reg) in &binding.parameter_registers {
         let key = format!("arg_{name}");
         let width = limits.parameters[name];
-        regs[reg] = if let Some(values) = concrete {
-            bv(values[&key], 64)
+        regs[reg] = if let Some(value) = pinned(&key) {
+            bv(value, 64)
         } else if width == 64 {
             Val::Symbolic(shared_inputs[&key])
         } else {
@@ -387,6 +436,13 @@ fn execute_inner(
             .assign(name(shared, register)?, val, shared);
     }
 
+    if let Some(reg) = extent_register {
+        frame.regs_mut().assign(
+            reg,
+            bv(limits.packet_capacity.max(LEGACY_PACKET_EXTENT) as u64, 64),
+            shared,
+        );
+    }
     maps::init(
         shared,
         &mut frame,
@@ -420,7 +476,7 @@ fn execute_inner(
         }
     }
 
-    local::compose(
+    let mut execution = local::compose(
         shared,
         &image,
         limits,
@@ -431,7 +487,25 @@ fn execute_inner(
             frame,
             checkpoint: smt::checkpoint(&mut solver),
         },
-    )
+    )?;
+    if !pinned_inputs.is_empty() {
+        let relations = execution
+            .paths
+            .iter_mut()
+            .map(|path| &mut path.relation)
+            .chain(
+                execution
+                    .obligations
+                    .iter_mut()
+                    .filter_map(|path| path.relation.as_mut()),
+            );
+        for relation in relations {
+            relation.smtlib.push_str(&pinned_declarations);
+            relation.predicate = format!("(and {}{pinned_conditions})", relation.predicate);
+            relation.inputs.extend(pinned_inputs.clone());
+        }
+    }
+    Ok(execution)
 }
 
 fn reg<'a>(frame: &'a Frame<'_>, register: Name) -> Option<&'a Value> {

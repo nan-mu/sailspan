@@ -59,10 +59,17 @@ same value storage.
 The step model supports little-endian integer loads and stores, integer
 arithmetic and conditional control flow, top-level return, RV32 call and
 return via link registers, and a single nested eBPF call with saved r6–r9 and
-a separate 512-byte stack frame. The packet has a storage capacity of 4096
-bytes. Actual packet length comes from the contract. The model provides 1024
+a separate 512-byte stack frame. The packet backing vector holds 8258 bytes.
+Bindings reserve the greater of 4096 bytes and the contract's maximum packet
+length. The executor validates the reserved extent against the other bound
+objects and sets the Sail extent to the same value. Actual packet length is
+a shared logical input. The model provides 1024
 bytes of stack and up to 512 bytes of read-only image data. It models the
 bound RV32 return sentinel `0xfffffffe` after JALR clears the low bit.
+Unsigned eBPF MOD and RV32 REMU preserve the dividend on a zero divisor.
+The eBPF ALU form also clears the upper 32 bits.
+[BPF ISA](https://docs.kernel.org/bpf/standardization/instruction-set.html)
+[RISC-V M extension](https://docs.riscv.org/reference/isa/v20240411/unpriv/m-st-ext.html)
 
 The model emits per-instruction observations with architectural width and
 order. It treats unsupported operations as unresolved proof obligations.

@@ -420,3 +420,30 @@ fn fixed_length_still_shares_free_protocol_bytes_between_programs() {
         }
     }
 }
+
+#[test]
+fn fixed_protocol_header_leaves_the_payload_free_to_change_the_action() {
+    let contract = json!({
+        "min_packet_length": 2, "max_packet_length": 2,
+        "fixed_bytes": {"0": 0x42}
+    });
+    let report = compare("pass", "header_payload", contract.clone());
+    let result = &report["result"];
+    assert_eq!(result["verdict"], "different", "{}", result["obligations"]);
+    let input = &result["counterexample"]["input"];
+    assert_eq!(input["packet_0"], "#x42");
+    assert_eq!(input["packet_1"], "#xa7");
+
+    let dir = tempfile::tempdir().unwrap();
+    let witness = dir.path().join("candidate.json");
+    fs::write(&witness, r#"{"packet_1":0}"#).unwrap();
+    let report = run_pair(json!({
+        "left": artifact("pass"), "right": artifact("header_payload"),
+        "contract": contract, "witness_inputs": witness
+    }));
+    assert_eq!(report["result"]["verdict"], "undecided");
+    assert_eq!(report["contract"]["min_packet_length"], 2);
+    assert_eq!(report["contract"]["max_packet_length"], 2);
+    assert_eq!(report["contract"]["fixed_bytes"], json!({"0": 0x42}));
+    assert_eq!(report["contract"]["fixed_inputs"], json!({}));
+}

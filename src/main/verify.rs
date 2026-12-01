@@ -44,6 +44,7 @@ struct Pair {
     left: Side,
     right: Side,
     contract: Domain,
+    witness_inputs: Option<PathBuf>,
     max_steps: Option<usize>,
     max_paths: Option<usize>,
 }
@@ -104,7 +105,7 @@ impl<'a> Loaded<'a> {
     }
 
     fn execute(&self, limits: &Limits, input: Option<&BTreeMap<String, u64>>) -> Execution {
-        whole_model::execute_with_layout(
+        whole_model::execute_with_pins(
             &self.model,
             &self.code,
             &self.side.binding,
@@ -170,6 +171,14 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
             Err(detail) => json!({"unavailable": detail}),
         };
     }
+    let candidate: Option<BTreeMap<String, u64>> = pair
+        .witness_inputs
+        .as_ref()
+        .map(|path| -> Result<_> { Ok(serde_json::from_slice(&fs::read(dir.join(path))?)?) })
+        .transpose()?;
+    if let Some(candidate) = &candidate {
+        evidence["witness_inputs"] = json!(candidate);
+    }
     evidence["load_time"] = json!({
         "left": left.checker.as_deref().map(|ir| sailspan::checker::check(ir,&left.code,&left.side.binding,limits.max_paths)),
         "right": right.checker.as_deref().map(|ir| sailspan::checker::check(ir,&right.code,&right.side.binding,limits.max_paths))
@@ -177,7 +186,7 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
     let saved = replay
         .map(|path| -> Result<Value> {
             let report: Value = serde_json::from_slice(&fs::read(path)?)?;
-            for field in ["left", "right", "contract", "limits"] {
+            for field in ["left", "right", "contract", "limits", "witness_inputs"] {
                 ensure!(
                     report.get(field) == evidence.get(field),
                     "replay {field} differs from original comparison"
@@ -244,38 +253,52 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
         predicates.push(format!("(bvugt packet_length (_ bv{offset} 64))"));
         predicates.push(format!("(= packet_{offset} (_ bv{byte} 8))"));
     }
-    let values = saved
+    let contract = Contract {
+        inputs,
+        predicate: format!("(and {})", predicates.join(" ")),
+    };
+    let replay_values = saved
         .as_ref()
         .map(|report| -> Result<_> {
             let input: BTreeMap<String, String> =
                 serde_json::from_value(report["result"]["counterexample"]["input"].clone())?;
             let values = concrete(&input)?;
-            ensure!(values.len() == inputs.len(), "witness input has wrong size");
-            for field in &inputs {
-                let value = values
-                    .get(&field.name)
-                    .with_context(|| format!("missing witness field {}", field.name))?;
+            ensure!(
+                values.len() == contract.inputs.len(),
+                "witness input has wrong size"
+            );
+            if let Some(candidate) = &candidate {
                 ensure!(
-                    field.width == 64 || *value < (1u64 << field.width),
-                    "witness value out of range"
+                    candidate
+                        .iter()
+                        .all(|(name, value)| values.get(name) == Some(value)),
+                    "replay input falls outside the recorded witness subdomain"
                 );
-                if !check {
-                    predicates.push(format!("(= {} (_ bv{value} {}))", field.name, field.width));
-                }
             }
             Ok(values)
         })
         .transpose()?;
-    let contract = Contract {
-        inputs,
-        predicate: format!("(and {})", predicates.join(" ")),
-    };
+    let witness_scope = replay_values.as_ref().or(candidate.as_ref());
+    let mut initial = domain.fixed_inputs.clone();
+    for (&offset, &byte) in &domain.fixed_bytes {
+        initial
+            .entry(format!("packet_{offset}"))
+            .or_insert(u64::from(byte));
+    }
+    if domain.min_packet_length == domain.max_packet_length {
+        initial
+            .entry("packet_length".into())
+            .or_insert(domain.max_packet_length as u64);
+    }
+    if let Some(pins) = witness_scope {
+        initial.extend(pins.iter().map(|(key, &value)| (key.clone(), value)));
+    }
+    let a = left.execute(&limits, Some(&initial));
+    let b = right.execute(&limits, Some(&initial));
     if check {
         let claim = serde_json::from_value(
             saved.context("missing certificate")?["result"]["counterexample"].clone(),
         )?;
-        let a = left.execute(&limits, None);
-        let b = right.execute(&limits, None);
         let queries = equivalence::check_certificate(&contract, &a, &b, &claim)
             .map_err(anyhow::Error::msg)?;
         serde_json::to_writer_pretty(
@@ -285,16 +308,18 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
         println!();
         return Ok(());
     }
-    let a = left.execute(&limits, values.as_ref());
-    let b = right.execute(&limits, values.as_ref());
     evidence["composition"] = json!({"left": a.composition, "right": b.composition});
-    let report = equivalence::verify_with_replay(&contract, &a, &b, |model| {
+    let replay = |model: &BTreeMap<String, String>| {
         let input = concrete(model).map_err(|e| e.to_string())?;
         Ok((
             left.execute(&limits, Some(&input)),
             right.execute(&limits, Some(&input)),
         ))
-    });
+    };
+    let report = match witness_scope {
+        Some(pins) => equivalence::verify_witness_with_replay(&contract, &a, &b, pins, replay),
+        None => equivalence::verify_with_replay(&contract, &a, &b, replay),
+    };
     evidence["solver"] = String::from_utf8(
         std::process::Command::new("z3")
             .arg("-version")

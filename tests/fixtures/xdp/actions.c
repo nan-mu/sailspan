@@ -58,3 +58,9 @@ XDP("reversed_writes") int reversed(struct ctx *ctx) {
 
 XDP("second_argument") int second(struct ctx *ctx, unsigned value) { return value == 37 ? 1 : 2; }
 XDP("third_argument") int third(struct ctx *ctx, unsigned unused, unsigned value) { return value == 37 ? 1 : 2; }
+
+XDP("fixed_header_payload") int header_payload(struct ctx *ctx) {
+    const unsigned char *data = (void *)(unsigned long)ctx->data;
+    const unsigned char *end = (void *)(unsigned long)ctx->end;
+    return data + 2 <= end && data[0] == 0x42 && data[1] == 0xa7 ? 1 : 2;
+}

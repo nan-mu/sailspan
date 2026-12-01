@@ -239,7 +239,7 @@ type Replay<'a> =
 
 /// Compare the model relations, and replay a witness by pinning every input.
 pub fn verify(contract: &Contract, left: &Execution, right: &Execution) -> Report {
-    verify_inner(contract, left, right, None)
+    verify_inner(contract, left, right, None, None)
 }
 
 /// Repeat both model executions for a candidate witness, then verify that its
@@ -250,13 +250,25 @@ pub fn verify_with_replay(
     right: &Execution,
     mut replay: impl FnMut(&BTreeMap<String, String>) -> Result<(Execution, Execution), String>,
 ) -> Report {
-    verify_inner(contract, left, right, Some(&mut replay))
+    verify_inner(contract, left, right, None, Some(&mut replay))
+}
+
+/// Search only the pinned subdomain for a counterexample to the original contract.
+pub fn verify_witness_with_replay(
+    contract: &Contract,
+    left: &Execution,
+    right: &Execution,
+    pins: &BTreeMap<String, u64>,
+    mut replay: impl FnMut(&BTreeMap<String, String>) -> Result<(Execution, Execution), String>,
+) -> Report {
+    verify_inner(contract, left, right, Some(pins), Some(&mut replay))
 }
 
 fn verify_inner(
     contract: &Contract,
     left: &Execution,
     right: &Execution,
+    pins: Option<&BTreeMap<String, u64>>,
     replay: Option<&mut Replay<'_>>,
 ) -> Report {
     let mut report = Report {
@@ -265,7 +277,7 @@ fn verify_inner(
         queries: Vec::new(),
         counterexample: None,
     };
-    if let Err(error) = evaluate(contract, left, right, replay, &mut report) {
+    if let Err(error) = evaluate(contract, left, right, pins, replay, &mut report) {
         report.pending(error);
     }
     report
@@ -296,6 +308,7 @@ fn evaluate(
     contract: &Contract,
     left: &Execution,
     right: &Execution,
+    pins: Option<&BTreeMap<String, u64>>,
     mut replay: Option<&mut Replay<'_>>,
     report: &mut Report,
 ) -> Result<(), String> {
@@ -324,6 +337,28 @@ fn evaluate(
                 report.verdict = Verdict::InvalidContract;
             }
             return Err(error);
+        }
+    }
+    if let Some(pins) = pins {
+        let widths = contract
+            .inputs
+            .iter()
+            .map(|input| (&input.name, input.width))
+            .collect::<BTreeMap<_, _>>();
+        for (name, value) in pins {
+            let &width = widths
+                .get(name)
+                .ok_or_else(|| format!("unknown witness input {name}"))?;
+            if width < 64 && *value >= 1u64 << width {
+                return Err(format!("witness input {name} exceeds its bit width"));
+            }
+            base.push_str(&format!("(assert (= {name} (_ bv{value} {width})))\n"));
+        }
+        if !report.query(
+            "witness subdomain satisfiability under original contract",
+            base.clone(),
+        )? {
+            return Err("witness subdomain has no input in the original contract".into());
         }
     }
     check_obligations(&base, left, "left", &inputs, report);
@@ -379,7 +414,12 @@ fn evaluate(
             .collect::<Vec<_>>();
         coverage.push_str(&format!("(assert (not {}))\n", or(&domains)));
         if report.query(&format!("{side} path coverage gap"), coverage)? {
-            report.pending(format!("{side} completed paths do not cover the contract"));
+            let scope = if pins.is_some() {
+                "witness subdomain"
+            } else {
+                "contract"
+            };
+            report.pending(format!("{side} completed paths do not cover the {scope}"));
         }
     }
 
@@ -395,7 +435,9 @@ fn evaluate(
     let indices = std::mem::take(&mut cross.indices);
     let query = cross.finish();
     if !report.query("cross-program difference", query.clone())? {
-        if report.obligations.is_empty() {
+        if pins.is_some() {
+            report.pending("witness subdomain established no difference in the original contract");
+        } else if report.obligations.is_empty() {
             report.verdict = Verdict::Equivalent;
         }
         return Ok(());

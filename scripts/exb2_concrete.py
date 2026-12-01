@@ -12,9 +12,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import unicorn as uc
-from unicorn import riscv_const as rv
-
 ORACLE_REV = "ce6693a5aa8c8dea259e28e5aa4521a162f7f671"
 PACKET = 0x8000
 CTX = 0x4000
@@ -87,6 +84,9 @@ fn main() {
 
 
 def run_rv(image, layout, packet):
+    import unicorn as uc
+    from unicorn import riscv_const as rv
+
     if layout["maps"] or layout["fixups"] or layout["base"] != 0:
         raise ValueError("expected an independently runnable mapless EXB2 image at base zero")
     cpu = uc.Uc(uc.UC_ARCH_RISCV, uc.UC_MODE_RISCV32)
