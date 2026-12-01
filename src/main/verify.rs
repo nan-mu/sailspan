@@ -47,6 +47,7 @@ struct Pair {
     witness_inputs: Option<PathBuf>,
     max_steps: Option<usize>,
     max_paths: Option<usize>,
+    loop_invariant: Option<whole_model::LoopInvariant>,
 }
 
 struct Loaded<'a> {
@@ -161,11 +162,13 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
     }
     let mut evidence =
         json!({"left":left.evidence(),"right":right.evidence(),"contract":domain,"limits":limits});
+    let mut equal_steps = false;
     if matches!(
         (left.side.binding.isa, right.side.binding.isa),
         (whole_model::Isa::Ebpf, whole_model::Isa::Ebpf)
     ) {
         let check = whole_model::equal_ebpf_steps(left.step_inputs(), right.step_inputs(), &limits);
+        equal_steps = check.is_ok();
         evidence["equal_step"] = match check {
             Ok(proof) => json!({"established": proof}),
             Err(detail) => json!({"unavailable": detail}),
@@ -278,6 +281,39 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
             Ok(values)
         })
         .transpose()?;
+    let mut missing = Vec::new();
+    if let Some(invariant) = &pair.loop_invariant {
+        let prove = |loaded: &Loaded| {
+            whole_model::prove_ebpf_termination(
+                &loaded.model,
+                &loaded.code,
+                &loaded.side.binding,
+                loaded.layout.as_deref(),
+                &limits,
+                invariant,
+            )
+        };
+        let export = |proof: Result<whole_model::Termination, String>| match proof {
+            Ok(proof) => json!({"established": proof}),
+            Err(detail) => json!({"unavailable": detail}),
+        };
+        let left_proof = prove(&left);
+        let right_proof = prove(&right);
+        if !equal_steps {
+            missing.push("eBPF machine step identity is unproved");
+        }
+        if left_proof.is_err() {
+            missing.push("left termination or operation coverage is unproved");
+        }
+        if right_proof.is_err() {
+            missing.push("right termination or operation coverage is unproved");
+        }
+        evidence["termination"] = json!({
+            "invariant": invariant,
+            "left": export(left_proof),
+            "right": export(right_proof),
+        });
+    }
     let witness_scope = replay_values.as_ref().or(candidate.as_ref());
     let mut initial = domain.fixed_inputs.clone();
     for (&offset, &byte) in &domain.fixed_bytes {
@@ -293,32 +329,36 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
     if let Some(pins) = witness_scope {
         initial.extend(pins.iter().map(|(key, &value)| (key.clone(), value)));
     }
-    let a = left.execute(&limits, Some(&initial));
-    let b = right.execute(&limits, Some(&initial));
-    if check {
-        let claim = serde_json::from_value(
-            saved.context("missing certificate")?["result"]["counterexample"].clone(),
-        )?;
-        let queries = equivalence::check_certificate(&contract, &a, &b, &claim)
-            .map_err(anyhow::Error::msg)?;
-        serde_json::to_writer_pretty(
-            std::io::stdout().lock(),
-            &json!({"checked": true, "queries": queries}),
-        )?;
-        println!();
-        return Ok(());
-    }
-    evidence["composition"] = json!({"left": a.composition, "right": b.composition});
-    let replay = |model: &BTreeMap<String, String>| {
-        let input = concrete(model).map_err(|e| e.to_string())?;
-        Ok((
-            left.execute(&limits, Some(&input)),
-            right.execute(&limits, Some(&input)),
-        ))
-    };
-    let report = match witness_scope {
-        Some(pins) => equivalence::verify_witness_with_replay(&contract, &a, &b, pins, replay),
-        None => equivalence::verify_with_replay(&contract, &a, &b, replay),
+    let report = if pair.loop_invariant.is_some() && witness_scope.is_none() && !check {
+        equivalence::verify_lockstep_contract(&contract, &missing)
+    } else {
+        let a = left.execute(&limits, Some(&initial));
+        let b = right.execute(&limits, Some(&initial));
+        if check {
+            let claim = serde_json::from_value(
+                saved.context("missing certificate")?["result"]["counterexample"].clone(),
+            )?;
+            let queries = equivalence::check_certificate(&contract, &a, &b, &claim)
+                .map_err(anyhow::Error::msg)?;
+            serde_json::to_writer_pretty(
+                std::io::stdout().lock(),
+                &json!({"checked": true, "queries": queries}),
+            )?;
+            println!();
+            return Ok(());
+        }
+        evidence["composition"] = json!({"left": a.composition, "right": b.composition});
+        let replay = |model: &BTreeMap<String, String>| {
+            let input = concrete(model).map_err(|e| e.to_string())?;
+            Ok((
+                left.execute(&limits, Some(&input)),
+                right.execute(&limits, Some(&input)),
+            ))
+        };
+        match witness_scope {
+            Some(pins) => equivalence::verify_witness_with_replay(&contract, &a, &b, pins, replay),
+            None => equivalence::verify_with_replay(&contract, &a, &b, replay),
+        }
     };
     evidence["solver"] = String::from_utf8(
         std::process::Command::new("z3")

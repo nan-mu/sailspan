@@ -31,6 +31,7 @@ pub use identity::{EqualStep, equal_ebpf_steps};
 mod maps;
 mod portable;
 mod vector;
+pub use local::termination::{LoopInvariant, Termination, prove_ebpf_termination};
 pub use maps::{MapBinding, MapContract, MapKind};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -191,11 +192,6 @@ pub fn execute_with_pins(
 }
 
 fn validate_binding(binding: &Binding, limits: &Limits, machine_len: usize) -> Result<(), String> {
-    if limits.packet_capacity > MAX_PACKET_LENGTH {
-        return Err(format!(
-            "model packet capacity is at most {MAX_PACKET_LENGTH} bytes"
-        ));
-    }
     if limits
         .parameters
         .keys()
@@ -296,8 +292,69 @@ fn execute_inner(
     concrete: Option<&BTreeMap<String, u64>>,
     layout: Option<&str>,
 ) -> Result<Execution, String> {
+    if limits.packet_capacity > MAX_PACKET_LENGTH {
+        return Err(format!(
+            "model packet capacity is at most {MAX_PACKET_LENGTH} bytes"
+        ));
+    }
+    let image = checked_image(machine, binding, limits, layout)?;
+    let (mut execution, pins) = with_initial(
+        ir,
+        &image,
+        binding,
+        limits,
+        concrete,
+        |shared, inputs, isa, pc, state| {
+            local::compose(shared, &image, limits, inputs, isa, pc, state)
+        },
+    )?;
+    let (pinned_inputs, pinned_declarations, pinned_conditions) = pins;
+    if !pinned_inputs.is_empty() {
+        let relations = execution
+            .paths
+            .iter_mut()
+            .map(|path| &mut path.relation)
+            .chain(
+                execution
+                    .obligations
+                    .iter_mut()
+                    .filter_map(|path| path.relation.as_mut()),
+            );
+        for relation in relations {
+            relation.smtlib.push_str(&pinned_declarations);
+            relation.predicate = format!("(and {}{pinned_conditions})", relation.predicate);
+            relation.inputs.extend(pinned_inputs.clone());
+        }
+    }
+    Ok(execution)
+}
+
+fn checked_image(
+    machine: &[u8],
+    binding: &Binding,
+    limits: &Limits,
+    layout: Option<&str>,
+) -> Result<image::Image, String> {
     validate_binding(binding, limits, machine.len())?;
-    let image = image::Image::load_with_layout(machine, binding, layout, limits.map.as_ref())?;
+    image::Image::load_with_layout(machine, binding, layout, limits.map.as_ref())
+}
+
+type Pins = (BTreeMap<String, String>, String, String);
+
+fn with_initial<T>(
+    ir: &str,
+    image: &image::Image,
+    binding: &Binding,
+    limits: &Limits,
+    concrete: Option<&BTreeMap<String, u64>>,
+    run: impl for<'ir> FnOnce(
+        &State<'ir>,
+        &Inputs,
+        u64,
+        Name,
+        local::MachineState<'ir>,
+    ) -> Result<T, String>,
+) -> Result<(T, Pins), String> {
     let mut symbols = Symtab::new();
     let mut defs = IrParser::new()
         .parse(&mut symbols, new_ir_lexer(ir))
@@ -476,10 +533,8 @@ fn execute_inner(
         }
     }
 
-    let mut execution = local::compose(
+    let result = run(
         shared,
-        &image,
-        limits,
         &shared_inputs,
         isa,
         pc,
@@ -488,24 +543,10 @@ fn execute_inner(
             checkpoint: smt::checkpoint(&mut solver),
         },
     )?;
-    if !pinned_inputs.is_empty() {
-        let relations = execution
-            .paths
-            .iter_mut()
-            .map(|path| &mut path.relation)
-            .chain(
-                execution
-                    .obligations
-                    .iter_mut()
-                    .filter_map(|path| path.relation.as_mut()),
-            );
-        for relation in relations {
-            relation.smtlib.push_str(&pinned_declarations);
-            relation.predicate = format!("(and {}{pinned_conditions})", relation.predicate);
-            relation.inputs.extend(pinned_inputs.clone());
-        }
-    }
-    Ok(execution)
+    Ok((
+        result,
+        (pinned_inputs, pinned_declarations, pinned_conditions),
+    ))
 }
 
 fn reg<'a>(frame: &'a Frame<'_>, register: Name) -> Option<&'a Value> {

@@ -304,14 +304,31 @@ fn declarations(contract: &Contract) -> Result<BTreeMap<String, String>, String>
     Ok(inputs)
 }
 
-fn evaluate(
+/// Combine the contract check with the caller's machine proof obligations.
+/// Each outstanding obligation prevents a lockstep verdict.
+pub fn verify_lockstep_contract(contract: &Contract, missing: &[&str]) -> Report {
+    let mut report = Report {
+        verdict: Verdict::Undecided,
+        obligations: Vec::new(),
+        queries: Vec::new(),
+        counterexample: None,
+    };
+    match check_contract(contract, &mut report) {
+        Ok(_) if missing.is_empty() => report.verdict = Verdict::Equivalent,
+        Ok(_) => {
+            for &detail in missing {
+                report.pending(detail);
+            }
+        }
+        Err(error) => report.pending(error),
+    }
+    report
+}
+
+fn check_contract(
     contract: &Contract,
-    left: &Execution,
-    right: &Execution,
-    pins: Option<&BTreeMap<String, u64>>,
-    mut replay: Option<&mut Replay<'_>>,
     report: &mut Report,
-) -> Result<(), String> {
+) -> Result<(BTreeMap<String, String>, String), String> {
     let (inputs, predicate) = match declarations(contract)
         .and_then(|inputs| Ok((inputs, smt::term(&contract.predicate)?)))
     {
@@ -339,6 +356,18 @@ fn evaluate(
             return Err(error);
         }
     }
+    Ok((inputs, base))
+}
+
+fn evaluate(
+    contract: &Contract,
+    left: &Execution,
+    right: &Execution,
+    pins: Option<&BTreeMap<String, u64>>,
+    mut replay: Option<&mut Replay<'_>>,
+    report: &mut Report,
+) -> Result<(), String> {
+    let (inputs, mut base) = check_contract(contract, report)?;
     if let Some(pins) = pins {
         let widths = contract
             .inputs
