@@ -19,6 +19,8 @@ The `load_time` field separately records the eBPF abstract checker's transitions
 
 Each side supplies `program`, `model` and `binding`. eBPF accepts a little-endian relocatable ELF and a function or section name. A published map-indexed eBPF image instead uses its interpreter layout and decimal byte entry offset. The load-time checker applies to ELF inputs. The [v0.1.3 release matrix](tests/fixtures/xdp/v0.1.3/README.md) covers all three image formats. RV32 accepts a little-endian image and a byte entry offset (a decimal or hexadecimal string). Supply `layout` for a portable release image so the loader resolves its code regions, data, map symbols and helper fixups. Each result identifies the original image, runtime model, checker and supplied layout by SHA-256. [Release manifest with map bindings](tests/fixtures/xdp/v0.1.3/just_tx/llvm-aot.pair.json)
 
+For nested loops, `ranked_certificate` names a JSON file with cutpoints keyed by linked eBPF byte PC. Each cut supplies an invariant and a tuple of bounded unsigned integers. The checker verifies the invariant at entry to each cut and strict lexicographic decrease between cuts. Any reachable cycle outside the proposed cuts leaves an obligation. Each side exports its segment coverage and SMT queries. The release audit includes a [two-cut certificate and a failing rank control](.audit/taskbook/mcp/sailspan/pr4/ranked/README.md).
+
 The common contract includes:
 
 * `max_packet_length` (required) and `min_packet_length` (default zero), both inclusive in bytes. The current model can represent up to 8258 packet bytes. Larger target bounds leave a model obligation.

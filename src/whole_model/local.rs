@@ -20,10 +20,10 @@ use crate::{
     relation::{self, Inputs},
 };
 
-#[path = "termination.rs"]
-pub(super) mod termination;
 #[path = "ranked.rs"]
 pub(super) mod ranked;
+#[path = "termination.rs"]
+pub(super) mod termination;
 
 /// The frame carries typed registers, object contents and call state. The
 /// checkpoint is the immutable SMT prefix in which its symbols are defined.

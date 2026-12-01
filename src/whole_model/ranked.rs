@@ -394,7 +394,7 @@ pub fn prove_ranked_ebpf(
 ) -> Result<RankedProof, String> {
     use super::super::{image::Image, validate_binding};
     if limits.packet_capacity > MAX_PACKET_LENGTH
-        || ir != include_str!("../../model/xdp.ir")
+        || !super::termination::is_reviewed_model(ir)
         || !matches!(binding.isa, Isa::Ebpf)
         || binding.map.is_some()
         || binding.lookup_target.is_some()
