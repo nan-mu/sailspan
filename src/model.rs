@@ -68,7 +68,7 @@ pub fn analyze(ir: &str, items: &[Item]) -> Result<Vec<ItemResult>, String> {
     std::panic::catch_unwind(|| analyze_ir(ir, items)).map_err(panic_detail)?
 }
 
-fn panic_detail(panic: Box<dyn std::any::Any + Send>) -> String {
+pub(crate) fn panic_detail(panic: Box<dyn std::any::Any + Send>) -> String {
     let message = panic
         .downcast_ref::<String>()
         .map(String::as_str)
@@ -108,7 +108,7 @@ fn analyze_ir(ir: &str, items: &[Item]) -> Result<Vec<ItemResult>, String> {
 }
 
 // The library's litmus assembler, linker and thread layout do not participate in a local IR call.
-fn local_config(pc: Name) -> ISAConfig<B129> {
+pub(crate) fn local_config(pc: Name) -> ISAConfig<B129> {
     let unused = || Tool {
         executable: Default::default(),
         options: vec![],
@@ -155,7 +155,7 @@ type State<'a> = SharedState<'a, B129>;
 type Frame<'a> = LocalFrame<'a, B129>;
 type Outputs = BTreeMap<String, Value>;
 
-fn name(shared: &State, ident: &str) -> Result<Name, String> {
+pub(crate) fn name(shared: &State, ident: &str) -> Result<Name, String> {
     shared
         .symtab
         .get(&zencode::encode(ident))
@@ -336,7 +336,7 @@ struct Branch<'a> {
 
 type Outcome<'a> = (Result<(Value, Frame<'a>), String>, Checkpoint<B129>);
 
-fn call_model<'a>(
+pub(crate) fn call_model<'a>(
     shared: &State<'a>,
     frame: &Frame<'a>,
     task_state: &TaskState<B129>,

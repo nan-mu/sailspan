@@ -2,6 +2,41 @@
 
 Sailspan analyzes little-endian ELF64 eBPF relocatable objects. It partitions executable sections into ordinary instruction sequences (nodes) and individual control-flow instructions (boundaries). For each item it executes the Sail model through the Rust `isla-lib` library with fresh symbolic inputs. The resulting JSON contains the disassembly, partition, path predicates, model outcomes and state changes.
 
+## Verify a program pair
+
+Run `verify` with a JSON pair manifest. Paths in the manifest are relative to the manifest file. The two sides can use different instruction sets, entry points, addresses and model revisions.
+
+```sh
+cargo run --locked -- verify tests/fixtures/xdp/pair.json > difference.json
+cargo run --locked -- replay tests/fixtures/xdp/pair.json difference.json > replay.json
+cargo run --locked -- verify tests/fixtures/xdp/v0.1.3/case_swap/llvm-aot.pair.json > case-swap.json
+```
+
+Read `result.verdict`. An `equivalent` result includes satisfiability of the shared input contract, complete terminating-path coverage on both sides, determinism checks and an unsatisfiable query for different ordered observations. A `different` result includes the shared input, both concrete event lists with original file byte offsets, and the zero-based index of the first difference. The verifier reruns both machine programs at that input. The standalone replay command checks the artifact hashes, bindings, contract and budgets before checking the witness again. Each query records the SMT-LIB script and Z3 response. `undecided` includes reachable missing semantics or other remaining obligations. `invalid_contract` identifies an empty or inconsistent input domain. Successful report generation exits zero for all four verdicts.
+
+The `load_time` field separately records the eBPF abstract checker's transitions and verdict for its Linux v6.12 XDP fragment. Runtime comparisons describe the supplied machine code under the bound initial state. The optional `checker` path selects a checker IR for an individual side. [Checker semantics and scope](model/checker.md)
+
+Each side supplies `program`, `model` and `binding`. eBPF accepts a little-endian relocatable ELF and a function or section name. RV32 accepts a little-endian image and a byte entry offset (a decimal or hexadecimal string). Supply `layout` for a portable release image so the loader resolves its code regions, data, map symbols and helper fixups. Each result identifies the original image, runtime model, checker and supplied layout by SHA-256. [Release manifest with map bindings](tests/fixtures/xdp/v0.1.3/just_tx/llvm-aot.pair.json)
+
+The common contract includes:
+
+* `max_packet_length` (required) and `min_packet_length` (default zero), both inclusive in bytes. The current model can represent up to 4096 packet bytes. Larger target bounds leave a model obligation.
+* `fixed_bytes` optionally maps packet offsets to concrete bytes. Each such byte must exist in the packet. All other bytes and the length range over their legal values.
+* `map` optionally declares a logical map identity, kind, entry count and value width. Initial values and hash key presence are shared symbolic inputs. A helper lookup takes its key from the current state. Repeated accesses see earlier writes. The contract assumes exclusive access during the invocation.
+* `parameters` optionally maps logical scalar argument names to bit widths. Each side maps every name to an ISA register through `binding.parameter_registers`. Values are zero-extended into the bound registers. `fixed_inputs` can fix input components, for example `arg_mode`, a context byte such as `ctx_8`, or `map_value_0`.
+
+The default entry binding places the packet at 0x1000, the context at 0x2000 and the stack top at 0x4000. The runtime initializes unbound registers and stack bytes to zero, binds the context and stack registers according to the ISA, and supplies a top-level RV32 return address. The proof applies to this entry ABI. The context's first two little-endian words describe data and data_end. Offsets 8 through 15 are symbolic context bytes. Packet and context writes retain their order, logical byte offset, width and value. Helper and map operations retain logical identities across distinct physical bases. Each access is one event at its architectural width.
+
+`max_steps` bounds executed instructions per path and `max_paths` bounds the total number of instruction states expanded per side. Reaching either budget with a feasible continuation yields an obligation. Cycles execute as long as the budgets permit. Rebuild both models before running the regression suite:
+
+```sh
+./model/rebuild-xdp.sh
+./model/rebuild-checker.sh
+cargo test --locked
+```
+
+The checked-in models implement a documented instruction and helper subset. [Sail model entries, observations and limits](model/README.md)
+
 ## Run the analysis
 
 Install a Rust toolchain supporting edition 2024 and let chains (tested with Rust 1.100) and the Z3 native library. The tests also use the `z3` executable on PATH. On Debian, install `libz3-dev` and `z3`. On Apple Silicon with Homebrew, install `z3`. The Cargo lockfile pins the Rust dependencies, including Isla at `e9b5d945394277656593a0d429466d7fa0a2b4b3`.

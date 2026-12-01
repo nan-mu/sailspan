@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod listing;
 mod metadata;
+pub use metadata::xdp_core_offset;
 #[cfg(test)]
 mod tests;
 

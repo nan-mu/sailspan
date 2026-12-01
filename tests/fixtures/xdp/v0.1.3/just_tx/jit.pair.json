@@ -1,0 +1,42 @@
+{
+  "left": {
+    "program": "objects/just_tx_bpf.o",
+    "model": "../../../../../model/xdp.ir",
+    "binding": {
+      "isa": "ebpf",
+      "entry": "xdp",
+      "map": {
+        "symbol": "rxcnt",
+        "handle": 20480,
+        "values_base": 24576
+      }
+    }
+  },
+  "right": {
+    "program": "images/jit.bin",
+    "model": "../../../../../model/xdp.ir",
+    "binding": {
+      "isa": "rv32",
+      "entry": "0",
+      "code_base": 65536,
+      "lookup_target": 32768,
+      "map": {
+        "symbol": "rxcnt",
+        "handle": 67660,
+        "values_base": 24576
+      }
+    },
+    "layout": "images/jit.json"
+  },
+  "contract": {
+    "max_packet_length": 1518,
+    "map": {
+      "id": 1,
+      "kind": "array",
+      "entries": 256,
+      "value_bytes": 4
+    }
+  },
+  "max_steps": 2048,
+  "max_paths": 16384
+}

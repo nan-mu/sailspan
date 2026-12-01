@@ -299,8 +299,21 @@ fn analyze(args: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
+#[path = "main/verify.rs"]
+mod verify;
+
+fn dispatch(args: &[PathBuf]) -> Result<()> {
+    match args {
+        [cmd, manifest] if cmd == Path::new("verify") => verify::run(manifest, None),
+        [cmd, manifest, report] if cmd == Path::new("replay") => {
+            verify::run(manifest, Some(report))
+        }
+        _ => analyze(args),
+    }
+}
+
 fn main() -> std::process::ExitCode {
-    match analyze(
+    match dispatch(
         &env::args_os()
             .skip(1)
             .map(PathBuf::from)

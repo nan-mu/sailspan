@@ -236,3 +236,65 @@ fn attach_core(
     }
     Ok(())
 }
+
+/// Resolve a field byte offset against the XDP context layout used by the Sail
+/// model. A CO-RE access string indexes the *local* BTF struct. Resolve the
+/// member name before translating it to the target context's byte offset.
+pub fn xdp_core_offset(bytes: &[u8], reloc: &CoreRelocation) -> Result<i16> {
+    ensure!(reloc.kind == 0, "expected BPF_CORE_FIELD_BYTE_OFFSET");
+    let index: usize = reloc
+        .access
+        .strip_prefix("0:")
+        .context("expected a direct context member")?
+        .parse()?;
+    let elf: ElfFile64 = ElfFile64::parse(bytes)?;
+    let data = elf
+        .section_by_name(".BTF")
+        .context("missing .BTF")?
+        .data()?;
+    let hdr = header(data, 24)?;
+    let section = |field| -> Result<&[u8]> {
+        let start = hdr + word(data, field)? as usize;
+        data.get(start..start + word(data, field + 4)? as usize)
+            .context("invalid BTF section bounds")
+    };
+    let mut types = section(8)?;
+    let strings = section(16)?;
+    for id in 1..=reloc.type_id {
+        let name = word(types, 0)?;
+        let info = word(types, 4)?;
+        let members = (info & 0xffff) as usize;
+        let kind = (info >> 24) & 0x1f;
+        let payload = match kind {
+            1 | 14 | 17 => 4,
+            3 => 12,
+            4 | 5 | 15 | 19 => members * 12,
+            6 | 13 => members * 8,
+            2 | 7..=12 | 16 | 18 => 0,
+            _ => bail!("unsupported BTF type kind {kind}"),
+        };
+        let size = 12 + payload;
+        let record = types.get(..size).context("truncated BTF type")?;
+        if id == reloc.type_id {
+            ensure!(
+                kind == 4 && string(strings, name)? == "xdp_md",
+                "expected struct xdp_md"
+            );
+            ensure!(index < members, "XDP field index outside local type");
+            let field = 12 + index * 12;
+            ensure!(
+                info >> 31 == 0 || word(record, field + 8)? >> 24 == 0,
+                "unsupported XDP bitfield"
+            );
+            return match string(strings, word(record, field)?)? {
+                "data" => Ok(0),
+                "data_end" => Ok(4),
+                "data_meta" => Ok(8),
+                "ingress_ifindex" => Ok(12),
+                member => bail!("unmodeled XDP member {member}"),
+            };
+        }
+        types = &types[size..];
+    }
+    bail!("missing local XDP context type")
+}

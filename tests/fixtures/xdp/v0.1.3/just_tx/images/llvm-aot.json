@@ -1,0 +1,64 @@
+{
+  "schema": "libbpf-mcu.portable-image.v1",
+  "program": "just_tx",
+  "mode": "llvm-aot",
+  "base": 0,
+  "entry_offset": 0,
+  "alignment": 4,
+  "regions": [
+    {
+      "name": ".xdp",
+      "kind": "code",
+      "offset": 0,
+      "size": 402,
+      "alignment": 4
+    },
+    {
+      "name": ".rodata",
+      "kind": "data",
+      "offset": 404,
+      "size": 4,
+      "alignment": 4
+    },
+    {
+      "name": ".maps",
+      "kind": "maps",
+      "offset": 408,
+      "size": 16,
+      "alignment": 4
+    }
+  ],
+  "maps": [
+    {
+      "name": "rxcnt",
+      "map_type": 2,
+      "len": 256,
+      "offset": 408,
+      "placeholder_bytes": 16,
+      "key_layout": null,
+      "value_layout": [
+        32
+      ]
+    }
+  ],
+  "fixups": [
+    {
+      "offset": 258,
+      "kind": "hi20",
+      "target": "rxcnt",
+      "addend": 0
+    },
+    {
+      "offset": 262,
+      "kind": "lo12-i",
+      "target": "rxcnt",
+      "addend": 0
+    },
+    {
+      "offset": 278,
+      "kind": "call-pcrel",
+      "target": "helper_dispatcher",
+      "addend": 0
+    }
+  ]
+}
