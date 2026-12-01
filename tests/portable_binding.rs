@@ -52,3 +52,30 @@ fn portable_binding_rejects_changed_helper_immediates() {
         "{err}"
     );
 }
+
+#[test]
+fn interpreter_map_descriptor_requires_a_valid_32_bit_aligned_extent() {
+    let (mut binding, limits) = released_aot_binding();
+    binding.isa = Isa::Ebpf;
+    binding.lookup_target = None;
+    let mut layout: serde_json::Value = serde_json::from_str(LAYOUT).unwrap();
+    layout["mode"] = "ebpf".into();
+    layout["alignment"] = 8.into();
+    layout["regions"] =
+        serde_json::json!([{"name":"xdp","kind":"code","offset":0,"size":8,"alignment":8}]);
+    layout["fixups"] = serde_json::json!([]);
+    let image = 0x95u64.to_le_bytes();
+    for offset in [0u32, 5, 0xffff_fffc] {
+        layout["maps"][0]["offset"] = serde_json::json!(offset);
+        let err = execute_with_layout(
+            MODEL,
+            &image,
+            &binding,
+            &limits,
+            None,
+            Some(&layout.to_string()),
+        )
+        .expect_err("invalid map descriptor");
+        assert!(err.contains("interpreter map contract"), "{err}");
+    }
+}

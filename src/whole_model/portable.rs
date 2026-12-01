@@ -348,7 +348,14 @@ pub(super) fn ebpf_image(
                 MapKind::Array => (2, None),
                 MapKind::Hash => (1, Some(vec![32])),
             };
-            if map.map_type != ty
+            let valid_extent = u32::try_from(map.offset)
+                .ok()
+                .and_then(|offset| offset.checked_add(16))
+                .is_some();
+            if map.offset < 4
+                || !map.offset.is_multiple_of(4)
+                || !valid_extent
+                || map.map_type != ty
                 || map.key_layout != key
                 || map.len != domain.entries
                 || domain.value_bytes.checked_mul(8)
