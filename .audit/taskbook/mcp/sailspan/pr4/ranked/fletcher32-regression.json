@@ -1,0 +1,171 @@
+{
+  "result": "equivalent",
+  "contract": {
+    "fixed_bytes": {},
+    "fixed_inputs": {},
+    "map": null,
+    "max_packet_length": 8258,
+    "min_packet_length": 0,
+    "parameters": {}
+  },
+  "equal_step": {
+    "established": {
+      "entry_pc": 0,
+      "instructions": 380
+    }
+  },
+  "solver": "Z3 version 5.1.0 - 64 bit",
+  "proof_mode": "guarded_smt_array",
+  "report_sha256": "8484a5a638f304cec0bb7ec228948c932480e3e9d30a648d4c34472f5f00b4fd",
+  "queries": [
+    "sat"
+  ],
+  "termination": {
+    "left": {
+      "cut_segments": {
+        "1680": {
+          "cut_paths": 6,
+          "finish_paths": 4,
+          "max_cut_steps": 85,
+          "max_finish_steps": 124
+        },
+        "2216": {
+          "cut_paths": 3,
+          "finish_paths": 3,
+          "max_cut_steps": 71,
+          "max_finish_steps": 110
+        }
+      },
+      "entry_segment": {
+        "cut_paths": 1,
+        "finish_paths": 13,
+        "max_cut_steps": 165,
+        "max_finish_steps": 148
+      },
+      "logical_packet_capacity": 8258,
+      "max_machine_steps": "16651378977",
+      "modeled_edges": 399,
+      "modeled_packet_prefix": 8258,
+      "modeled_pcs": 379,
+      "observations": [
+        "finish",
+        "packet_write"
+      ],
+      "queries": [
+        {
+          "purpose": "establish cut 0x8a8 at PC 0x5c8",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x690 and decrease rank from 0x690 at PC 0x600",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x8a8 and decrease rank from 0x690 at PC 0x898",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x8a8 and decrease rank from 0x690 at PC 0x898",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x690 and decrease rank from 0x690 at PC 0x600",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x8a8 and decrease rank from 0x690 at PC 0x898",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x8a8 and decrease rank from 0x690 at PC 0x898",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x690 and decrease rank from 0x8a8 at PC 0x970",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x8a8 and decrease rank from 0x8a8 at PC 0x898",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x8a8 and decrease rank from 0x8a8 at PC 0x898",
+          "result": "unsat"
+        }
+      ]
+    },
+    "right": {
+      "cut_segments": {
+        "1680": {
+          "cut_paths": 6,
+          "finish_paths": 4,
+          "max_cut_steps": 85,
+          "max_finish_steps": 124
+        },
+        "2216": {
+          "cut_paths": 3,
+          "finish_paths": 3,
+          "max_cut_steps": 71,
+          "max_finish_steps": 110
+        }
+      },
+      "entry_segment": {
+        "cut_paths": 1,
+        "finish_paths": 13,
+        "max_cut_steps": 165,
+        "max_finish_steps": 148
+      },
+      "logical_packet_capacity": 8258,
+      "max_machine_steps": "16651378977",
+      "modeled_edges": 399,
+      "modeled_packet_prefix": 8258,
+      "modeled_pcs": 379,
+      "observations": [
+        "finish",
+        "packet_write"
+      ],
+      "queries": [
+        {
+          "purpose": "establish cut 0x8a8 at PC 0x5c8",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x690 and decrease rank from 0x690 at PC 0x600",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x8a8 and decrease rank from 0x690 at PC 0x898",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x8a8 and decrease rank from 0x690 at PC 0x898",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x690 and decrease rank from 0x690 at PC 0x600",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x8a8 and decrease rank from 0x690 at PC 0x898",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x8a8 and decrease rank from 0x690 at PC 0x898",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x690 and decrease rank from 0x8a8 at PC 0x970",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x8a8 and decrease rank from 0x8a8 at PC 0x898",
+          "result": "unsat"
+        },
+        {
+          "purpose": "preserve cut 0x8a8 and decrease rank from 0x8a8 at PC 0x898",
+          "result": "unsat"
+        }
+      ]
+    }
+  }
+}

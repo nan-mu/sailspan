@@ -12,11 +12,11 @@ The checker requires linked step identity and successful Sail operation coverage
 | --- | --- |
 | copy | Normal CLI reported `equivalent` on lengths 0–8258 with free packet and context bytes as specified by the contract. [Full CLI report](copy-ebpf.report.json.gz). |
 | bsort | Full-domain multi-cut proof passed on both images. [Report](bsort.report.json.gz). |
-| fletcher32 | Empty-certificate control found a cycle at byte PC `0x690` on both images. |
-| log2 | Empty-certificate control found a cycle at byte PC `0xb88` on both images. |
+| fletcher32 | `equivalent`, 380 identical linked instructions. Each side has one entry path to a cut, 13 entry paths to exit, and a bound of 16,651,378,977 steps. All 21 CLI queries rechecked in Z3. [Summary](fletcher32-regression.json), [full CLI report](fletcher32-release-report.json.gz). |
+| log2 | `equivalent` under the release contract. [Arithmetic proof and controls](arithmetic/README.md). |
 | matmul | Full-domain multi-cut proof passed on both images. [Report](matmul.report.json.gz). |
-| prime | Empty-certificate control found a cycle at byte PC `0x650` on both images. |
-| strcmp | Empty-certificate control started. No completed result recorded. |
+| prime | `equivalent` under the release contract. [Arithmetic proof and controls](arithmetic/README.md). |
+| strcmp | `equivalent`, 448 identical linked instructions. Each side has one entry path to a cut, 15 entry paths to exit, and a bound of 29,267,054,903 steps. All 15 CLI queries rechecked in Z3. [Summary](strcmp-regression.json), [full CLI report](strcmp-release-report.json.gz). |
 | noop | Existing single-loop CLI path still reported equivalent on both release images. [Regression summary](noop-regression.json). |
 
 The empty-certificate cycles establish a feasible prefix to the respective cycle from the original input domain. Those experiments leave termination, complete operation coverage, and observation agreement unresolved for the corresponding rows.
