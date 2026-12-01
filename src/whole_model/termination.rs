@@ -12,7 +12,6 @@ use isla_lib::{
     },
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{equivalence::Query, relation};
 
@@ -252,13 +251,6 @@ fn arbitrary_cut<'a>(
     Ok((state, initial_counter))
 }
 
-pub(super) fn is_reviewed_model(ir: &str) -> bool {
-    // The induction proof abstracts the mutable state of this exact model.
-    const REVIEWED_IR_SHA256: &str =
-        "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db";
-    format!("{:x}", Sha256::digest(ir.as_bytes())) == REVIEWED_IR_SHA256
-}
-
 /// Derive an upper bound for every modeled run with length up to the logical
 /// capacity. All input data remains symbolic, and every reached operation
 /// must complete under the reviewed Sail transition.
@@ -270,7 +262,7 @@ pub fn prove_ebpf_termination(
     limits: &Limits,
     hint: &LoopInvariant,
 ) -> Result<Termination, String> {
-    if !is_reviewed_model(ir) {
+    if !super::super::is_reviewed_model(ir) {
         return Err("termination checker requires the reviewed XDP model".into());
     }
     if !matches!(binding.isa, Isa::Ebpf)

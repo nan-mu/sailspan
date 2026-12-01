@@ -30,7 +30,6 @@ use crate::{
     relation::value_smt,
 };
 
-const MODEL: &str = include_str!("../../model/xdp.ir");
 const RETURN_ADDRESS: u64 = 0xffff_ffff;
 const FRAME: u64 = 592;
 const BPF_STACK: u64 = 512;
@@ -862,8 +861,8 @@ fn validate(
 ) -> Result<JitValidation, String> {
     let (left_ir, elf, left, left_layout) = left;
     let (right_ir, machine, right, right_layout) = right;
-    if left_ir != MODEL
-        || right_ir != MODEL
+    if left_ir != right_ir
+        || !super::is_reviewed_model(left_ir)
         || !matches!((left.isa, right.isa), (Isa::Ebpf, Isa::Rv32))
         || left_layout.is_some()
         || right_layout.is_none()
@@ -875,7 +874,7 @@ fn validate(
                 || !binding.parameter_registers.is_empty()
         })
     {
-        return Err("the built-in model, eBPF ELF, and mapless native layout are required".into());
+        return Err("the reviewed model, eBPF ELF, and mapless native layout are required".into());
     }
     if left.packet_base != right.packet_base
         || left.ctx_base != right.ctx_base

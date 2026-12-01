@@ -17,6 +17,7 @@ use isla_lib::{
     zencode,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
     equivalence::{Execution, Input, Observation},
@@ -36,6 +37,13 @@ mod vector;
 pub use local::ranked::{RankedCertificate, RankedProof, prove_ranked_ebpf};
 pub use local::termination::{LoopInvariant, Termination, prove_ebpf_termination};
 pub use maps::{MapBinding, MapContract, MapKind};
+
+fn is_reviewed_model(ir: &str) -> bool {
+    // Induction and JIT access summaries depend on the semantics of this exact model.
+    const REVIEWED_IR_SHA256: &str =
+        "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db";
+    format!("{:x}", Sha256::digest(ir.as_bytes())) == REVIEWED_IR_SHA256
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
