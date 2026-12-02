@@ -1,0 +1,7 @@
+missing row rejected: row set differs: missing ['bsort-jit'], unexpected []
+duplicate identity rejected: /var/folders/sx/y9r434kd5g7gld19gj1wz1kc0000gn/T/tmpg69yp21_/edited/results.json: duplicate JSON key: bsort-jit
+removed obligation rejected: case_mark-jit.result.queries: evidence list length differs
+wrong ABI rejected: just_drop-jit.right.source.binding.code_base: evidence differs
+forged success rejected: just_tx-jit.result.counterexample: evidence type differs
+substituted formula rejected: case_mark-ebpf.result.queries[5].smtlib: evidence differs
+missing reachable rule rejected: copy-jit.jit_steps.validation.rules: evidence list length differs

@@ -1,0 +1,4 @@
+Original release pairs Counter({'equivalent': 26, 'different': 13})
+Short controls Counter({'equivalent': 24})
+Summary identical to prior run True
+Compared 76 report and certificate files. Differences: []
