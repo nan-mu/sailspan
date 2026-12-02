@@ -46,7 +46,7 @@ fn is_reviewed_model(ir: &str) -> bool {
     // The induction cut replaces part of this model's register state. Bind
     // its frame and observation invariants to the reviewed transition system.
     const REVIEWED_IR_SHA256: &str =
-        "feeaf4284b568fd0a5e850110905ca74daaf5c10ba6c0d0ada542bbbac385ab6";
+        "151e903c9bccbf39d05fcf8a853b2b01ff619e50bb72a8a22e8966a0e77fd6d5";
     format!("{:x}", Sha256::digest(ir.as_bytes())) == REVIEWED_IR_SHA256
 }
 

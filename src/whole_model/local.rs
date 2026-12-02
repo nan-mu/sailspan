@@ -223,6 +223,10 @@ impl<'a> Evaluator<'a, '_> {
             };
             let valid = match events.as_mut_slice() {
                 [] => true,
+                [(event, false)] if event.kind == "helper_call" => event
+                    .fields
+                    .get("helper_id")
+                    .is_some_and(|id| id != "#x0000000000000001"),
                 [(event, _)] => !matches!(event.kind.as_str(), "helper_call" | "map_lookup"),
                 [(call, false), (result, false)] => {
                     // Preserve the public logical-argument projection. Sail's
@@ -254,19 +258,19 @@ impl<'a> Evaluator<'a, '_> {
                 continue;
             }
             let mut helper_calls = Vec::new();
-            if events
-                .first()
-                .is_some_and(|(event, _)| event.kind == "helper_call")
+            if let Some((event, _)) = events.first_mut()
+                && event.kind == "helper_call"
             {
-                match super::helper::snapshot(self.shared, &frame, location) {
-                    Ok(site) if site.id == 1 => helper_calls.push(site),
-                    Ok(_) => {
-                        exits.push(fail(
-                            "Sail helper snapshot disagrees with observation".into(),
-                            smt::checkpoint(&mut solver),
-                        ));
-                        continue;
+                let snapshot = (|| {
+                    super::helper::logical_arguments(self.shared, &frame, event)?;
+                    let site = super::helper::snapshot(self.shared, &frame, location)?;
+                    if event.fields["helper_id"] != format!("#x{:016x}", site.id) {
+                        return Err("Sail helper snapshot disagrees with observation".into());
                     }
+                    Ok(site)
+                })();
+                match snapshot {
+                    Ok(site) => helper_calls.push(site),
                     Err(detail) => {
                         exits.push(fail(detail, smt::checkpoint(&mut solver)));
                         continue;

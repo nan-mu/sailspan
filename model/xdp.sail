@@ -57,6 +57,10 @@ struct helper_call_site = {
   id : bits(64), args : vector(5, bits(64)), frame : helper_frame,
   arg_width : bits(8)
 }
+// Logical scalar arguments are produced by the specific helper. Physical
+// pointers and unconsumed slots remain in the diagnostic call-site snapshot.
+register xdp_helper_logical_count : bits(8) = 0x00
+register xdp_helper_logical_args : vector(5, bits(64))
 register xdp_helper_site : helper_call_site
 register xdp_jit_frame : bool = false
 register xdp_native_frame_top : bits(64) = 0x0000000000000000
@@ -169,7 +173,8 @@ function lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
   let frame = site.frame;
   let in_frame = unsigned(key_addr) >= unsigned(frame.base) & unsigned(key_addr)+4 <= unsigned(frame.top);
   let ro_offset = unsigned(sub_bits(key_addr,xdp_rodata_base));
-  let valid_key_ptr = in_frame |
+  let sp_offset = unsigned(sub_bits(xdp_stack_top,key_addr));
+  let valid_key_ptr = (sp_offset >= 4 & sp_offset <= 1024) |
                       (ro_offset < 512 & ro_offset+4 <= unsigned(xdp_rodata_len)) |
                       (unsigned(sub_bits(key_addr,xdp_packet_base))+4 <= unsigned(xdp_len));
   if xdp_map_base == sail_zeros(64) | handle != xdp_map_base | valid_key_ptr == false then {
@@ -254,6 +259,13 @@ function alu(op : bits(4), a : bits(64), b : bits(64), narrower : bool, word : b
   if narrower then zero_extend(result[31..0]) else result
 }
 
+function observe_helper(id : bits(64), count : bits(8),
+                        logical_args : vector(5, bits(64))) -> unit = {
+  xdp_helper_logical_count = count;
+  xdp_helper_logical_args = logical_args;
+  emit(0x06,sail_zeros(64),0,id)
+}
+
 function helper_invoke(id : bits(64), native : bool, word : bits(64)) -> bits(64) = {
   let backing_base = sub_bits(xdp_stack_top,0x0000000000000400);
   let frame_top = if native then
@@ -284,7 +296,8 @@ function helper_invoke(id : bits(64), native : bool, word : bits(64)) -> bits(64
   xdp_helper_site = site;
   if site.id == 0x0000000000000001 then {
     let result = lookup(site,word);
-    if xdp_event.kind == 0x00 then emit(0x06,sail_zeros(64),0,site.id);
+    if xdp_event.kind == 0x00 then
+      observe_helper(site.id,0x00,[sail_zeros(64),sail_zeros(64),sail_zeros(64),sail_zeros(64),sail_zeros(64)]);
     result
   } else {
     bad(word);
