@@ -207,6 +207,7 @@ def verify(binary, pair):
             require(data["jit_composition"]["established"], pair)
             jit_queries.extend(source["jit_memory"]["queries"])
             validation = data["jit_steps"]["validation"]
+            jit_queries.extend(validation["access_lemma"]["Ok"]["queries"])
             jit_queries.extend(validation["entry_queries"])
             reached = set(source["modeled_pcs"])
             for rule in validation["rules"]:

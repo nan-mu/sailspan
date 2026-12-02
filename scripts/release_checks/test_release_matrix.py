@@ -148,6 +148,13 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"jit_steps\.validation\.rules: evidence list length differs"):
             self.check("noop-jit", forge)
 
+    def test_archived_jit_success_without_original_access_proof_is_rejected(self):
+        # The historical noop certificate contains local and rank proofs,
+        # with no independent proof of the access summary.
+        report = strict.load(REPORTS / "noop-jit.json.gz")
+        with self.assertRaisesRegex(ValueError, "missing original Jib access refinement proof"):
+            strict.inductive_queries({"jit_boundaries": "boundaries.json"}, report)
+
     def test_genuine_undecided_rejected_even_if_it_matches(self):
         def undecide(report):
             report["result"].update(verdict="undecided", obligations=[{"detail": "missing"}])

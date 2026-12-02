@@ -159,6 +159,8 @@ def inductive_queries(manifest, report):
             "incomplete JIT composition")
     memory = left["jit_memory"]
     validation = report["jit_steps"]["validation"]
+    access = validation.get("access_lemma", {}).get("Ok", {}).get("queries")
+    require(access, "missing original Jib access refinement proof")
     require(validation["entry"] == validation["full_domain_layout"] == {"Ok": None} and
             validation["entry_queries"] and not memory["failures"], "incomplete JIT premises")
     rules = {rule["ebpf_pc"]: rule for rule in validation["rules"]}
@@ -169,7 +171,7 @@ def inductive_queries(manifest, report):
                 f"missing successful JIT rule at PC {pc}")
         if rule["condition"] is not None:
             require(str(pc) in memory["checked_objects"], f"missing JIT memory premise at PC {pc}")
-    return (left["queries"] + memory["queries"] + validation["entry_queries"] +
+    return (left["queries"] + memory["queries"] + access + validation["entry_queries"] +
             [query for rule in validation["rules"] for query in rule["queries"]])
 
 
