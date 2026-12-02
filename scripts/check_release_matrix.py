@@ -42,6 +42,10 @@ def check_inputs(matrix, rebuilt, pairs, binary):
     missing, unexpected = expected - summaries.keys(), summaries.keys() - expected
     require(not (missing or unexpected),
             f"row set differs: missing {sorted(missing)}, unexpected {sorted(unexpected)}")
+    submitted = {pair_name(path) for path in matrix.glob("*.pair.json") if path.is_file()}
+    missing, unexpected = expected - submitted, submitted - expected
+    require(not (missing or unexpected),
+            f"manifest set differs: missing {sorted(missing)}, unexpected {sorted(unexpected)}")
     for path in sorted(rebuilt.rglob("*")):
         if path.is_file():
             relative = path.relative_to(rebuilt)

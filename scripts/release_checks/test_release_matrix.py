@@ -61,6 +61,11 @@ class InputTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate JSON key: copy-jit"):
             self.check()
 
+    def test_extra_manifest_cannot_repeat_an_original_pair(self):
+        shutil.copyfile(self.pairs[0], self.matrix / "copy-jit-copy.pair.json")
+        with self.assertRaisesRegex(ValueError, "manifest set differs.*copy-jit-copy"):
+            self.check()
+
     def test_missing_report_rejected(self):
         (self.matrix / "copy-jit.json.gz").unlink()
         with self.assertRaisesRegex(ValueError, "missing report: copy-jit"):

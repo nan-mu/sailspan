@@ -5,7 +5,7 @@ isla-sail 0.20.3 packages in a network-isolated compilation container. The same 
 whole-program entry. The older `ebpf.ir` remains the upstream model used by
 local instruction analysis.
 
-The rebuild uses Python 3 to stabilize the unused formal parameter of the compiler-generated observation constructor. Sail 0.20.3 emitted two names for that parameter from the same source. The generator preserves the function body, and the termination checker checks the complete generated file against the reviewed SHA-256.
+The rebuild uses Python 3 to stabilize unused formal parameters on the compiler-generated observation and helper record constructors. The normalizer preserves the function bodies and leaves parameters used in a body untouched. The termination checker binds its cut abstraction to the reviewed IR.
 
 `xdp.sail` is a Sailspan implementation of the modeled eBPF and RV32IMC
 encodings. It uses the standard Sail prelude. Its XDP context handling
@@ -39,7 +39,7 @@ nonoverlapping and within the target address width.
 | 3 | Context write | Byte offset, width, value |
 | 4 | Packet bounds runtime error | Attempted byte offset and width, for diagnostics |
 | 5 | Unsupported operation | Instruction in value |
-| 6 | Helper invocation | Helper ID in value, map ID, logical key |
+| 6 | Helper invocation | Helper ID in value and the logical arguments emitted by the helper |
 | 7 | Map lookup result | Map ID, logical key, hit in width |
 | 8 | Map entry read | Map ID, logical key, byte offset, width, value |
 | 9 | Map entry write | Map ID, logical key, byte offset, width, value |
@@ -47,9 +47,22 @@ nonoverlapping and within the target address width.
 The comparison uses the type of a terminal error and all observations leading
 up to it. A lookup emits kind 6 in `xdp_event` and kind 7 in `xdp_event2`,
 in that order. Both event registers belong to the model interface.
-The eBPF instruction calls helper 1. The RV32 call targets a bound dispatcher
-address with the helper ID, map handle, and key pointer in a0 through a2.
-The map's key is a little-endian 32-bit value read from the stack, bound
+The common helper call site captures the ID, five physical argument slots,
+and a snapshot of the current caller frame. eBPF uses R1–R5 and the 512 bytes
+below the current R10, including the leaf frame after a local call. The
+bound RV32 ILP32 dispatcher receives the ID in a0 and the five live slots in
+a1–a5. For a portable JIT image, the model checks the 592-byte frame and uses
+its 512-byte logical data-stack window below s5. For AOT and raw ILP32 code,
+the frame extends from current SP to its entry SP. The model tracks one
+nested native call for this purpose and leaves deeper or unknown frames
+unresolved. The backing stack follows the invocation's zero-initialization
+rule. Reports can include the physical call sites under `helper_call_sites`.
+
+Helper 1 interprets its first two slots as the bound map handle and the
+key pointer. The public observation includes the logical map ID and key
+from the Sail lookup event. The snapshot's physical pointer values and
+unused argument slots are available for diagnosis. The map's key is a
+little-endian 32-bit value read from the stack, bound
 read-only data, or four in-bounds packet bytes. Lookup returns zero on a miss or an address into the selected
 entry on a hit. The contract binds one logical map, with up to 256 densely
 indexed array or hash entries. Present hash keys are unique. The lookup scans
