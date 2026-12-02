@@ -229,7 +229,7 @@ def compare_trace(actual, reported, side):
         raise ValueError(f"{side} trace length differs: executed {len(actual)}, archived {len(wanted)}")
 
 
-def verify_row(matrix, inventory, name, mode, prefix, decimal):
+def verify_row(matrix, reports, inventory, name, mode, prefix, decimal):
     row_name = f"{name}-{mode}"
     files = inventory[f"{name}.7z"]["files"]
     package = matrix / "artifacts" / name
@@ -241,7 +241,7 @@ def verify_row(matrix, inventory, name, mode, prefix, decimal):
                 f"published asset digest differs for {relative}")
         return data
 
-    report_path = AUDIT / "full-domain/reports" / f"{row_name}.json.gz"
+    report_path = reports / f"{row_name}.json.gz"
     with gzip.open(report_path, "rt") as stream:
         report = json.load(stream)
     claim = report["result"]["counterexample"]
@@ -343,6 +343,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("matrix", type=Path)
     parser.add_argument("libbpf_mcu", nargs="?", type=Path, help="legacy compatibility argument")
+    parser.add_argument("--reports", type=Path, default=AUDIT / "full-domain/reports",
+                        help="directory containing verification reports for the witnesses")
     parser.add_argument("--decimal", action="store_true", help="decode immediates in decimal")
     parser.add_argument("--json", action="store_true", help="emit validated traces and asset digests")
     args = parser.parse_args()
@@ -352,7 +354,7 @@ def main():
     results = []
     for (name, mode), prefix in rows.items():
         try:
-            result = verify_row(args.matrix, inventory, name, mode, prefix, args.decimal)
+            result = verify_row(args.matrix, args.reports, inventory, name, mode, prefix, args.decimal)
         except (ValueError, KeyError) as error:
             parser.exit(1, f"{name}-{mode}: {error}\n")
         if args.json:

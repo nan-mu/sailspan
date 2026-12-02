@@ -43,9 +43,10 @@ pub use maps::{MapBinding, MapContract, MapKind};
 pub use verify::run as verify_pair;
 
 fn is_reviewed_model(ir: &str) -> bool {
-    // Induction and JIT access summaries depend on the semantics of this exact model.
+    // The induction cut replaces part of this model's register state. Bind
+    // its frame and observation invariants to the reviewed transition system.
     const REVIEWED_IR_SHA256: &str =
-        "e2fb331710d98f2289306ff78b1e7fc4ec96c504f7582c964e30b5e11fe800db";
+        "feeaf4284b568fd0a5e850110905ca74daaf5c10ba6c0d0ada542bbbac385ab6";
     format!("{:x}", Sha256::digest(ir.as_bytes())) == REVIEWED_IR_SHA256
 }
 

@@ -253,13 +253,14 @@ type Replay<'a> =
     dyn FnMut(&BTreeMap<String, String>) -> Result<(Execution, Execution), String> + 'a;
 
 /// Compare the model relations, and replay a witness by pinning every input.
-pub fn verify(contract: &Contract, left: &Execution, right: &Execution) -> Report {
+#[cfg(test)]
+fn verify(contract: &Contract, left: &Execution, right: &Execution) -> Report {
     verify_inner(contract, left, right, None, None)
 }
 
 /// Repeat both model executions for a candidate witness, then verify that its
 /// pinned traces reproduce the difference.
-pub fn verify_with_replay(
+pub(crate) fn verify_with_replay(
     contract: &Contract,
     left: &Execution,
     right: &Execution,
@@ -269,7 +270,7 @@ pub fn verify_with_replay(
 }
 
 /// Search only the pinned subdomain for a counterexample to the original contract.
-pub fn verify_witness_with_replay(
+pub(crate) fn verify_witness_with_replay(
     contract: &Contract,
     left: &Execution,
     right: &Execution,
@@ -637,7 +638,7 @@ fn concrete_trace(
 
 /// Check a fixed claim against regenerated symbolic paths. Archived SMT scripts
 /// and solver results are never used as inputs.
-pub fn check_certificate(
+pub(crate) fn check_certificate(
     contract: &Contract,
     left: &Execution,
     right: &Execution,

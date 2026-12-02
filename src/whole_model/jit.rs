@@ -58,6 +58,15 @@ const PAIRS: [(usize, usize); 11] = [
     (21, 22),
 ];
 
+/// Local rule evidence alone does not establish program equivalence.
+///
+/// ```compile_fail
+/// use sailspan::whole_model::{JitMemory, JitValidation};
+/// fn forge(jit: &JitValidation) {
+///     let memory = JitMemory::default();
+///     jit.compose(&Default::default(), Some(&memory));
+/// }
+/// ```
 #[derive(Serialize)]
 pub struct JitValidation {
     pub model: &'static str,

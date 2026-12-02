@@ -377,17 +377,35 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
             return Ok(());
         }
         evidence["composition"] = json!({"left": a.composition, "right": b.composition});
-        let replay = |model: &BTreeMap<String, String>| {
-            let input = concrete(model).map_err(|e| e.to_string())?;
-            Ok((
-                left.execute(&limits, Some(&input)),
-                right.execute(&limits, Some(&input)),
-            ))
-        };
-        match witness_scope {
+        let mut helper_call_sites = None;
+        let replay =
+            |model: &BTreeMap<String, String>| {
+                let input = concrete(model).map_err(|e| e.to_string())?;
+                let left = left.execute(&limits, Some(&input));
+                let right = right.execute(&limits, Some(&input));
+                let sites =
+                    |execution: &Execution| {
+                        execution.paths.iter().filter(|path| !path.helper_calls.is_empty())
+                    .map(|path| json!({"relation": path.relation, "calls": path.helper_calls}))
+                    .collect::<Vec<_>>()
+                    };
+                let left_sites = sites(&left);
+                let right_sites = sites(&right);
+                if !left_sites.is_empty() || !right_sites.is_empty() {
+                    helper_call_sites = Some(json!({"left": left_sites, "right": right_sites}));
+                }
+                Ok((left, right))
+            };
+        let report = match witness_scope {
             Some(pins) => equivalence::verify_witness_with_replay(&contract, &a, &b, pins, replay),
             None => equivalence::verify_with_replay(&contract, &a, &b, replay),
+        };
+        if matches!(report.verdict, Verdict::Different)
+            && let Some(sites) = helper_call_sites
+        {
+            evidence["helper_call_sites"] = sites;
         }
+        report
     };
     evidence["solver"] = String::from_utf8(
         std::process::Command::new("z3")

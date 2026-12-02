@@ -545,3 +545,103 @@ fn jit_rules_recheck_published_native_bytes() {
         json!({"Err": "countermodel to local eBPF register relation"})
     );
 }
+
+#[test]
+fn ranked_cli_rejects_missing_progress_and_modified_last_iteration() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tmp = tempfile::tempdir().unwrap();
+    let program = tmp.path().join("loop.bin");
+    let mutated = tmp.path().join("loop-mutated.bin");
+    let layout = tmp.path().join("layout.json");
+    let certificate = tmp.path().join("ranked.json");
+    let words = [
+        0xb4u64,               // w0 = 0
+        0x0000_0001_0000_0004, // w0 += 1
+        0x0000_0003_fffe_00a6, // Repeat while w0 < 3.
+        0x0000_0003_0001_0056, // The return action is assigned only at w0 == 3.
+        0x0000_0002_0000_00b4, // w0 = PASS
+        0x95,                  // Exit.
+    ];
+    fs::write(
+        &program,
+        words
+            .into_iter()
+            .flat_map(u64::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let mut changed = words;
+    changed[4] = 0x0000_0001_0000_00b4;
+    fs::write(
+        &mutated,
+        changed
+            .into_iter()
+            .flat_map(u64::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    fs::write(
+        &layout,
+        json!({
+            "schema":"libbpf-mcu.portable-image.v1","program":"loop","mode":"ebpf",
+            "base":0,"entry_offset":0,"alignment":8,"maps":[],"fixups":[],
+            "regions":[{"name":"xdp","kind":"code","offset":0,"size":48,"alignment":8}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let side = |program| {
+        json!({
+            "model": root.join("model/xdp.ir"), "program": program, "layout": layout,
+            "binding": {"isa":"ebpf","entry":"0"}
+        })
+    };
+    let valid = json!({
+        "rank_bounds":[3],
+        "cuts":{"8":{
+            "invariant":[{"lt":[{"low32":0},{"constant":3}]}],
+            "rank":[{"sub":[{"constant":3},{"low32":0}]}]
+        }}
+    });
+    let mut pair = json!({
+        "left":side(&program),"right":side(&program),
+        "contract":{"max_packet_length":4},"ranked_certificate":certificate
+    });
+    fs::write(&certificate, valid.to_string()).unwrap();
+    assert_eq!(run_pair(pair.clone())["result"]["verdict"], "equivalent");
+    let invalid = [
+        (json!({"cuts":{},"rank_bounds":[]}), "cycle without a cut"),
+        (
+            json!({"cuts":{"8":{"invariant":[{"lt":[{"low32":0},{"constant":3}]}],
+             "rank":[{"constant":3}]}},"rank_bounds":[3]}),
+            "decrease rank",
+        ),
+        (
+            json!({"cuts":{"8":{"invariant":[{"le":[{"constant":1},{"low32":0}]}],
+             "rank":[{"constant":3}]}},"rank_bounds":[3]}),
+            "establish cut",
+        ),
+    ];
+    for (hint, failure) in invalid {
+        fs::write(&certificate, hint.to_string()).unwrap();
+        let report = run_pair(pair.clone());
+        assert_eq!(report["result"]["verdict"], "undecided");
+        assert!(
+            report["termination"]["left"]["unavailable"]
+                .as_str()
+                .unwrap()
+                .contains(failure),
+            "{report}"
+        );
+    }
+    fs::write(&certificate, valid.to_string()).unwrap();
+    pair["right"] = side(&mutated);
+    assert_eq!(run_pair(pair.clone())["result"]["verdict"], "undecided");
+    pair.as_object_mut().unwrap().remove("ranked_certificate");
+    let difference = run_pair(pair);
+    assert_eq!(difference["result"]["verdict"], "different");
+    assert_eq!(
+        difference["result"]["counterexample"]["first_difference"],
+        0
+    );
+}
