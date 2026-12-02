@@ -69,14 +69,12 @@ pub struct JitValidation {
 }
 
 impl JitValidation {
-    /// Check the premises of forward simulation after a successful source
-    /// entry/cut proof. The caller supplies coverage and memory checks from
-    /// that same traversal of the bound source program.
-    pub fn compose<'a>(
+    /// Pair local rules with the source traversal produced by paired verification.
+    pub(super) fn compose<'a>(
         &'a self,
-        source_pcs: &BTreeSet<u64>,
-        memory: Option<&'a JitMemory>,
+        source: &'a super::verify::JitSourceProof<'_>,
     ) -> JitComposition<'a> {
+        let (source_pcs, memory) = source.premises();
         let mut uncovered = source_pcs.clone();
         let mut unchecked_memory = Vec::new();
         for rule in &self.rules {

@@ -511,6 +511,16 @@ fn jit_rules_recheck_published_native_bytes() {
     assert_eq!(rules[0]["result"], json!({"Ok": null}));
     assert_eq!(rules[1]["result"], json!({"Ok": null}));
 
+    assert_eq!(report["result"]["verdict"], "equivalent");
+    // No loop cuts are needed for just_drop. Supplying the empty cut set
+    // still runs the termination/coverage traversal, then JIT composition.
+    let ranked = tmp.path().join("ranked.json");
+    fs::write(&ranked, r#"{ "cuts": {}, "rank_bounds": [] }"#).unwrap();
+    pair["ranked_certificate"] = json!(ranked);
+    let composed = run_pair(pair.clone());
+    assert_eq!(composed["jit_composition"]["established"], true);
+    assert_eq!(composed["result"]["verdict"], "equivalent");
+
     // Change the immediate in the native return-action definition. The
     // layout and boundary hints still parse but the local register relation fails.
     let mut bytes = fs::read(&program).unwrap();
@@ -518,7 +528,18 @@ fn jit_rules_recheck_published_native_bytes() {
     let changed = tmp.path().join("changed.bin");
     fs::write(&changed, bytes).unwrap();
     pair["right"]["program"] = json!(changed);
+    let direct = run_pair({
+        let mut manifest = pair.clone();
+        manifest
+            .as_object_mut()
+            .unwrap()
+            .remove("ranked_certificate");
+        manifest
+    });
+    assert_eq!(direct["result"]["verdict"], "different");
     let report = run_pair(pair);
+    assert_eq!(report["jit_composition"]["established"], false);
+    assert_eq!(report["result"]["verdict"], "undecided");
     assert_eq!(
         report["jit_steps"]["validation"]["rules"][0]["result"],
         json!({"Err": "countermodel to local eBPF register relation"})

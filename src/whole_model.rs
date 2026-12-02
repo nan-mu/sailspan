@@ -34,13 +34,12 @@ pub use identity::{EqualStep, equal_ebpf_steps};
 mod maps;
 mod portable;
 mod vector;
-pub use local::ranked::{
-    RankedCertificate, RankedProof, prove_ranked_ebpf, prove_ranked_ebpf_for_jit,
-};
-pub use local::termination::{
-    LoopInvariant, Termination, prove_ebpf_termination, prove_ebpf_termination_for_jit,
-};
+mod verify;
+pub use local::ranked::{RankedCertificate, RankedProof, prove_ranked_ebpf};
+pub use local::termination::{LoopInvariant, Termination, prove_ebpf_termination};
+use local::{ranked::prove_ranked_ebpf_for_jit, termination::prove_ebpf_termination_for_jit};
 pub use maps::{MapBinding, MapContract, MapKind};
+pub use verify::run as verify_pair;
 
 fn is_reviewed_model(ir: &str) -> bool {
     // Induction and JIT access summaries depend on the semantics of this exact model.

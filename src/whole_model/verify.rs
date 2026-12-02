@@ -1,9 +1,9 @@
 //! File-oriented entry points for paired execution and concrete witness replay.
-use anyhow::{Context, Result, anyhow, bail, ensure};
-use sailspan::{
-    equivalence::{self, Contract, Execution, Obligation},
+use crate::{
+    equivalence::{self, Contract, Execution, Obligation, Verdict},
     whole_model::{self, Binding, Limits},
 };
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -144,7 +144,7 @@ fn concrete(input: &BTreeMap<String, String>) -> Result<BTreeMap<String, u64>> {
         .collect()
 }
 
-pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
+pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     let pair: Pair = serde_json::from_slice(&fs::read(manifest)?)?;
     ensure!(
         pair.loop_invariant.is_none() || pair.ranked_certificate.is_none(),
@@ -168,15 +168,18 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
     }
     let mut evidence =
         json!({"left":left.evidence(),"right":right.evidence(),"contract":domain,"limits":limits});
-    let mut equal_steps = false;
+    let mut equal_step = None;
     if matches!(
         (left.side.binding.isa, right.side.binding.isa),
         (whole_model::Isa::Ebpf, whole_model::Isa::Ebpf)
     ) {
         let check = whole_model::equal_ebpf_steps(left.step_inputs(), right.step_inputs(), &limits);
-        equal_steps = check.is_ok();
         evidence["equal_step"] = match check {
-            Ok(proof) => json!({"established": proof}),
+            Ok(proof) => {
+                let evidence = json!({"established": proof});
+                equal_step = Some(proof);
+                evidence
+            }
             Err(detail) => json!({"unavailable": detail}),
         };
     }
@@ -207,8 +210,8 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
         };
     }
     evidence["load_time"] = json!({
-        "left": left.checker.as_deref().map(|ir| sailspan::checker::check(ir,&left.code,&left.side.binding,limits.max_paths)),
-        "right": right.checker.as_deref().map(|ir| sailspan::checker::check(ir,&right.code,&right.side.binding,limits.max_paths))
+        "left": left.checker.as_deref().map(|ir| crate::checker::check(ir,&left.code,&left.side.binding,limits.max_paths)),
+        "right": right.checker.as_deref().map(|ir| crate::checker::check(ir,&right.code,&right.side.binding,limits.max_paths))
     });
     let saved = replay
         .map(|path| -> Result<Value> {
@@ -305,129 +308,16 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
             Ok(values)
         })
         .transpose()?;
-    let mut missing = Vec::new();
-    if let Some(invariant) = &pair.loop_invariant {
-        let prove = |loaded: &Loaded| {
-            whole_model::prove_ebpf_termination(
-                &loaded.model,
-                &loaded.code,
-                &loaded.side.binding,
-                loaded.layout.as_deref(),
-                &limits,
-                invariant,
-            )
-        };
-        let export = |proof: Result<whole_model::Termination, String>| match proof {
-            Ok(proof) => json!({"established": proof}),
-            Err(detail) => json!({"unavailable": detail}),
-        };
-        let left_proof = if let Some(jit) = &jit_validation {
-            whole_model::prove_ebpf_termination_for_jit(
-                &left.model,
-                &left.code,
-                &left.side.binding,
-                left.layout.as_deref(),
-                &limits,
-                invariant,
-                jit,
-            )
-        } else {
-            prove(&left)
-        };
-        let right_termination = if let (Ok(termination), Some(jit)) = (&left_proof, &jit_validation)
-        {
-            let composition =
-                jit.compose(&termination.modeled_pcs, termination.jit_memory.as_ref());
-            let established = composition.established;
-            missing.extend(composition.remaining.iter().copied());
-            evidence["jit_composition"] = json!(composition);
-            if established {
-                json!({"derived_from": "jit_composition", "max_machine_steps": jit.native_step_bound(termination.max_machine_steps)})
-            } else {
-                json!({"unavailable": "JIT composition obligations remain"})
-            }
-        } else {
-            if !equal_steps {
-                missing.push("eBPF machine step identity is unproved");
-            }
-            if left_proof.is_err() {
-                missing.push("left termination or operation coverage is unproved");
-            }
-            let right_proof = prove(&right);
-            if right_proof.is_err() {
-                missing.push("right termination or operation coverage is unproved");
-            }
-            export(right_proof)
-        };
-        evidence["termination"] = json!({
-            "invariant": invariant,
-            "left": export(left_proof),
-            "right": right_termination,
-        });
-    }
-    if let Some(path) = &pair.ranked_certificate {
-        let certificate: whole_model::RankedCertificate =
-            serde_json::from_slice(&fs::read(dir.join(path))?)?;
-        let prove = |loaded: &Loaded| {
-            whole_model::prove_ranked_ebpf(
-                &loaded.model,
-                &loaded.code,
-                &loaded.side.binding,
-                loaded.layout.as_deref(),
-                &limits,
-                &certificate,
-            )
-        };
-        let left_proof = if let Some(jit) = &jit_validation {
-            whole_model::prove_ranked_ebpf_for_jit(
-                &left.model,
-                &left.code,
-                &left.side.binding,
-                left.layout.as_deref(),
-                &limits,
-                &certificate,
-                jit,
-            )
-        } else {
-            prove(&left)
-        };
-        if left_proof.is_err() {
-            missing.push("left ranked termination or operation coverage is unproved");
-        }
-        let export = |proof: Result<whole_model::RankedProof, String>| match proof {
-            Ok(proof) => json!({"established": proof}),
-            Err(detail) => json!({"unavailable": detail}),
-        };
-        let right_termination = if let (Ok(termination), Some(jit)) = (&left_proof, &jit_validation)
-        {
-            let composition =
-                jit.compose(&termination.modeled_pcs, termination.jit_memory.as_ref());
-            let established = composition.established;
-            missing.extend(composition.remaining.iter().copied());
-            evidence["jit_composition"] = json!(composition);
-            if established {
-                let source_bound = termination.max_machine_steps.parse::<u128>()?;
-                let native_bound = jit.checked_native_step_bound(source_bound);
-                json!({"derived_from": "jit_composition", "max_machine_steps": native_bound.map(|bound| bound.to_string())})
-            } else {
-                json!({"unavailable": "JIT composition obligations remain"})
-            }
-        } else {
-            if !equal_steps {
-                missing.push("eBPF machine step identity is unproved");
-            }
-            let right_proof = prove(&right);
-            if right_proof.is_err() {
-                missing.push("right ranked termination or operation coverage is unproved");
-            }
-            export(right_proof)
-        };
-        evidence["termination"] = json!({
-            "ranked_certificate": certificate,
-            "left": export(left_proof),
-            "right": right_termination,
-        });
-    }
+    let ranked_certificate: Option<whole_model::RankedCertificate> = pair
+        .ranked_certificate
+        .as_ref()
+        .map(|path| -> Result<_> { Ok(serde_json::from_slice(&fs::read(dir.join(path))?)?) })
+        .transpose()?;
+    let certificate = pair
+        .loop_invariant
+        .as_ref()
+        .map(Certificate::Loop)
+        .or_else(|| ranked_certificate.as_ref().map(Certificate::Ranked));
     let witness_scope = replay_values.as_ref().or(candidate.as_ref());
     let mut initial = domain.fixed_inputs.clone();
     for (&offset, &byte) in &domain.fixed_bytes {
@@ -443,11 +333,33 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
     if let Some(pins) = witness_scope {
         initial.extend(pins.iter().map(|(key, &value)| (key.clone(), value)));
     }
-    let report = if (pair.loop_invariant.is_some() || pair.ranked_certificate.is_some())
-        && witness_scope.is_none()
-        && !check
+    let report = if let Some(certificate) =
+        certificate.filter(|_| witness_scope.is_none() && !check)
     {
-        equivalence::verify_lockstep_contract(&contract, &missing)
+        let mut report = equivalence::check_contract_only(&contract);
+        if report.obligations.is_empty() {
+            match prove_lockstep(
+                &left,
+                &right,
+                &limits,
+                certificate,
+                equal_step.as_ref(),
+                jit_validation.as_ref(),
+                &mut evidence,
+            ) {
+                Ok(_proof) => report.verdict = Verdict::Equivalent,
+                Err(details) => {
+                    report
+                        .obligations
+                        .extend(details.into_iter().map(|detail| Obligation {
+                            pc: None,
+                            detail,
+                            relation: None,
+                        }))
+                }
+            }
+        }
+        report
     } else {
         let a = left.execute(&limits, Some(&initial));
         let b = right.execute(&limits, Some(&initial));
@@ -497,4 +409,169 @@ pub(super) fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result
     serde_json::to_writer_pretty(std::io::stdout().lock(), &evidence).map_err(|e| anyhow!(e))?;
     println!();
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Certificate<'a> {
+    Loop(&'a whole_model::LoopInvariant),
+    Ranked(&'a whole_model::RankedCertificate),
+}
+
+/// The source traversal and the selected local rules are produced by the
+/// same invocation over the loaded artifacts. Reports never enter this type.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SourceProof {
+    Loop(whole_model::Termination),
+    Ranked(whole_model::RankedProof),
+}
+
+pub(super) struct JitSourceProof<'a>(&'a SourceProof);
+
+impl JitSourceProof<'_> {
+    pub(super) fn premises(
+        &self,
+    ) -> (
+        &std::collections::BTreeSet<u64>,
+        Option<&whole_model::JitMemory>,
+    ) {
+        match self.0 {
+            SourceProof::Loop(proof) => (&proof.modeled_pcs, proof.jit_memory.as_ref()),
+            SourceProof::Ranked(proof) => (&proof.modeled_pcs, proof.jit_memory.as_ref()),
+        }
+    }
+}
+
+impl Certificate<'_> {
+    fn prove(
+        self,
+        side: &Loaded<'_>,
+        limits: &Limits,
+        jit: Option<&whole_model::JitValidation>,
+    ) -> Result<SourceProof, String> {
+        let (ir, bytes, binding, layout) = side.step_inputs();
+        match self {
+            Self::Loop(hint) => {
+                let result = match jit {
+                    Some(jit) => whole_model::prove_ebpf_termination_for_jit(
+                        ir, bytes, binding, layout, limits, hint, jit,
+                    ),
+                    None => whole_model::prove_ebpf_termination(
+                        ir, bytes, binding, layout, limits, hint,
+                    ),
+                };
+                result.map(SourceProof::Loop)
+            }
+            Self::Ranked(certificate) => {
+                let result = match jit {
+                    Some(jit) => whole_model::prove_ranked_ebpf_for_jit(
+                        ir,
+                        bytes,
+                        binding,
+                        layout,
+                        limits,
+                        certificate,
+                        jit,
+                    ),
+                    None => whole_model::prove_ranked_ebpf(
+                        ir,
+                        bytes,
+                        binding,
+                        layout,
+                        limits,
+                        certificate,
+                    ),
+                };
+                result.map(SourceProof::Ranked)
+            }
+        }
+    }
+}
+
+fn export_termination(proof: Result<SourceProof, String>) -> Value {
+    match proof {
+        Ok(proof) => json!({"established": proof}),
+        Err(detail) => json!({"unavailable": detail}),
+    }
+}
+
+/// This token can only be produced by the machine checks below. The contract
+/// in `run` uses the same packet capacity, map and parameters as `limits`;
+/// its additional length and byte constraints restrict the proved domain.
+enum LockstepProof {
+    IdenticalTerminatingSteps,
+    TerminatingRefinement,
+}
+
+fn prove_lockstep(
+    left: &Loaded<'_>,
+    right: &Loaded<'_>,
+    limits: &Limits,
+    certificate: Certificate<'_>,
+    identity: Option<&whole_model::EqualStep>,
+    jit: Option<&whole_model::JitValidation>,
+    evidence: &mut Value,
+) -> Result<LockstepProof, Vec<String>> {
+    let left_proof = certificate.prove(left, limits, jit);
+    let mut result = Err(Vec::new());
+    let right_report = if let (Ok(source), Some(jit)) = (&left_proof, jit) {
+        let source_proof = JitSourceProof(source);
+        let composition = jit.compose(&source_proof);
+        evidence["jit_composition"] = json!(composition);
+        if composition.established {
+            let bound = match source {
+                SourceProof::Loop(proof) => {
+                    Some(json!(jit.native_step_bound(proof.max_machine_steps)))
+                }
+                SourceProof::Ranked(proof) => proof
+                    .max_machine_steps
+                    .parse()
+                    .ok()
+                    .and_then(|steps| jit.checked_native_step_bound(steps))
+                    .map(|steps| json!(steps.to_string())),
+            };
+            match bound {
+                Some(bound) => {
+                    result = Ok(LockstepProof::TerminatingRefinement);
+                    json!({"derived_from": "jit_composition", "max_machine_steps": bound})
+                }
+                None => {
+                    result = Err(vec![
+                        "JIT termination bound exceeds supported arithmetic".into(),
+                    ]);
+                    json!({"unavailable": "JIT termination bound exceeds supported arithmetic"})
+                }
+            }
+        } else {
+            result = Err(composition
+                .remaining
+                .iter()
+                .map(|detail| detail.to_string())
+                .collect());
+            json!({"unavailable": "JIT composition obligations remain"})
+        }
+    } else {
+        let right_proof = certificate.prove(right, limits, None);
+        if left_proof.is_ok() && right_proof.is_ok() && identity.is_some() {
+            result = Ok(LockstepProof::IdenticalTerminatingSteps);
+        } else if let Err(details) = &mut result {
+            if left_proof.is_err() {
+                details.push("left termination or operation coverage is unproved".into());
+            }
+            if right_proof.is_err() {
+                details.push("right termination or operation coverage is unproved".into());
+            }
+            if identity.is_none() {
+                details.push("eBPF machine step identity is unproved".into());
+            }
+        }
+        export_termination(right_proof)
+    };
+    let mut report = json!({"left": export_termination(left_proof), "right": right_report});
+    match certificate {
+        Certificate::Loop(hint) => report["invariant"] = json!(hint),
+        Certificate::Ranked(certificate) => report["ranked_certificate"] = json!(certificate),
+    }
+    evidence["termination"] = report;
+    result
 }

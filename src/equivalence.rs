@@ -304,23 +304,25 @@ fn declarations(contract: &Contract) -> Result<BTreeMap<String, String>, String>
     Ok(inputs)
 }
 
-/// Combine the contract check with the caller's machine proof obligations.
-/// Each outstanding obligation prevents a lockstep verdict.
-pub fn verify_lockstep_contract(contract: &Contract, missing: &[&str]) -> Report {
+/// Check the domain without drawing a conclusion about machine behavior.
+///
+/// The former contract-only API could return equivalence for a satisfiable
+/// predicate without taking any machine inputs.
+///
+/// ```compile_fail
+/// use sailspan::equivalence::{Contract, verify_lockstep_contract};
+/// let contract = Contract { inputs: vec![], predicate: "true".into() };
+/// verify_lockstep_contract(&contract, &[]);
+/// ```
+pub(crate) fn check_contract_only(contract: &Contract) -> Report {
     let mut report = Report {
         verdict: Verdict::Undecided,
         obligations: Vec::new(),
         queries: Vec::new(),
         counterexample: None,
     };
-    match check_contract(contract, &mut report) {
-        Ok(_) if missing.is_empty() => report.verdict = Verdict::Equivalent,
-        Ok(_) => {
-            for &detail in missing {
-                report.pending(detail);
-            }
-        }
-        Err(error) => report.pending(error),
+    if let Err(error) = check_contract(contract, &mut report) {
+        report.pending(error);
     }
     report
 }
