@@ -34,6 +34,8 @@ use crate::{
     relation::{self, value_smt},
 };
 
+mod access_lemma;
+
 mod memory;
 pub use memory::JitMemory;
 pub(super) use memory::install_access_trace;
@@ -73,6 +75,7 @@ pub struct JitValidation {
     pub entry: Result<(), String>,
     pub rules: Vec<JitRule>,
     pub full_domain_layout: Result<(), String>,
+    access_lemma: Result<access_lemma::AccessLemma, String>,
     pub stack_relocation: StackRelocation,
     pub entry_queries: Vec<Query>,
 }
@@ -101,6 +104,9 @@ impl JitValidation {
         }
         if self.full_domain_layout.is_err() {
             remaining.push("JIT layout is unproved for the original domain");
+        }
+        if self.access_lemma.is_err() {
+            remaining.push("Original Sail access does not establish the JIT memory summary");
         }
         if !uncovered.is_empty() {
             remaining.push("reachable eBPF PCs lack a successful JIT step rule");
@@ -1141,6 +1147,10 @@ fn validate(
         super::validate_binding(left, limits, elf.len())
             .and_then(|_| super::validate_binding(right, limits, machine.len()))
     };
+    let access_lemma = full_domain_layout
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|()| access_lemma::check(left_ir, left, right, limits.packet_capacity, &stack));
     let empty_exit = left_image
         .instructions
         .last_key_value()
@@ -1248,6 +1258,7 @@ fn validate(
         entry,
         rules,
         full_domain_layout,
+        access_lemma,
         stack_relocation: stack,
         entry_queries,
     })
