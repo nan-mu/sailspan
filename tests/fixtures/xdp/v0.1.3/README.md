@@ -23,6 +23,24 @@ gzip -dc just_tx-jit.json.gz > just_tx-jit.result.json
 ./sailspan replay just_tx-jit.pair.json just_tx-jit.result.json
 ```
 
+### Strict release acceptance
+
+Run the acceptance checker from the repository root with the trusted verifier
+and Z3 used to generate the matrix. The checker reconstructs the pinned inputs
+in a fresh directory, checks the archived inputs against them, and compares the
+submitted evidence with newly generated reports and certificates. It executes
+only the trusted verifier supplied by the reviewer. It returns nonzero for a
+missing, mismatched, or unresolved row and reports the 39 original-domain
+comparisons and 24 short controls separately.
+
+```sh
+python3 scripts/check_release_matrix.py /tmp/libbpf-mcu-v013 /tmp/sailspan-v013-results --binary target/debug/sailspan
+PYTHONPATH=scripts python3 -m unittest discover -s scripts/release_checks -p test_release_matrix.py
+```
+
+The checker relies on the trusted verifier and model for program semantics.
+The independent concrete execution controls below exercise those semantics.
+
 ### Full-size EXB2 execution controls
 
 For each of the eight EXB2 workloads, the concrete control supplies one valid

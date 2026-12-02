@@ -247,6 +247,21 @@ def verify(binary, pair):
     return stem, summary
 
 
+def prepare_matrix(archives, output):
+    """Recover the pinned inputs without using a report or matrix summary."""
+    shutil.copyfile(ROOT / "model/xdp.ir", output / "xdp.ir")
+    index, pairs = {}, []
+    with ASSETS.open() as file:
+        for archive, size, sha, _asset_id in csv.reader(file, delimiter="\t"):
+            require(archive not in index, f"duplicate pinned archive: {archive}")
+            info, batch = prepare(archives / archive, int(size), sha.removeprefix("sha256:"),
+                                  output)
+            index[archive] = info
+            pairs.extend(batch)
+    write_json(output / "inventory.json", index)
+    return pairs
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archives", type=Path, help="directory containing the pinned .7z files")
@@ -255,21 +270,13 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
+    pairs = prepare_matrix(args.archives, args.output)
     model = args.output / "xdp.ir"
     binary = (args.output / "sailspan").resolve()
-    shutil.copyfile(ROOT / "model/xdp.ir", model)
     shutil.copy2(args.binary, binary)
     write_json(args.output / "runtime.json", {
         "model_sha256": digest(model), "binary_sha256": digest(binary),
     })
-    index, pairs = {}, []
-    with ASSETS.open() as file:
-        for archive, size, sha, _asset_id in csv.reader(file, delimiter="\t"):
-            info, batch = prepare(args.archives / archive, int(size), sha.removeprefix("sha256:"),
-                                  args.output)
-            index[archive] = info
-            pairs.extend(batch)
-    write_json(args.output / "inventory.json", index)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         results = dict(pool.map(lambda p: verify(binary, p), pairs))
     write_json(args.output / "results.json", results)
