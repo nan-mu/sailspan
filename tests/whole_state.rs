@@ -419,3 +419,51 @@ fn native_helper_site_captures_live_ilp32_slots_and_stack() {
         ]
     );
 }
+
+#[test]
+fn replay_and_certificate_reject_a_changed_helper_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("pair.json");
+    let report = dir.path().join("report.json");
+    fs::write(&manifest, json!({
+        "left": ebpf("pass", true),
+        "right": ebpf("helper_pass", true),
+        "contract":{"max_packet_length":2,"map":{"id":7,"kind":"array","value_bytes":4,"entries":2}}
+    }).to_string()).unwrap();
+    let run = |operation: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sailspan"));
+        command.arg(operation).arg(&manifest);
+        if operation != "verify" {
+            command.arg(&report);
+        }
+        command.output().unwrap()
+    };
+    let verified = run("verify");
+    assert!(verified.status.success());
+    let mut evidence: Value = serde_json::from_slice(&verified.stdout).unwrap();
+    assert_eq!(evidence["result"]["verdict"], "different");
+    fs::write(&report, evidence.to_string()).unwrap();
+    for operation in ["replay", "check-certificate"] {
+        let checked = run(operation);
+        assert!(checked.status.success(), "{:?}", checked);
+    }
+
+    // A fifth argument or saved byte does not enter map lookup equivalence.
+    // Altering either in the archived evidence must still fail authentication.
+    for (field, index) in [("arguments", 4), ("frame_bytes", 511)] {
+        let call = &mut evidence["helper_call_sites"]["right"][0]["calls"][0];
+        let original = call[field][index].take();
+        call[field][index] = if field == "arguments" {
+            json!("#x0000000077777777")
+        } else {
+            json!("#x77")
+        };
+        fs::write(&report, evidence.to_string()).unwrap();
+        for operation in ["replay", "check-certificate"] {
+            let checked = run(operation);
+            assert!(!checked.status.success(), "{operation} accepted {field}");
+            assert!(String::from_utf8_lossy(&checked.stderr).contains("helper call sites differ"));
+        }
+        evidence["helper_call_sites"]["right"][0]["calls"][0][field][index] = original;
+    }
+}

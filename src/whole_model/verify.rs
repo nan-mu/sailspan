@@ -144,6 +144,20 @@ fn concrete(input: &BTreeMap<String, String>) -> Result<BTreeMap<String, u64>> {
         .collect()
 }
 
+fn helper_site_evidence(left: &Execution, right: &Execution) -> Option<Value> {
+    let sites = |execution: &Execution| {
+        execution
+            .paths
+            .iter()
+            .filter(|path| !path.helper_calls.is_empty())
+            .map(|path| json!({"relation": path.relation, "calls": path.helper_calls}))
+            .collect::<Vec<_>>()
+    };
+    let left = sites(left);
+    let right = sites(right);
+    (!left.is_empty() || !right.is_empty()).then(|| json!({"left": left, "right": right}))
+}
+
 pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     let pair: Pair = serde_json::from_slice(&fs::read(manifest)?)?;
     ensure!(
@@ -364,9 +378,12 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         let a = left.execute(&limits, Some(&initial));
         let b = right.execute(&limits, Some(&initial));
         if check {
-            let claim = serde_json::from_value(
-                saved.context("missing certificate")?["result"]["counterexample"].clone(),
-            )?;
+            let saved = saved.context("missing certificate")?;
+            ensure!(
+                saved.get("helper_call_sites") == helper_site_evidence(&a, &b).as_ref(),
+                "certificate helper call sites differ from fresh execution"
+            );
+            let claim = serde_json::from_value(saved["result"]["counterexample"].clone())?;
             let queries = equivalence::check_certificate(&contract, &a, &b, &claim)
                 .map_err(anyhow::Error::msg)?;
             serde_json::to_writer_pretty(
@@ -378,24 +395,13 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         }
         evidence["composition"] = json!({"left": a.composition, "right": b.composition});
         let mut helper_call_sites = None;
-        let replay =
-            |model: &BTreeMap<String, String>| {
-                let input = concrete(model).map_err(|e| e.to_string())?;
-                let left = left.execute(&limits, Some(&input));
-                let right = right.execute(&limits, Some(&input));
-                let sites =
-                    |execution: &Execution| {
-                        execution.paths.iter().filter(|path| !path.helper_calls.is_empty())
-                    .map(|path| json!({"relation": path.relation, "calls": path.helper_calls}))
-                    .collect::<Vec<_>>()
-                    };
-                let left_sites = sites(&left);
-                let right_sites = sites(&right);
-                if !left_sites.is_empty() || !right_sites.is_empty() {
-                    helper_call_sites = Some(json!({"left": left_sites, "right": right_sites}));
-                }
-                Ok((left, right))
-            };
+        let replay = |model: &BTreeMap<String, String>| {
+            let input = concrete(model).map_err(|e| e.to_string())?;
+            let left = left.execute(&limits, Some(&input));
+            let right = right.execute(&limits, Some(&input));
+            helper_call_sites = helper_site_evidence(&left, &right);
+            Ok((left, right))
+        };
         let report = match witness_scope {
             Some(pins) => equivalence::verify_witness_with_replay(&contract, &a, &b, pins, replay),
             None => equivalence::verify_with_replay(&contract, &a, &b, replay),
@@ -417,6 +423,10 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     .into();
     evidence["result"] = serde_json::to_value(report)?;
     if let Some(old) = saved {
+        ensure!(
+            old.get("helper_call_sites") == evidence.get("helper_call_sites"),
+            "replay helper call sites differ from fresh execution"
+        );
         ensure!(
             evidence["result"]["verdict"] == "different"
                 && evidence["result"]["counterexample"].is_object()
