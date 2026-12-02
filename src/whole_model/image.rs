@@ -22,6 +22,7 @@ pub(crate) struct Image {
     pub instructions: BTreeMap<u64, Instruction>,
     pub(super) regions: BTreeMap<u64, Region>,
     pub rodata: Option<(u64, Vec<u8>)>,
+    pub(super) jit_frame: bool,
 }
 
 impl Image {
@@ -227,6 +228,7 @@ impl Image {
             instructions,
             regions,
             rodata: None,
+            jit_frame: false,
         })
     }
 
@@ -325,6 +327,7 @@ impl Image {
                 .collect(),
             instructions,
             rodata,
+            jit_frame: parsed.as_ref().is_some_and(|bound| bound.jit_frame),
         })
     }
 }

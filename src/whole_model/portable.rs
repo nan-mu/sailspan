@@ -76,6 +76,7 @@ pub(super) struct Bound {
     pub image: Vec<u8>,
     pub code: Vec<Range<usize>>,
     pub rodata: Option<Range<usize>>,
+    pub jit_frame: bool,
 }
 
 pub(super) fn bind(
@@ -263,6 +264,7 @@ pub(super) fn bind(
         image,
         code,
         rodata,
+        jit_frame: layout.mode == "jit",
     })
 }
 
@@ -410,5 +412,6 @@ pub(super) fn ebpf_image(
         instructions,
         regions,
         rodata: None,
+        jit_frame: false,
     })
 }

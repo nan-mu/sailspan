@@ -47,6 +47,22 @@ register xdp_saved_r7 : bits(64) = 0x0000000000000000
 register xdp_saved_r8 : bits(64) = 0x0000000000000000
 register xdp_saved_r9 : bits(64) = 0x0000000000000000
 
+// The backing snapshot is immutable. The caller owns only the half-open
+// frame range; bytes outside that range are inaccessible through this view.
+struct helper_frame = {
+  base : bits(64), top : bits(64), backing_base : bits(64),
+  bytes : vector(1024, bits(8))
+}
+struct helper_call_site = {
+  id : bits(64), args : vector(5, bits(64)), frame : helper_frame,
+  arg_width : bits(8)
+}
+register xdp_helper_site : helper_call_site
+register xdp_jit_frame : bool = false
+register xdp_native_frame_top : bits(64) = 0x0000000000000000
+register xdp_native_frame_return : bits(64) = 0x0000000000000000
+register xdp_native_frame_known : bool = true
+
 function emit(k : bits(8), o : bits(64), n : int, v : bits(64)) -> unit =
   xdp_event = struct {kind = k, offset = o, width = get_slice_int(8,n,0), value = v, map_id = sail_zeros(64), key = sail_zeros(32)}
 
@@ -147,17 +163,28 @@ function access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64
   result
 }
 
-function lookup(handle : bits(64), key_addr : bits(64), word : bits(64)) -> bits(64) = {
-  let sp_offset = sub_bits(xdp_stack_top,key_addr);
+function lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
+  let handle = site.args[0];
+  let key_addr = site.args[1];
+  let frame = site.frame;
+  let in_frame = unsigned(key_addr) >= unsigned(frame.base) & unsigned(key_addr)+4 <= unsigned(frame.top);
   let ro_offset = unsigned(sub_bits(key_addr,xdp_rodata_base));
-  let valid_key_ptr = (unsigned(sp_offset) >= 4 & unsigned(sp_offset) <= 1024) |
+  let valid_key_ptr = in_frame |
                       (ro_offset < 512 & ro_offset+4 <= unsigned(xdp_rodata_len)) |
                       (unsigned(sub_bits(key_addr,xdp_packet_base))+4 <= unsigned(xdp_len));
   if xdp_map_base == sail_zeros(64) | handle != xdp_map_base | valid_key_ptr == false then {
     bad(word);
     return(sail_zeros(64))
   };
-  let key = access(key_addr,4,false,sail_zeros(64),word)[31..0];
+  var key : bits(32) = sail_zeros(32);
+  if in_frame then {
+    let offset = unsigned(sub_bits(key_addr,frame.backing_base));
+    foreach (i from 0 to 3) {
+      let j = offset + i;
+      if j >= 0 & j < 1024 then
+        key = key | (zero_extend(frame.bytes[j]) << (8*i))
+    }
+  } else key = access(key_addr,4,false,sail_zeros(64),word)[31..0];
   if xdp_event.kind != 0x00 then return(sail_zeros(64));
   var ptr : bits(64) = sail_zeros(64);
   if xdp_map_is_array then {
@@ -180,8 +207,6 @@ function lookup(handle : bits(64), key_addr : bits(64), word : bits(64)) -> bits
   };
   xdp_last_map_ptr = ptr;
   xdp_last_map_key = key;
-  xdp_event = struct {kind = 0x06, offset = sail_zeros(64), width = 0x04,
-    value = 0x0000000000000001, map_id = xdp_map_id, key = key};
   xdp_event2 = struct {kind = 0x07, offset = sail_zeros(64),
     width = if ptr == sail_zeros(64) then 0x00 else 0x01,
     value = sail_zeros(64), map_id = xdp_map_id, key = key};
@@ -229,6 +254,44 @@ function alu(op : bits(4), a : bits(64), b : bits(64), narrower : bool, word : b
   if narrower then zero_extend(result[31..0]) else result
 }
 
+function helper_invoke(id : bits(64), native : bool, word : bits(64)) -> bits(64) = {
+  let backing_base = sub_bits(xdp_stack_top,0x0000000000000400);
+  let frame_top = if native then
+      if xdp_jit_frame then zero_extend(get_reg(21)[31..0])
+      else if xdp_native_frame_return == sail_zeros(64) then xdp_stack_top else xdp_native_frame_top
+    else get_reg(10);
+  let frame_base = if native & not_bool(xdp_jit_frame) then zero_extend(get_reg(2)[31..0])
+    else sub_bits(frame_top,0x0000000000000200);
+  let jit_frame_valid = frame_top == sub_bits(xdp_stack_top,0x0000000000000050)
+    & frame_base == zero_extend(get_reg(2)[31..0]);
+  if (native & not_bool(xdp_native_frame_known))
+     | (native & xdp_jit_frame & not_bool(jit_frame_valid))
+     | unsigned(frame_base) < unsigned(backing_base)
+     | unsigned(frame_base) > unsigned(frame_top)
+     | unsigned(frame_top) > unsigned(xdp_stack_top) then {
+    bad(word);
+    return(sail_zeros(64))
+  };
+  // Decreasing Sail vector literals list slot 4 first and slot 0 last.
+  let args : vector(5, bits(64)) = if native then
+      [zero_extend(get_reg(15)[31..0]), zero_extend(get_reg(14)[31..0]),
+       zero_extend(get_reg(13)[31..0]), zero_extend(get_reg(12)[31..0]), zero_extend(get_reg(11)[31..0])]
+    else [get_reg(5), get_reg(4), get_reg(3), get_reg(2), get_reg(1)];
+  let frame : helper_frame = struct {base = frame_base, top = frame_top,
+    backing_base = backing_base, bytes = xdp_stack};
+  let site : helper_call_site = struct {id = id, args = args, frame = frame,
+    arg_width = if native then 0x20 else 0x40};
+  xdp_helper_site = site;
+  if site.id == 0x0000000000000001 then {
+    let result = lookup(site,word);
+    if xdp_event.kind == 0x00 then emit(0x06,sail_zeros(64),0,site.id);
+    result
+  } else {
+    bad(word);
+    sail_zeros(64)
+  }
+}
+
 function bpf_step(w : bits(64), extra : bits(64)) -> unit = {
   let op = w[7..4];
   let cls = w[2..0];
@@ -270,7 +333,7 @@ function bpf_step(w : bits(64), extra : bits(64)) -> unit = {
       xdp_pc = xdp_pc + (imm << 3);
       xdp_call_active = true
     }
-  } else if w == 0x0000000100000085 then set_reg(0,lookup(get_reg(1),get_reg(2),w))
+  } else if w[31..0] == 0x00000085 then set_reg(0,helper_invoke(zero_extend(w[63..32]),false,w))
   else if cls == 0b111 | cls == 0b100 then {
     if d == 10 | offset != sail_zeros(64) | not_bool(operand_ok)
        | (op == 0x8 & (regsrc | imm != sail_zeros(64))) then bad(w)
@@ -298,13 +361,29 @@ function bpf_step(w : bits(64), extra : bits(64)) -> unit = {
 function rv_set(d : range(0,31), v : bits(32)) -> unit =
   if d != 0 then set_reg(d,zero_extend(v))
 
-function rv_target(target : bits(32), w : bits(64)) -> unit =
+function rv_target(target : bits(32), w : bits(64), call : bool, return_hint : bool) -> unit = {
+  let address : bits(64) = zero_extend(target);
   if target == 0xfffffffe then emit(0x01,sail_zeros(64),0,zero_extend(get_reg(10)[31..0]))
-  else if xdp_lookup_target != sail_zeros(64) & zero_extend(target) == xdp_lookup_target then {
-    if get_reg(10) != 0x0000000000000001 then bad(w)
-    else rv_set(10,lookup(get_reg(11),get_reg(12),w)[31..0]);
+  else if xdp_lookup_target != sail_zeros(64) & address == xdp_lookup_target then {
+    if not_bool(call) then bad(w)
+    else rv_set(10,helper_invoke(zero_extend(get_reg(10)[31..0]),true,w)[31..0]);
     xdp_pc = get_reg(1)
-  } else xdp_pc = zero_extend(target)
+  } else {
+    if xdp_lookup_target != sail_zeros(64) then {
+      if call then {
+        if xdp_native_frame_return != sail_zeros(64) then xdp_native_frame_known = false
+        else {
+          xdp_native_frame_top = zero_extend(get_reg(2)[31..0]);
+          xdp_native_frame_return = get_reg(1)
+        }
+      } else if return_hint then {
+        if address == xdp_native_frame_return then xdp_native_frame_return = sail_zeros(64)
+        else xdp_native_frame_known = false
+      }
+    };
+    xdp_pc = address
+  }
+}
 
 function rv_load(f : bits(3), addr : bits(32), w : bits(64)) -> bits(32) = {
   let ad : bits(64) = zero_extend(addr);
@@ -348,14 +427,14 @@ function rv_step(w : bits(64)) -> unit = {
     0b1101111 => {
       let j : bits(32) = sign_extend(insn[31] @ insn[19..12] @ insn[20] @ insn[30..21] @ 0b0);
       rv_set(d,pc+4);
-      rv_target(pc+j,w)
+      rv_target(pc+j,w,d == 1,false)
     },
     0b1100111 => {
       if f != 0b000 then bad(w)
       else {
         let dest = (a+i) & 0xfffffffe;
         rv_set(d,pc+4);
-        rv_target(dest,w)
+        rv_target(dest,w,d == 1,d == 0 & s == 1)
       }
     },
     0b1100011 => {
@@ -460,7 +539,7 @@ function rv_compact(c : bits(16), w : bits(64)) -> unit = {
       _ => {
         let disp : bits(32) = sign_extend(c[12] @ c[8] @ c[10..9] @ c[6] @ c[7] @ c[2] @ c[11] @ c[5..3] @ 0b0);
         if op == 0b001 then rv_set(1,pc+2);
-        rv_target(pc+disp,w)
+        rv_target(pc+disp,w,op == 0b001,false)
       }
     },
     0b10 => match op {
@@ -476,7 +555,7 @@ function rv_compact(c : bits(16), w : bits(64)) -> unit = {
           else {
             let target = get_reg(rd)[31..0] & 0xfffffffe;
             if c[12] != bitzero then rv_set(1,pc+2);
-            rv_target(target,w)
+            rv_target(target,w,c[12] != bitzero,c[12] == bitzero & rd == 1)
           }
         } else if c[12] == bitzero then rv_set(rd,get_reg(rs2)[31..0])
         else rv_set(rd,get_reg(rd)[31..0]+get_reg(rs2)[31..0])

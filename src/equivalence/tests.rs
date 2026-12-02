@@ -34,6 +34,7 @@ fn path(condition: &str, fields: &str, visible_write: bool) -> Path {
             accesses: Vec::new(),
         },
         observations,
+        helper_calls: Vec::new(),
     }
 }
 

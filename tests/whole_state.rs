@@ -245,3 +245,177 @@ fn hash_lookup_checks_the_last_slot_of_a_full_table() {
         assert_eq!(trace[1].fields["hit"], expected);
     }
 }
+
+fn helper_frame_object(key: i32, fifth: i32, helper: i32) -> Vec<u8> {
+    use object::{Architecture, BinaryFormat, Endianness, SectionKind, write::Object};
+    let instructions: [(u8, u8, i16, i32); 14] = [
+        (0x72, 10, -1, 0xa5), // Outer frame marker.
+        (0x85, 0x10, 0, 2),   // Local call to instruction 4.
+        (0xb7, 0, 0, 2),
+        (0x95, 0, 0, 0),
+        (0x62, 10, -4, key),
+        (0xb7, 1, 0, 0x6000),
+        (0xbf, 0xa2, 0, 0), // R2 = R10 - 4.
+        (0x07, 2, 0, -4),
+        (0xb7, 3, 0, 33),
+        (0xb7, 4, 0, 44),
+        (0xb7, 5, 0, fifth),
+        (0x85, 0, 0, helper),
+        (0x72, 10, -4, 0x55), // Write after the helper must preserve its snapshot.
+        (0x95, 0, 0, 0),
+    ];
+    let mut bytes = Vec::new();
+    for (opcode, registers, displacement, immediate) in instructions {
+        bytes.extend([opcode, registers]);
+        bytes.extend(displacement.to_le_bytes());
+        bytes.extend(immediate.to_le_bytes());
+    }
+    let mut object = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::Little);
+    let section = object.add_section(Vec::new(), b"xdp".to_vec(), SectionKind::Text);
+    object.append_section_data(section, &bytes, 8);
+    object.write().unwrap()
+}
+
+#[test]
+fn helper_site_uses_current_frame_and_all_five_slots() {
+    use sailspan::whole_model::{self, Binding, Isa, Limits, MapBinding, MapContract, MapKind};
+    let mut binding = Binding::new(Isa::Ebpf, "xdp".into());
+    binding.map = Some(MapBinding {
+        symbol: None,
+        handle: 0x6000,
+        values_base: 0x8000,
+    });
+    let limits = Limits {
+        packet_capacity: 0,
+        map: Some(MapContract {
+            id: 7,
+            kind: MapKind::Array,
+            entries: 2,
+            value_bytes: 4,
+        }),
+        ..Limits::default()
+    };
+    let ir = fs::read_to_string(model()).unwrap();
+    let run = |key, fifth, helper| {
+        whole_model::execute(
+            &ir,
+            &helper_frame_object(key, fifth, helper),
+            &binding,
+            &limits,
+            None,
+        )
+        .unwrap()
+    };
+    for (key, fifth) in [(0, 55), (1, 99)] {
+        let execution = run(key, fifth, 1);
+        assert!(
+            execution.obligations.is_empty(),
+            "{:?}",
+            execution.obligations
+        );
+        let path = &execution.paths[0];
+        let [call] = path.helper_calls.as_slice() else {
+            panic!("expected one helper")
+        };
+        assert_eq!((call.id, call.arg_width), (1, 64));
+        assert_eq!((call.frame_base, call.frame_top), (0x3c00, 0x3e00));
+        assert_eq!(call.frame_bytes.len(), 512);
+        assert_eq!(
+            &call.frame_bytes[508..],
+            &[
+                format!("#x{key:02x}"),
+                "#x00".into(),
+                "#x00".into(),
+                "#x00".into()
+            ]
+        );
+        assert_eq!(
+            call.arguments,
+            [
+                "#x0000000000006000".to_string(),
+                "#x0000000000003dfc".into(),
+                "#x0000000000000021".into(),
+                "#x000000000000002c".into(),
+                format!("#x{fifth:016x}")
+            ]
+        );
+        assert_eq!(path.observations[1].fields["key"], format!("#x{key:08x}"));
+    }
+    let unknown = run(0, 55, 42);
+    assert!(unknown.paths.is_empty());
+    assert!(
+        unknown
+            .obligations
+            .iter()
+            .any(|issue| issue.detail.contains("unsupported Sail operation"))
+    );
+}
+
+#[test]
+fn native_helper_site_captures_live_ilp32_slots_and_stack() {
+    use sailspan::whole_model::{self, Binding, Isa, Limits, MapBinding, MapContract, MapKind};
+    let addi = |dst: u32, src: u32, imm: i32| {
+        ((imm as u32 & 0xfff) << 20) | (src << 15) | (dst << 7) | 0x13
+    };
+    let instructions = [
+        addi(6, 1, 0), // Save the entry continuation.
+        addi(2, 2, -16),
+        addi(7, 0, 1),
+        0x00712023, // sw t2, 0(sp)
+        addi(10, 0, 1),
+        0x000075b7, // lui a1, 0x7
+        addi(12, 2, 0),
+        addi(13, 0, 33),
+        addi(14, 0, 44),
+        addi(15, 0, -1),
+        0x000052b7, // lui t0, 0x5
+        0x000280e7, // jalr ra, 0(t0)
+        addi(10, 0, 2),
+        0x00030067, // jalr zero, 0(t1)
+    ];
+    let machine: Vec<_> = instructions
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    binding.lookup_target = Some(0x5000);
+    binding.map = Some(MapBinding {
+        symbol: None,
+        handle: 0x7000,
+        values_base: 0x9000,
+    });
+    let limits = Limits {
+        packet_capacity: 0,
+        map: Some(MapContract {
+            id: 7,
+            kind: MapKind::Array,
+            entries: 2,
+            value_bytes: 4,
+        }),
+        ..Limits::default()
+    };
+    let ir = fs::read_to_string(model()).unwrap();
+    let execution = whole_model::execute(&ir, &machine, &binding, &limits, None).unwrap();
+    assert!(
+        execution.obligations.is_empty(),
+        "{:?}",
+        execution.obligations
+    );
+    let [call] = execution.paths[0].helper_calls.as_slice() else {
+        panic!("expected one helper")
+    };
+    assert_eq!((call.id, call.arg_width), (1, 32));
+    assert_eq!((call.frame_base, call.frame_top), (0x3ff0, 0x4000));
+    assert_eq!(call.frame_bytes.len(), 16);
+    assert_eq!(&call.frame_bytes[..4], &["#x01", "#x00", "#x00", "#x00"]);
+    assert_eq!(
+        call.arguments,
+        [
+            "#x0000000000007000",
+            "#x0000000000003ff0",
+            "#x0000000000000021",
+            "#x000000000000002c",
+            "#x00000000ffffffff",
+        ]
+    );
+}

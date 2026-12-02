@@ -15,7 +15,7 @@ use super::{
     name, observation, reg,
 };
 use crate::{
-    equivalence::{Execution, Obligation, Observation, Path},
+    equivalence::{Execution, HelperCallSite, Obligation, Observation, Path},
     model::call_model,
     relation::{self, Inputs},
 };
@@ -54,6 +54,7 @@ enum Transfer<'a> {
 struct LocalOutput<'a> {
     transfer: Transfer<'a>,
     observations: Vec<Observation>,
+    helper_calls: Vec<HelperCallSite>,
     consumed_steps: usize,
     location: u64,
 }
@@ -83,13 +84,14 @@ impl<'a> Evaluator<'a, '_> {
         input: LocalInput<'a>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
         let mut completed = Vec::new();
-        let mut frontier = vec![(input, Vec::new(), 0)];
+        let mut frontier = vec![(input, Vec::new(), Vec::new(), 0)];
         for (index, &address) in addresses.iter().enumerate() {
             let mut next = Vec::new();
-            for (input, prefix, steps) in frontier {
+            for (input, prefix, calls, steps) in frontier {
                 let remaining = input.remaining_steps;
                 for mut output in self.instruction(address, input)? {
                     output.observations.splice(..0, prefix.iter().cloned());
+                    output.helper_calls.splice(..0, calls.iter().cloned());
                     let consumed_in_instruction = output.consumed_steps;
                     output.consumed_steps += steps;
                     match output.transfer {
@@ -103,6 +105,7 @@ impl<'a> Evaluator<'a, '_> {
                                     remaining_steps: remaining - consumed_in_instruction,
                                 },
                                 output.observations,
+                                output.helper_calls,
                                 output.consumed_steps,
                             ));
                         }
@@ -139,6 +142,7 @@ impl<'a> Evaluator<'a, '_> {
         let fail = |detail, checkpoint| LocalOutput {
             transfer: Transfer::Unresolved { detail, checkpoint },
             observations: Vec::new(),
+            helper_calls: Vec::new(),
             consumed_steps: 0,
             location,
         };
@@ -210,18 +214,35 @@ impl<'a> Evaluator<'a, '_> {
                 .map(|event| observation(self.shared, reg(&frame, event), location))
                 .filter_map(Result::transpose)
                 .collect::<Result<Vec<_>, _>>();
-            let events = match events {
+            let mut events = match events {
                 Ok(events) => events,
                 Err(detail) => {
                     exits.push(fail(detail, smt::checkpoint(&mut solver)));
                     continue;
                 }
             };
-            let valid = match events.as_slice() {
+            let valid = match events.as_mut_slice() {
                 [] => true,
                 [(event, _)] => !matches!(event.kind.as_str(), "helper_call" | "map_lookup"),
                 [(call, false), (result, false)] => {
-                    call.kind == "helper_call" && result.kind == "map_lookup"
+                    // Preserve the public logical-argument projection. Sail's
+                    // map helper resolves object identity and dereferences the
+                    // key. The generic invocation carries the helper ID only.
+                    if call.kind == "helper_call"
+                        && result.kind == "map_lookup"
+                        && call
+                            .fields
+                            .get("helper_id")
+                            .is_some_and(|id| id == "#x0000000000000001")
+                    {
+                        for field in ["map_id", "key"] {
+                            call.fields
+                                .insert(field.into(), result.fields[field].clone());
+                        }
+                        true
+                    } else {
+                        false
+                    }
                 }
                 _ => false,
             };
@@ -231,6 +252,26 @@ impl<'a> Evaluator<'a, '_> {
                     smt::checkpoint(&mut solver),
                 ));
                 continue;
+            }
+            let mut helper_calls = Vec::new();
+            if events
+                .first()
+                .is_some_and(|(event, _)| event.kind == "helper_call")
+            {
+                match super::helper::snapshot(self.shared, &frame, location) {
+                    Ok(site) if site.id == 1 => helper_calls.push(site),
+                    Ok(_) => {
+                        exits.push(fail(
+                            "Sail helper snapshot disagrees with observation".into(),
+                            smt::checkpoint(&mut solver),
+                        ));
+                        continue;
+                    }
+                    Err(detail) => {
+                        exits.push(fail(detail, smt::checkpoint(&mut solver)));
+                        continue;
+                    }
+                }
             }
             let checkpoint = smt::checkpoint(&mut solver);
             let transfer = if events.iter().any(|(_, terminal)| *terminal) {
@@ -245,9 +286,16 @@ impl<'a> Evaluator<'a, '_> {
             exits.push(LocalOutput {
                 transfer,
                 observations: events.into_iter().map(|(event, _)| event).collect(),
+                helper_calls,
                 consumed_steps: 1,
                 location,
             });
+        }
+        if exits.is_empty() {
+            exits.push(fail(
+                "reachable Sail instruction has no feasible successor".into(),
+                input.state.checkpoint,
+            ));
         }
         Ok(exits)
     }
@@ -283,10 +331,11 @@ pub(super) fn compose<'a>(
             remaining_steps: limits.max_steps,
         },
         Vec::new(),
+        Vec::new(),
         None,
     )]);
     let mut execution = Execution::default();
-    while let Some((address, input, prefix, predecessor)) = pending.pop_front() {
+    while let Some((address, input, prefix, calls, predecessor)) = pending.pop_front() {
         let remaining = input.remaining_steps;
         let outputs = match image.regions.get(&address) {
             Some(Region::Node(body)) => {
@@ -313,6 +362,8 @@ pub(super) fn compose<'a>(
         for output in outputs {
             let mut observations = prefix.clone();
             observations.extend(output.observations);
+            let mut helper_calls = calls.clone();
+            helper_calls.extend(output.helper_calls);
             match output.transfer {
                 Transfer::Continue {
                     state,
@@ -324,6 +375,7 @@ pub(super) fn compose<'a>(
                         remaining_steps: remaining - output.consumed_steps,
                     },
                     observations,
+                    helper_calls,
                     Some(output.location),
                 )),
                 Transfer::Continue {
@@ -337,6 +389,7 @@ pub(super) fn compose<'a>(
                 Transfer::Terminate(checkpoint) => execution.paths.push(Path {
                     relation: capture(checkpoint)?,
                     observations,
+                    helper_calls,
                 }),
                 Transfer::Unresolved { detail, checkpoint } => {
                     execution.obligations.push(Obligation {

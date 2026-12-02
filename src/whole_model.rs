@@ -25,6 +25,7 @@ use crate::{
     relation::{self, Inputs},
 };
 
+mod helper;
 mod identity;
 pub(crate) mod image;
 mod jit;
@@ -542,6 +543,11 @@ fn with_initial<T>(
             shared,
         );
     }
+    if image.jit_frame && binding.lookup_target.is_some() {
+        frame
+            .regs_mut()
+            .assign(name(shared, "xdp_jit_frame")?, Val::Bool(true), shared);
+    }
     maps::init(
         shared,
         &mut frame,
@@ -640,11 +646,7 @@ fn observation(
                 relation::value_expr(field("value")?)?
             ));
         }
-        6 => (
-            "helper_call",
-            false,
-            &[("helper_id", "value"), ("map_id", "map_id"), ("key", "key")],
-        ),
+        6 => ("helper_call", false, &[("helper_id", "value")]),
         7 => (
             "map_lookup",
             false,
