@@ -190,21 +190,16 @@ def recheck_queries(pair, queries):
         require(solved.splitlines()[0] == query["result"].splitlines()[0], (pair, query["purpose"]))
 
 
-def verify(binary, pair):
-    report = subprocess.check_output([binary, "verify", pair])
-    destination = pair.with_suffix("").with_suffix(".json.gz")
-    destination.write_bytes(gzip.compress(report, mtime=0))
-    data = json.loads(report)
-    result = data["result"]
-    recheck_queries(pair, result["queries"])
+def proof_queries(data):
+    """Return the induction and reachable JIT queries represented in the summary."""
     termination_queries = []
     jit_queries = []
-    if result["verdict"] == "equivalent" and "termination" in data:
+    if data["result"]["verdict"] == "equivalent" and "termination" in data:
         termination = data["termination"]
         source = termination["left"]["established"]
         termination_queries.extend(source["queries"])
         if termination["right"].get("derived_from") == "jit_composition":
-            require(data["jit_composition"]["established"], pair)
+            require(data["jit_composition"]["established"], "JIT composition is not established")
             jit_queries.extend(source["jit_memory"]["queries"])
             validation = data["jit_steps"]["validation"]
             jit_queries.extend(validation["access_lemma"]["Ok"]["queries"])
@@ -213,12 +208,41 @@ def verify(binary, pair):
             for rule in validation["rules"]:
                 if rule["ebpf_pc"] in reached:
                     jit_queries.extend(rule["queries"])
-            recheck_queries(pair, jit_queries)
         else:
             termination_queries.extend(termination["right"]["established"]["queries"])
-        recheck_queries(pair, termination_queries)
-    certificate_queries = []
-    replayed = False
+    return termination_queries, jit_queries
+
+
+def verification_summary(data, certificate):
+    """Summarize verified evidence after successful solver checks and replay."""
+    result = data["result"]
+    termination_queries, jit_queries = proof_queries(data)
+    summary = {
+        "verdict": result["verdict"],
+        "standalone_replay": certificate is not None,
+        "independently_rechecked_queries": len(result["queries"]),
+        "obligations": [obligation["detail"] for obligation in result["obligations"]],
+    }
+    if termination_queries:
+        summary["termination_queries"] = len(termination_queries)
+    if jit_queries:
+        summary["jit_queries"] = len(jit_queries)
+    if certificate is not None:
+        summary["certificate_queries"] = len(certificate["queries"])
+        summary["first_difference"] = result["counterexample"]["first_difference"]
+    return summary
+
+
+def verify(binary, pair):
+    report = subprocess.check_output([binary, "verify", pair])
+    destination = pair.with_suffix("").with_suffix(".json.gz")
+    destination.write_bytes(gzip.compress(report, mtime=0))
+    data = json.loads(report)
+    result = data["result"]
+    recheck_queries(pair, result["queries"])
+    for queries in proof_queries(data):
+        recheck_queries(pair, queries)
+    certificate = None
     if result["verdict"] == "different":
         with tempfile.NamedTemporaryFile() as file:
             file.write(report)
@@ -227,22 +251,11 @@ def verify(binary, pair):
             checked = subprocess.check_output([binary, "check-certificate", pair, file.name])
             certificate = json.loads(checked)
             require(certificate["checked"] is True, pair)
-            certificate_queries = certificate["queries"]
-            recheck_queries(pair, certificate_queries)
+            recheck_queries(pair, certificate["queries"])
             certificate_path = destination.with_suffix("").with_suffix(".certificate.json.gz")
             certificate_path.write_bytes(gzip.compress(checked, mtime=0))
         require(replay["result"]["counterexample"] == result["counterexample"], pair)
-        replayed = True
-    summary = {"verdict": result["verdict"], "standalone_replay": replayed,
-               "independently_rechecked_queries": len(result["queries"]),
-               "obligations": [o["detail"] for o in result["obligations"]]}
-    if termination_queries:
-        summary["termination_queries"] = len(termination_queries)
-    if jit_queries:
-        summary["jit_queries"] = len(jit_queries)
-    if replayed:
-        summary["certificate_queries"] = len(certificate_queries)
-        summary["first_difference"] = result["counterexample"]["first_difference"]
+    summary = verification_summary(data, certificate)
     stem = pair.name.removesuffix(".pair.json")
     print(f"{stem}: {summary['verdict']}", flush=True)
     return stem, summary

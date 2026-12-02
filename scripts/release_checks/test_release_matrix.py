@@ -163,6 +163,46 @@ class ReportTests(unittest.TestCase):
             self.check("just_drop-llvm-aot", undecide, verdict="undecided", undecided=True)
 
 
+class SummaryTests(unittest.TestCase):
+    def test_difference_summary_matches_checked_report_and_certificate(self):
+        reports = REPORTS.parent.parent / "hardening" / "reports"
+        name = "case_mark-llvm-aot"
+        report = strict.load(reports / f"{name}.json.gz")
+        certificate = strict.load(reports / f"{name}.certificate.json.gz")
+        replay = {"result": report["result"]}
+        summary = {
+            "verdict": "different",
+            "standalone_replay": True,
+            "independently_rechecked_queries": 16,
+            "certificate_queries": 6,
+            "first_difference": 0,
+            "obligations": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            matrix = Path(tmp)
+            pair = matrix / f"{name}.pair.json"
+            pair.write_text("{}")
+            for file in (f"{name}.json.gz", f"{name}.certificate.json.gz"):
+                shutil.copyfile(reports / file, matrix / file)
+
+            def check(submitted):
+                outputs = iter((report, replay, certificate))
+                with patch.object(strict, "run_command",
+                                  side_effect=lambda *args: json.dumps(next(outputs))),                      patch.object(strict, "recheck"), patch.object(strict, "recheck_certificate"):
+                    return strict.check_row("trusted", pair, matrix, submitted, 1, 1)
+
+            self.assertEqual(check(summary), "different")
+            for field, value in (
+                ("certificate_queries", 0),
+                ("first_difference", 999),
+                ("standalone_replay", False),
+                ("obligations", ["unresolved"]),
+                ("independently_rechecked_queries", 0),
+            ):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, f"summary.{field}"):
+                    check({**summary, field: value})
+
+
 class SolverTests(unittest.TestCase):
     def setUp(self):
         self.query = {"purpose": "difference", "smtlib": "(check-sat)\n", "result": "sat"}

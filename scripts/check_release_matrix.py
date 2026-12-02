@@ -9,7 +9,7 @@ import re
 import subprocess
 import tempfile
 
-from release_matrix import ROOT, digest, prepare_matrix, require
+from release_matrix import ROOT, digest, prepare_matrix, require, verification_summary
 
 
 def unique_object(items):
@@ -187,7 +187,6 @@ def check_row(binary, pair, matrix, summary, timeout, solver_timeout):
     verdict = result["verdict"]
     require(verdict in {"equivalent", "different"}, f"unaccepted verdict: {verdict}")
     require(result["obligations"] == [], "unresolved proof obligations")
-    require(summary["verdict"] == verdict, "summary verdict differs from verified row")
     induced = "loop_invariant" in manifest or "ranked_certificate" in manifest
     required = {"contract satisfiability": "sat"}
     if verdict == "equivalent":
@@ -205,6 +204,7 @@ def check_row(binary, pair, matrix, summary, timeout, solver_timeout):
                          "fixed input dual reachability": "sat",
                          "fixed input opposite first difference": "unsat"})
     recheck(result["queries"], name, solver_timeout, required)
+    certificate = None
     if verdict == "different":
         witness = result["counterexample"]
         require(witness["fresh_model_execution"] is True, "missing concrete witness execution")
@@ -220,6 +220,7 @@ def check_row(binary, pair, matrix, summary, timeout, solver_timeout):
                                                  timeout, f"{name} certificate"))
         compare(load(matrix / f"{name}.certificate.json.gz"), certificate, f"{name} certificate")
         recheck_certificate(certificate, f"{name} certificate", solver_timeout)
+    compare(summary, verification_summary(report, certificate), f"{name} summary")
     return verdict
 
 

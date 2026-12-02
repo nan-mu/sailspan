@@ -4,7 +4,7 @@ This round implements [the pinned Gitea taskbook](https://gitea.nas.nan-mu.cc/mc
 
 The [39 release comparisons](verified.json) report 26 full-domain equivalences, 13 checked differences and zero undecided. The 13 differences passed separate `replay` and `check-certificate` commands. The independent integer executor confirmed the complete first-difference prefix for each witness from the released program bytes. The eight EXB2 AOT checks also compared both complete traces and final packets. Changing LLVM's disassembly radix produced byte-identical independent reports. [Independent witnesses](raw-witnesses.json.gz)
 
-The generator rechecked 7,358 SMT queries for the original release pairs, including 688 original-Jib access refinement queries across eight JIT pairs. The [24 short controls](short-controls.json) were all equivalent. Both generated Sail models matched the committed IR byte for byte. All 83 Rust tests, including two compile-fail checks, passed. The 29 Python regression tests, Clippy and formatting passed. [Command outputs](logs/)
+The generator rechecked 7,358 SMT queries for the original release pairs, including 688 original-Jib access refinement queries across eight JIT pairs. The [24 short controls](short-controls.json) were all equivalent. Both generated Sail models matched the committed IR byte for byte. All 83 Rust tests, including two compile-fail checks, passed. The 30 Python regression tests, Clippy and formatting passed. [Command outputs](logs/)
 
 ## Required evidence
 
@@ -15,3 +15,6 @@ The generator rechecked 7,358 SMT queries for the original release pairs, includ
 - A scratch Sail build changed the ordinary packet-write event width and refreshed the reviewed digest in the scratch executable. The actual release `copy` JIT comparison became `undecided` with a countermodel in the original Jib access lemma. In ordinary execution two otherwise identical eBPF programs using the old and changed semantics differed at the first write. [Model mutation verdict](logs/model-width-negative.json)
 
 The runtime conclusion is conditional on the Sail instruction semantics, Isla's execution and finite byte-array lowering, Z3, and the bound invocation and environment. The load-time checker gives separate evidence about its documented subset. Unsupported helpers, unbound memory and unsupported ABI cases leave obligations.
+
+
+The [independent review](independent/README.md) at `e1584d5` reproduced all 63 rows and cross-checked their summaries. It found that the strict script only checked the verdict in the summary. The corrected checker derives the full summary from its fresh checks. A real `case_mark-llvm-aot` report and certificate passed with the authentic summary and failed with the reviewer's altered summary. All 63 genuine summaries matched their full evidence. [Summary recheck](logs/summary-control.log)

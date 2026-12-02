@@ -28,7 +28,8 @@ gzip -dc just_tx-jit.json.gz > just_tx-jit.result.json
 Run the acceptance checker from the repository root with the trusted verifier
 and Z3 used to generate the matrix. The checker reconstructs the pinned inputs
 in a fresh directory, checks the archived inputs against them, and compares the
-submitted evidence with newly generated reports and certificates. It executes
+submitted evidence with newly generated reports and certificates. Each
+summary field is recomputed from the rechecked evidence. The checker executes
 only the trusted verifier supplied by the reviewer. It returns nonzero for a
 missing, mismatched, or unresolved row and reports the 39 original-domain
 comparisons and 24 short controls separately.
