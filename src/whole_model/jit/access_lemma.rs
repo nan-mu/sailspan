@@ -100,8 +100,37 @@ pub(super) fn check(
     // validate_binding has already checked each physical object and the full
     // packet extent. Include the whole JIT frame, covering relocated data as
     // well as private save/spill slots at every width used by the fragments.
+    let layouts = layouts(left, right, capacity, relocation);
+    let cases = layouts.iter().flat_map(|layout| {
+        access_cases(layout).filter(|(_, case)| {
+            layout.label == "eBPF"
+                || left.stack_top != right.stack_top
+                || matches!(case.object, Object::Stack)
+        })
+    });
+    check_cases(ir, "access", cases)
+}
+
+pub(super) fn check_upstream(
+    left: (&str, &Binding),
+    right: (&str, &Binding),
+    capacity: usize,
+    relocation: &StackRelocation,
+) -> Result<AccessLemma, String> {
+    let layouts = layouts(left.1, right.1, capacity, relocation);
+    let mut queries = check_cases(left.0, "xdp_access", access_cases(&layouts[0]))?.queries;
+    queries.extend(check_cases(right.0, "xdp_access", access_cases(&layouts[1]))?.queries);
+    Ok(AccessLemma { queries })
+}
+
+fn layouts<'a>(
+    left: &'a Binding,
+    right: &'a Binding,
+    capacity: usize,
+    relocation: &StackRelocation,
+) -> [Layout<'a>; 2] {
     let extent = capacity.max(LEGACY_PACKET_EXTENT) as u64;
-    let layouts = [
+    [
         Layout {
             label: "eBPF",
             binding: left,
@@ -114,35 +143,31 @@ pub(super) fn check(
             extent,
             stack: relocation.native_data.start..right.stack_top,
         },
-    ];
-    let mut cases = Vec::new();
-    for layout in &layouts {
-        for object in [Object::Packet, Object::Context, Object::Stack] {
-            if layout.label == "RV32"
-                && left.stack_top == right.stack_top
-                && !matches!(object, Object::Stack)
-            {
-                continue;
-            }
-            for width in [1, 2, 4, 8] {
-                for write in [false, true] {
-                    cases.push((
+    ]
+}
+
+fn access_cases<'a>(layout: &'a Layout<'a>) -> impl Iterator<Item = (&'a Layout<'a>, Case)> {
+    [Object::Packet, Object::Context, Object::Stack]
+        .into_iter()
+        .flat_map(move |object| {
+            [1, 2, 4, 8].into_iter().flat_map(move |width| {
+                [false, true].into_iter().map(move |write| {
+                    (
                         layout,
                         Case {
                             object,
                             width,
                             write,
                         },
-                    ));
-                }
-            }
-        }
-    }
-    check_cases(ir, cases)
+                    )
+                })
+            })
+        })
 }
 
 fn check_cases<'a>(
     ir: &str,
+    function: &str,
     cases: impl IntoIterator<Item = (&'a Layout<'a>, Case)>,
 ) -> Result<AccessLemma, String> {
     let mut symbols = Symtab::new();
@@ -163,7 +188,7 @@ fn check_cases<'a>(
         true,
     );
     let shared = &arch.shared_state;
-    let access = name(shared, "access")?;
+    let access = name(shared, function)?;
     let (params, ty, body) = shared
         .functions
         .get(&access)
@@ -181,8 +206,16 @@ fn check_cases<'a>(
             if case.write { "write" } else { "read" },
             case.width
         );
-        check_case(shared, &base, &ctx, layout, case, &purpose, &mut queries)
-            .map_err(|detail| format!("{purpose}: {detail}"))?;
+        check_case(
+            shared,
+            (access, &base),
+            &ctx,
+            layout,
+            case,
+            &purpose,
+            &mut queries,
+        )
+        .map_err(|detail| format!("{purpose}: {detail}"))?;
     }
     Ok(AccessLemma { queries })
 }
@@ -214,14 +247,14 @@ fn struct_fields(shared: &State, values: [Value; 6]) -> Result<Value, String> {
 
 fn check_case<'a>(
     shared: &State<'a>,
-    base: &FrozenFrame<'a, B129>,
+    access: (Name, &FrozenFrame<'a, B129>),
     ctx: &smt::Context,
     layout: &Layout<'_>,
     case: Case,
     purpose: &str,
     queries: &mut Vec<Query>,
 ) -> Result<(), String> {
-    let mut frame = unfreeze_frame(base);
+    let mut frame = unfreeze_frame(access.1);
     let mut solver = Solver::new(ctx);
     let len = fresh(&mut solver, 64);
     let offset = term(&fresh(&mut solver, 64))?;
@@ -276,7 +309,7 @@ fn check_case<'a>(
         input,
         word,
     ];
-    let outcomes = execute_access(shared, &frame, &params, initial.clone())?;
+    let outcomes = execute_access(shared, access.0, &frame, &params, initial.clone())?;
     let prefix = initial
         .trace()
         .as_ref()
@@ -398,11 +431,11 @@ type AccessOutcome<'a> = (Result<(Run<B129>, Frame<'a>), String>, Cp);
 
 fn execute_access<'a>(
     shared: &State<'a>,
+    access: Name,
     frame: &Frame<'a>,
     params: &[Value],
     initial: Cp,
 ) -> Result<Vec<AccessOutcome<'a>>, String> {
-    let access = name(shared, "access")?;
     let (names, ty, body) = &shared.functions[&access];
     let call = frame.new_call(access, names, ty, Some(params), body);
     let task_state = TaskState::new();
@@ -564,7 +597,7 @@ mod tests {
             width: 4,
             write: true,
         };
-        let proof = check_cases(IR, [(&layout, case)]).unwrap_or_else(|e| panic!("{e}"));
+        let proof = check_cases(IR, "access", [(&layout, case)]).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(proof.queries.len(), 2);
     }
 
@@ -587,6 +620,59 @@ mod tests {
         eprintln!(
             "Checked 48 access premises, {} successor and coverage queries",
             proof.queries.len()
+        );
+    }
+
+    #[test]
+    fn upstream_access_matches_summary_in_both_jib_models() {
+        let models = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model");
+        let ebpf = std::fs::read_to_string(models.join("ebpf-xdp.ir")).unwrap();
+        let rv32 = std::fs::read_to_string(models.join("rv32-xdp.ir")).unwrap();
+        let mut left = Binding::new(Isa::Ebpf, "test".into());
+        left.packet_base = 0x20000;
+        left.ctx_base = 0x30000;
+        left.stack_top = 0x40000;
+        let right = Binding {
+            isa: Isa::Rv32,
+            ..left.clone()
+        };
+        let relocation = StackRelocation::new(left.stack_top, right.stack_top).unwrap();
+        let proof = check_upstream((&ebpf, &left), (&rv32, &right), 8258, &relocation)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            proof
+                .queries
+                .iter()
+                .filter(|q| q.purpose.ends_with(" coverage"))
+                .count(),
+            48
+        );
+        assert!(proof.queries.iter().all(|q| q.result == "unsat"));
+
+        let (prefix, rest) = rv32.split_once("fn zxdp_access(").unwrap();
+        let (body, suffix) = rest.split_once("\n}\n").unwrap();
+        assert_eq!(body.matches("zxdp_emit(0x02,").count(), 1);
+        let mutated = format!(
+            "{prefix}fn zxdp_access({}\n}}\n{suffix}",
+            body.replace("zxdp_emit(0x02,", "zxdp_emit(0x03,")
+        );
+        let layout = Layout {
+            label: "RV32",
+            binding: &right,
+            extent: 8258,
+            stack: relocation.native_data.start..right.stack_top,
+        };
+        let case = Case {
+            object: Object::Packet,
+            width: 4,
+            write: true,
+        };
+        let error = check_cases(&mutated, "xdp_access", [(&layout, case)])
+            .err()
+            .expect("the altered native packet observation must fail");
+        assert!(
+            error.contains("countermodel to local ordered observation"),
+            "{error}"
         );
     }
 
@@ -643,7 +729,7 @@ mod tests {
         ] {
             let mutated = format!("{prefix}fn zaccess({changed}\n}}\n{rest}");
             assert_ne!(mutated, IR);
-            let error = check_cases(&mutated, [(&layout, case)])
+            let error = check_cases(&mutated, "access", [(&layout, case)])
                 .err()
                 .expect("semantic mutation must fail");
             assert!(error.contains(expected), "{error}");
@@ -654,7 +740,7 @@ mod tests {
         assert_eq!(body.matches("zxdp_event = ").count(), 1);
         let changed_slot = body.replace("zxdp_event = ", "zxdp_event2 = ");
         let mutated = format!("{prefix}fn zemit({changed_slot}\n}}\n{rest}");
-        let error = check_cases(&mutated, [(&layout, case)])
+        let error = check_cases(&mutated, "access", [(&layout, case)])
             .err()
             .expect("reordered observation must fail");
         assert!(

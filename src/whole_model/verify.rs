@@ -222,6 +222,16 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
             }
             Err(detail) => json!({"unavailable": detail}),
         };
+        if left.model != right.model {
+            evidence["jit_xdp_access"] = match super::jit::check_upstream_xdp_access(
+                left.step_inputs(),
+                right.step_inputs(),
+                &limits,
+            ) {
+                Ok(queries) => json!({"queries": queries}),
+                Err(detail) => json!({"unavailable": detail}),
+            };
+        }
     }
     evidence["load_time"] = json!({
         "left": left.checker.as_deref().map(|ir| crate::checker::check(ir,&left.code,&left.side.binding,limits.max_paths)),
