@@ -121,3 +121,86 @@ fn upstream_ebpf_model_refuses_rv32_binding() {
             .is_some_and(|detail| detail.contains("XDP model refused the ISA or entry binding"))
     }));
 }
+
+fn rv32(file: &str) -> Value {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    json!({
+        "program": root.join("tests/fixtures/upstream_xdp").join(file),
+        "model": root.join("model/rv32-xdp-probe.ir"),
+        "binding": {
+            "isa":"rv32", "entry":"0", "code_base":0x8000_0000u64,
+            "packet_base":0x8000_2000u64, "ctx_base":0x8000_4000u64,
+            "stack_top":0x8000_8000u64
+        }
+    })
+}
+
+#[test]
+fn upstream_rv32_executes_a_word_at_a_halfword_boundary() {
+    let result = verify(
+        ebpf("upstream_xdp/bpf.o", "ret37"),
+        rv32("mixed.bin"),
+        json!({"max_packet_length":2}),
+    );
+    let r = &result["result"];
+    assert_eq!(r["verdict"], "equivalent", "{}", r["obligations"]);
+}
+
+#[test]
+fn upstream_models_agree_on_byte_store_and_packet_fault() {
+    for contract in [
+        json!({"min_packet_length":1,"max_packet_length":2}),
+        json!({"max_packet_length":0}),
+    ] {
+        let result = verify(
+            rv32("store.bin"),
+            ebpf("upstream_xdp/bpf.o", "store55"),
+            contract,
+        );
+        let r = &result["result"];
+        assert_eq!(r["verdict"], "equivalent", "{}", r["obligations"]);
+    }
+}
+
+#[test]
+fn upstream_models_observe_a_different_byte_before_the_same_action() {
+    let result = verify(
+        rv32("store.bin"),
+        ebpf("upstream_xdp/bpf.o", "store56"),
+        json!({"min_packet_length":1,"max_packet_length":2}),
+    );
+    let r = &result["result"];
+    assert_eq!(r["verdict"], "different", "{}", r["obligations"]);
+    let witness = &r["counterexample"];
+    assert_eq!(witness["first_difference"], 0);
+    for (side, value) in [
+        ("left", "#x0000000000000037"),
+        ("right", "#x0000000000000038"),
+    ] {
+        let first = &witness[side][0];
+        assert_eq!(first["kind"], "packet_write");
+        assert_eq!(first["fields"]["offset"], "#x0000000000000000");
+        assert_eq!(first["fields"]["width"], "#x01");
+        assert_eq!(first["fields"]["value"], value);
+        assert_eq!(witness[side][1]["fields"]["action"], "#x0000000000000002");
+    }
+}
+
+#[test]
+fn upstream_rv32_rejects_instruction_fetch_in_non_executable_memory() {
+    let mut denied = rv32("store.bin");
+    denied["binding"]["code_base"] = json!(0x1000);
+    let result = verify(
+        denied,
+        ebpf("upstream_xdp/bpf.o", "store55"),
+        json!({"min_packet_length":1,"max_packet_length":2}),
+    );
+    let r = &result["result"];
+    assert_eq!(r["verdict"], "undecided", "{}", r["obligations"]);
+    assert!(r["obligations"].as_array().unwrap().iter().any(|entry| {
+        entry["pc"] == 0
+            && entry["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("unsupported Sail operation"))
+    }));
+}

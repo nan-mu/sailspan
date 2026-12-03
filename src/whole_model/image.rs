@@ -311,7 +311,7 @@ impl Image {
                         binding.code_base + file_offset,
                         Instruction {
                             word,
-                            extra: 0,
+                            extra: if low & 3 != 3 { 2 } else { 4 },
                             file_offset,
                             unresolved,
                         },

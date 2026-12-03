@@ -320,7 +320,7 @@ pub(super) fn compose<'a>(
         pc,
         isa,
         events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
-        task: TaskState::new(),
+        task: TaskState::new().with_zero_announce_exit(false),
         remaining_expansions: limits.max_paths,
     };
     let capture = |checkpoint| {
