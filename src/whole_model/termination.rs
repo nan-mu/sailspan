@@ -251,13 +251,10 @@ fn arbitrary_cut<'a>(
     ] {
         frame.regs_mut().assign(name(shared, ident)?, value, shared);
     }
-    let mut state = MachineState {
-        frame,
-        checkpoint: smt::checkpoint(&mut solver),
-    };
+    let state = MachineState::new(frame, smt::checkpoint(&mut solver));
     let (claim, initial_counter) = invariant(shared, &state, binding, hint)?;
     solver.assert(claim);
-    state.checkpoint = smt::checkpoint(&mut solver);
+    let state = MachineState::new(state.frame, smt::checkpoint(&mut solver));
     Ok((state, initial_counter))
 }
 

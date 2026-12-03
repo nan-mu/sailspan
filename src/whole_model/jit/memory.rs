@@ -137,7 +137,7 @@ impl JitMemory {
             let frame_pointer = regs.get(10).ok_or("missing r10")?;
             if as_u64(frame_pointer) != Some(binding.stack_top) {
                 let ctx = context();
-                let mut solver = Solver::from_checkpoint(&ctx, state.checkpoint.clone());
+                let mut solver = Solver::from_checkpoint(&ctx, state.checkpoint().clone());
                 self.queries.push(prove(
                     shared,
                     &mut solver,
@@ -150,7 +150,7 @@ impl JitMemory {
             }
 
             let prior_count = state
-                .checkpoint
+                .checkpoint()
                 .trace()
                 .as_ref()
                 .map_or(0, |trace| trace.to_vec().len());
@@ -188,7 +188,7 @@ impl JitMemory {
                     && (*width, *write) == (i64::from(access.width), access.write) =>
                 {
                     let ctx = context();
-                    let mut solver = Solver::from_checkpoint(&ctx, state.checkpoint.clone());
+                    let mut solver = Solver::from_checkpoint(&ctx, state.checkpoint().clone());
                     // Rebuild only the SMT suffix before access. In particular,
                     // the callee's object and bounds guards cannot prove themselves.
                     for event in events[..delta].iter().rev().take(*before_call) {

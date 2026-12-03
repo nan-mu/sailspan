@@ -147,6 +147,40 @@ fn upstream_rv32_executes_a_word_at_a_halfword_boundary() {
 }
 
 #[test]
+fn upstream_rv32_rechecks_constraints_added_during_a_step() {
+    let mut right = rv32("mixed.bin");
+    let mut ir = fs::read_to_string(right["model"].as_str().unwrap()).unwrap();
+    let start = ir.find("fn zxdp_step(").unwrap();
+    let end = start + ir[start..].find("\n}").unwrap();
+    let original = "return = ()";
+    let ret = start + ir[start..end].rfind(original).unwrap();
+    ir.replace_range(ret..ret + original.len(), "return = zsail_assume(false)");
+    let tmp = tempfile::tempdir().unwrap();
+    let model = tmp.path().join("infeasible-step.ir");
+    fs::write(&model, ir).unwrap();
+    right["model"] = json!(model);
+
+    let report = verify(
+        ebpf("upstream_xdp/bpf.o", "ret37"),
+        right,
+        json!({"max_packet_length": 2}),
+    );
+    let result = &report["result"];
+    assert_eq!(result["verdict"], "undecided");
+    assert!(
+        result["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["pc"] == 0
+                    && item["detail"]
+                        == "right: reachable Sail instruction has no feasible successor"
+            })
+    );
+}
+
+#[test]
 fn upstream_models_agree_on_byte_store_and_packet_fault() {
     for contract in [
         json!({"min_packet_length":1,"max_packet_length":2}),

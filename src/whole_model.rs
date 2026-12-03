@@ -663,7 +663,7 @@ fn with_initial<T>(
         &shared_inputs,
         isa,
         pc,
-        local::MachineState { frame, checkpoint },
+        local::MachineState::new(frame, checkpoint),
     )?;
     Ok((
         result,

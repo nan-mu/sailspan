@@ -65,3 +65,21 @@ over the full packet domain.
 The Rust suite passed 104 tests including the direct PMP regression.
 The Python release checker suite passed 33 tests. Formatting and
 Clippy passed. This experiment reran selected release rows.
+
+## Reusing exact path feasibility
+
+The next change checks each Sail exit in the solver that executed the
+step. It records satisfiability with that exit's immutable checkpoint.
+The following instruction uses the recorded result for the same
+checkpoint. Fresh initial and generalized states still require a
+feasibility check. New step constraints are checked independently
+of the predecessor result. An RV32 probe that adds a false Sail
+assumption at the end of an otherwise successful step reaches no
+feasible successor and returns `undecided`.
+
+The 16- and 32-step prefix reports, the completed `noop-jit-short`
+report, and the original-domain `noop-jit` report are byte-for-byte
+identical to the preceding implementation. In the same benchmark
+environment the 32-step run improved from 6.94 s to 3.57 s, and the
+short control completed in 34.22 s. This changes neither the original
+JIT proof obligations nor the 8258-byte contract.

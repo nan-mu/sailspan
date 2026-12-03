@@ -505,10 +505,7 @@ fn arbitrary_cut<'a>(
     for (ident, value) in CUT_REGISTERS.into_iter().zip(generalized) {
         frame.regs_mut().assign(name(shared, ident)?, value, shared);
     }
-    let mut state = MachineState {
-        frame,
-        checkpoint: smt::checkpoint(&mut solver),
-    };
+    let state = MachineState::new(frame, smt::checkpoint(&mut solver));
     let (claim, rank) = cut.evaluate(shared, &state, bounds)?;
     solver.assert(claim);
     solver.assert(Term::Bvule(
@@ -518,7 +515,7 @@ fn arbitrary_cut<'a>(
     if solver.check_sat(SourceLoc::unknown()) != SmtResult::Sat {
         return Err(format!("cut invariant is not satisfiable at {pc:#x}"));
     }
-    state.checkpoint = smt::checkpoint(&mut solver);
+    let state = MachineState::reachable(state.frame, smt::checkpoint(&mut solver));
     Ok((state, rank))
 }
 
@@ -623,10 +620,10 @@ fn prove_ranked(
                 let upstream = upstream_model
                     .then(|| UpstreamCut::from_initial(shared, &initial))
                     .transpose()?;
-                let template = MachineState {
-                    frame: unfreeze_frame(&freeze_frame(&initial.frame)),
-                    checkpoint: initial.checkpoint.clone(),
-                };
+                let template = MachineState::new(
+                    unfreeze_frame(&freeze_frame(&initial.frame)),
+                    initial.checkpoint.clone(),
+                );
                 let mut coverage = Coverage::default();
                 let mut queries = Vec::new();
                 let mut jit_memory = jit.map(|_| JitMemory::default());
@@ -857,7 +854,7 @@ mod tests {
                         .regs_mut()
                         .assign(name(shared, ident)?, value, shared);
                 }
-                state.checkpoint = smt::checkpoint(&mut solver);
+                let state = MachineState::new(state.frame, smt::checkpoint(&mut solver));
                 let mut evaluator = Evaluator {
                     shared,
                     image: &image,
