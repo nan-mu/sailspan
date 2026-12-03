@@ -9,9 +9,9 @@ val ebpf_read_mem_bytes : forall 'n, 'n > 0.
   (read_kind, bits(64), int('n)) -> bits(8 * 'n)
 function ebpf_read_mem_bytes(rk, addr, width) =
   if rk == Read_plain & not_bool(probe_load_active) & width <= 8 then
-    truncate(access(addr,width,false,sail_zeros(64),xdp_ebpf_word),8 * width)
+    truncate(xdp_access(addr,width,false,sail_zeros(64),xdp_ebpf_word),8 * width)
   else {
-    bad(xdp_ebpf_word);
+    xdp_unsupported(xdp_ebpf_word);
     sail_zeros(8 * width)
   }
 
@@ -19,9 +19,9 @@ val ebpf_write_mem_bytes : forall 'n, 'n > 0.
   (write_kind, bits(64), int('n), bits(8 * 'n)) -> bool
 function ebpf_write_mem_bytes(wk, addr, width, value) =
   if wk == Write_plain & width <= 8 then {
-    let _ = access(addr,width,true,zero_extend(value),xdp_ebpf_word);
+    let _ = xdp_access(addr,width,true,zero_extend(value),xdp_ebpf_word);
     xdp_event.kind != 0x04 & xdp_event.kind != 0x05
   } else {
-    bad(xdp_ebpf_word);
+    xdp_unsupported(xdp_ebpf_word);
     false
   }

@@ -54,15 +54,15 @@ register xdp_helper_logical_count : bits(8) = 0x00
 register xdp_helper_logical_args : vector(5, bits(64))
 register xdp_helper_site : helper_call_site
 
-function emit(k : bits(8), o : bits(64), n : int, v : bits(64)) -> unit =
+function xdp_emit(k : bits(8), o : bits(64), n : int, v : bits(64)) -> unit =
   xdp_event = struct {kind = k, offset = o, width = get_slice_int(8,n,0), value = v, map_id = sail_zeros(64), key = sail_zeros(32)}
 
 function get_reg(i : range(0,31)) -> bits(64) = xdp_regs[i]
 function set_reg(i : range(0,31), v : bits(64)) -> unit = xdp_regs[i] = v
 
-function bad(w : bits(64)) -> unit = emit(0x05, sail_zeros(64), 0, w)
+function xdp_unsupported(w : bits(64)) -> unit = xdp_emit(0x05, sail_zeros(64), 0, w)
 
-function access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64), word : bits(64)) -> bits(64) = {
+function xdp_access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64), word : bits(64)) -> bits(64) = {
   let stack_base = sub_bits(xdp_stack_top,0x0000000000000400);
   let p = sub_bits(addr,xdp_packet_base);
   let c = sub_bits(addr,xdp_ctx_base);
@@ -71,7 +71,7 @@ function access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64
   var result : bits(64) = sail_zeros(64);
   var written : bits(64) = sail_zeros(64);
   if unsigned(p) < unsigned(xdp_packet_extent) then {
-    if unsigned(p) + n > unsigned(xdp_len) | unsigned(p) + n > unsigned(xdp_packet_extent) then emit(0x04, p, n, sail_zeros(64))
+    if unsigned(p) + n > unsigned(xdp_len) | unsigned(p) + n > unsigned(xdp_packet_extent) then xdp_emit(0x04, p, n, sail_zeros(64))
     else foreach (j from 0 to 7) {
       if j < n then {
         let i = unsigned(p) + j;
@@ -83,7 +83,7 @@ function access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64
         written = written | (zero_extend(byteval) << (8*j));
       }
     };
-    if writing & xdp_event.kind == 0x00 then emit(0x02,p,n,written)
+    if writing & xdp_event.kind == 0x00 then xdp_emit(0x02,p,n,written)
   } else if unsigned(c) < 16 & unsigned(c) + n <= 16 then {
     if writing == false & n == 4 then {
       if c == sail_zeros(64) then return(zero_extend(xdp_packet_base[31..0]));
@@ -104,8 +104,8 @@ function access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64
       }
     };
     if writing then {
-      if unsigned(c) < 8 then bad(word)
-      else emit(0x03,c,n,written)
+      if unsigned(c) < 8 then xdp_unsupported(word)
+      else xdp_emit(0x03,c,n,written)
     }
   } else if unsigned(s) < 1024 & unsigned(s) + n <= 1024 then {
     foreach (j from 0 to 7) {
@@ -118,7 +118,7 @@ function access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64
       }
     }
   } else if unsigned(ro) < 512 & unsigned(ro)+n <= unsigned(xdp_rodata_len) then {
-    if writing then bad(word)
+    if writing then xdp_unsupported(word)
     else foreach (j from 0 to 7) {
       if j < n then {
         let i = unsigned(ro)+j;
@@ -148,13 +148,13 @@ function access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64
         xdp_event = struct {kind = if writing then 0x09 else 0x08,
           offset = get_slice_int(64,off,0), width = get_slice_int(8,n,0),
           value = result, map_id = xdp_map_id, key = if recent then xdp_last_map_key else xdp_map_keys[slot]}
-      } else bad(word)
-    } else bad(word)
-  } else bad(word);
+      } else xdp_unsupported(word)
+    } else xdp_unsupported(word)
+  } else xdp_unsupported(word);
   result
 }
 
-function lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
+function xdp_lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
   let handle = site.args[0];
   let key_addr = site.args[1];
   let frame = site.frame;
@@ -165,7 +165,7 @@ function lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
                       (ro_offset < 512 & ro_offset+4 <= unsigned(xdp_rodata_len)) |
                       (unsigned(sub_bits(key_addr,xdp_packet_base))+4 <= unsigned(xdp_len));
   if xdp_map_base == sail_zeros(64) | handle != xdp_map_base | valid_key_ptr == false then {
-    bad(word);
+    xdp_unsupported(word);
     return(sail_zeros(64))
   };
   var key : bits(32) = sail_zeros(32);
@@ -176,7 +176,7 @@ function lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
       if j >= 0 & j < 1024 then
         key = key | (zero_extend(frame.bytes[j]) << (8*i))
     }
-  } else key = access(key_addr,4,false,sail_zeros(64),word)[31..0];
+  } else key = xdp_access(key_addr,4,false,sail_zeros(64),word)[31..0];
   if xdp_event.kind != 0x00 then return(sail_zeros(64));
   var ptr : bits(64) = sail_zeros(64);
   if xdp_map_is_array then {
@@ -209,7 +209,7 @@ function observe_helper(id : bits(64), count : bits(8),
                         logical_args : vector(5, bits(64))) -> unit = {
   xdp_helper_logical_count = count;
   xdp_helper_logical_args = logical_args;
-  emit(0x06,sail_zeros(64),0,id)
+  xdp_emit(0x06,sail_zeros(64),0,id)
 }
 
 function invoke_helper(
@@ -220,7 +220,7 @@ function invoke_helper(
   if unsigned(frame_base) < unsigned(backing_base)
      | unsigned(frame_base) > unsigned(frame_top)
      | unsigned(frame_top) > unsigned(xdp_stack_top) then {
-    bad(word);
+    xdp_unsupported(word);
     return(sail_zeros(64))
   };
   let frame : helper_frame = struct {base = frame_base, top = frame_top,
@@ -229,17 +229,17 @@ function invoke_helper(
     arg_width = arg_width};
   xdp_helper_site = site;
   if site.id == 0x0000000000000001 then {
-    let result = lookup(site,word);
+    let result = xdp_lookup(site,word);
     if xdp_event.kind == 0x00 then
       observe_helper(site.id,0x00,[sail_zeros(64),sail_zeros(64),sail_zeros(64),sail_zeros(64),sail_zeros(64)]);
     result
   } else {
-    bad(word);
+    xdp_unsupported(word);
     sail_zeros(64)
   }
 }
 
 function begin_xdp_step() -> unit = {
-  emit(0x00,sail_zeros(64),0,sail_zeros(64));
+  xdp_emit(0x00,sail_zeros(64),0,sail_zeros(64));
   xdp_event2 = xdp_event
 }

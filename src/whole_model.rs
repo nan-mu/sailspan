@@ -611,10 +611,17 @@ fn with_initial<T>(
             let Some(Value::Struct(mut control)) = reg(&state, control_id).cloned() else {
                 return Err("eBPF initializer did not construct runtime_control".into());
             };
-            control.insert(name(shared, "internal_call_stack")?, Value::List(vec![]));
-            state
-                .regs_mut()
-                .assign(control_id, Value::Struct(control), shared);
+            let stack = name(shared, "internal_call_stack")?;
+            match control.get(&stack) {
+                Some(Value::Poison) => {
+                    control.insert(stack, Value::List(vec![]));
+                    state
+                        .regs_mut()
+                        .assign(control_id, Value::Struct(control), shared);
+                }
+                Some(Value::List(frames)) if frames.is_empty() => {}
+                _ => return Err("eBPF initializer did not leave an empty call stack".into()),
+            }
         }
         frame = state;
         checkpoint = next;

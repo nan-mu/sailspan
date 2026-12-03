@@ -21,7 +21,12 @@ function execute_ebpf_word(word : ebpf_insn, extra : ebpf_insn) -> ExecutionResu
     // The Node loader supplies the two words from the same instruction.
     // Use a local list for decoding while leaving the actual slot PC intact.
     match decode_ldimm64([|word, extra|], 0, canonical) {
-      Some(instruction) => execute(instruction),
+      Some(instruction) => match instruction {
+        BPF_LD_IMM64(LdImm64Constant, _, _, _) => execute(instruction),
+        BPF_LD_IMM64(LdImm64MapFd, _, lo, hi) if (hi @ lo) == xdp_map_base
+             & xdp_map_base != sail_zeros(64) => execute(instruction),
+        _ => Illegal_Instruction("unbound ldimm64 environment operand"),
+      },
       None() => Illegal_Instruction("invalid ldimm64 encoding"),
     }
   else execute(encdec(canonical))
@@ -30,7 +35,7 @@ function execute_ebpf_word(word : ebpf_insn, extra : ebpf_insn) -> ExecutionResu
 function handle_ebpf_result(result : ExecutionResult, word : bits(64)) -> unit =
   match result {
     Retire_Success() => (),
-    Program_Exit() => emit(0x01,sail_zeros(64),0,zero_extend(r0[31..0])),
+    Program_Exit() => xdp_emit(0x01,sail_zeros(64),0,zero_extend(r0[31..0])),
     Call_Request(CallByStaticID, id) => {
       let args = [r5,r4,r3,r2,r1];
       r0 = invoke_helper(zero_extend(id),args,sub_bits(r10,bpf_stack_frame_size_bits),r10,0x40,word)
@@ -40,10 +45,10 @@ function handle_ebpf_result(result : ExecutionResult, word : bits(64)) -> unit =
       if unsigned(r10) >= unsigned(xdp_stack_top) then {
         let _ = begin_internal_call(imm,callee_stack_top);
         ()
-      } else bad(word)
+      } else xdp_unsupported(word)
     },
     Stack_Free_Request(_) => (),
-    _ => bad(word),
+    _ => xdp_unsupported(word),
   }
 
 // Isla needs the actual runtime setup to materialize the initial empty list
@@ -65,5 +70,5 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
     if xdp_event.kind != 0x04 & xdp_event.kind != 0x05 then
       handle_ebpf_result(result,word);
     save_ebpf_state()
-  } else bad(word)
+  } else xdp_unsupported(word)
 }
