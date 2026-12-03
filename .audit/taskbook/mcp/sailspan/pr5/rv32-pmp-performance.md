@@ -148,3 +148,24 @@ snapshot tampering tests still reject changes on both replay entry points.
 All 24 original EXB2 short controls completed with zero obligations.
 Independent Z3 processes confirmed the 144 exported queries, six per
 control.
+
+## Follow-up release checks
+
+Five EXB2 AOT witnesses now pass verify, standalone replay and
+certificate checking against the two upstream models. The complete
+ordered observations agree with the historical witnesses and
+independent execution of the published bytes. The five rows are
+`noop`, `copy`, `fletcher32`, `prime`, and `strcmp`. All 85
+verification queries matched in separate Z3 processes.
+`bsort`, `log2`, and `matmul` reached the 210-second limit.
+[Result and model digests](verified-follow-up.json)
+
+Separate proof probes checked six reachable prefix boundaries of
+the EXB2 `noop` JIT, including both outcomes of its first branch,
+over the original symbolic domain. A later probe proved a
+corresponding ordered packet store and the source eBPF loop's rank
+decrease. The source loop header is at PC 1368 and the corresponding
+target header is at PC 3024. The native entry probe completed
+through PC 1832 before its time limit. A separate guarded array
+probe completed through PC 1572 in 135 seconds. These probes
+leave target loop-entry coverage and induction open.
