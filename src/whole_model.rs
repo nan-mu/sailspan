@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use isla_lib::{
     bitvector::{BV, b129::B129},
-    executor::LocalFrame,
+    executor::{LocalFrame, TaskState},
     init::initialize_architecture,
     ir::{AssertionMode, IRTypeInfo, Name, SharedState, Symtab, Val},
     ir_lexer::new_ir_lexer,
@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     equivalence::{Execution, Input, Observation},
-    model::{local_config, name, panic_detail},
+    model::{call_model, local_config, name, panic_detail},
     relation::{self, Inputs},
 };
 
@@ -582,15 +582,49 @@ fn with_initial<T>(
         }
     }
 
+    let mut checkpoint = smt::checkpoint(&mut solver);
+    if name(shared, "xdp_initialize").is_ok() {
+        let mut initialized = call_model(
+            shared,
+            &frame,
+            &TaskState::new(),
+            checkpoint,
+            "xdp_initialize",
+            &[bv(isa, 8)],
+        )?;
+        if initialized.len() != 1 {
+            return Err("XDP initialization did not produce a single state".into());
+        }
+        let (outcome, next) = initialized.pop().unwrap();
+        let (value, mut state) = outcome?;
+        if state.get_exception().is_some() {
+            return Err("XDP initialization raised a Sail exception".into());
+        }
+        if !matches!(value, Value::Bool(true)) {
+            return Err("XDP model refused the ISA or entry binding".into());
+        }
+        if matches!(binding.isa, Isa::Ebpf) {
+            // The Sail exporter represents the empty list literal as an
+            // uninitialized Jib local. Materialize its initial Isla value,
+            // as the single-object evaluator does at an empty call boundary.
+            let control_id = name(shared, "runtime_control")?;
+            let Some(Value::Struct(mut control)) = reg(&state, control_id).cloned() else {
+                return Err("eBPF initializer did not construct runtime_control".into());
+            };
+            control.insert(name(shared, "internal_call_stack")?, Value::List(vec![]));
+            state
+                .regs_mut()
+                .assign(control_id, Value::Struct(control), shared);
+        }
+        frame = state;
+        checkpoint = next;
+    }
     let result = run(
         shared,
         &shared_inputs,
         isa,
         pc,
-        local::MachineState {
-            frame,
-            checkpoint: smt::checkpoint(&mut solver),
-        },
+        local::MachineState { frame, checkpoint },
     )?;
     Ok((
         result,

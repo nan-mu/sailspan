@@ -1,0 +1,21 @@
+--- a/ebpf.sail_project
++++ b/ebpf.sail_project
+@@ -28,0 +29,7 @@
++xdp_environment {
++  requires prelude
++
++  files
++    xdp_environment.sail,
++}
++
+@@ -30 +37 @@
+-  requires prelude, core
++  requires prelude, core, xdp_environment
+@@ -52,0 +60,7 @@
++
++xdp_adapter {
++  requires prelude, core, mem, program, xdp_environment
++
++  files
++    ebpf_adapter.sail,
++}
