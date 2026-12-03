@@ -68,10 +68,16 @@ fields. The normalizer requires the field declarations and a literal in
 range 0–12 used only once in its corresponding initializer. It preserves
 each numeric value and all PMA definitions and checks.
 
-The probe admits unsplit accesses and rejects unsupported RAM operations,
-split data requests, traps, and execution outside the bound code. The
-host dispatcher, split-access relation, termination proofs, and release
-configuration require additional evidence before whole-matrix acceptance.
+The RAM backend records byte coverage for each upstream physical data
+request. Every successful fragment must lie within the request and cover
+fresh bytes. It commits a single Sail write upon upstream completion
+when the assembled bytes equal the supplied architectural value. Reads
+use one XDP snapshot and pass the requested bytes to the upstream
+fragments. Missing bytes, partial completion, unsupported RAM
+operations, and traps leave open obligations. The diagnostic platform
+starts with no pending timer deadline or enabled interrupts and resets
+the retirement counter and filter. The host dispatcher, release platform,
+and full program proof composition remain open.
 
 ```sh
 ./model/rebuild-rv32-xdp-probe.sh

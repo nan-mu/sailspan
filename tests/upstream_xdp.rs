@@ -204,3 +204,19 @@ fn upstream_rv32_rejects_instruction_fetch_in_non_executable_memory() {
                 .is_some_and(|detail| detail.contains("unsupported Sail operation"))
     }));
 }
+
+#[test]
+fn upstream_rv32_splits_a_misaligned_word_and_reads_it_back() {
+    for contract in [
+        json!({"min_packet_length":19,"max_packet_length":22}),
+        json!({"max_packet_length":18}),
+    ] {
+        let result = verify(
+            rv32("split.bin"),
+            ebpf("upstream_xdp/bpf.o", "split_store"),
+            contract,
+        );
+        let r = &result["result"];
+        assert_eq!(r["verdict"], "equivalent", "{}", r["obligations"]);
+    }
+}

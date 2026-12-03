@@ -35,12 +35,12 @@ docker build --iidfile "$scratch/toolchain" - >&2 <<'DOCKERFILE'
 FROM cgr.dev/chainguard/wolfi-base@sha256:f451ed0bb366a673c00f8c785c525714aee443096c7e2376b7b98aa0b74c88d7
 RUN apk add --no-cache sail=0.20.3-r1 isla-sail=0.20.3-r1
 DOCKERFILE
-tar -cf "$scratch/adapted.tar" -C "$stage" .
+tar -cf "$scratch/adapted.tar" -C "$scratch" model
 docker run --network none --rm -i "$(cat "$scratch/toolchain")" /bin/sh -ec '
     cd /tmp
     tar -xf -
-    isla-sail --all-modules --config rv32_probe.json --isla-preserve xdp_step \
-        --isla-preserve xdp_initialize -o rv32-xdp-probe riscv.sail_project >&2
+    isla-sail --all-modules --config model/rv32_probe.json --isla-preserve xdp_step \
+        --isla-preserve xdp_initialize -o rv32-xdp-probe model/riscv.sail_project >&2
     cat rv32-xdp-probe.ir
 ' < "$scratch/adapted.tar" > "$scratch/rv32-xdp-probe.ir"
 test -s "$scratch/rv32-xdp-probe.ir"

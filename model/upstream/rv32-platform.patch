@@ -86,19 +86,32 @@
 --- a/sys/mem.sail
 +++ b/sys/mem.sail
 @@ -333,0 +334 @@
-+  rv32_begin_request(bits_of(paddr), width);
-@@ -340 +341 @@
++  rv32_begin_request(bits_of(paddr), width, if access == InstructionFetch() then RV32_Fetch else if access == Load(Data) then RV32_Load else RV32_Unsupported);
+@@ -340,2 +341,2 @@
 -    Ok(value, _) => mem_read_callback(priv, access, bits_of(paddr), width, value),
-+    Ok(value, _) => { rv32_end_request(); mem_read_callback(priv, access, bits_of(paddr), width, value) },
+-    Err(addr, e) => mem_exception_callback(bits_of(addr), exceptionType_bits(e)),
++    Ok(value, _) => { if width <= 8 then rv32_end_request(zero_extend(value)) else rv32_abort_request(); mem_read_callback(priv, access, bits_of(paddr), width, value) },
++    Err(addr, e) => { rv32_abort_request(); mem_exception_callback(bits_of(addr), exceptionType_bits(e)) },
 @@ -490,0 +492 @@
-+  rv32_begin_request(bits_of(paddr), width);
-@@ -493 +495 @@
++  rv32_begin_request(bits_of(paddr), width, if access == Store(Data) then RV32_Store else RV32_Unsupported);
+@@ -493,2 +495,2 @@
 -    Ok(_) => mem_write_callback(priv, access, bits_of(paddr), width, value),
-+    Ok(_) => { rv32_end_request(); mem_write_callback(priv, access, bits_of(paddr), width, value) },
+-    Err(addr, e) => mem_exception_callback(bits_of(addr), exceptionType_bits(e)),
++    Ok(committed) => { if committed & width <= 8 then rv32_end_request(zero_extend(value)) else rv32_abort_request(); mem_write_callback(priv, access, bits_of(paddr), width, value) },
++    Err(addr, e) => { rv32_abort_request(); mem_exception_callback(bits_of(addr), exceptionType_bits(e)) },
+--- a/sys/platform.sail
++++ b/sys/platform.sail
+@@ -390,0 +391,6 @@
++
++// Diagnostic platform starts outside a timer deadline.
++function init_xdp_probe_timer() -> unit = {
++  mtime = zeros();
++  mtimecmp = ones()
++}
 --- a/sys/sys_control.sail
 +++ b/sys/sys_control.sail
 @@ -228,0 +229 @@
-+  if xdp_event.kind != 0x04 then xdp_unsupported(rv32_code_word);
++  rv32_abort_request();
 --- a/sys/sys_reservation.sail
 +++ b/sys/sys_reservation.sail
 @@ -23 +23 @@

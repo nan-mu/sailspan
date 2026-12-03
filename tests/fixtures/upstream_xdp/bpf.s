@@ -23,3 +23,12 @@ store56:
     r0 = 2
     exit
 .size store56, .-store56
+
+.globl split_store
+.type split_store,@function
+split_store:
+    r1 = *(u32 *)(r1 + 0)
+    *(u32 *)(r1 + 15) = 0x12345678
+    r0 = 2
+    exit
+.size split_store, .-split_store

@@ -5,6 +5,11 @@ function xdp_initialize(isa : bits(8)) -> bool = {
   if isa != 0x01 | xlen != 32 | xdp_pc[0] != 0b0 then return(false);
   set_pc_reset_address(xdp_pc);
   init_model("");
+  init_xdp_probe_timer();
+  mip.bits = zeros();
+  mie.bits = zeros();
+  minstretcfg.bits = zeros();
+  minstret = zeros();
   PC = trunc(xdp_pc);
   nextPC = PC;
   true
@@ -22,6 +27,7 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
   foreach (index from 1 to 31) {
     X(Regno(index)) = trunc(xdp_regs[index])
   };
+  rv32_data_seen = false;
   let waiting = try_step(0,false);
   if waiting & xdp_event.kind == 0x00 then xdp_unsupported(word);
   xdp_pc = zero_extend(PC);
