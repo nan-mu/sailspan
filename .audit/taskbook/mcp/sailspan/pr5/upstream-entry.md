@@ -144,3 +144,31 @@ eBPF ELF. A jump to the first slot executes native code even when
 that image also contains a bound helper relocation. The separately
 checked synthetic witness passes replay and certificate checking.
 [Configuration evidence](neutral-configs.json)
+
+## Verification progress at e0f1e42
+
+The committed source archive rebuilt the eBPF, RV32IMC and load-time
+checker IRs byte-for-byte. The normal regression suite passed 103 Rust
+tests. The release acceptance suite passed 23 Python tests, including
+replacement of a model during copy. Formatting and Clippy passed.
+
+The [release matrix progress](upstream-matrix-progress.json) records the
+exact program, model and report bindings for this run. The 13 original
+ELF/interpreter pairs, three original native comparisons, eight
+interpreter short controls and eight AOT short controls were equivalent
+with their queries rechecked in independent Z3 processes. The eBPF
+bindings and all original contracts were preserved in the regenerated
+63 manifests.
+
+The eight full EXB2 JIT rows now establish source termination under
+their original contracts. Each has 140 independently re-solved shared
+access checks. Native local refinement and whole-program composition
+remain open. The bounded noop short probe reached native byte PC 128
+with a 32-step budget after 100 seconds. Coverage and equivalence for
+that short control remain open.
+
+All 63 manifests were attempted at this code revision. The remaining
+15 original rows and eight short controls reached the 180-second run
+limit. The separate noop AOT repeat with every binding from the original
+concrete benchmark witness reached 420 seconds. The matrix decision
+remains open for those rows and the eight JIT refinement rows.
