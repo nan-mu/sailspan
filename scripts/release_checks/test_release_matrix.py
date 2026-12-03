@@ -30,11 +30,8 @@ class InputTests(unittest.TestCase):
         self.binary = root / "trusted"
         self.binary.write_bytes(b"trusted verifier")
         shutil.copyfile(self.binary, self.matrix / "sailspan")
-        for path, content in [(self.rebuilt / "xdp.ir", b"trusted model"),
-                              (self.pairs[0], b'{"contract":{"max_packet_length":8258}}'),
-                              (self.pairs[1], b'{"contract":{"max_packet_length":0}}')]:
-            path.write_bytes(content)
-            shutil.copyfile(path, self.matrix / path.name)
+        self.fixture("xdp.ir", b"trusted model")
+        self.manifests("xdp.ir", "xdp.ir")
         self.summary = self.matrix / "results.json"
         self.summary.write_text(json.dumps(self.rows))
         for name in self.rows:
@@ -43,6 +40,39 @@ class InputTests(unittest.TestCase):
             "binary_sha256": strict.digest(self.binary),
             "model_sha256": strict.digest(self.rebuilt / "xdp.ir"),
         }))
+
+    def fixture(self, name, content):
+        path = self.rebuilt / name
+        path.write_bytes(content)
+        shutil.copyfile(path, self.matrix / name)
+
+    def manifests(self, ebpf, rv32):
+        for path, length in zip(self.pairs, (8258, 0), strict=True):
+            manifest = {"contract": {"max_packet_length": length},
+                        "left": {"model": ebpf}, "right": {"model": rv32}}
+            self.fixture(path.name, json.dumps(manifest).encode())
+
+    def test_upstream_matrix_binds_both_models(self):
+        for folder in (self.rebuilt, self.matrix):
+            (folder / "xdp.ir").unlink()
+        self.fixture("ebpf-xdp.ir", b"trusted eBPF model")
+        self.fixture("rv32-xdp.ir", b"trusted RV32 model")
+        self.manifests("ebpf-xdp.ir", "rv32-xdp.ir")
+        runtime = self.matrix / "runtime.json"
+        identity = {"binary_sha256": strict.digest(self.binary),
+                    "models": {name: strict.digest(self.rebuilt / name)
+                               for name in ("ebpf-xdp.ir", "rv32-xdp.ir")}}
+        runtime.write_text(json.dumps(identity))
+        self.assertEqual(self.check(), self.rows)
+        identity["models"].pop("rv32-xdp.ir")
+        runtime.write_text(json.dumps(identity))
+        with self.assertRaisesRegex(ValueError, "runtime identity differs"):
+            self.check()
+        identity["models"]["rv32-xdp.ir"] = strict.digest(self.rebuilt / "rv32-xdp.ir")
+        runtime.write_text(json.dumps(identity))
+        shutil.copyfile(self.matrix / "ebpf-xdp.ir", self.matrix / "rv32-xdp.ir")
+        with self.assertRaisesRegex(ValueError, "pinned input differs: rv32-xdp.ir"):
+            self.check()
 
     def check(self):
         return strict.check_inputs(self.matrix, self.rebuilt, self.pairs, self.binary)

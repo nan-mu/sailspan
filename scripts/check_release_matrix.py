@@ -9,7 +9,8 @@ import re
 import subprocess
 import tempfile
 
-from release_matrix import ROOT, digest, prepare_matrix, require, verification_summary
+from release_matrix import (PR4_MODELS, ROOT, UPSTREAM_MODELS, add_model_arguments,
+                            digest, prepare_matrix, require, runtime_identity, verification_summary)
 
 
 def unique_object(items):
@@ -53,8 +54,7 @@ def check_inputs(matrix, rebuilt, pairs, binary):
             require(saved.is_file() and digest(saved) == digest(path),
                     f"pinned input differs: {relative}")
     runtime = load(matrix / "runtime.json")
-    require(runtime == {"binary_sha256": digest(binary),
-                        "model_sha256": digest(rebuilt / "xdp.ir")},
+    require(runtime == runtime_identity(binary, rebuilt, pairs),
             "runtime identity differs from the trusted CLI and rebuilt model")
     require(digest(matrix / "sailspan") == runtime["binary_sha256"],
             "archived CLI identity differs")
@@ -233,14 +233,16 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per verifier invocation")
     parser.add_argument("--solver-timeout", type=int, default=30, help="seconds per solver query")
+    add_model_arguments(parser)
     args = parser.parse_args()
     binary = args.binary.resolve()
+    models = PR4_MODELS if args.pr4_baseline else UPSTREAM_MODELS
     try:
         require(min(args.jobs, args.timeout, args.solver_timeout) > 0,
                 "jobs and timeouts must be positive")
         with tempfile.TemporaryDirectory(prefix="sailspan-release-") as tmp:
             rebuilt = Path(tmp)
-            pairs = prepare_matrix(args.archives, rebuilt)
+            pairs = prepare_matrix(args.archives, rebuilt, models=models, model_dir=args.model_dir)
             controls = [p for p in pairs if pair_name(p).endswith("-short")]
             release = [p for p in pairs if not pair_name(p).endswith("-short")]
             require(len(release) == 39 and len(controls) == 24,

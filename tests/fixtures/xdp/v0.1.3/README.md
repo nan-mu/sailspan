@@ -11,11 +11,17 @@ cargo build --locked
 python3 scripts/release_matrix.py /tmp/libbpf-mcu-v013 /tmp/sailspan-v013-results
 ```
 
+The runner and acceptance checker expect `ebpf-xdp.ir` and `rv32-xdp.ir` in
+`model/` by default. `rv32-xdp.ir` must come from the release platform
+configuration. The RV32 probe is for development diagnostics. Use
+`--pr4-baseline` on both commands to explicitly reproduce the historical
+single-model PR4 results. `--model-dir` selects a trusted build directory.
+
 Supply a new results directory for each run. The script verifies the archive hashes against the release asset digests and checks every indexed member's size and hash. It inventories all extracted files, including each C source, index and build report. For all 13 RV32 relocatable objects, it reconstructs the released base-zero LLVM AOT image from the ELF code, license and map sections, including the ELF relocations for map addresses and helper calls. It independently reconstructs each interpreter image from its ELF XDP section and map relocations. The resulting images must match the release bytes exactly.
 
 The five network workloads use packet lengths 0 through 1518. The eight EXB2 workloads use 0 through 8258, covering their required 8258-byte request and all shorter packets. Each of these also has three supplemental empty-packet comparisons to exercise the executable length-rejection path. The EXB2 interpreter manifests include checked loop hints for the original packet domain. The runner separately re-solves the induction queries from both sides. The eight EXB2 LLVM AOT comparisons use candidate requests in separate input files. Their original contracts remain in the manifests. The empty-packet controls execute without those candidates. The matrix preserves the 256-entry hash map for firewall and the 256-entry array for just_tx. An `undecided` result records open obligations and carries no equivalence claim.
 
-The output includes the pinned model and verifier used for that run, 63 independent pair manifests and compressed formal reports, SHA-256 inventory, and a verdict and replay summary. To inspect and repeat a witness, for example:
+The output includes the pinned models and verifier used for that run, 63 independent pair manifests and compressed formal reports, SHA-256 inventory, and a verdict and replay summary. To inspect and repeat a witness, for example:
 
 ```sh
 cd /tmp/sailspan-v013-results
