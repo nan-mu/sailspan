@@ -146,12 +146,9 @@ def prepare(archive, size, sha, output, models):
             left["binding"]["packet_base"] = right["binding"]["packet_base"] = 0x20000
         if not is_ebpf:
             if models == UPSTREAM_MODELS:
-                right["binding"]["code_base"] = 0
+                right["binding"].update(code_base=0, ctx_base=0x30000, stack_top=0x40000)
                 if any(fixup["target"] == "helper_dispatcher" for fixup in layout["fixups"]):
                     right["binding"]["lookup_target"] = 0
-                for side in (left, right):
-                    side["binding"].update(packet_base=0x20000, ctx_base=0x30000,
-                                           stack_top=0x40000)
             else:
                 right["binding"]["code_base"] = 0x10000
         if layout["maps"]:
@@ -304,25 +301,27 @@ def required_model_files(models, model_dir):
     sources = [model_dir / name for name in sorted(set(models.values()))]
     for source in sources:
         require(source.is_file(), f"missing required release model: {source}")
+    identities = {source: digest(source) for source in sources}
     if models == UPSTREAM_MODELS:
         trusted = ROOT / "model"
         excluded = {digest(trusted / name) for name in ("xdp.ir", "rv32-xdp-probe.ir")}
         model_hashes = set()
-        for source in sources:
-            identity = digest(source)
+        for source, identity in identities.items():
             require(identity not in excluded, f"historical or diagnostic model: {source}")
             reference = trusted / source.name
             require(reference.is_file() and digest(reference) == identity,
                     f"upstream model differs from trusted release build: {source}")
             model_hashes.add(identity)
         require(len(model_hashes) == len(sources), "release ISA models must be distinct")
-    return sources
+    return identities
 
 
 def prepare_matrix(archives, output, *, models=UPSTREAM_MODELS, model_dir=ROOT / "model"):
     """Recover the pinned inputs without using a report or matrix summary."""
-    for source in required_model_files(models, model_dir):
-        shutil.copyfile(source, output / source.name)
+    for source, identity in required_model_files(models, model_dir).items():
+        saved = output / source.name
+        shutil.copyfile(source, saved)
+        require(digest(saved) == identity, f"release model changed during copy: {source}")
     index, pairs = {}, []
     with ASSETS.open() as file:
         for archive, size, sha, _asset_id in csv.reader(file, delimiter="\t"):

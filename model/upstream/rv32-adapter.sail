@@ -3,6 +3,8 @@
 register xdp_jit_frame : bool = false
 register rv32_zero_helper_enabled : bool = false
 register rv32_zero_helper_site : bool = false
+register rv32_zero_helper_upper : bool = false
+register rv32_zero_helper_prepared : bool = false
 register rv32_frame_top : bits(64) = 0x0000000000000000
 register rv32_frame_return : bits(64) = 0x0000000000000000
 register rv32_frame_known : bool = true
@@ -69,6 +71,8 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
   if width == 2 | width == 4 then rv32_code_size = width
   else { xdp_unsupported(word); return(()) };
   if zero_extend(PC) != xdp_pc then { xdp_unsupported(word); return(()) };
+  let helper_prepared = rv32_zero_helper_prepared;
+  rv32_zero_helper_prepared = false;
   rv32_data_seen = false;
   rv32_dirty_read = false;
   rv32_wrote_link = false;
@@ -83,6 +87,11 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
     let link : bits(64) = zero_extend(X(Regno(1)));
     let target : bits(64) = zero_extend(PC);
     let called = rv32_wrote_link & rv32_redirected & (link == xdp_pc + extra);
+    // The checked upper instruction must actually retire immediately
+    // before the paired JALR. Every other step consumes the token.
+    if rv32_zero_helper_upper & not(rv32_redirected) & extra == 0x0000000000000004
+       & target == xdp_pc + extra then
+      rv32_zero_helper_prepared = true;
     if target == 0x00000000fffffffe then {
       if rv32_return_edge & rv32_redirected
          & (link & 0x00000000fffffffe) == target then
@@ -90,7 +99,8 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
       else xdp_unsupported(word)
     } else if rv32_zero_helper_site |
               (target == xdp_lookup_target & xdp_lookup_target != sail_zeros(64)) then {
-      if called & target == xdp_lookup_target then rv32_dispatch_helper(link,word)
+      if called & target == xdp_lookup_target & (not(rv32_zero_helper_site) | helper_prepared)
+      then rv32_dispatch_helper(link,word)
       else xdp_unsupported(word)
     } else if rv32_zero_helper_enabled | xdp_lookup_target != sail_zeros(64) then {
       if called then {

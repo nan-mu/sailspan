@@ -138,6 +138,23 @@ class ModelSelectionTests(unittest.TestCase):
                     runner.required_model_files(runner.UPSTREAM_MODELS, copies)
 
 
+    def test_copy_must_preserve_the_checked_model_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = root / "models"
+            output = root / "output"
+            model.mkdir()
+            output.mkdir()
+            (model / "xdp.ir").write_text("validated model")
+
+            def copy_changed_model(_source, destination):
+                destination.write_text("changed after validation")
+
+            with patch.object(runner.shutil, "copyfile", side_effect=copy_changed_model):
+                with self.assertRaisesRegex(ValueError, "release model changed during copy"):
+                    runner.prepare_matrix(root, output, models=runner.PR4_MODELS, model_dir=model)
+
+
 class ReportTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

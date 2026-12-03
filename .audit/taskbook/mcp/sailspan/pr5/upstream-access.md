@@ -13,7 +13,9 @@ The verifier emitted 70 access checks for each model. Fresh Z3 processes
 returned UNSAT for all 140. The proof uses the two generated model
 identities in the enclosing report. A regression changes the observable
 write kind in the original native Jib and the checker finds a
-countermodel.
+countermodel. A separate build changed the same write kind in the
+shared Sail source before rebuilding the RV32 IR. The normal verifier
+then reported a countermodel for its one-byte ordered write check.
 
 The access result concerns the shared XDP object operation. The RV32
 alignment, split request and commit checks, local translation rules and

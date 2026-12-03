@@ -483,3 +483,41 @@ fn chip_independent_configs_keep_explicit_contracts_and_zero_based_symbols() {
         result["result"]["obligations"]
     );
 }
+
+#[test]
+fn skipping_the_upper_relocation_leaves_a_zero_helper_obligation() {
+    let case = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upstream_xdp/configs");
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(case.join("map-array-jit.json")).unwrap()).unwrap();
+    let mut layout: Value =
+        serde_json::from_slice(&fs::read(case.join("map-array-jit-layout.json")).unwrap()).unwrap();
+    let mut image = fs::read(case.join("../zero-helper-jit.bin")).unwrap();
+    // Jump past LUI to JALR while its base register still contains slot zero.
+    image.copy_within(32..60, 36);
+    image[32..36].copy_from_slice(&0x0080_006fu32.to_le_bytes());
+    layout["regions"][0]["size"] = json!(64);
+    layout["fixups"][0]["offset"] = json!(36);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let image_path = tmp.path().join("jump-over-upper.bin");
+    let layout_path = tmp.path().join("jump-over-upper.layout.json");
+    fs::write(&image_path, image).unwrap();
+    fs::write(&layout_path, layout.to_string()).unwrap();
+    for (side, field) in [("left", "program"), ("left", "model"), ("right", "model")] {
+        manifest[side][field] = json!(case.join(manifest[side][field].as_str().unwrap()));
+    }
+    manifest["right"]["program"] = json!(image_path);
+    manifest["right"]["layout"] = json!(layout_path);
+    let report = verify_manifest(&manifest);
+    assert_eq!(report["result"]["verdict"], "undecided");
+    let obligations = report["result"]["obligations"].as_array().unwrap();
+    assert!(
+        obligations.iter().any(|obligation| {
+            obligation["pc"] == 40
+                && obligation["detail"]
+                    .as_str()
+                    .is_some_and(|cause| cause.starts_with("right: unsupported Sail operation"))
+        }),
+        "{obligations:?}"
+    );
+}

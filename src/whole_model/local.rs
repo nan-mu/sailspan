@@ -164,11 +164,20 @@ impl<'a> Evaluator<'a, '_> {
         }
         self.remaining_expansions -= 1;
         if !self.image.zero_helper_calls.is_empty() {
-            input.state.frame.regs_mut().assign(
-                name(self.shared, "rv32_zero_helper_site")?,
-                Value::Bool(self.image.zero_helper_calls.contains(&address)),
-                self.shared,
-            );
+            let call = self.image.zero_helper_calls.contains(&address);
+            let upper = address
+                .checked_add(4)
+                .is_some_and(|lower| self.image.zero_helper_calls.contains(&lower));
+            for (register, value) in [
+                ("rv32_zero_helper_site", call),
+                ("rv32_zero_helper_upper", upper),
+            ] {
+                input.state.frame.regs_mut().assign(
+                    name(self.shared, register)?,
+                    Value::Bool(value),
+                    self.shared,
+                );
+            }
         }
         let outcomes = call_model(
             self.shared,

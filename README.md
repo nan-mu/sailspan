@@ -7,11 +7,16 @@ Sailspan analyzes little-endian ELF64 eBPF relocatable objects. It partitions ex
 Run `verify` with a JSON pair manifest. Paths in the manifest are relative to the manifest file. The two sides can use different instruction sets, entry points, addresses and model revisions.
 
 ```sh
-cargo run --locked -- verify tests/fixtures/xdp/pair.json > difference.json
-cargo run --locked -- replay tests/fixtures/xdp/pair.json difference.json > replay.json
-cargo run --locked -- check-certificate tests/fixtures/xdp/pair.json difference.json > checked.json
-cargo run --locked -- verify tests/fixtures/xdp/v0.1.3/case_swap/llvm-aot.pair.json > case-swap.json
+cargo run --locked -- verify tests/fixtures/upstream_xdp/configs/packet-range.json > difference.json
+cargo run --locked -- replay tests/fixtures/upstream_xdp/configs/packet-range.json difference.json > replay.json
+cargo run --locked -- check-certificate tests/fixtures/upstream_xdp/configs/packet-range.json difference.json > checked.json
 ```
+
+The [upstream XDP models](model/upstream/README.md) execute the eBPF ELF
+and the chip-independent RV32IMC image. The [example manifests](tests/fixtures/upstream_xdp/configs)
+vary packet length, map kind and map capacity. For a portable RV32 image,
+`code_base: 0` binds the image slot. With a verified helper relocation,
+`lookup_target: 0` binds the dispatcher symbol separately.
 
 Read `result.verdict`. The ordinary path comparison establishes equivalence through contract satisfiability, complete terminating-path coverage, determinism and an unsatisfiable query for different ordered observations. A mapless eBPF pair can also supply a `loop_invariant` hint. This proof checks exact loaded transition identity, the original contract’s satisfiability, and each side’s termination and operation coverage under the reviewed Sail model. Each return to the cut must preserve the invariant and strictly increase the bounded counter. The report records the instantiated invariant, checks, visited PCs and edges in `termination`. A `different` result includes the shared input, both concrete event lists with original file byte offsets, and the zero-based index of the first difference. The verifier reruns both machine programs at that input. The standalone replay command checks the artifact hashes, bindings, contract and budgets before checking the witness again. Each query records the SMT-LIB script and Z3 response. `undecided` includes reachable missing semantics or other remaining obligations. `invalid_contract` identifies an empty or inconsistent input domain. Successful report generation exits zero for all four verdicts.
 

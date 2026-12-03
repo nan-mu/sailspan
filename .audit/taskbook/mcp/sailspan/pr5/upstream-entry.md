@@ -120,8 +120,13 @@ checked-out model build remains a diagnostic profile.
 The maintainer clarified that the RV32 target is the abstract RV32IMC
 machine. A board boot image is outside this configuration. The release
 preparation uses slot base zero and dispatcher symbol value zero. The
-portable relocation identifies the precise call site, so a transfer to
-slot offset zero retains its ordinary instruction semantics.
+portable relocation identifies both instructions, so a transfer to slot
+offset zero retains its ordinary instruction semantics. The independent
+review reproduced a false equivalence when code skipped the upper
+instruction and reached the lower JALR with a numeric target already
+equal to zero. The adapter now requires retirement of the upper
+instruction into the matching lower instruction. A lower instruction
+without that provenance leaves an obligation.
 
 Packet bounds and map descriptors are explicit in each contract. The
 synthetic pair configurations include 0 bytes, 1–64 bytes, the full

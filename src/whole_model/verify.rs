@@ -600,7 +600,13 @@ fn prove_lockstep(
                 details.push("right termination or operation coverage is unproved".into());
             }
             if identity.is_none() {
-                details.push("eBPF machine step identity is unproved".into());
+                let missing = match (left.side.binding.isa, right.side.binding.isa) {
+                    (whole_model::Isa::Ebpf, whole_model::Isa::Ebpf) => {
+                        "eBPF machine step identity is unproved"
+                    }
+                    _ => "cross-ISA translation refinement is unproved",
+                };
+                details.push(missing.into());
             }
         }
         export_termination(right_proof)

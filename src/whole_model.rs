@@ -562,6 +562,8 @@ fn with_initial<T>(
         for (register, value) in [
             ("rv32_zero_helper_enabled", true),
             ("rv32_zero_helper_site", false),
+            ("rv32_zero_helper_upper", false),
+            ("rv32_zero_helper_prepared", false),
         ] {
             let id = name(shared, register)?;
             if reg(&frame, id).is_none() {
