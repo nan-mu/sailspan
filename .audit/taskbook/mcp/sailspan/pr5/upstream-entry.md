@@ -30,9 +30,9 @@ network ELF/interpreter pairs (just_drop, case_mark, case_swap, just_tx)
 and the eight empty-packet EXB2 ELF/interpreter controls passed. Under
 diagnostic native bindings, the just_drop AOT pair and noop AOT short
 control passed. The corresponding JIT probes timed out with a 150-second
-limit. These native probes cover the diagnostic bindings. Release matrix acceptance remains open. Uninitialized upstream timer, interrupt
-and retirement counter state creates independent paths in the probe.
-The fork trace identified mtime, mtimecmp, mip, mie and minstretcfg.
+limit. These native probes cover the diagnostic bindings. Release matrix acceptance remains open. Earlier probes forked on the
+uninitialized upstream timer, interrupt and retirement counter state.
+The diagnostic initializer now supplies those registers.
 
 Reproduce the synthetic cases with `cargo test --locked --test upstream_xdp`.
 Release inputs use the `prepare_matrix` path in
@@ -65,3 +65,52 @@ The scratch ADD64 mutation changed the actual upstream addition to
 return its original destination. After rebuilding Jib and refreshing
 the scratch verifier's model pin, the counter fixture failed strict rank
 decrease at linked PC `0x80` on both sides with a satisfiable query.
+
+## Release inputs and firmware provenance
+
+The v0.1.3 release contains 13 workload archives. The matrix runner
+reconstructs all 63 manifests from those archives. The PR4 flag reproduced
+all 63 historical manifests byte-for-byte. The default selects the model by
+ISA and preserves the original contract and bindings. For noop it selects
+the upstream ranked candidate. The acceptance checker compares both model
+identities with the trusted local files and rejects a substituted model or
+an incomplete identity. The default runner stops when `rv32-xdp.ir` is
+absent. [v0.1.3 release](https://github.com/nan-mu/libbpf-mcu/releases/tag/v0.1.3)
+
+The compiler release commit `917cceb77ec0016820a0b0092916873111004022` pins
+`xpost@9cb03b795c8d45c5d107cf8e63b90dca6f1dcb56` for its host tooling
+dependencies. The xpost checkout has local ESP32-C3 firmware ELF files for
+`exec_bench`, `just_xdp`, `case_xdp` and `firewall`. The exec_bench
+ELF has an RV32IMC entry, 16-byte stack alignment, RAM and flash sections,
+and a dispatcher trampoline at `0x40380000`. Its SHA-256 is
+`2c56c1c24649ed5cb19842280cda95516fedbefe1362b01b4059c6d725999d99`.
+The local binaries predate the pinned compiler release. The release has no
+firmware ELF or record binding those binaries to the tested boot state,
+PMP settings, and chip revision. They provide ABI and layout candidates for
+further analysis.
+
+An offline build of the pinned xpost tree also produced a candidate
+`examples/exec_bench` ELF using `cargo +nightly build --release --locked`.
+The installed compiler was `1.102.0-nightly` at `8eb778d04094d3af4b26580cab327e0413eb1e02`.
+The ELF SHA-256 is
+`27ca42cf3e9e9f2f63b46a28ebeb93a0863b3a2f0709fd8ff51bd62b0a84dd9c`.
+It confirms the dispatcher address and the 16-byte stack alignment and
+has a different hot-load layout from the earlier local binaries. These
+are development-build results. The deployment's chip and boot state
+remain unbound.
+
+## Upstream caller-saved state
+
+The incremental independent spec review reproduced the missing eBPF
+helper clobber check. At the prior model, paired raw machine programs
+reading R3 after a map lookup produced `equivalent`. The new model tracks
+actual upstream register reads and writes. The same CLI fixture now
+returns `undecided`. Inserting a new definition of R3 before the read
+restores `equivalent`. The helper retains the call-time five-slot snapshot.
+
+The RV32 probe now threads the architectural register file between
+instructions. Its existing upstream write callback keeps the public
+register mirror current and the helper result updates the mirror at
+the host boundary. The ten-step release noop JIT probe ended at the
+same PC with the same obligations before and after this change. The
+checked-out model build remains a diagnostic profile.

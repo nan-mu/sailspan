@@ -19,3 +19,20 @@
 +  files
 +    ebpf_adapter.sail,
 +}
+--- a/core/regs.sail
++++ b/core/regs.sail
+@@ -41 +41,8 @@
+-function rX(RegIdx(i) : regidx) -> bits(64) =
++// The platform checks for unproved reads across an external ABI boundary.
++register ebpf_observe_gprs : bool = false
++register ebpf_dirty_gprs : bits(16) = 0x0000
++register ebpf_dirty_read : bool = false
++
++function rX(RegIdx(i) : regidx) -> bits(64) = {
++  if ebpf_observe_gprs & (ebpf_dirty_gprs & sail_shiftleft(0x0001, i)) != 0x0000 then
++    ebpf_dirty_read = true;
+@@ -54,0 +62 @@
++}
+@@ -56,0 +65,2 @@
++  if ebpf_observe_gprs then
++    ebpf_dirty_gprs = ebpf_dirty_gprs & not_vec(sail_shiftleft(0x0001, i));

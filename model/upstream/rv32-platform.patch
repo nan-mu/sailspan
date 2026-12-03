@@ -89,7 +89,7 @@
 -val xreg_write_callback = pure {cpp: "xreg_write_callback"} : (regidx, xlenbits) -> unit
 -function xreg_write_callback(_) = ()
 +val xreg_write_callback : (regidx, xlenbits) -> unit
-+function xreg_write_callback(Regidx(index), _) = rv32_write_gpr(unsigned(index))
++function xreg_write_callback(Regidx(index), value) = rv32_write_gpr(unsigned(index), zero_extend(value))
 @@ -51,2 +51,2 @@
 -val redirect_callback = pure {cpp: "redirect_callback"} : (/* new_pc */ xlenbits) -> unit
 -function redirect_callback(_) = ()

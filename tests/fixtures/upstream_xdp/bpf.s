@@ -78,3 +78,67 @@ inner_caller_key:
     r0 = 2
     exit
 .size inner_caller_key, .-inner_caller_key
+
+.globl helper_dirty_read
+.type helper_dirty_read,@function
+helper_dirty_read:
+    r2 = r10
+    r2 += -4
+    *(u32 *)(r2 + 0) = 0
+    r1 = 24576 ll
+    call 1
+    r0 = r3
+    exit
+.size helper_dirty_read, .-helper_dirty_read
+
+.globl helper_overwrite
+.type helper_overwrite,@function
+helper_overwrite:
+    r2 = r10
+    r2 += -4
+    *(u32 *)(r2 + 0) = 0
+    r1 = 24576 ll
+    call 1
+    r3 = 2
+    r0 = r3
+    exit
+.size helper_overwrite, .-helper_overwrite
+
+.globl internal_reset_r3
+.type internal_reset_r3,@function
+internal_reset_r3:
+    r3 = 17
+    call leaf_defined_r0
+    r0 = r3
+    exit
+.size internal_reset_r3, .-internal_reset_r3
+
+.globl internal_restore_r6
+.type internal_restore_r6,@function
+internal_restore_r6:
+    r6 = 23
+    call leaf_defined_r0
+    r0 = r6
+    exit
+.size internal_restore_r6, .-internal_restore_r6
+
+.globl internal_undefined_r6
+.type internal_undefined_r6,@function
+internal_undefined_r6:
+    r6 = 23
+    call leaf_undefined_r6
+    exit
+.size internal_undefined_r6, .-internal_undefined_r6
+
+.type leaf_defined_r0,@function
+leaf_defined_r0:
+    r6 = 99
+    r0 = 2
+    exit
+.size leaf_defined_r0, .-leaf_defined_r0
+
+.type leaf_undefined_r6,@function
+leaf_undefined_r6:
+    r0 = r6
+    exit
+.size leaf_undefined_r6, .-leaf_undefined_r6

@@ -15,7 +15,9 @@ The runner and acceptance checker expect `ebpf-xdp.ir` and `rv32-xdp.ir` in
 `model/` by default. `rv32-xdp.ir` must come from the release platform
 configuration. The RV32 probe is for development diagnostics. Use
 `--pr4-baseline` on both commands to explicitly reproduce the historical
-single-model PR4 results. `--model-dir` selects a trusted build directory.
+single-model PR4 results. `--model-dir` selects a rebuild directory. The
+upstream files must match the release builds in the trusted checkout.
+Renamed historical and diagnostic models are rejected.
 
 Supply a new results directory for each run. The script verifies the archive hashes against the release asset digests and checks every indexed member's size and hash. It inventories all extracted files, including each C source, index and build report. For all 13 RV32 relocatable objects, it reconstructs the released base-zero LLVM AOT image from the ELF code, license and map sections, including the ELF relocations for map addresses and helper calls. It independently reconstructs each interpreter image from its ELF XDP section and map relocations. The resulting images must match the release bytes exactly.
 

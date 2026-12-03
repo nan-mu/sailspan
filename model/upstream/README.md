@@ -7,13 +7,17 @@ checkout supplies the same tree offline. The runtime uses isla-lib
 `e9b5d945394277656593a0d429466d7fa0a2b4b3`.
 
 The [project patch](ebpf-project.patch) adds the shared XDP environment
-and eBPF adapter as project modules. The build replaces only the upstream
+and eBPF adapter as project modules. The build replaces the upstream
 [memory interface](https://github.com/OpenSourceVerif/sail-ebpf/blob/767a79b954aeec91464303220a65f92008cbdb8f/model/mem/mem_interface.sail)
 with the XDP memory backend. The backend receives the address, access
 kind, width, and value from the upstream instructions. Plain reads
 and writes use the shared XDP objects. Atomic and probe accesses are
 unresolved. The upstream instruction decoder, register operations,
 control transfers, and execution rules compile from the archived files.
+The patch observes reads and writes at the existing register accessors.
+An instruction that consumes an unproved caller-saved value after a
+helper call leaves an obligation. Lookup requires the first two
+argument registers and records all five physical slots.
 
 The Node executor supplies the two slots of an LDDW together, and
 `decode_ldimm64` applies upstream decoding to those words. The actual
@@ -78,7 +82,9 @@ use one XDP snapshot and pass the requested bytes to the upstream
 fragments. Missing bytes, partial completion, unsupported RAM
 operations, and traps leave open obligations. The diagnostic platform
 starts with no pending timer deadline or enabled interrupts and resets
-the retirement counter and filter. A bound dispatcher may receive a real upstream link edge carrying the
+the retirement counter and filter. The executor seeds the upstream
+register file during initialization and carries it across each instruction.
+A bound dispatcher may receive a real upstream link edge carrying the
 five ILP32 arguments and current caller frame. The adapter tracks reads of
 caller-saved registers until the actual instructions overwrite them.
 Lookup is modeled in shared Sail. The host return sentinel requires an

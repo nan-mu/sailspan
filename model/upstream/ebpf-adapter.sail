@@ -1,6 +1,7 @@
 // The executor carries a byte address and a register vector between Nodes.
 // The upstream decoder and all execution rules use the architectural
 // register file and its slot PC.
+register ebpf_saved_gprs : bits(16) = 0x0000
 function load_ebpf_state() -> unit = {
   PC = unsigned(xdp_pc[63..3]);
   foreach (index from 0 to 10) {
@@ -35,19 +36,33 @@ function execute_ebpf_word(word : ebpf_insn, extra : ebpf_insn) -> ExecutionResu
 function handle_ebpf_result(result : ExecutionResult, word : bits(64)) -> unit =
   match result {
     Retire_Success() => (),
-    Program_Exit() => xdp_emit(0x01,sail_zeros(64),0,zero_extend(r0[31..0])),
+    Program_Exit() =>
+      if (ebpf_dirty_gprs & 0x0001) != 0x0000 then xdp_unsupported(word)
+      else xdp_emit(0x01,sail_zeros(64),0,zero_extend(r0[31..0])),
     Call_Request(CallByStaticID, id) => {
-      let args = [r5,r4,r3,r2,r1];
-      r0 = invoke_helper(zero_extend(id),args,sub_bits(r10,bpf_stack_frame_size_bits),r10,0x40,word)
+      // The supported lookup consumes R1 and R2. Keep the complete physical
+      // snapshot while refusing to derive results from unproved ABI inputs.
+      if (ebpf_dirty_gprs & 0x0006) != 0x0000 then xdp_unsupported(word)
+      else {
+        let args = [r5,r4,r3,r2,r1];
+        r0 = invoke_helper(zero_extend(id),args,sub_bits(r10,bpf_stack_frame_size_bits),r10,0x40,word);
+        ebpf_dirty_gprs = 0x003e
+      }
     },
     Internal_Call_Request(imm) => {
       let callee_stack_top = sub_bits(r10,bpf_stack_frame_size_bits);
-      if unsigned(r10) >= unsigned(xdp_stack_top) then {
+      if r10 == xdp_stack_top then {
+        ebpf_saved_gprs = ebpf_dirty_gprs & 0x03c0;
         let _ = begin_internal_call(imm,callee_stack_top);
-        ()
+        ebpf_dirty_gprs = (ebpf_dirty_gprs & 0x003e) | 0x03c1
       } else xdp_unsupported(word)
     },
-    Stack_Free_Request(_) => (),
+    Stack_Free_Request(_) =>
+      if (ebpf_dirty_gprs & 0x0001) != 0x0000 then xdp_unsupported(word)
+      else {
+        ebpf_dirty_gprs = ebpf_saved_gprs | 0x003e;
+        ebpf_saved_gprs = 0x0000
+      },
     _ => xdp_unsupported(word),
   }
 
@@ -64,10 +79,16 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
   if isa == 0x00 then {
     load_ebpf_state();
     xdp_ebpf_word = word;
+    ebpf_dirty_read = false;
+    ebpf_observe_gprs = true;
     let result = execute_ebpf_word(word,extra);
+    ebpf_observe_gprs = false;
+    if ebpf_dirty_read then {
+      begin_xdp_step();
+      xdp_unsupported(word)
     // The backend records terminating XDP faults. They take priority over
     // the generic architectural failure returned by a refused store.
-    if xdp_event.kind != 0x04 & xdp_event.kind != 0x05 then
+    } else if xdp_event.kind != 0x04 & xdp_event.kind != 0x05 then
       handle_ebpf_result(result,word);
     save_ebpf_state()
   } else xdp_unsupported(word)

@@ -560,7 +560,7 @@ fn prove_ranked(
 ) -> Result<RankedProof, String> {
     use super::super::{image::Image, validate_binding};
     use sha2::{Digest, Sha256};
-    const UPSTREAM_EBPF: &str = "2506a0df936998dad103c515cbc72ac23b57f4220cccd8e36805c9c823ad4669";
+    const UPSTREAM_EBPF: &str = "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe";
     let upstream_model = format!("{:x}", Sha256::digest(ir.as_bytes())) == UPSTREAM_EBPF;
     let eligible_model = if upstream_model {
         jit.is_none()

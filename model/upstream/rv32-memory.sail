@@ -140,8 +140,9 @@ function rv32_read_gpr(index : int) -> unit = {
     rv32_dirty_read = true
 }
 
-function rv32_write_gpr(index : int) -> unit = {
+function rv32_write_gpr(index : range(0,31), value : bits(64)) -> unit = {
   if rv32_observe_gprs then {
+    xdp_regs[index] = value;
     rv32_dirty_gprs = rv32_dirty_gprs & not_vec(0x00000001 << index);
     if index == 1 then rv32_wrote_link = true
   }

@@ -7,6 +7,7 @@ register rv32_frame_known : bool = true
 
 function xdp_initialize(isa : bits(8)) -> bool = {
   if isa != 0x01 | xlen != 32 | xdp_pc[0] != 0b0 then return(false);
+  if base_E_enabled then return(false);
   set_pc_reset_address(xdp_pc);
   init_model("");
   init_xdp_probe_timer();
@@ -16,6 +17,10 @@ function xdp_initialize(isa : bits(8)) -> bool = {
   minstret = zeros();
   PC = trunc(xdp_pc);
   nextPC = PC;
+  // Subsequent instructions inherit the upstream register file directly.
+  foreach (index from 1 to 31) {
+    X(Regno(index)) = trunc(xdp_regs[index])
+  };
   true
 }
 
@@ -45,6 +50,7 @@ function rv32_dispatch_helper(link : bits(64), word : bits(64)) -> unit = {
   let id : bits(64) = zero_extend(X(Regno(10)));
   let result = invoke_helper(id,args,frame_base,frame_top,0x20,word);
   X(Regno(10)) = trunc(result);
+  xdp_regs[10] = zero_extend(X(Regno(10)));
   // x1, t0–t6, and a1–a7 are caller-saved. x10 carries the helper return.
   rv32_dirty_gprs = 0xf003f8e2;
   rv32_dirty_stack_top = if unsigned(sp) > unsigned(rv32_dirty_stack_top) then sp else rv32_dirty_stack_top;
@@ -60,10 +66,7 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
   let width = unsigned(extra);
   if width == 2 | width == 4 then rv32_code_size = width
   else { xdp_unsupported(word); return(()) };
-  PC = trunc(xdp_pc);
-  foreach (index from 1 to 31) {
-    X(Regno(index)) = trunc(xdp_regs[index])
-  };
+  if zero_extend(PC) != xdp_pc then { xdp_unsupported(word); return(()) };
   rv32_data_seen = false;
   rv32_dirty_read = false;
   rv32_wrote_link = false;
@@ -96,8 +99,5 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
         rv32_frame_return = sail_zeros(64)
     }
   };
-  xdp_pc = zero_extend(PC);
-  foreach (index from 1 to 31) {
-    xdp_regs[index] = zero_extend(X(Regno(index)))
-  }
+  xdp_pc = zero_extend(PC)
 }

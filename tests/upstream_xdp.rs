@@ -384,3 +384,51 @@ fn upstream_rv32_helper_observes_the_actual_call_and_guards_clobbers() {
         assert!(error.contains("helper call sites differ"), "{error}");
     }
 }
+
+#[test]
+fn upstream_ebpf_static_helper_requires_written_caller_saved_values() {
+    let run = |entry| {
+        let mut side = ebpf("upstream_xdp/bpf.o", entry);
+        side["binding"]["map"] = json!({
+            "symbol": "counters", "handle": 0x6000, "values_base": 0x8000
+        });
+        verify(
+            side.clone(),
+            side,
+            json!({
+                "max_packet_length": 0,
+                "map": {"id": 7, "kind": "array", "entries": 2, "value_bytes": 4}
+            }),
+        )
+    };
+
+    let unsupported = run("helper_dirty_read");
+    assert_eq!(
+        unsupported["result"]["verdict"], "undecided",
+        "{}",
+        unsupported["result"]["obligations"]
+    );
+    let initialized = run("helper_overwrite");
+    assert_eq!(
+        initialized["result"]["verdict"], "equivalent",
+        "{}",
+        initialized["result"]["obligations"]
+    );
+}
+
+#[test]
+fn upstream_ebpf_internal_continuation_tracks_register_lifetime() {
+    for (entry, expected) in [
+        ("internal_reset_r3", "undecided"),
+        ("internal_restore_r6", "equivalent"),
+        ("internal_undefined_r6", "undecided"),
+    ] {
+        let side = ebpf("upstream_xdp/bpf.o", entry);
+        let report = verify(side.clone(), side, json!({"max_packet_length":0}));
+        assert_eq!(
+            report["result"]["verdict"], expected,
+            "{entry}: {}",
+            report["result"]["obligations"]
+        );
+    }
+}

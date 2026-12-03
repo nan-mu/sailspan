@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import check_release_matrix as strict
+import release_matrix as runner
 
 
 REPORTS = (strict.ROOT / ".audit/taskbook/mcp/sailspan/pr4/full-domain/reports")
@@ -110,6 +111,31 @@ class InputTests(unittest.TestCase):
         (self.matrix / "xdp.ir").write_bytes(b"other model")
         with self.assertRaisesRegex(ValueError, "pinned input differs: xdp.ir"):
             self.check()
+
+
+class ModelSelectionTests(unittest.TestCase):
+    def test_renamed_historical_and_probe_models_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            trusted = root / "model"
+            copies = root / "build"
+            trusted.mkdir()
+            copies.mkdir()
+            for model in ("xdp.ir", "rv32-xdp-probe.ir", "ebpf-xdp.ir", "rv32-xdp.ir"):
+                (trusted / model).write_text(model)
+            for model in runner.UPSTREAM_MODELS.values():
+                shutil.copyfile(trusted / model, copies / model)
+            with patch.object(runner, "ROOT", root):
+                self.assertEqual(set(runner.required_model_files(runner.UPSTREAM_MODELS, copies)),
+                                 {copies / model for model in runner.UPSTREAM_MODELS.values()})
+                for model in ("xdp.ir", "rv32-xdp-probe.ir"):
+                    with self.subTest(model=model), self.assertRaisesRegex(
+                            ValueError, "historical or diagnostic model"):
+                        shutil.copyfile(trusted / model, copies / "rv32-xdp.ir")
+                        runner.required_model_files(runner.UPSTREAM_MODELS, copies)
+                (copies / "rv32-xdp.ir").write_text("unbound alternate native build")
+                with self.assertRaisesRegex(ValueError, "differs from trusted release build"):
+                    runner.required_model_files(runner.UPSTREAM_MODELS, copies)
 
 
 class ReportTests(unittest.TestCase):

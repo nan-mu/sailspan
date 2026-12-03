@@ -294,6 +294,18 @@ def required_model_files(models, model_dir):
     sources = [model_dir / name for name in sorted(set(models.values()))]
     for source in sources:
         require(source.is_file(), f"missing required release model: {source}")
+    if models == UPSTREAM_MODELS:
+        trusted = ROOT / "model"
+        excluded = {digest(trusted / name) for name in ("xdp.ir", "rv32-xdp-probe.ir")}
+        model_hashes = set()
+        for source in sources:
+            identity = digest(source)
+            require(identity not in excluded, f"historical or diagnostic model: {source}")
+            reference = trusted / source.name
+            require(reference.is_file() and digest(reference) == identity,
+                    f"upstream model differs from trusted release build: {source}")
+            model_hashes.add(identity)
+        require(len(model_hashes) == len(sources), "release ISA models must be distinct")
     return sources
 
 
