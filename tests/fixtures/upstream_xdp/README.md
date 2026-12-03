@@ -49,3 +49,35 @@ llvm-objcopy -O binary --only-section=.text.slot_zero /tmp/zero-helper.o branch-
 clang -target bpfel -O2 -DMAP_TYPE=2 -DMAP_ENTRIES=4 -c ../whole_state/programs.c -o map-array.o
 clang -target bpfel -O2 -DMAP_TYPE=1 -DMAP_ENTRIES=8 -c ../whole_state/programs.c -o map-hash.o
 ```
+
+## Published noop loop
+
+The two loop fixtures come from libbpf-mcu v0.1.3 `noop.7z`. Both
+retain the published instruction bytes and run at their original byte
+PCs in the local check. Extract the eBPF `xdp` section without
+modifying the released object, then slice the two loop ranges:
+
+```sh
+llvm-objcopy -O binary --only-section=xdp objects/noop_bpf.o /tmp/noop-xdp.bin
+dd if=/tmp/noop-xdp.bin of=noop-loop.ebpf.bin bs=1 skip=1368 count=160
+dd if=images/jit.bin of=noop-loop.rv32.bin bs=1 skip=3024 count=340
+cargo test --release --locked --offline --lib noop_ -- --nocapture
+```
+
+The test initializes each upstream ISA at the local loop header. It
+seeds the loop counter, limit, and accumulator in the modeled
+registers or JIT stack slots. The entry assumptions set packet length
+8258 and header bytes 12–15 to zero. The remaining packet bytes and
+the accumulator stay symbolic. Each modeled successor carries its
+full frame and Isla checkpoint into subsequent steps.
+
+The near-limit case checks the actual fork, followed by exit as the
+only feasible successor of the carried backedge state. The general
+case uses symbolic `i` and `n` with `i < n` and
+`1 <= n <= 65536`. For each reachable backedge it uses that
+successor's Z3 solver to check preservation of the limit and strict
+decrease of `n - i`. The RV32 zero-increment control must have a
+reachable backedge where the rank fails to decrease. This test
+establishes local behavior for the seeded state family. The whole
+program still requires establishing that family at the RV32 header
+from the published entry.

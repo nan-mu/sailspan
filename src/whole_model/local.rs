@@ -459,3 +459,7 @@ pub(super) fn compose<'a>(
     execution.composition.machine_steps = limits.max_paths - evaluator.remaining_expansions;
     Ok(execution)
 }
+
+#[cfg(test)]
+#[path = "loop_tests.rs"]
+mod loop_tests;
