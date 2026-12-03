@@ -53,7 +53,7 @@ function handle_ebpf_result(result : ExecutionResult, word : bits(64)) -> unit =
 
 // Isla needs the actual runtime setup to materialize the initial empty list
 // for the upstream call stack.
-function xdp_initialize(isa : bits(8)) -> bool = {
+function xdp_initialize_ebpf(isa : bits(8)) -> bool = {
   if isa != 0x00 | xdp_pc[2..0] != 0b000 then return(false);
   init_program_runtime(HostLittleEndian,unsigned(xdp_pc[63..3]),0,xdp_ctx_base,xdp_stack_top);
   true

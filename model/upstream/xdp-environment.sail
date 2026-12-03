@@ -160,8 +160,7 @@ function xdp_lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
   let frame = site.frame;
   let in_frame = unsigned(key_addr) >= unsigned(frame.base) & unsigned(key_addr)+4 <= unsigned(frame.top);
   let ro_offset = unsigned(sub_bits(key_addr,xdp_rodata_base));
-  let sp_offset = unsigned(sub_bits(xdp_stack_top,key_addr));
-  let valid_key_ptr = (sp_offset >= 4 & sp_offset <= 1024) |
+  let valid_key_ptr = in_frame |
                       (ro_offset < 512 & ro_offset+4 <= unsigned(xdp_rodata_len)) |
                       (unsigned(sub_bits(key_addr,xdp_packet_base))+4 <= unsigned(xdp_len));
   if xdp_map_base == sail_zeros(64) | handle != xdp_map_base | valid_key_ptr == false then {

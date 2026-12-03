@@ -323,13 +323,23 @@ fn lex_decreases(after: Vec<Term>, before: Vec<Term>) -> Term {
         })
 }
 
+const CUT_REGISTERS: [&str; 6] = [
+    "xdp_pc",
+    "xdp_len",
+    "xdp_regs",
+    "xdp_packet",
+    "xdp_stack",
+    "xdp_ctx_extra",
+];
+
 /// At a cut, every register is either generalized, reconstructed from the
 /// logical state, or checked against its initialized value on every incoming
 /// path. The actual upstream step executes for every segment.
 struct UpstreamCut {
     mirrored: Vec<Name>,
     pc: Name,
-    scratch: Vec<Name>,
+    events: [Name; 2],
+    instruction_word: Name,
     preserved: Vec<(Name, Option<Value>)>,
 }
 
@@ -339,26 +349,18 @@ impl UpstreamCut {
             .map(|index| name(shared, &format!("r{index}")))
             .collect::<Result<Vec<_>, _>>()?;
         let pc = name(shared, "PC")?;
-        let scratch = ["xdp_event", "xdp_event2", "xdp_ebpf_word"]
+        let events = [name(shared, "xdp_event")?, name(shared, "xdp_event2")?];
+        let instruction_word = name(shared, "xdp_ebpf_word")?;
+        let generalized = CUT_REGISTERS
             .iter()
             .map(|field| name(shared, field))
             .collect::<Result<Vec<_>, _>>()?;
-        let generalized = [
-            "xdp_pc",
-            "xdp_len",
-            "xdp_regs",
-            "xdp_packet",
-            "xdp_stack",
-            "xdp_ctx_extra",
-        ]
-        .iter()
-        .map(|field| name(shared, field))
-        .collect::<Result<Vec<_>, _>>()?;
 
         let mut preserved = Vec::new();
         for (&register, _) in initial.frame.regs() {
             if mirrored.contains(&register)
-                || scratch.contains(&register)
+                || events.contains(&register)
+                || register == instruction_word
                 || generalized.contains(&register)
                 || register == pc
             {
@@ -373,7 +375,8 @@ impl UpstreamCut {
         Ok(Self {
             mirrored,
             pc,
-            scratch,
+            events,
+            instruction_word,
             preserved,
         })
     }
@@ -392,7 +395,7 @@ impl UpstreamCut {
         for (&dst, value) in self.mirrored.iter().zip(registers) {
             frame.regs_mut().assign(dst, value.clone(), state);
         }
-        for &event in &self.scratch[..2] {
+        for event in self.events {
             let fields = [
                 ("kind", 8),
                 ("offset", 64),
@@ -406,7 +409,9 @@ impl UpstreamCut {
             .collect::<Result<_, String>>()?;
             frame.regs_mut().assign(event, Value::Struct(fields), state);
         }
-        frame.regs_mut().assign(self.scratch[2], fresh(64), state);
+        frame
+            .regs_mut()
+            .assign(self.instruction_word, fresh(64), state);
         Ok(())
     }
 
@@ -484,22 +489,20 @@ fn arbitrary_cut<'a>(
     if let Some(upstream) = upstream {
         upstream.assign(shared, &mut frame, pc, &regs, &mut fresh)?;
     }
-    for (ident, value) in [
-        ("xdp_pc", bv(pc, 64)),
-        ("xdp_len", length),
-        ("xdp_regs", Value::Vector(regs)),
-        ("xdp_packet", packet),
-        ("xdp_stack", Value::Vector(stack)),
-        (
-            "xdp_ctx_extra",
-            Value::Vector(
-                vec![bv(0, 8); 8]
-                    .into_iter()
-                    .chain((0..8).map(|_| fresh(8)))
-                    .collect(),
-            ),
+    let generalized: [Value; CUT_REGISTERS.len()] = [
+        bv(pc, 64),
+        length,
+        Value::Vector(regs),
+        packet,
+        Value::Vector(stack),
+        Value::Vector(
+            vec![bv(0, 8); 8]
+                .into_iter()
+                .chain((0..8).map(|_| fresh(8)))
+                .collect(),
         ),
-    ] {
+    ];
+    for (ident, value) in CUT_REGISTERS.into_iter().zip(generalized) {
         frame.regs_mut().assign(name(shared, ident)?, value, shared);
     }
     let mut state = MachineState {
@@ -557,7 +560,7 @@ fn prove_ranked(
 ) -> Result<RankedProof, String> {
     use super::super::{image::Image, validate_binding};
     use sha2::{Digest, Sha256};
-    const UPSTREAM_EBPF: &str = "b51df1f05e1e4a289afc3f1b709a785a3c66bd994bf01fc1490a40e0fc544d00";
+    const UPSTREAM_EBPF: &str = "2506a0df936998dad103c515cbc72ac23b57f4220cccd8e36805c9c823ad4669";
     let upstream_model = format!("{:x}", Sha256::digest(ir.as_bytes())) == UPSTREAM_EBPF;
     let eligible_model = if upstream_model {
         jit.is_none()

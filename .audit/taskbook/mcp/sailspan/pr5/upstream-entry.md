@@ -37,3 +37,31 @@ The fork trace identified mtime, mtimecmp, mip, mie and minstretcfg.
 Reproduce the synthetic cases with `cargo test --locked --test upstream_xdp`.
 Release inputs use the `prepare_matrix` path in
 [`scripts/release_matrix.py`](../../../../../scripts/release_matrix.py).
+
+## Follow-up controls
+
+The independent reviews of `54a183a` found that reaching the return
+sentinel by ordinary fallthrough could yield a successful path. A
+one-instruction boundary fixture reproduced the false `equivalent`
+verdict. After the fix, fallthrough and a conditional jump to the
+sentinel both leave open obligations. A compressed return through
+the saved ABI link still verifies. The marker comes from the successful
+upstream JALR rule, including its compressed delegation.
+
+The independent standards review also identified the inherited helper
+fallback to full stack backing and duplicated cut-register lists. The
+new helper checks the current frame, the initializer executes a callable
+and architecture-specific entry, and the proof checker uses one list for
+the registers it generalizes. The paired nested eBPF fixtures distinguish
+a key in the active callee frame from one in the caller's frame.
+
+The native helper fixture enters the bound dispatcher through an actual
+JALR. It captures fifth argument 42 and the active 16-byte frame. The
+nested variant overwrites the key after the call to exercise historical
+snapshots. Reading a caller-saved register before an actual instruction
+restores it leaves an obligation.
+
+The scratch ADD64 mutation changed the actual upstream addition to
+return its original destination. After rebuilding Jib and refreshing
+the scratch verifier's model pin, the counter fixture failed strict rank
+decrease at linked PC `0x80` on both sides with a satisfiable query.

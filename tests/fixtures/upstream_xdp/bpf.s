@@ -42,3 +42,39 @@ rank_loop:
     if r0 < 4 goto .L_rank_loop
     exit
 .size rank_loop, .-rank_loop
+
+.globl nested_callee_key
+.type nested_callee_key,@function
+nested_callee_key:
+    call inner_callee_key
+    exit
+.size nested_callee_key, .-nested_callee_key
+
+.globl nested_caller_key
+.type nested_caller_key,@function
+nested_caller_key:
+    r2 = r10
+    r2 += -4
+    *(u32 *)(r2 + 0) = 0
+    call inner_caller_key
+    exit
+.size nested_caller_key, .-nested_caller_key
+
+.type inner_callee_key,@function
+inner_callee_key:
+    r2 = r10
+    r2 += -4
+    *(u32 *)(r2 + 0) = 0
+    r1 = 24576 ll
+    call 1
+    r0 = 2
+    exit
+.size inner_callee_key, .-inner_callee_key
+
+.type inner_caller_key,@function
+inner_caller_key:
+    r1 = 24576 ll
+    call 1
+    r0 = 2
+    exit
+.size inner_caller_key, .-inner_caller_key

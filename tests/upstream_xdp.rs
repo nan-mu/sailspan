@@ -254,3 +254,133 @@ fn upstream_ranked_cut_requires_the_actual_counter_to_decrease_the_rank() {
         );
     }
 }
+
+#[test]
+fn upstream_ebpf_nested_helper_uses_the_current_frame() {
+    let contract = json!({
+        "max_packet_length":2,
+        "map":{"id":7,"kind":"array","entries":2,"value_bytes":4}
+    });
+    let mut reference = ebpf("whole_state/programs.o", "helper_pass");
+    reference["binding"]["map"] = json!({
+        "symbol":"counters","handle":0x6000,"values_base":0x8000
+    });
+    let nested = |entry| {
+        let mut side = ebpf("upstream_xdp/bpf.o", entry);
+        side["binding"]["map"] = json!({"handle":0x6000,"values_base":0x8000});
+        side
+    };
+    let result = verify(
+        reference.clone(),
+        nested("nested_callee_key"),
+        contract.clone(),
+    );
+    let r = &result["result"];
+    assert_eq!(r["verdict"], "equivalent", "{}", r["obligations"]);
+
+    let result = verify(reference, nested("nested_caller_key"), contract);
+    let r = &result["result"];
+    assert_eq!(r["verdict"], "undecided", "{}", r["obligations"]);
+    assert!(r["obligations"].as_array().unwrap().iter().any(|entry| {
+        entry["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("unsupported Sail operation #x0000000100000085"))
+    }));
+}
+
+#[test]
+fn upstream_rv32_only_returns_through_the_abi_return_address() {
+    for (file, pc, expected) in [
+        ("return.bin", 0xffff_fffau64, "equivalent"),
+        ("fallthrough.bin", 0xffff_fffcu64, "undecided"),
+        ("branch.bin", 0xffff_fffau64, "undecided"),
+    ] {
+        let mut program = rv32(file);
+        program["binding"]["code_base"] = json!(pc);
+        let result = verify(
+            ebpf("xdp/actions.o", "pass"),
+            program,
+            json!({"max_packet_length":0}),
+        );
+        let r = &result["result"];
+        assert_eq!(r["verdict"], expected, "{file}: {}", r["obligations"]);
+    }
+}
+
+#[test]
+fn upstream_rv32_helper_observes_the_actual_call_and_guards_clobbers() {
+    let contract = json!({
+        "max_packet_length":2,
+        "map":{"id":7,"kind":"array","entries":2,"value_bytes":4}
+    });
+    let sender = |entry| {
+        let mut side = ebpf("whole_state/programs.o", entry);
+        side["binding"]["map"] = json!({
+            "symbol":"counters","handle":0x6000,"values_base":0x8000
+        });
+        side
+    };
+    let receiver = |name| {
+        let mut side = rv32(name);
+        side["binding"]["map"] = json!({"handle":0x8100_0000u64,"values_base":0x8100_4000u64});
+        side["binding"]["lookup_target"] = json!(0x8001_0000u64);
+        side
+    };
+    let prefix = sender("helper_pass");
+    let matched = verify(prefix.clone(), receiver("helper.bin"), contract.clone());
+    assert_eq!(matched["result"]["verdict"], "equivalent", "{matched}");
+
+    let dirty = verify(prefix, receiver("helper_dirty.bin"), contract.clone());
+    assert_eq!(dirty["result"]["verdict"], "undecided");
+    assert!(
+        dirty["result"]["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["detail"].as_str().is_some_and(|detail| {
+                    detail.contains("unsupported Sail operation #x000000000000853e")
+                })
+            })
+    );
+
+    let manifest = json!({"left":sender("pass"),"right":receiver("helper_nested.bin"),
+                          "contract":contract});
+    let mut report = verify_manifest(&manifest);
+    assert_eq!(report["result"]["verdict"], "different");
+    let snapshot = &report["helper_call_sites"]["right"][0]["calls"][0];
+    assert_eq!(snapshot["arg_width"], 32);
+    assert_eq!(snapshot["arguments"][4], "#x000000000000002a");
+    assert_eq!(snapshot["frame_base"], 0x8000_7fe0u64);
+    assert_eq!(snapshot["frame_top"], 0x8000_7ff0u64);
+    assert_eq!(snapshot["frame_bytes"][0], "#x00");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let pair = tmp.path().join("pair.json");
+    let witness = tmp.path().join("witness.json");
+    fs::write(&pair, manifest.to_string()).unwrap();
+    let validate = |subcommand| {
+        Command::new(env!("CARGO_BIN_EXE_sailspan"))
+            .arg(subcommand)
+            .arg(&pair)
+            .arg(&witness)
+            .output()
+            .unwrap()
+    };
+    fs::write(&witness, report.to_string()).unwrap();
+    let valid = validate("check-certificate");
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+
+    report["helper_call_sites"]["right"][0]["calls"][0]["frame_bytes"][0] = json!("#xff");
+    fs::write(&witness, report.to_string()).unwrap();
+    for command in ["replay", "check-certificate"] {
+        let invalid = validate(command);
+        assert!(!invalid.status.success());
+        let error = String::from_utf8_lossy(&invalid.stderr);
+        assert!(error.contains("helper call sites differ"), "{error}");
+    }
+}

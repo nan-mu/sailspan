@@ -6,6 +6,7 @@ register rv32_code_address : bits(64) = 0x0000000000000000
 register rv32_code_word : bits(64) = 0x0000000000000000
 register rv32_code_size : range(0,4) = 0
 register rv32_data_seen : bool = false
+register rv32_dirty_stack_top : bits(64) = 0x0000000000000000
 register rv32_request_kind_reg : rv32_request_kind = RV32_Unsupported
 register rv32_request_address : bits(64) = 0x0000000000000000
 register rv32_request_width : range(0,8) = 0
@@ -89,6 +90,12 @@ function rv32_read_ram(fetch, plain, addr, width) = {
         fragment
       } else {
         if first then {
+          let stack_base = sub_bits(xdp_stack_top,0x0000000000000400);
+          if unsigned(rv32_request_address) >= unsigned(stack_base)
+             & unsigned(rv32_request_address) < unsigned(rv32_dirty_stack_top) then {
+            rv32_abort_request();
+            return(sail_zeros(8 * width))
+          };
           let original_width = rv32_request_width;
           if original_width < 1 then {
             rv32_abort_request();
@@ -116,5 +123,26 @@ function rv32_write_ram(plain, addr, width, value) = {
       rv32_request_data = rv32_request_data | (zero_extend(value) << (8 * offset));
       true
     },
+  }
+}
+
+// The dispatcher has an ILP32 caller-save contract. Until an actual
+// instruction overwrites a caller-saved register, reading it is unresolved.
+register rv32_observe_gprs : bool = false
+register rv32_dirty_read : bool = false
+register rv32_dirty_gprs : bits(32) = 0x00000000
+register rv32_wrote_link : bool = false
+register rv32_return_edge : bool = false
+register rv32_redirected : bool = false
+
+function rv32_read_gpr(index : int) -> unit = {
+  if rv32_observe_gprs & (rv32_dirty_gprs & (0x00000001 << index)) != 0x00000000 then
+    rv32_dirty_read = true
+}
+
+function rv32_write_gpr(index : int) -> unit = {
+  if rv32_observe_gprs then {
+    rv32_dirty_gprs = rv32_dirty_gprs & not_vec(0x00000001 << index);
+    if index == 1 then rv32_wrote_link = true
   }
 }

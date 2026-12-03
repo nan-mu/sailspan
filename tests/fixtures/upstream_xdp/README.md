@@ -22,3 +22,14 @@ back and checks its exact value through the return action.
 
 The eBPF rank loop starts at object offset 112. Its addition at 120 is
 the cut in the CLI rank-control test. The loop exits with action 4.
+
+Assemble `helper.S` with the same RV32 flags to generate `helper.bin`.
+Pass `--defsym=DIRTY=1` for `helper_dirty.bin`, which consumes an
+unrestored caller-saved register after the dispatcher. Pass
+`--defsym=NESTED=1` for `helper_nested.bin`, which enters a real
+internal callee and overwrites the stack key after the helper returns.
+
+Assemble `boundary.S` for `return.bin`. The `FALLTHROUGH=1` and
+`BRANCH=1` variants generate `fallthrough.bin` and `branch.bin`.
+The CLI loads each at a position where the final local word ends
+exactly at the host sentinel.

@@ -37,7 +37,7 @@ tar -cf "$scratch/adapted.tar" -C "$stage" .
 docker run --network none --rm -i "$(cat "$scratch/toolchain")" /bin/sh -ec '
     cd /tmp
     tar -xf -
-    isla-sail --all-modules --isla-preserve xdp_step --isla-preserve xdp_initialize -o ebpf-xdp ebpf.sail_project >&2
+    isla-sail --all-modules --isla-preserve xdp_step --isla-preserve xdp_initialize_ebpf -o ebpf-xdp ebpf.sail_project >&2
     cat ebpf-xdp.ir
 ' < "$scratch/adapted.tar" > "$scratch/ebpf-xdp.ir"
 test -s "$scratch/ebpf-xdp.ir"

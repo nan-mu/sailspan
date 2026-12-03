@@ -83,6 +83,26 @@
 -}
 +function read_ram(rk, access, Physaddr(addr), width, read_meta) =
 +  (rv32_read_ram(access == InstructionFetch(), rk == Read_plain & access == Load(Data) & not(read_meta), addr, width), default_meta)
+--- a/core/callbacks.sail
++++ b/core/callbacks.sail
+@@ -31,2 +31,2 @@
+-val xreg_write_callback = pure {cpp: "xreg_write_callback"} : (regidx, xlenbits) -> unit
+-function xreg_write_callback(_) = ()
++val xreg_write_callback : (regidx, xlenbits) -> unit
++function xreg_write_callback(Regidx(index), _) = rv32_write_gpr(unsigned(index))
+@@ -51,2 +51,2 @@
+-val redirect_callback = pure {cpp: "redirect_callback"} : (/* new_pc */ xlenbits) -> unit
+-function redirect_callback(_) = ()
++val redirect_callback : (/* new_pc */ xlenbits) -> unit
++function redirect_callback(_) = if rv32_observe_gprs then rv32_redirected = true
+--- a/core/regs.sail
++++ b/core/regs.sail
+@@ -146,0 +147 @@
++  rv32_read_gpr(r);
+--- a/extensions/I/jalr_seq.sail
++++ b/extensions/I/jalr_seq.sail
+@@ -21,0 +22 @@
++      rv32_return_edge = rs1 == ra & rd == zreg & imm == zeros();
 --- a/sys/mem.sail
 +++ b/sys/mem.sail
 @@ -333,0 +334 @@

@@ -410,6 +410,15 @@ fn with_initial<T>(
         true,
     );
     let shared = &arch.shared_state;
+    let mut initializers = ["xdp_initialize_ebpf", "xdp_initialize"]
+        .into_iter()
+        .filter(|name_str| {
+            name(shared, name_str).is_ok_and(|id| shared.functions.contains_key(&id))
+        });
+    let initializer = initializers.next();
+    if initializers.next().is_some() {
+        return Err("model exports more than one XDP initializer".into());
+    }
     let entry = name(shared, "xdp_step")?;
     let (params, ty, body) = shared
         .functions
@@ -463,6 +472,11 @@ fn with_initial<T>(
     }
     let value = |key: &str| match pinned(key) {
         Some(value) => bv(value, if key == "packet_length" { 64 } else { 8 }),
+        None if initializer.is_some() && key == "packet_length" && limits.packet_capacity == 0 => {
+            // The contract already equates the logical packet length to zero.
+            // Keep that binding in the solver while executing with the literal.
+            bv(0, 64)
+        }
         None => Val::Symbolic(shared_inputs[key]),
     };
     match pinned("packet_length") {
@@ -583,13 +597,13 @@ fn with_initial<T>(
     }
 
     let mut checkpoint = smt::checkpoint(&mut solver);
-    if name(shared, "xdp_initialize").is_ok() {
+    if let Some(initializer) = initializer {
         let mut initialized = call_model(
             shared,
             &frame,
             &TaskState::new(),
             checkpoint,
-            "xdp_initialize",
+            initializer,
             &[bv(isa, 8)],
         )?;
         if initialized.len() != 1 {
@@ -603,8 +617,8 @@ fn with_initial<T>(
         if !matches!(value, Value::Bool(true)) {
             return Err("XDP model refused the ISA or entry binding".into());
         }
-        if matches!(binding.isa, Isa::Ebpf) {
-            // The Sail exporter represents the empty list literal as an
+        if initializer == "xdp_initialize_ebpf" {
+            // The upstream eBPF exporter represents the empty list literal as an
             // uninitialized Jib local. Materialize its initial Isla value,
             // as the single-object evaluator does at an empty call boundary.
             let control_id = name(shared, "runtime_control")?;

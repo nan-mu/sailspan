@@ -20,7 +20,9 @@ The Node executor supplies the two slots of an LDDW together, and
 slot PC stays in the upstream register during execution. The adapter
 converts between that PC and the byte addresses used by Nodes. Static
 helper requests carry the five upstream GPRs and the current R10 frame
-to shared Sail. Internal calls use the upstream continuation. The
+to shared Sail. The helper reads a stack key from the current captured
+frame. Pointers into an unmodeled caller frame leave an obligation.
+Internal calls use the upstream continuation. The
 current XDP backing allows the initial frame and one callee frame.
 
 Two clean build probes produced byte-identical Jib after alpha-renaming
@@ -76,8 +78,12 @@ use one XDP snapshot and pass the requested bytes to the upstream
 fragments. Missing bytes, partial completion, unsupported RAM
 operations, and traps leave open obligations. The diagnostic platform
 starts with no pending timer deadline or enabled interrupts and resets
-the retirement counter and filter. The host dispatcher, release platform,
-and full program proof composition remain open.
+the retirement counter and filter. A bound dispatcher may receive a real upstream link edge carrying the
+five ILP32 arguments and current caller frame. The adapter tracks reads of
+caller-saved registers until the actual instructions overwrite them.
+Lookup is modeled in shared Sail. The host return sentinel requires an
+upstream JALR through the ABI return register. The release platform and
+whole-matrix proof composition remain open.
 
 ```sh
 ./model/rebuild-rv32-xdp-probe.sh
