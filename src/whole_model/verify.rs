@@ -407,10 +407,20 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         let mut helper_call_sites = None;
         let replay = |model: &BTreeMap<String, String>| {
             let input = concrete(model).map_err(|e| e.to_string())?;
-            let left = left.execute(&limits, Some(&input));
-            let right = right.execute(&limits, Some(&input));
-            helper_call_sites = helper_site_evidence(&left, &right);
-            Ok((left, right))
+            if let Some(expected) = &replay_values {
+                if &input != expected {
+                    return Err("replay solver selected a different input".into());
+                }
+                // The standalone command already executed both models with
+                // this exact input, independently of the archived report.
+                helper_call_sites = helper_site_evidence(&a, &b);
+                Ok((a.clone(), b.clone()))
+            } else {
+                let left = left.execute(&limits, Some(&input));
+                let right = right.execute(&limits, Some(&input));
+                helper_call_sites = helper_site_evidence(&left, &right);
+                Ok((left, right))
+            }
         };
         let report = match witness_scope {
             Some(pins) => equivalence::verify_witness_with_replay(&contract, &a, &b, pins, replay),

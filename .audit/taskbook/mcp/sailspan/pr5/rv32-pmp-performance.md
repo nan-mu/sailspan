@@ -135,3 +135,16 @@ validated both sequences directly from the published bytes and
 accepted the agreed zero code base. Hexadecimal and decimal LLVM
 immediate formatting agreed. Both certificate checks passed; the
 standalone replay status is recorded with the reproduced reports.
+
+On standalone replay, the verifier has already executed both models
+with the exact input recovered from the report. It checks that the
+solver selected that input and uses the fresh executions for replay
+confirmation. Witness search still runs separate concrete executions
+after finding a candidate. The verified `noop` AOT replay reproduced
+the previous standalone report byte-for-byte while reducing its elapsed
+time from 59.09 s to 36.90 s in the two release checks. The helper
+snapshot tampering tests still reject changes on both replay entry points.
+
+All 24 original EXB2 short controls completed with zero obligations.
+Independent Z3 processes confirmed the 144 exported queries, six per
+control.
