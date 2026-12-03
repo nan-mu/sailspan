@@ -108,3 +108,30 @@ the same complete `noop-jit-short` pair before and after this change.
 The six compared reports were byte-for-byte identical. A separate Z3
 process rechecked 34 formulas across those cases. The original-domain
 ranked comparison retained both of its existing RV32 obligations.
+
+## Projecting unused constructor selectors
+
+After the step optimizations, the `noop` AOT witness run reached
+the coverage query. Z3 timed out on its 926 existentially quantified
+private constructor selectors. The same domains were costly when
+searching for a shared difference.
+
+The path binder now eliminates a private 32-bit selector when it
+has one nonempty constructor domain and is absent from every other
+conjunct and observation. Dependencies through named definitions and
+helper observations are checked transitively. The original Sail
+trace is retained. The projection preserves the set of reachable
+logical inputs and observations, since each omitted selector can take
+any member of its independent domain. A test exercises a selector
+that determines the return action through an intermediate definition.
+
+The `noop` and `copy` AOT release comparisons completed with
+`different` on their original 0–8258-byte contracts. Each run used
+the manifest's legal full-size witness subdomain. Their complete
+ordered event sequences match the historical proofs, with 41 events
+on each side for `noop` and 49 for `copy`. Independent Z3 processes
+rechecked all 34 verification queries. The raw-machine oracle
+validated both sequences directly from the published bytes and
+accepted the agreed zero code base. Hexadecimal and decimal LLVM
+immediate formatting agreed. Both certificate checks passed; the
+standalone replay status is recorded with the reproduced reports.

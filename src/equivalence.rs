@@ -155,8 +155,20 @@ fn prepare(
         .iter()
         .enumerate()
         .map(|(i, path)| {
-            let relation = BoundRelation::new(&path.relation, &format!("{side}_{i}"), inputs)
-                .map_err(|e| format!("{side} path {i}: {e}"))?;
+            let observed = path
+                .observations
+                .iter()
+                .flat_map(|event| event.fields.values())
+                .chain(
+                    path.helper_calls
+                        .iter()
+                        .flat_map(|call| call.arguments.iter().chain(&call.frame_bytes)),
+                )
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            let relation =
+                BoundRelation::new(&path.relation, &format!("{side}_{i}"), inputs, &observed)
+                    .map_err(|e| format!("{side} path {i}: {e}"))?;
             let observations = path
                 .observations
                 .iter()
@@ -228,7 +240,7 @@ fn check_obligations(
         let purpose = format!("{side} obligation {i} reachability");
         let reachable = obligation.relation.as_ref().map(|relation| {
             let relation =
-                BoundRelation::new(relation, &format!("__{side}_obligation_{i}"), inputs)?;
+                BoundRelation::new(relation, &format!("__{side}_obligation_{i}"), inputs, &[])?;
             report.query(
                 &purpose,
                 format!(
@@ -417,7 +429,7 @@ fn evaluate(
         let Some(relation) = &obligation.relation else {
             return Ok(());
         };
-        let path = BoundRelation::new(relation, &format!("__pending_{i}"), &inputs)?;
+        let path = BoundRelation::new(relation, &format!("__pending_{i}"), &inputs, &[])?;
         witness_domain.push_str(&path.commands);
         witness_domain.push_str(&format!("(assert (not {}))\n", path.coverage));
     }

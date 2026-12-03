@@ -66,6 +66,22 @@ fn branch_partitions_can_cover_the_same_shared_input() {
 }
 
 #[test]
+fn constructor_domains_that_determine_observations_stay_in_the_proof() {
+    let left = execution(vec![path("true", "#x0000002a", false)]);
+    let mut right = path("(or (= tag #x0000002a) false)", "alias", false);
+    right
+        .relation
+        .smtlib
+        .push_str("(declare-const tag (_ BitVec 32))\n(define-fun alias () (_ BitVec 32) tag)\n");
+    let report = verify(&contract("true"), &left, &execution(vec![right]));
+    assert!(
+        matches!(report.verdict, Verdict::Equivalent),
+        "{:?}",
+        report.obligations
+    );
+}
+
+#[test]
 fn same_final_action_can_hide_a_write_on_one_input() {
     let left = execution(vec![path("true", "#x02", false)]);
     let right = execution(vec![
