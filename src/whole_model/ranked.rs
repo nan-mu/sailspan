@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use isla_lib::{
     bitvector::b129::B129,
     executor::{freeze_frame, unfreeze_frame},
+    ir::Name,
     primop_util::smt_value,
     smt::{
-        Sym,
+        Event, Sym,
         smtlib::{Exp, Ty, bits64},
     },
 };
@@ -88,7 +89,7 @@ fn walk<'a>(
     initial: MachineState<'a>,
     max_steps: usize,
     coverage: &mut Coverage,
-    mut observe: impl FnMut(u64, &MachineState<'a>, &Solver<B129>),
+    mut observe: impl FnMut(u64, &MachineState<'a>, &Solver<B129>) -> Result<(), String>,
     mut at_cut: impl FnMut(u64, u64, &MachineState<'a>) -> Result<(), String>,
 ) -> Result<Segment, String> {
     let mut segment = Segment::default();
@@ -117,10 +118,7 @@ fn walk<'a>(
                 state,
                 remaining_steps: max_steps.saturating_sub(steps - 1),
             },
-            |state, outcome| {
-                observe(pc, state, outcome);
-                Ok(())
-            },
+            |state, outcome| observe(pc, state, outcome),
         )?;
         if output.is_empty() {
             return Err(format!("no modeled successor at reachable PC {pc:#x}"));
@@ -325,6 +323,122 @@ fn lex_decreases(after: Vec<Term>, before: Vec<Term>) -> Term {
         })
 }
 
+/// At a cut, every register is either generalized, reconstructed from the
+/// logical state, or checked against its initialized value on every incoming
+/// path. The actual upstream step executes for every segment.
+struct UpstreamCut {
+    mirrored: Vec<Name>,
+    pc: Name,
+    scratch: Vec<Name>,
+    preserved: Vec<(Name, Option<Value>)>,
+}
+
+impl UpstreamCut {
+    fn from_initial(shared: &State, initial: &MachineState) -> Result<Self, String> {
+        let mirrored = (0..=10)
+            .map(|index| name(shared, &format!("r{index}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let pc = name(shared, "PC")?;
+        let scratch = ["xdp_event", "xdp_event2", "xdp_ebpf_word"]
+            .iter()
+            .map(|field| name(shared, field))
+            .collect::<Result<Vec<_>, _>>()?;
+        let generalized = [
+            "xdp_pc",
+            "xdp_len",
+            "xdp_regs",
+            "xdp_packet",
+            "xdp_stack",
+            "xdp_ctx_extra",
+        ]
+        .iter()
+        .map(|field| name(shared, field))
+        .collect::<Result<Vec<_>, _>>()?;
+
+        let mut preserved = Vec::new();
+        for (&register, _) in initial.frame.regs() {
+            if mirrored.contains(&register)
+                || scratch.contains(&register)
+                || generalized.contains(&register)
+                || register == pc
+            {
+                continue;
+            }
+            let value = reg(&initial.frame, register).cloned();
+            if value.as_ref().is_some_and(Value::is_symbolic) {
+                return Err("upstream cut omits an initialized symbolic register".into());
+            }
+            preserved.push((register, value));
+        }
+        Ok(Self {
+            mirrored,
+            pc,
+            scratch,
+            preserved,
+        })
+    }
+
+    fn assign<'a>(
+        &self,
+        state: &State<'a>,
+        frame: &mut super::super::Frame<'a>,
+        pc: u64,
+        registers: &[Value],
+        fresh: &mut impl FnMut(u32) -> Value,
+    ) -> Result<(), String> {
+        frame
+            .regs_mut()
+            .assign(self.pc, Value::I128(i128::from(pc / 8)), state);
+        for (&dst, value) in self.mirrored.iter().zip(registers) {
+            frame.regs_mut().assign(dst, value.clone(), state);
+        }
+        for &event in &self.scratch[..2] {
+            let fields = [
+                ("kind", 8),
+                ("offset", 64),
+                ("width", 8),
+                ("value", 64),
+                ("map_id", 64),
+                ("key", 32),
+            ]
+            .into_iter()
+            .map(|(field, width)| Ok((name(state, field)?, fresh(width))))
+            .collect::<Result<_, String>>()?;
+            frame.regs_mut().assign(event, Value::Struct(fields), state);
+        }
+        frame.regs_mut().assign(self.scratch[2], fresh(64), state);
+        Ok(())
+    }
+
+    fn check(&self, shared: &State, state: &MachineState, successor: u64) -> Result<(), String> {
+        let registers = vector(shared, state, "xdp_regs")?;
+        if reg(&state.frame, self.pc) != Some(&Value::I128(i128::from(successor / 8)))
+            || self
+                .mirrored
+                .iter()
+                .zip(registers)
+                .any(|(&architectural, exported)| {
+                    reg(&state.frame, architectural) != Some(exported)
+                })
+        {
+            return Err(format!(
+                "upstream architectural state disagrees at cut {successor:#x}"
+            ));
+        }
+        if let Some((id, _)) = self
+            .preserved
+            .iter()
+            .find(|(register, expected)| reg(&state.frame, *register) != expected.as_ref())
+        {
+            return Err(format!(
+                "unrepresented upstream register {} changed at cut {successor:#x}",
+                shared.symtab.to_str_demangled(*id)
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn arbitrary_cut<'a>(
     shared: &State<'a>,
     initial: &MachineState<'a>,
@@ -332,6 +446,7 @@ fn arbitrary_cut<'a>(
     cut: &Cut,
     bounds: &[u64],
     capacity: usize,
+    upstream: Option<&UpstreamCut>,
 ) -> Result<(MachineState<'a>, Vec<Term>), String> {
     let mut frame = unfreeze_frame(&freeze_frame(&initial.frame));
     let ctx = smt::Context::new(smt::Config::new());
@@ -365,6 +480,9 @@ fn arbitrary_cut<'a>(
             }
             _ => {}
         }
+    }
+    if let Some(upstream) = upstream {
+        upstream.assign(shared, &mut frame, pc, &regs, &mut fresh)?;
     }
     for (ident, value) in [
         ("xdp_pc", bv(pc, 64)),
@@ -438,8 +556,16 @@ fn prove_ranked(
     jit: Option<&JitValidation>,
 ) -> Result<RankedProof, String> {
     use super::super::{image::Image, validate_binding};
+    use sha2::{Digest, Sha256};
+    const UPSTREAM_EBPF: &str = "b51df1f05e1e4a289afc3f1b709a785a3c66bd994bf01fc1490a40e0fc544d00";
+    let upstream_model = format!("{:x}", Sha256::digest(ir.as_bytes())) == UPSTREAM_EBPF;
+    let eligible_model = if upstream_model {
+        jit.is_none()
+    } else {
+        super::super::is_reviewed_model(ir)
+    };
     if limits.packet_capacity > MAX_PACKET_LENGTH
-        || !super::super::is_reviewed_model(ir)
+        || !eligible_model
         || !matches!(binding.isa, Isa::Ebpf)
         || binding.map.is_some()
         || binding.lookup_target.is_some()
@@ -491,6 +617,9 @@ fn prove_ranked(
                     task: TaskState::new(),
                     remaining_expansions: limits.max_paths,
                 };
+                let upstream = upstream_model
+                    .then(|| UpstreamCut::from_initial(shared, &initial))
+                    .transpose()?;
                 let template = MachineState {
                     frame: unfreeze_frame(&freeze_frame(&initial.frame)),
                     checkpoint: initial.checkpoint.clone(),
@@ -499,9 +628,17 @@ fn prove_ranked(
                 let mut queries = Vec::new();
                 let mut jit_memory = jit.map(|_| JitMemory::default());
                 let mut observe = |start, pc, state: &MachineState<'_>, outcome: &Solver<B129>| {
+                    if upstream.is_some()
+                        && outcome.trace().to_vec().iter().any(|event| {
+                            matches!(event, Event::ReadMem { .. } | Event::WriteMem { .. })
+                        })
+                    {
+                        return Err(format!("unrepresented memory event at upstream PC {pc:#x}"));
+                    }
                     if let (Some(memory), Some(jit)) = (&mut jit_memory, jit) {
                         memory.observe(shared, state, outcome, binding, pc, start, jit);
                     }
+                    Ok(())
                 };
                 let entry_segment = walk(
                     &mut evaluator,
@@ -511,6 +648,9 @@ fn prove_ranked(
                     &mut coverage,
                     |pc, state, outcome| observe(image.entry, pc, state, outcome),
                     |from, to, state| {
+                        if let Some(upstream) = &upstream {
+                            upstream.check(shared, state, to)?;
+                        }
                         let (claim, _) = cuts[&to].evaluate(shared, state, bounds)?;
                         queries.push(prove(
                             shared,
@@ -531,6 +671,7 @@ fn prove_ranked(
                         cut,
                         bounds,
                         limits.packet_capacity,
+                        upstream.as_ref(),
                     )?;
                     let segment = walk(
                         &mut evaluator,
@@ -540,6 +681,9 @@ fn prove_ranked(
                         &mut coverage,
                         |pc, state, outcome| observe(start, pc, state, outcome),
                         |from, to, state| {
+                            if let Some(upstream) = &upstream {
+                                upstream.check(shared, state, to)?;
+                            }
                             let (invariant, next_rank) =
                                 cuts[&to].evaluate(shared, state, bounds)?;
                             let claim = and(invariant, lex_decreases(next_rank, rank.clone()));

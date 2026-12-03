@@ -11,13 +11,13 @@ fn ebpf(file: &str, entry: &str) -> Value {
 }
 
 fn verify(left: Value, right: Value, contract: Value) -> Value {
+    verify_manifest(&json!({"left":left,"right":right,"contract":contract}))
+}
+
+fn verify_manifest(manifest: &Value) -> Value {
     let tmp = tempfile::tempdir().unwrap();
     let pair = tmp.path().join("pair.json");
-    fs::write(
-        &pair,
-        json!({"left":left,"right":right,"contract":contract}).to_string(),
-    )
-    .unwrap();
+    fs::write(&pair, manifest.to_string()).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_sailspan"))
         .arg("verify")
         .arg(pair)
@@ -218,5 +218,39 @@ fn upstream_rv32_splits_a_misaligned_word_and_reads_it_back() {
         );
         let r = &result["result"];
         assert_eq!(r["verdict"], "equivalent", "{}", r["obligations"]);
+    }
+}
+
+#[test]
+fn upstream_ranked_cut_requires_the_actual_counter_to_decrease_the_rank() {
+    let tmp = tempfile::tempdir().unwrap();
+    let certificate = tmp.path().join("ranked.json");
+    let part = ebpf("upstream_xdp/bpf.o", "rank_loop");
+    let manifest = json!({
+        "left":part, "right":part, "contract":{"max_packet_length":0},
+        "ranked_certificate":certificate, "max_steps":3
+    });
+    let mut cuts = json!({
+        "rank_bounds":[4],
+        "cuts":{"120":{
+            "invariant":[{"lt":[{"register":0},{"constant":4}]}],
+            "rank":[{"sub":[{"constant":4},{"register":0}]}]
+        }}
+    });
+    fs::write(&certificate, cuts.to_string()).unwrap();
+    let established = verify_manifest(&manifest);
+    assert_eq!(established["result"]["verdict"], "equivalent");
+    assert!(established["termination"]["left"]["established"].is_object());
+
+    cuts["cuts"]["120"]["rank"] = json!([{"constant":4}]);
+    fs::write(&certificate, cuts.to_string()).unwrap();
+    let rejected = verify_manifest(&manifest);
+    assert_eq!(rejected["result"]["verdict"], "undecided");
+    for side in ["left", "right"] {
+        assert!(
+            rejected["termination"][side]["unavailable"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("decrease rank") && reason.contains("Sat"))
+        );
     }
 }

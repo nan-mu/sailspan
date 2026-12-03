@@ -32,3 +32,13 @@ split_store:
     r0 = 2
     exit
 .size split_store, .-split_store
+
+.globl rank_loop
+.type rank_loop,@function
+rank_loop:
+    r0 = 0
+.L_rank_loop:
+    r0 += 1
+    if r0 < 4 goto .L_rank_loop
+    exit
+.size rank_loop, .-rank_loop

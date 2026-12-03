@@ -19,3 +19,6 @@ from the context and write the single byte 55 or 56 at offset zero.
 The split control writes a word starting at offset 15, crossing the
 generic RAM profile's 16-byte atomicity granule. It reads the word
 back and checks its exact value through the return action.
+
+The eBPF rank loop starts at object offset 112. Its addition at 120 is
+the cut in the CLI rank-control test. The loop exits with action 4.
