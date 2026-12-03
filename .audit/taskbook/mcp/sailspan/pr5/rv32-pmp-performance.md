@@ -83,3 +83,28 @@ identical to the preceding implementation. In the same benchmark
 environment the 32-step run improved from 6.94 s to 3.57 s, and the
 short control completed in 34.22 s. This changes neither the original
 JIT proof obligations nor the 8258-byte contract.
+
+## Independent constructor constraints
+
+Profiling the upstream execution found that many straight-line
+transitions add only independent constructor tags. Isla represents a
+symbolic union by a fresh 32-bit selector with a nonempty disjunction
+of constructor literals. A satisfying model for the checked prefix
+extends by choosing one listed constructor for each new selector.
+Declarations and constant definitions then extend that model without
+restricting the old symbols.
+
+The verifier checks that the outcome contains the exact checked prefix
+and that each new domain constrains a distinct newly declared tag.
+It checks that the new bindings are fresh relative to the old trace.
+Any other assertion goes to the normal solver. All trace events and
+exported formulas remain available for rechecking. Tests cover false
+assertions, a constraint on a prefix symbol, conflicting domains on one
+selector, a nonliteral constructor expression, and an unrelated prefix.
+The actual Sail infeasible-step control still reports an uncovered path.
+
+The independent scratch comparison measured 37.01 s and 7.64 s for
+the same complete `noop-jit-short` pair before and after this change.
+The six compared reports were byte-for-byte identical. A separate Z3
+process rechecked 34 formulas across those cases. The original-domain
+ranked comparison retained both of its existing RV32 obligations.

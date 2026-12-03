@@ -20,6 +20,8 @@ use crate::{
     relation::{self, Inputs},
 };
 
+#[path = "fresh_domains.rs"]
+mod fresh_domains;
 #[path = "ranked.rs"]
 pub(super) mod ranked;
 #[path = "termination.rs"]
@@ -211,6 +213,7 @@ impl<'a> Evaluator<'a, '_> {
                 );
             }
         }
+        let prefix = fresh_domains::sat_prefix(&input.state.checkpoint);
         let outcomes = collect_model(
             self.shared,
             &input.state.frame,
@@ -223,7 +226,12 @@ impl<'a> Evaluator<'a, '_> {
                 bv(instruction.extra, 64),
             ],
             |outcome, solver| -> Result<Option<LocalOutput<'a>>, String> {
-                match solver.check_sat(SourceLoc::unknown()) {
+                let status = if fresh_domains::extends_sat(&prefix, solver.trace()) {
+                    SmtResult::Sat
+                } else {
+                    solver.check_sat(SourceLoc::unknown())
+                };
+                match status {
                     SmtResult::Unsat => return Ok(None),
                     SmtResult::Unknown => {
                         return Ok(Some(fail(
