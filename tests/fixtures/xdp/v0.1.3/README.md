@@ -12,8 +12,9 @@ python3 scripts/release_matrix.py /tmp/libbpf-mcu-v013 /tmp/sailspan-v013-result
 ```
 
 The runner and acceptance checker expect `ebpf-xdp.ir` and `rv32-xdp.ir` in
-`model/` by default. `rv32-xdp.ir` must come from the release platform
-configuration. The RV32 probe is for development diagnostics. Use
+`model/` by default. `./model/rebuild-rv32-xdp.sh` builds the
+chip-independent RV32IMC release model. The portable slot and its separately
+identified helper symbol are zero-based. Use
 `--pr4-baseline` on both commands to explicitly reproduce the historical
 single-model PR4 results. `--model-dir` selects a rebuild directory. The
 upstream files must match the release builds in the trusted checkout.

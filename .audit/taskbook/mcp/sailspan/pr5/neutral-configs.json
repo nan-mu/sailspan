@@ -1,0 +1,137 @@
+{
+  "packet-empty": {
+    "verdict": "equivalent",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "source_sha256": "b60fa8c11b450621f451218faa46c5067099e5c4b976a1b94ede7e32f88d4a2b",
+    "target_sha256": "4709f4cb1a4e0c7fdb133c222962eabff27bbbb6078c934e0a594c75a9fac144",
+    "model_sha256": [
+      "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+      "e878d4ddb100e65ce8168384be179b82a64a33d3b1e549bcc58c1b53328f9d88"
+    ],
+    "queries": 6,
+    "certificate_queries": 0,
+    "report_sha256": "d6fdeaff10a2ef74337a3e232c09ca6d3d571b82123ed9de3105583ba861ad20"
+  },
+  "packet-range": {
+    "verdict": "different",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 64,
+      "min_packet_length": 1,
+      "parameters": {}
+    },
+    "source_sha256": "b60fa8c11b450621f451218faa46c5067099e5c4b976a1b94ede7e32f88d4a2b",
+    "target_sha256": "4709f4cb1a4e0c7fdb133c222962eabff27bbbb6078c934e0a594c75a9fac144",
+    "model_sha256": [
+      "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+      "e878d4ddb100e65ce8168384be179b82a64a33d3b1e549bcc58c1b53328f9d88"
+    ],
+    "queries": 16,
+    "certificate_queries": 6,
+    "report_sha256": "683355b51fdc7c6792babe5fed55a9f23a418a1f17796351a446aebde07d6190"
+  },
+  "packet-capacity": {
+    "verdict": "equivalent",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 8258,
+      "min_packet_length": 8258,
+      "parameters": {}
+    },
+    "source_sha256": "b60fa8c11b450621f451218faa46c5067099e5c4b976a1b94ede7e32f88d4a2b",
+    "target_sha256": "4709f4cb1a4e0c7fdb133c222962eabff27bbbb6078c934e0a594c75a9fac144",
+    "model_sha256": [
+      "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+      "e878d4ddb100e65ce8168384be179b82a64a33d3b1e549bcc58c1b53328f9d88"
+    ],
+    "queries": 6,
+    "certificate_queries": 0,
+    "report_sha256": "9da281473fa2145000a1452698a632d9108a78f33a8f428f09fb2685adc26b16"
+  },
+  "map-array": {
+    "verdict": "equivalent",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": {
+        "entries": 4,
+        "id": 7,
+        "kind": "array",
+        "value_bytes": 4
+      },
+      "max_packet_length": 8,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "source_sha256": "ce08a7ee57ac392dcbbe75cc2dbdb45101ec3cc56a7bda2f36d64e0d0be7e0cf",
+    "target_sha256": "de02a3fd208a53dc781498275c8df8a9897dd82fc35d159112916c7856a7c3ae",
+    "model_sha256": [
+      "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+      "e878d4ddb100e65ce8168384be179b82a64a33d3b1e549bcc58c1b53328f9d88"
+    ],
+    "queries": 6,
+    "certificate_queries": 0,
+    "report_sha256": "e31eadc6dd698e8192d9b347a1cf1774e0efceb23f7b6a2e25825686fd9e448e"
+  },
+  "map-array-jit": {
+    "verdict": "equivalent",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": {
+        "entries": 4,
+        "id": 7,
+        "kind": "array",
+        "value_bytes": 4
+      },
+      "max_packet_length": 8,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "source_sha256": "ce08a7ee57ac392dcbbe75cc2dbdb45101ec3cc56a7bda2f36d64e0d0be7e0cf",
+    "target_sha256": "49fe348159adae24cfd12104a2ad4e38e754d2bf69ab9ba59e4ac9218e58ff44",
+    "model_sha256": [
+      "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+      "e878d4ddb100e65ce8168384be179b82a64a33d3b1e549bcc58c1b53328f9d88"
+    ],
+    "queries": 6,
+    "certificate_queries": 0,
+    "report_sha256": "99814e04eb5cd015c21db95a14bec57e5c48059c68f1c4782bedf109a6b3b7d1"
+  },
+  "map-hash": {
+    "verdict": "equivalent",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": {
+        "entries": 8,
+        "id": 7,
+        "kind": "hash",
+        "value_bytes": 4
+      },
+      "max_packet_length": 8,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "source_sha256": "fdc1f67cfb7067529c7dfd471b12d8a7a505e208fd375ab904d06cf7d4c5e0dd",
+    "target_sha256": "de02a3fd208a53dc781498275c8df8a9897dd82fc35d159112916c7856a7c3ae",
+    "model_sha256": [
+      "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+      "e878d4ddb100e65ce8168384be179b82a64a33d3b1e549bcc58c1b53328f9d88"
+    ],
+    "queries": 6,
+    "certificate_queries": 0,
+    "report_sha256": "904c1cea10c2348dd0ead5d430b1f8dc4e2012a63a0ae8231181df4479f8c4e5"
+  }
+}

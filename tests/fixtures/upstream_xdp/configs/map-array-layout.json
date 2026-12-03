@@ -1,0 +1,45 @@
+{
+  "schema": "libbpf-mcu.portable-image.v1",
+  "program": "zero-helper-array",
+  "mode": "llvm-aot",
+  "base": 0,
+  "entry_offset": 48,
+  "alignment": 4,
+  "regions": [
+    {
+      "name": "text",
+      "kind": "code",
+      "offset": 0,
+      "size": 52,
+      "alignment": 4
+    },
+    {
+      "name": "counters",
+      "kind": "maps",
+      "offset": 64,
+      "size": 8,
+      "alignment": 4
+    }
+  ],
+  "maps": [
+    {
+      "name": "counters",
+      "map_type": 2,
+      "len": 4,
+      "offset": 64,
+      "placeholder_bytes": 8,
+      "key_layout": null,
+      "value_layout": [
+        32
+      ]
+    }
+  ],
+  "fixups": [
+    {
+      "offset": 24,
+      "kind": "call-pcrel",
+      "target": "helper_dispatcher",
+      "addend": 0
+    }
+  ]
+}

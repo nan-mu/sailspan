@@ -432,3 +432,54 @@ fn upstream_ebpf_internal_continuation_tracks_register_lifetime() {
         );
     }
 }
+
+#[test]
+fn chip_independent_configs_keep_explicit_contracts_and_zero_based_symbols() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upstream_xdp/configs");
+    for (file, expected) in [
+        ("packet-empty.json", "equivalent"),
+        ("packet-range.json", "different"),
+        ("packet-capacity.json", "equivalent"),
+        ("map-array.json", "equivalent"),
+        ("map-array-jit.json", "equivalent"),
+        ("map-hash.json", "equivalent"),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_sailspan"))
+            .arg("verify")
+            .arg(root.join(file))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{file}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(
+            report["result"]["verdict"], expected,
+            "{file}: {}",
+            report["result"]["obligations"]
+        );
+        if expected == "different" {
+            let witness = &report["result"]["counterexample"];
+            assert_eq!(witness["first_difference"], 0);
+            assert_eq!(witness["left"][0]["kind"], "packet_write");
+            assert_eq!(witness["right"][0]["kind"], "packet_write");
+        }
+    }
+
+    let mut branch = rv32("branch-to-slot-zero.bin");
+    branch["model"] = json!(Path::new(env!("CARGO_MANIFEST_DIR")).join("model/rv32-xdp.ir"));
+    branch["binding"]["code_base"] = json!(0);
+    branch["binding"]["entry"] = json!("4");
+    let result = verify(
+        ebpf("xdp/actions.o", "pass"),
+        branch,
+        json!({"max_packet_length":0}),
+    );
+    assert_eq!(
+        result["result"]["verdict"], "equivalent",
+        "an ordinary branch to slot offset zero: {}",
+        result["result"]["obligations"]
+    );
+}

@@ -9,9 +9,13 @@ struct ctx {
 #define MAP_TYPE 2
 #endif
 
+#ifndef MAP_ENTRIES
+#define MAP_ENTRIES 2
+#endif
+
 struct {
     u32 type, key_size, value_size, max_entries;
-} counters SEC(".maps") = {MAP_TYPE, 4, 4, 2};
+} counters SEC(".maps") = {MAP_TYPE, 4, 4, MAP_ENTRIES};
 
 static volatile u32 *(*const lookup)(void *, const u32 *) = (void *)1;
 

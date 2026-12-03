@@ -1,6 +1,8 @@
 // Keep upstream fetch, execution and retirement. The platform supplies an
 // immutable code window and recognizes only the bound external ABI edges.
 register xdp_jit_frame : bool = false
+register rv32_zero_helper_enabled : bool = false
+register rv32_zero_helper_site : bool = false
 register rv32_frame_top : bits(64) = 0x0000000000000000
 register rv32_frame_return : bits(64) = 0x0000000000000000
 register rv32_frame_known : bool = true
@@ -86,9 +88,11 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
          & (link & 0x00000000fffffffe) == target then
         xdp_emit(0x01,sail_zeros(64),0,zero_extend(X(Regno(10))))
       else xdp_unsupported(word)
-    } else if target == xdp_lookup_target & xdp_lookup_target != sail_zeros(64) then {
-      if called then rv32_dispatch_helper(link,word) else xdp_unsupported(word)
-    } else if xdp_lookup_target != sail_zeros(64) then {
+    } else if rv32_zero_helper_site |
+              (target == xdp_lookup_target & xdp_lookup_target != sail_zeros(64)) then {
+      if called & target == xdp_lookup_target then rv32_dispatch_helper(link,word)
+      else xdp_unsupported(word)
+    } else if rv32_zero_helper_enabled | xdp_lookup_target != sail_zeros(64) then {
       if called then {
         if rv32_frame_return != sail_zeros(64) then rv32_frame_known = false
         else {

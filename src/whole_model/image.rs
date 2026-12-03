@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use object::{Object, ObjectSection, SectionIndex};
 
@@ -23,6 +23,7 @@ pub(crate) struct Image {
     pub(super) regions: BTreeMap<u64, Region>,
     pub rodata: Option<(u64, Vec<u8>)>,
     pub(super) jit_frame: bool,
+    pub(super) zero_helper_calls: BTreeSet<u64>,
 }
 
 impl Image {
@@ -229,6 +230,7 @@ impl Image {
             regions,
             rodata: None,
             jit_frame: false,
+            zero_helper_calls: BTreeSet::new(),
         })
     }
 
@@ -260,18 +262,31 @@ impl Image {
             );
         }
         if let Some(target) = binding.lookup_target
-            && (target == 0
-                || !target.is_multiple_of(2)
-                || target >= 0xfffffffe
-                || (binding.code_base..end).contains(&target))
+            && (if target == 0 {
+                binding.code_base != 0 || layout.is_none()
+            } else {
+                !target.is_multiple_of(2)
+                    || target >= 0xfffffffe
+                    || (binding.code_base..end).contains(&target)
+            })
         {
-            return Err("RV32 helper target must be a nonzero, aligned external address".into());
+            return Err(
+                "RV32 helper target must be external or zero with a zero-based portable slot"
+                    .into(),
+            );
         }
         // The C extension permits a halfword-aligned PC. If control transfers
         // into the second half of a word, the bytes at that new PC are fetched.
         let parsed = layout
             .map(|layout| portable::bind(layout, machine, binding, map, entry))
             .transpose()?;
+        let zero_helper_calls = parsed
+            .as_ref()
+            .map(|bound| bound.zero_helper_calls.clone())
+            .unwrap_or_default();
+        if binding.lookup_target == Some(0) && zero_helper_calls.is_empty() {
+            return Err("zero helper target requires a validated dispatcher relocation".into());
+        }
         let fallback_code = std::iter::once(0..machine.len()).collect::<Vec<_>>();
         let (code, machine, rodata) = match &parsed {
             Some(bound) => (
@@ -328,6 +343,7 @@ impl Image {
             instructions,
             rodata,
             jit_frame: parsed.as_ref().is_some_and(|bound| bound.jit_frame),
+            zero_helper_calls,
         })
     }
 }

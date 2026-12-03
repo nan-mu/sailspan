@@ -21,15 +21,17 @@ The normal CLI accepted the rank in a short independent machine fixture
 and rejected its constant-rank mutation with a satisfiable back-edge
 obligation. The mutated manifest returned `undecided`.
 
-For reproduction, prepare the original release inputs using
-[`prepare_matrix`](../../../../../scripts/release_matrix.py), set both model
-paths in each of the eight `*-ebpf.pair.json` manifests to the rebuilt
-[`ebpf-xdp.ir`](../../../../../model/ebpf-xdp.ir), and use
-[`noop-upstream-ranked.json`](../../../../../tests/fixtures/xdp/v0.1.3/noop-upstream-ranked.json)
-in place of the noop single-loop hint. The remaining seven certificates,
-the program bytes, bindings, and contracts come from the original
-release inventory. Re-run `sailspan verify` for each pair. Fresh Z3 processes
-confirmed 324 UNSAT induction queries and eight SAT contract queries.
+For reproduction, prepare the original release inputs with
+[`prepare_matrix`](../../../../../scripts/release_matrix.py) in upstream
+mode and run `sailspan verify` for each `*-ebpf.pair.json` manifest.
+The runner selects the upstream noop ranked candidate. The remaining
+seven candidates, program bytes, bindings, and contracts come from the
+original release intake. Fresh Z3 processes confirmed 324 UNSAT induction
+queries and eight SAT contract queries.
+
+The five original network ELF/interpreter pairs and eight EXB2 interpreter
+short controls also passed the strict per-row proof replay. Combined, the
+21 eBPF comparisons used 410 independently rechecked queries.
 
 These results cover eBPF ELF/interpreter lockstep. Native JIT translation
 and release-platform obligations remain open.

@@ -1,0 +1,27 @@
+{
+  "left": {
+    "program": "../bpf.o",
+    "model": "../../../../model/ebpf-xdp.ir",
+    "binding": {
+      "isa": "ebpf",
+      "entry": "store56",
+      "packet_base": 131072,
+      "ctx_base": 196608,
+      "stack_top": 262144
+    }
+  },
+  "right": {
+    "program": "../store.bin",
+    "model": "../../../../model/rv32-xdp.ir",
+    "binding": {
+      "isa": "rv32",
+      "entry": "0",
+      "packet_base": 131072,
+      "ctx_base": 196608,
+      "stack_top": 262144
+    }
+  },
+  "contract": {
+    "max_packet_length": 0
+  }
+}

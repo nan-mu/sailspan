@@ -33,3 +33,19 @@ Assemble `boundary.S` for `return.bin`. The `FALLTHROUGH=1` and
 `BRANCH=1` variants generate `fallthrough.bin` and `branch.bin`.
 The CLI loads each at a position where the final local word ends
 exactly at the host sentinel.
+
+The `configs/` manifests use the chip-independent `model/rv32-xdp.ir`.
+Both portable map layouts replicate the actual AOT relocation shell:
+jump from the relocated instruction to the zero-valued dispatcher
+symbol, call with the current stack key, and resume at the ABI link.
+The JIT control uses an absolute helper relocation and its native
+stack frame. The separate slot-zero branch is ordinary native control flow.
+
+```sh
+llvm-mc -triple=riscv32 -mattr=+m,+c -filetype=obj zero-helper.S -o /tmp/zero-helper.o
+llvm-objcopy -O binary --only-section=.text /tmp/zero-helper.o zero-helper.bin
+llvm-objcopy -O binary --only-section=.text.jit_zero /tmp/zero-helper.o zero-helper-jit.bin
+llvm-objcopy -O binary --only-section=.text.slot_zero /tmp/zero-helper.o branch-to-slot-zero.bin
+clang -target bpfel -O2 -DMAP_TYPE=2 -DMAP_ENTRIES=4 -c ../whole_state/programs.c -o map-array.o
+clang -target bpfel -O2 -DMAP_TYPE=1 -DMAP_ENTRIES=8 -c ../whole_state/programs.c -o map-hash.o
+```

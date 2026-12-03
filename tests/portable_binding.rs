@@ -79,3 +79,34 @@ fn interpreter_map_descriptor_requires_a_valid_32_bit_aligned_extent() {
         assert!(err.contains("interpreter map contract"), "{err}");
     }
 }
+
+#[test]
+fn zero_helper_requires_a_bound_relocation_and_a_model_that_consumes_it() {
+    let (mut binding, limits) = released_aot_binding();
+    binding.code_base = 0;
+    binding.lookup_target = Some(0);
+    binding.map.as_mut().unwrap().handle = 0x198;
+
+    let mut layout: serde_json::Value = serde_json::from_str(LAYOUT).unwrap();
+    layout["fixups"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|f| f["target"] != "helper_dispatcher");
+    let err = execute_with_layout(
+        MODEL,
+        IMAGE,
+        &binding,
+        &limits,
+        None,
+        Some(&layout.to_string()),
+    )
+    .expect_err("a numeric address cannot identify a helper call");
+    assert!(
+        err.contains("requires a validated dispatcher relocation"),
+        "{err}"
+    );
+
+    let err = execute_with_layout(MODEL, IMAGE, &binding, &limits, None, Some(LAYOUT))
+        .expect_err("the historical model cannot authenticate a zero-based external call");
+    assert!(err.contains("rv32_zero_helper_enabled"), "{err}");
+}

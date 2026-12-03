@@ -1,5 +1,5 @@
 //! Bind the published libbpf-mcu RV32 portable image format.
-use std::ops::Range;
+use std::{collections::BTreeSet, ops::Range};
 
 use serde::Deserialize;
 
@@ -77,6 +77,7 @@ pub(super) struct Bound {
     pub code: Vec<Range<usize>>,
     pub rodata: Option<Range<usize>>,
     pub jit_frame: bool,
+    pub zero_helper_calls: BTreeSet<u64>,
 }
 
 pub(super) fn bind(
@@ -200,6 +201,7 @@ pub(super) fn bind(
 
     let mut image = machine.to_vec();
     let mut last_end = 0;
+    let mut zero_helper_calls = BTreeSet::new();
     for fixup in &layout.fixups {
         let offset = fixup.offset;
         let (width, mode) = match fixup.kind {
@@ -256,6 +258,13 @@ pub(super) fn bind(
             return Err(format!("noncanonical {}", location()));
         }
         patch(fixup.kind, &mut words, bound);
+        if binding.lookup_target == Some(0)
+            && matches!(fixup.kind, FixupKind::CallPcrel | FixupKind::CallAbs)
+        {
+            // The relocated JALR, rather than address zero alone, identifies
+            // the host symbol. Slot offset zero remains normal code.
+            zero_helper_calls.insert(binding.code_base + offset as u64 + 4);
+        }
         for (bytes, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
             bytes.copy_from_slice(&word.to_le_bytes());
         }
@@ -265,6 +274,7 @@ pub(super) fn bind(
         code,
         rodata,
         jit_frame: layout.mode == "jit",
+        zero_helper_calls,
     })
 }
 
@@ -413,5 +423,6 @@ pub(super) fn ebpf_image(
         regions,
         rodata: None,
         jit_frame: false,
+        zero_helper_calls: BTreeSet::new(),
     })
 }

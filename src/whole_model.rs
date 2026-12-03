@@ -558,6 +558,20 @@ fn with_initial<T>(
             shared,
         );
     }
+    if !image.zero_helper_calls.is_empty() {
+        for (register, value) in [
+            ("rv32_zero_helper_enabled", true),
+            ("rv32_zero_helper_site", false),
+        ] {
+            let id = name(shared, register)?;
+            if reg(&frame, id).is_none() {
+                return Err(format!(
+                    "zero-based helper requires the {register} model register"
+                ));
+            }
+            frame.regs_mut().assign(id, Val::Bool(value), shared);
+        }
+    }
     if image.jit_frame && binding.lookup_target.is_some() {
         frame
             .regs_mut()

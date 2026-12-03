@@ -102,7 +102,7 @@ def check_interpreter_image(package, index, mode, layout):
     require(image == (package / mode["image"]["path"]).read_bytes(), f"interpreter mismatch: {obj}")
 
 
-def prepare(archive, size, sha, output, models=PR4_MODELS):
+def prepare(archive, size, sha, output, models):
     require(archive.stat().st_size == size and digest(archive) == sha, str(archive))
     name = archive.stem
     package = output / "artifacts" / name
@@ -145,7 +145,15 @@ def prepare(archive, size, sha, output, models=PR4_MODELS):
             # Leave enough disjoint address space for the entire EXB2 packet.
             left["binding"]["packet_base"] = right["binding"]["packet_base"] = 0x20000
         if not is_ebpf:
-            right["binding"]["code_base"] = 0x10000
+            if models == UPSTREAM_MODELS:
+                right["binding"]["code_base"] = 0
+                if any(fixup["target"] == "helper_dispatcher" for fixup in layout["fixups"]):
+                    right["binding"]["lookup_target"] = 0
+                for side in (left, right):
+                    side["binding"].update(packet_base=0x20000, ctx_base=0x30000,
+                                           stack_top=0x40000)
+            else:
+                right["binding"]["code_base"] = 0x10000
         if layout["maps"]:
             m, = layout["maps"]
             require(m["value_layout"] == [32], m)
@@ -155,8 +163,10 @@ def prepare(archive, size, sha, output, models=PR4_MODELS):
             left["binding"]["map"] = binding
             right["binding"]["map"] = binding
             if not is_ebpf:
-                right["binding"].update(lookup_target=0x8000,
-                                        map={**binding, "handle": 0x10000 + m["offset"]})
+                code_base = right["binding"]["code_base"]
+                right["binding"]["map"] = {**binding, "handle": code_base + m["offset"]}
+                if models == PR4_MODELS:
+                    right["binding"]["lookup_target"] = 0x8000
         pair = output / f"{name}-{mode['name']}.pair.json"
         manifest = {"contract": contract, "left": left, "right": right,
                     "max_steps": 2048, "max_paths": 16384}
@@ -309,7 +319,7 @@ def required_model_files(models, model_dir):
     return sources
 
 
-def prepare_matrix(archives, output, *, models=PR4_MODELS, model_dir=ROOT / "model"):
+def prepare_matrix(archives, output, *, models=UPSTREAM_MODELS, model_dir=ROOT / "model"):
     """Recover the pinned inputs without using a report or matrix summary."""
     for source in required_model_files(models, model_dir):
         shutil.copyfile(source, output / source.name)

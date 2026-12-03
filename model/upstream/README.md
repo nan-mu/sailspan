@@ -46,9 +46,9 @@ rejection of a mismatched ISA. This is the eBPF entry milestone. The
 PR4 model and reports remain the baseline while RV32 and the new
 whole-program induction obligations are being prepared.
 
-# Upstream RV32 probe
+# Upstream RV32IMC XDP model
 
-`../rebuild-rv32-xdp-probe.sh` verifies the source archive for
+`../rebuild-rv32-xdp.sh` verifies the source archive for
 `riscv/sail-riscv@61a273bd1b25a4ffd70fa6ada5918ded0b101127`. It runs the same
 Wolfi compiler packages as the eBPF build against the patched file project.
 The output calls the original `try_step`, including fetch, compressed and
@@ -60,12 +60,13 @@ instruction window. Ordinary data accesses use the shared Sail environment.
 The [platform patch](rv32-platform.patch) supplies the RAM backend and
 records unsupported traps. It binds experimental extensions off, keeps
 the upstream empty performance callback, and uses an empty reservation
-platform for the probe, which has no LR/SC extension. The [probe profile](rv32-probe.json)
-sets RV32, enables M and compressed instructions, and retains the
-upstream generic platform memory regions. This profile is for independent
-synthetic machine-code controls. Applying it to a firmware image requires
-evidence for the platform configuration, initial architectural state, and
-address bindings.
+platform because this model has no LR/SC extension. The
+[profile generator](rv32-xdp-profile.py) defines an abstract RV32IMC
+XDP machine with RAM covering the RV32 address space and device MMIO
+disabled. The configured PMA supplies the unaligned access policy.
+Sail still applies its normal translation, PMP, PMA and trap rules.
+The earlier [probe profile](rv32-probe.json) also supports the
+standalone protection and memory controls.
 
 The PMA normalizer corrects an exporter mismatch at the generated
 `pma_regions` initializer. With the pinned compiler, its MAG exponents
@@ -88,10 +89,20 @@ A bound dispatcher may receive a real upstream link edge carrying the
 five ILP32 arguments and current caller frame. The adapter tracks reads of
 caller-saved registers until the actual instructions overwrite them.
 Lookup is modeled in shared Sail. The host return sentinel requires an
-upstream JALR through the ABI return register. The release platform and
-whole-matrix proof composition remain open.
+upstream JALR through the ABI return register. The chip-independent
+release manifests place the native slot and the helper symbol at
+offset zero in separate address spaces. A validated dispatcher
+relocation identifies the call instruction. Sail then requires that
+instruction to retire with a link edge to zero. An ordinary jump to
+slot offset zero follows the native code at that offset.
 
 ```sh
+./model/rebuild-rv32-xdp.sh
 ./model/rebuild-rv32-xdp-probe.sh
 cargo test --locked --test upstream_xdp
 ```
+
+Packet length bounds, fixed bytes, and map shapes and initial-value constraints
+live in the pair manifest. The upstream XDP configuration controls exercise
+an empty packet, a variable length range, a full-sized EXB2 packet, an array
+map and a hash map. [Example manifests](../../tests/fixtures/upstream_xdp/configs)

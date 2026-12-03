@@ -129,7 +129,7 @@ impl<'a> Evaluator<'a, '_> {
     fn instruction_observed(
         &mut self,
         address: u64,
-        input: LocalInput<'a>,
+        mut input: LocalInput<'a>,
         mut observe: impl FnMut(&MachineState<'a>, &Solver<B129>) -> Result<(), String>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
         let instruction = &self.image.instructions[&address];
@@ -163,6 +163,13 @@ impl<'a> Evaluator<'a, '_> {
             return Ok(vec![fail(detail.into(), smt::checkpoint(&mut solver))]);
         }
         self.remaining_expansions -= 1;
+        if !self.image.zero_helper_calls.is_empty() {
+            input.state.frame.regs_mut().assign(
+                name(self.shared, "rv32_zero_helper_site")?,
+                Value::Bool(self.image.zero_helper_calls.contains(&address)),
+                self.shared,
+            );
+        }
         let outcomes = call_model(
             self.shared,
             &input.state.frame,

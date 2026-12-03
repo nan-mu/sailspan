@@ -66,7 +66,7 @@ return its original destination. After rebuilding Jib and refreshing
 the scratch verifier's model pin, the counter fixture failed strict rank
 decrease at linked PC `0x80` on both sides with a satisfiable query.
 
-## Release inputs and firmware provenance
+## Historical firmware investigation
 
 The v0.1.3 release contains 13 workload archives. The matrix runner
 reconstructs all 63 manifests from those archives. The PR4 flag reproduced
@@ -114,3 +114,28 @@ register mirror current and the helper result updates the mirror at
 the host boundary. The ten-step release noop JIT probe ended at the
 same PC with the same obligations before and after this change. The
 checked-out model build remains a diagnostic profile.
+
+## Chip-independent release configuration
+
+The maintainer clarified that the RV32 target is the abstract RV32IMC
+machine. A board boot image is outside this configuration. The release
+preparation uses slot base zero and dispatcher symbol value zero. The
+portable relocation identifies the precise call site, so a transfer to
+slot offset zero retains its ordinary instruction semantics.
+
+Packet bounds and map descriptors are explicit in each contract. The
+synthetic pair configurations include 0 bytes, 1–64 bytes, the full
+8,258-byte capacity, a four-entry array and an eight-entry hash map.
+The release input contracts still come from the pinned workload assets.
+[Build and profile](../../../../../model/upstream/README.md)
+
+The new configuration suite checks real base-zero machine bytes. A
+store of 55 versus a store of 56 gives identical bounds failures on
+empty packets and a reproducible first write difference on lengths
+1–64. Both models accept the same store under the full 8,258-byte
+configuration. Both lookup layout types agree on the ordered events
+under the array contract. The hash contract also agrees with the
+eBPF ELF. A jump to the first slot executes native code even when
+that image also contains a bound helper relocation. The separately
+checked synthetic witness passes replay and certificate checking.
+[Configuration evidence](neutral-configs.json)
