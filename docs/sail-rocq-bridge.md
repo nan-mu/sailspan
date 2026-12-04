@@ -64,7 +64,19 @@ The two eBPF runs produced identical main and types files, with SHA-256 `fa18ff6
 Run the RV32 command separately. It exits 1 and produces neither model file.
 
 ```bash
-rocq_model rv32 ro --all-modules -o rv32_xdp --config /model/rv32_profile.json \
+expect_rejection() {
+  local log=$1 diagnostic=$2 code
+  shift 2
+  if "$@" >"$log" 2>&1; then
+    echo "Unexpected success: $*" >&2
+    return 1
+  else
+    code=$?
+    [[ $code == 1 ]] && grep -F "$diagnostic" "$log"
+  fi
+}
+expect_rejection "$d/full.log" 'Unsupported register type (range(0, (16 - 1)), tdata)' \
+  rocq_model rv32 ro --all-modules -o rv32_xdp --config /model/rv32_profile.json \
   /model/riscv.sail_project
 ```
 
@@ -135,7 +147,8 @@ mkdir -p "$d"/{env,core}
 rocq_model rv32 env --rocq-lib riscv_extras -o rv32_env \
   --config /model/rv32_profile.json /model/riscv.sail_project xdp_environment
 # Separate diagnostic, expected exit 1
-rocq_model rv32 core --rocq-lib riscv_extras -o rv32_core \
+expect_rejection "$d/core.log" 'Unsupported register type (range(3, 31), event_csr)' \
+  rocq_model rv32 core --rocq-lib riscv_extras -o rv32_core \
   --config /model/rv32_profile.json /model/riscv.sail_project core
 ```
 
@@ -264,7 +277,8 @@ rocq compile -q "${q[@]}" rv32_xdp_types.v
 patch -p1 < "$root/proof/diagnostics/rv32-elaboration.patch"
 printf 'From Stdlib Require Import ZArith.\nDefinition tdiv_int := Z.quot.\nDefinition tmod_int := Z.rem.\n' > Primitives.v
 # Full main: currently exits 1 at the platform terminal call.
-rocq compile -q "${q[@]}" -Q "$d/env" '' -require-import riscv_extras -l Primitives.v rv32_xdp.v
+expect_rejection "$d/full-main.log" 'The reference plat_term_write was not found' \
+  rocq compile -q "${q[@]}" -Q "$d/env" '' -require-import riscv_extras -l Primitives.v rv32_xdp.v
 ```
 
 The diagnostic also compiles the exact prefix ending after the HTIF range

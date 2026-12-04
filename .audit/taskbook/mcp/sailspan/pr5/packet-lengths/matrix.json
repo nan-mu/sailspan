@@ -374,7 +374,7 @@
       ]
     ],
     "obligations": [],
-    "sha256": "d9310074c369a25671a604580d3d53076115ab8684e0b8c9f78d5c15a385a165"
+    "sha256": "911c57d8f62ae0a2f5729550e09fd6e19b325d1ca369b74d0ac987b065fd1bd7"
   },
   {
     "artifact": "just_tx.coverage.report.json",
@@ -417,6 +417,6 @@
       ]
     ],
     "obligations": [],
-    "sha256": "0bc02cbd0b4915560cf8f02471b6a2234375f8cbafdf7ea73f88b93b1592b82a"
+    "sha256": "3407633a4c29a9e5f83bb88b355871dc03ec75c4bf711784a76dc5bd29339838"
   }
 ]

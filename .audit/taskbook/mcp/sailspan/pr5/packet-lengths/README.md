@@ -4,4 +4,4 @@
 
 13 个配置所用源码、ELF、指令分支与长度选择的对应关系见 [源码研究](source-study.md)。每个结果可用 [矩阵](matrix.json) 找到对应的压缩报告。将 `case_mark` 的采样改为 `[{"length":0},{"length":81}]` 可以重现遗漏。八个 EXB2 配置的探索预算保留明确的循环覆盖义务，原始 0–8258 长度域仍参与每个查询。
 
-矩阵的 `artifact` 记录生成时的 JSON 文件名。仓库中的压缩文件为 `reports/<name>.json.gz`，`sha256` 针对解压后的原始字节。
+矩阵的 `artifact` 记录生成时的 JSON 文件名。仓库中的压缩文件为 `reports/<name>.json.gz`，`sha256` 针对仓库中该压缩文件的字节。
