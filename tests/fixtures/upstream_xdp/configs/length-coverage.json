@@ -1,0 +1,9 @@
+{
+  "object": {
+    "program": "../length_paths.o",
+    "model": "../../../../model/ebpf-xdp.ir",
+    "binding": {"isa": "ebpf", "entry": "length_paths"}
+  },
+  "contract": {"min_packet_length": 63, "max_packet_length": 65},
+  "samples": [{"length": 63}, {"length": 64}, {"length": 65}]
+}

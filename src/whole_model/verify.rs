@@ -1,4 +1,7 @@
 //! File-oriented entry points for paired execution and concrete witness replay.
+mod coverage;
+pub use coverage::run as run_coverage;
+
 use crate::{
     equivalence::{self, Contract, Execution, Obligation, Verdict},
     whole_model::{self, Binding, Limits},
@@ -36,6 +39,19 @@ struct Domain {
     parameters: BTreeMap<String, u32>,
     #[serde(default)]
     fixed_inputs: BTreeMap<String, u64>,
+}
+
+impl Domain {
+    fn limits(&self, max_steps: Option<usize>, max_paths: Option<usize>) -> Limits {
+        let defaults = Limits::default();
+        Limits {
+            packet_capacity: self.max_packet_length,
+            map: self.map.clone(),
+            parameters: self.parameters.clone(),
+            max_steps: max_steps.unwrap_or(defaults.max_steps),
+            max_paths: max_paths.unwrap_or(defaults.max_paths),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -158,6 +174,97 @@ fn helper_site_evidence(left: &Execution, right: &Execution) -> Option<Value> {
     (!left.is_empty() || !right.is_empty()).then(|| json!({"left": left, "right": right}))
 }
 
+fn contract(domain: &Domain, limits: &Limits) -> Result<Contract> {
+    contract_with_offsets(domain, limits, [])
+}
+
+fn contract_with_offsets(
+    domain: &Domain,
+    limits: &Limits,
+    additional_offsets: impl IntoIterator<Item = usize>,
+) -> Result<Contract> {
+    let inputs = if limits.packet_capacity > whole_model::MAX_PACKET_LENGTH {
+        // Unconstrained byte variables can be omitted from a satisfiability
+        // query. Execution reports the backing-object limit before allocating it.
+        let pinned_offsets = domain
+            .fixed_inputs
+            .keys()
+            .filter_map(|name| name.strip_prefix("packet_")?.parse::<usize>().ok());
+        let offsets: std::collections::BTreeSet<_> = domain
+            .fixed_bytes
+            .keys()
+            .copied()
+            .chain(pinned_offsets)
+            .chain(additional_offsets)
+            .filter(|offset| *offset < limits.packet_capacity)
+            .collect();
+        whole_model::inputs_with_packet_offsets(limits, offsets)
+    } else {
+        whole_model::inputs(limits)
+    };
+    let mut predicates = vec![
+        format!(
+            "(bvule packet_length (_ bv{} 64))",
+            domain.max_packet_length
+        ),
+        format!(
+            "(bvuge packet_length (_ bv{} 64))",
+            domain.min_packet_length
+        ),
+    ];
+    add_fixed_inputs(&mut predicates, &inputs, &domain.fixed_inputs)?;
+    if let Some(map) = &domain.map {
+        predicates.push(map.predicate());
+    }
+    add_fixed_bytes(
+        &mut predicates,
+        domain.max_packet_length,
+        &domain.fixed_bytes,
+    );
+    Ok(Contract {
+        inputs,
+        predicate: format!("(and {})", predicates.join(" ")),
+    })
+}
+
+fn add_fixed_inputs(
+    predicates: &mut Vec<String>,
+    inputs: &[equivalence::Input],
+    fixed_inputs: &BTreeMap<String, u64>,
+) -> Result<()> {
+    for (key, value) in fixed_inputs {
+        let field = inputs
+            .iter()
+            .find(|f| &f.name == key)
+            .with_context(|| format!("unknown logical input {key}"))?;
+        ensure!(
+            field.width > 0 && field.width <= 64,
+            "invalid width for {key}"
+        );
+        if field.width < 64 && *value >= 1u64 << field.width {
+            predicates.push("false".into());
+        } else {
+            predicates.push(format!("(= {key} (_ bv{value} {}))", field.width));
+        }
+    }
+    Ok(())
+}
+
+fn add_fixed_bytes(
+    predicates: &mut Vec<String>,
+    capacity: usize,
+    fixed_bytes: &BTreeMap<usize, u8>,
+) {
+    for (offset, byte) in fixed_bytes {
+        if *offset >= capacity {
+            predicates.push("false".into());
+            break;
+        }
+        predicates.push(format!("(bvugt packet_length (_ bv{offset} 64))"));
+        predicates.push(format!("(= packet_{offset} (_ bv{byte} 8))"));
+    }
+}
+
 pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     let pair: Pair = serde_json::from_slice(&fs::read(manifest)?)?;
     ensure!(
@@ -168,18 +275,7 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     let left = Loaded::read(dir, &pair.left)?;
     let right = Loaded::read(dir, &pair.right)?;
     let domain = &pair.contract;
-    let mut limits = Limits {
-        packet_capacity: domain.max_packet_length,
-        map: domain.map.clone(),
-        parameters: domain.parameters.clone(),
-        ..Limits::default()
-    };
-    if let Some(steps) = pair.max_steps {
-        limits.max_steps = steps;
-    }
-    if let Some(paths) = pair.max_paths {
-        limits.max_paths = paths;
-    }
+    let limits = domain.limits(pair.max_steps, pair.max_paths);
     let mut evidence =
         json!({"left":left.evidence(),"right":right.evidence(),"contract":domain,"limits":limits});
     let mut equal_step = None;
@@ -253,64 +349,7 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
             Ok(report)
         })
         .transpose()?;
-    let inputs = if limits.packet_capacity > whole_model::MAX_PACKET_LENGTH {
-        // Unconstrained byte variables can be omitted from a satisfiability
-        // query. Execution reports the backing-object limit before allocating it.
-        let pinned_offsets = domain
-            .fixed_inputs
-            .keys()
-            .filter_map(|name| name.strip_prefix("packet_")?.parse::<usize>().ok());
-        let offsets: std::collections::BTreeSet<_> = domain
-            .fixed_bytes
-            .keys()
-            .copied()
-            .chain(pinned_offsets)
-            .filter(|offset| *offset < limits.packet_capacity)
-            .collect();
-        whole_model::inputs_with_packet_offsets(&limits, offsets)
-    } else {
-        whole_model::inputs(&limits)
-    };
-    let mut predicates = vec![
-        format!(
-            "(bvule packet_length (_ bv{} 64))",
-            domain.max_packet_length
-        ),
-        format!(
-            "(bvuge packet_length (_ bv{} 64))",
-            domain.min_packet_length
-        ),
-    ];
-    for (key, value) in &domain.fixed_inputs {
-        let field = inputs
-            .iter()
-            .find(|f| &f.name == key)
-            .with_context(|| format!("unknown logical input {key}"))?;
-        ensure!(
-            field.width > 0 && field.width <= 64,
-            "invalid width for {key}"
-        );
-        if field.width < 64 && *value >= 1u64 << field.width {
-            predicates.push("false".into());
-        } else {
-            predicates.push(format!("(= {key} (_ bv{value} {}))", field.width));
-        }
-    }
-    if let Some(map) = &domain.map {
-        predicates.push(map.predicate());
-    }
-    for (offset, byte) in &domain.fixed_bytes {
-        if *offset >= domain.max_packet_length {
-            predicates.push("false".into());
-            break;
-        }
-        predicates.push(format!("(bvugt packet_length (_ bv{offset} 64))"));
-        predicates.push(format!("(= packet_{offset} (_ bv{byte} 8))"));
-    }
-    let contract = Contract {
-        inputs,
-        predicate: format!("(and {})", predicates.join(" ")),
-    };
+    let contract = contract(domain, &limits)?;
     let replay_values = saved
         .as_ref()
         .map(|report| -> Result<_> {

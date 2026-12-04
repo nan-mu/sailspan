@@ -46,6 +46,28 @@ cargo test --locked
 
 The checked-in models implement a documented instruction and helper subset. [Sail model entries, observations and limits](model/README.md)
 
+### Representative packet lengths
+
+Run `sailspan coverage tests/fixtures/upstream_xdp/configs/length-coverage.json`.
+The manifest names one machine object and its model, binding, and optional
+layout using the same fields as a paired side. The full `contract` remains in
+force. Each sample sets a `length`, with optional `fixed_bytes` and
+`fixed_inputs`. Use `fixed_bytes` to require the indicated byte to be present
+in the live packet. Unlisted inputs remain symbolic.
+
+A class is one completed derivation through the machine's Node and Boundary
+relations. It retains the path condition and ordered observation locations.
+The checker executes the machine once with symbolic length and intersects the
+exported relations with each sample. Different feasible derivations remain
+separate even if their actions match. The report includes the sample
+predicates, legal-sample results, reachable class IDs, completed region
+sequences and observations, and a legal input for each omitted class. The
+exported queries check each claim and the absence of a completed-class gap in
+the full contract. A reachable unfinished execution or solver failure leaves
+the result `undecided`. This entry currently enumerates completed paths
+within the step and expansion budgets. Inductive loop families still require
+a coverage proof.
+
 ## Run the analysis
 
 Install a Rust toolchain supporting edition 2024 and let chains (tested with Rust 1.100) and the Z3 native library. The tests also use the `z3` executable on PATH. On Debian, install `libz3-dev` and `z3`. On Apple Silicon with Homebrew, install `z3`. The Cargo lockfile pins the Rust dependencies, including Isla at `e9b5d945394277656593a0d429466d7fa0a2b4b3`.

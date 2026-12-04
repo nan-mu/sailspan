@@ -301,6 +301,9 @@ fn analyze(args: &[PathBuf]) -> Result<()> {
 
 fn dispatch(args: &[PathBuf]) -> Result<()> {
     match args {
+        [cmd, manifest] if cmd == Path::new("coverage") => {
+            sailspan::whole_model::packet_length_coverage(manifest)
+        }
         [cmd, manifest] if cmd == Path::new("verify") => {
             sailspan::whole_model::verify_pair(manifest, None, false)
         }

@@ -1,4 +1,5 @@
 //! Compare ordered observations from two independently executed models.
+pub(crate) mod coverage;
 mod smt;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,6 +39,8 @@ pub struct Composition {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Path {
+    #[serde(skip)]
+    pub regions: Vec<u64>,
     pub relation: Relation,
     pub observations: Vec<Observation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

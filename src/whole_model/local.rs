@@ -387,10 +387,13 @@ pub(super) fn compose<'a>(
         },
         Vec::new(),
         Vec::new(),
+        Vec::new(),
         None,
     )]);
     let mut execution = Execution::default();
-    while let Some((address, input, prefix, calls, predecessor)) = pending.pop_front() {
+    while let Some((address, input, prefix, calls, mut regions, predecessor)) = pending.pop_front()
+    {
+        regions.push(address);
         let remaining = input.remaining_steps;
         let outputs = match image.regions.get(&address) {
             Some(Region::Node(body)) => {
@@ -431,6 +434,7 @@ pub(super) fn compose<'a>(
                     },
                     observations,
                     helper_calls,
+                    regions.clone(),
                     Some(output.location),
                 )),
                 Transfer::Continue {
@@ -442,6 +446,7 @@ pub(super) fn compose<'a>(
                     relation: capture(state.checkpoint).ok(),
                 }),
                 Transfer::Terminate(checkpoint) => execution.paths.push(Path {
+                    regions: regions.clone(),
                     relation: capture(checkpoint)?,
                     observations,
                     helper_calls,
