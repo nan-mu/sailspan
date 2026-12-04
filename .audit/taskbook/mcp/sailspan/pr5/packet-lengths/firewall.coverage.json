@@ -1,0 +1,50 @@
+{
+  "object": {
+    "binding": {
+      "entry": "xdp",
+      "isa": "ebpf",
+      "map": {
+        "handle": 20480,
+        "symbol": "blacklist",
+        "values_base": 24576
+      }
+    },
+    "model": "ebpf-xdp.ir",
+    "program": "artifacts/firewall/objects/firewall_bpf.o"
+  },
+  "contract": {
+    "map": {
+      "entries": 256,
+      "id": 1,
+      "kind": "hash",
+      "value_bytes": 4
+    },
+    "max_packet_length": 1518
+  },
+  "samples": [
+    {
+      "length": 0
+    },
+    {
+      "length": 13
+    },
+    {
+      "length": 14
+    },
+    {
+      "length": 15
+    },
+    {
+      "length": 33
+    },
+    {
+      "length": 34
+    },
+    {
+      "length": 35
+    },
+    {
+      "length": 1518
+    }
+  ]
+}

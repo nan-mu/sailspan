@@ -2,13 +2,13 @@
 
 **8 个 EXB2 的候选实际包长是 0、8257、8258。** 前两个长度检验短包路径，8258 才进入请求头、数据和循环。两种 case 在 **82 字节**就能因内容分别产生 PASS 和 TX；在上限 IPv4 长度下，**1513 和 1514 字节**还能区分两个同为 PASS 的机器码路径。just_drop 的整个 0…1518 域只执行两条指令。11 个工作负载的历史源码均已找回，并逐个重编出与发布 ELF 完全相同的文件。[固定源码树](https://github.com/nan-mu/libbpf-mcu/tree/917cceb77ec0016820a0b0092916873111004022/experiments) · [发布页](https://github.com/nan-mu/libbpf-mcu/releases/tag/v0.1.3)
 
-随附的 [可编辑配置](./representative-lengths.json) 按工作负载记录完整域、采样长度、配对清单、对象和 SHA-256。路径相对于 `asset_root`。调整 `sample_packet_lengths` 即可表达另一组样本；`packet_constraints: []` 表示未增加内容约束。每个长度对应独立绑定 `data_end=data+L` 及有效区间 `[data,data+L)`。输入字节应保持符号。`predicate_notes` 是供核查的条件，不能作为全域假设。此 JSON 是选长示例，未验证任何 CLI 对它的直接支持。范围为委派的 11 个程序，just_tx 与 firewall 由主任务另行处理。
+可编辑配置位于本目录的 `*.coverage.json`。各文件的 `contract` 定义原域，`samples` 指定代表长度；未指定的包字节保留符号。执行步骤见[配置说明](README.md)。本文开头的研究覆盖 11 个程序，末节补充 firewall 和 just_tx。
 
 ## 固定源码与发布字节
 
 GitHub 的轻量标签 `v0.1.3` 指向 `917cceb77ec0016820a0b0092916873111004022`，发布 ID 为 `463202430`。本地候选 checkout 的 HEAD 为 `ce6693a5…`，没有本地同名 tag。核对使用固定提交的 blob。每个 7z 的文件长度、SHA-256 与 GitHub 资产记录一致。解包后分别核验 `index.toml` 中的 C、eBPF ELF、解释器镜像和布局的长度与摘要，再与提供的 neutral-release-v3 文件逐字节核对。归档中带有实际 C 源码，这 11 份均等于固定提交对应的 `experiments/` 文件。[标签引用](https://api.github.com/repos/nan-mu/libbpf-mcu/git/ref/tags/v0.1.3) · [发布资产与摘要](https://api.github.com/repos/nan-mu/libbpf-mcu/releases/463202430/assets)
 
-从固定提交取出 `include-bpf/`，按各归档 `report.md` 的 eBPF 参数，用 Homebrew clang 23.1.1 重编。11 个完整 ELF（包括调试信息）均与归档匹配。每份 ELF 抽取的 `xdp` 段均逐字节等于 `images/ebpf.bin`。布局均为偏移 0 的单一代码区、入口 0、8 字节对齐，maps 和 fixups 为空。下文的 slot 是 8 字节指令槽编号，字节偏移为 slot×8。分支位置取自实际 ELF 的 `llvm-objdump -dl` 并抽查装载发布镜像后的执行。[构建规则](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/crates/mcu/src/graph.rs#L151) · [随附完整身份记录](./representative-lengths.json)
+从固定提交取出 `include-bpf/`，按各归档 `report.md` 的 eBPF 参数，用 Homebrew clang 23.1.1 重编。11 个完整 ELF（包括调试信息）均与归档匹配。每份 ELF 抽取的 `xdp` 段均逐字节等于 `images/ebpf.bin`。布局均为偏移 0 的单一代码区、入口 0、8 字节对齐，maps 和 fixups 为空。下文的 slot 是 8 字节指令槽编号，字节偏移为 slot×8。分支位置取自实际 ELF 的 `llvm-objdump -dl` 并抽查装载发布镜像后的执行。[构建规则](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/crates/mcu/src/graph.rs#L151)
 
 | 程序 | 7z 资产 ID | xdp 槽数 | 发布和重编得到的 ELF SHA-256 |
 |---|---:|---:|---|
@@ -87,3 +87,22 @@ llvm-objdump -dl --no-show-raw-insn rebuilt.o
 动态复核复用 Sailspan 的 [EXB2 具体执行脚本](../../../../../../scripts/exb2_concrete.py)。其中 `build_interpreter` 的 `jit/src/bpf.rs` 与 `jit/src/bpf_vm.rs` 在该脚本的 oracle pin 和 v0.1.3 提交间均逐字节相同。以 `request(CASES[name])` 重建两轮请求，向既有解释器传入发布的 `images/ebpf.bin`、输入文件与输出文件。核对分支时，仅在临时副本的执行循环 `let insn = insns[pc];` 前加入 `eprintln!("{pc}");`，记录连续 slot。case 试验使用前述上游帧，按指定 L 截短或补零，动态分界例只修改大端 ip 和 u；对比 slot 路线及输出包。无需运行 RV32 后端。
 
 仍待主任务在完整 Φ 上，从实际 Sail/Isla 转移检查每个可达类的存在性、遗漏或不可达边，建立循环族入口、保持和终止义务，并验证各类内的全域行为。两侧运行时等价、完整路径覆盖及证书重放均不在本研究结果中。
+
+## firewall 与 just_tx 的补充验证
+
+两份源码及头文件取自同一 v0.1.3 提交，使用上面的 Clang 选项和各自
+`experiments/<name>/<name>.c` 重编。两份 ELF 均与发布对象逐字节相同。
+编译 `firewall` 得到 SHA-256
+`4174b6d8c3f13d9848a2c0cdd7c40718cd66ef9c5e56e12fe986d2ceca7022f8`，
+`just_tx` 得到 `4215e30526d39f83595c7d2a93c661cd759017fd79d3c0278e23f28396a1b678`。
+
+| 程序 | 从源码和指令选择长度的依据 | 同长时仍影响路径的输入 |
+| --- | --- | --- |
+| firewall | slot 5 拒绝不足 14 字节的以太头，slot 9 检查 34 字节的 IPv4 头。取 0、13、14、15、33、34、35、1518。 | slot 7 的 EtherType、slot 14 查找的源地址、slot 17 检查的返回指针。原域带有真实的 256 项 hash map。 |
+| just_tx | 至少 74 字节。IPv4 长度字段允许 60…1500，还须满足 `14 + ip_len <= length`。取 0、73、74、75、1513、1514、1515、1518。 | IPv4、UDP、分片与端口字段、JTX1 负载头和 map 查找。固定的 key 为 17，数组有 256 项。可达性仍由原契约判定。 |
+
+使用现有 `sailspan coverage` 对完整 0…1518 域运行，两个配置都保留符号包内容。
+firewall 返回 `covered`（5 个路径类、55 条查询），just_tx 返回 `covered`
+（20 个路径类、190 条查询）。将每条 SMT-LIB 查询交给同机的独立 Z3 进程，
+245 次返回值与报告一致。报告和摘要见[路径覆盖矩阵](matrix.json)。
+这使旧入口的代表长度覆盖达到 5/13。新版循环证书及双方程序对的全域裁决仍待验证。

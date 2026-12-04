@@ -1,0 +1,50 @@
+{
+  "object": {
+    "binding": {
+      "entry": "xdp",
+      "isa": "ebpf",
+      "map": {
+        "handle": 20480,
+        "symbol": "rxcnt",
+        "values_base": 24576
+      }
+    },
+    "model": "ebpf-xdp.ir",
+    "program": "artifacts/just_tx/objects/just_tx_bpf.o"
+  },
+  "contract": {
+    "map": {
+      "entries": 256,
+      "id": 1,
+      "kind": "array",
+      "value_bytes": 4
+    },
+    "max_packet_length": 1518
+  },
+  "samples": [
+    {
+      "length": 0
+    },
+    {
+      "length": 73
+    },
+    {
+      "length": 74
+    },
+    {
+      "length": 75
+    },
+    {
+      "length": 1513
+    },
+    {
+      "length": 1514
+    },
+    {
+      "length": 1515
+    },
+    {
+      "length": 1518
+    }
+  ]
+}
