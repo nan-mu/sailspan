@@ -32,6 +32,9 @@ const THEORIES: &[(&str, &str)] = &[
     ),
 ];
 const SUPPORT_SOURCES: &str = include_str!("../../../proof/production/support-sources.sha256");
+// Digest of sorted relative source names, NUL separators, and SHA-256 bytes
+// from the Stdlib 9.1.0 release installed with the checked Rocq toolchain.
+const STDLIB: &str = "2b76ea46179eb2475ccd9f73f48cb49ec9cd18c693f81b9df2046c0e39c739c9";
 const GENERATED: [(&str, &str); 2] = [
     (
         "ebpf_xdp_types",
@@ -47,6 +50,12 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 #[derive(Serialize)]
+struct BackedgeCount {
+    subtract_r0_from: u64,
+    modulus_bits: u8,
+}
+
+#[derive(Serialize)]
 #[serde(tag = "rule", rename_all = "snake_case")]
 enum Claim {
     ConstantReturn {
@@ -55,7 +64,7 @@ enum Claim {
     FirstFallthrough {
         increment: u64,
         stop_value: u64,
-        backedges: &'static str,
+        backedges: BackedgeCount,
     },
 }
 
@@ -130,12 +139,19 @@ fn candidate(side: &Loaded<'_>, pair: &Pair) -> Result<Candidate> {
         [0x0000_0001_0000_0007, 0x0000_0005_fffe_0055] => Claim::FirstFallthrough {
             increment: 1,
             stop_value: 5,
-            backedges: "(4 - entry_r0) mod 2^64",
+            backedges: BackedgeCount {
+                subtract_r0_from: 4,
+                modulus_bits: 64,
+            },
         },
         _ => anyhow::bail!("entry instructions have no checked summary"),
     };
     Ok(Candidate {
-        binding: side.evidence(),
+        binding: {
+            let mut identity = side.evidence();
+            identity["source"] = serde_json::to_value(binding)?;
+            identity
+        },
         words,
         file_offsets,
         preconditions: claim.preconditions(),
@@ -150,12 +166,26 @@ fn receipt(manifest: &Path) -> Result<(Value, [Candidate; 2], Value)> {
     let left = candidate(&Loaded::read(dir, &pair.left)?, &pair)?;
     let right = candidate(&Loaded::read(dir, &pair.right)?, &pair)?;
     let candidates = [left, right];
+    let limits = pair.contract.limits(pair.max_steps, pair.max_paths);
+    let contract = super::contract(&pair.contract, &limits)?;
+    let domain = crate::equivalence::check_contract_only(&contract);
+    ensure!(
+        domain.obligations.is_empty(),
+        "input contract: {}",
+        domain
+            .obligations
+            .iter()
+            .map(|o| o.detail.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     let instantiation = json!({"manifest_sha256":digest(&bytes), "contract":pair.contract,
+        "sources":[pair.left,pair.right],"contract_queries":domain.queries,
         "observation":pair.observation.unwrap_or(super::ObservationMode::OrderedTrace)});
     Ok((
         json!({
             "schema": "sailspan.sail-summary.v1", "input_contract":"all typed states satisfying the recorded per-side preconditions",
-            "rocq": "9.2 5.2.1", "sail": "0.20.3", "upstream_ebpf": "767a79b954aeec91464303220a65f92008cbdb8f",
+            "rocq": "9.2 5.2.1", "stdlib":{"version":"9.1.0","source_sha256":STDLIB}, "sail": "0.20.3", "upstream_ebpf": "767a79b954aeec91464303220a65f92008cbdb8f",
             "generated": GENERATED, "support_sources_sha256":digest(SUPPORT_SOURCES.as_bytes()), "rules": THEORIES.iter().map(|(path,src)| (*path,digest(src.as_bytes()))).collect::<std::collections::BTreeMap<_,_>>(),
             "sides": candidates,
         }),
@@ -166,6 +196,46 @@ fn receipt(manifest: &Path) -> Result<(Value, [Candidate; 2], Value)> {
 
 pub fn summarize(manifest: &Path) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&receipt(manifest)?.0)?);
+    Ok(())
+}
+
+fn check_stdlib(location: &[u8]) -> Result<()> {
+    let output = std::str::from_utf8(location)?;
+    let (_, location) = output
+        .split_once("from file")
+        .context("missing resolved Stdlib.All location")?;
+    let root = Path::new(location.trim())
+        .parent()
+        .context("invalid Stdlib location")?;
+    let mut directories = vec![root.to_owned()];
+    let mut sources = Vec::new();
+    while let Some(dir) = directories.pop() {
+        for item in fs::read_dir(&dir)? {
+            let item = item?;
+            let path = item.path();
+            if item.file_type()?.is_dir() {
+                directories.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "v") {
+                sources.push(path);
+            }
+        }
+    }
+    sources.sort_by_key(|p| p.to_string_lossy().into_owned());
+    let mut hash = Sha256::new();
+    for file in sources {
+        hash.update(
+            file.strip_prefix(root)?
+                .to_str()
+                .context("invalid Stdlib path")?
+                .as_bytes(),
+        );
+        hash.update([0]);
+        hash.update(Sha256::digest(fs::read(file)?));
+    }
+    ensure!(
+        format!("{:x}", hash.finalize()) == STDLIB,
+        "Stdlib 9.1.0 source identity mismatch"
+    );
     Ok(())
 }
 
@@ -203,9 +273,13 @@ pub fn check(manifest: &Path, saved: &Path, support: &Path, generated: &Path) ->
             Claim::ConstantReturn { action } => statements.push_str(&format!(
                 "Lemma side{index} : DropImage.returns_constant [Ox\"{first:016x}\"; Ox\"{second:016x}\"] {action}%Z.\nProof. intros regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\n"
             )),
-            Claim::FirstFallthrough { .. } => statements.push_str(&format!(
-                "Definition side{index} : LoopIteration.describes {words} := LoopIteration.checked_loop.\n"
-            )),
+            Claim::FirstFallthrough { increment, stop_value, ref backedges } => {
+                let bias = backedges.subtract_r0_from;
+                let bits = backedges.modulus_bits;
+                statements.push_str(&format!(
+                    "Definition side{index} : LoopIteration.parameters {words} {increment}%Z {stop_value}%Z {bias}%Z (2^{bits})%Z := LoopIteration.checked_parameters.\n"
+                ));
+            }
         }
         statements.push_str(&format!("Print Assumptions side{index}.\n"));
     }
@@ -214,7 +288,7 @@ pub fn check(manifest: &Path, saved: &Path, support: &Path, generated: &Path) ->
     if paired_projection {
         statements.push_str("Definition pair_objects := DropImage.same_return_projection _ _ _ side0 side1.\nPrint Assumptions pair_objects.\n");
     }
-    fs::write(base.join("Instance.v"), statements)?;
+    fs::write(base.join("Instance.v"), &statements)?;
     let version = Command::new("rocq").arg("--print-version").output()?;
     ensure!(
         version.status.success() && version.stdout.trim_ascii() == b"9.2 5.2.1",
@@ -238,7 +312,7 @@ pub fn check(manifest: &Path, saved: &Path, support: &Path, generated: &Path) ->
         fs::write(&destination, bytes)?;
         modules.push(destination);
     }
-    let run = |mode: &str, args: &[&str]| -> Result<()> {
+    let run = |mode: &str, args: &[&str]| -> Result<std::process::Output> {
         let mut rocq = Command::new("rocq");
         rocq.current_dir(&base)
             .env_remove("COQPATH")
@@ -265,8 +339,10 @@ pub fn check(manifest: &Path, saved: &Path, support: &Path, generated: &Path) ->
             args.join(" "),
             String::from_utf8_lossy(&out.stderr)
         );
-        Ok(())
+        Ok(out)
     };
+    fs::write(base.join("LocateStdlib.v"), "Locate Library Stdlib.All.\n")?;
+    check_stdlib(&run("compile", &["-q", "LocateStdlib.v"])?.stdout)?;
     for module in &modules {
         run(
             "compile",
@@ -283,12 +359,28 @@ pub fn check(manifest: &Path, saved: &Path, support: &Path, generated: &Path) ->
             &["-q", module.to_str().context("non-UTF8 temporary path")?],
         )?;
     }
-    run("compile", &["-q", "Instance.v"])?;
-    run("check", &["-silent", "-o", "Instance"])?;
+    let checked = run("compile", &["-q", "Instance.v"])?;
+    let assumptions = String::from_utf8(checked.stdout)?;
+    let theorem_count = if paired_projection { 3 } else { 2 };
+    ensure!(
+        assumptions
+            .lines()
+            .filter(|l| *l == "Closed under the global context")
+            .count()
+            == theorem_count,
+        "instance theorem assumptions are not closed: {assumptions}"
+    );
+    let recursive = run("check", &["-silent", "-o", "Instance"])?;
+    let context = format!(
+        "{}{}",
+        String::from_utf8(recursive.stdout)?,
+        String::from_utf8(recursive.stderr)?
+    );
     println!(
         "{}",
         json!({"checked_components":candidates.iter().map(|c|json!({"claim": &c.claim, "preconditions": &c.preconditions})).collect::<Vec<_>>(),
-        "instantiation":instantiation, "equal_projection_if_entry_objects_agree":paired_projection,
+        "instantiation":instantiation, "rocq":{"instance_sha256":digest(statements.as_bytes()), "instance_source":statements,
+            "checker_binary_sha256":digest(&fs::read(std::env::current_exe()?)?), "instance_assumptions":assumptions,"recursive_context":context}, "equal_projection_if_entry_objects_agree":paired_projection,
         "summary_sha256":digest(&serde_json::to_vec(&expected)?), "result":{"verdict":crate::equivalence::Verdict::Undecided,"reason":"whole-program certification pending"}})
     );
     Ok(())

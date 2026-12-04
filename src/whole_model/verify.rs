@@ -605,6 +605,7 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     )?
     .trim()
     .into();
+    evidence["result_basis"] = json!("isla_smt");
     evidence["result"] = serde_json::to_value(report)?;
     if let Some(old) = saved {
         ensure!(

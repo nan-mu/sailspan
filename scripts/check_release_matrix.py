@@ -178,7 +178,7 @@ def inductive_queries(manifest, report):
             [query for rule in validation["rules"] for query in rule["queries"]])
 
 
-def check_row(binary, pair, matrix, summary, timeout, solver_timeout):
+def check_row(binary, pair, matrix, summary, timeout, solver_timeout, require_rocq=False):
     name = pair_name(pair)
     manifest = load(pair)
     saved_path = matrix / f"{name}.json.gz"
@@ -188,6 +188,9 @@ def check_row(binary, pair, matrix, summary, timeout, solver_timeout):
     compare(saved, report, name)
     result = report["result"]
     verdict = result["verdict"]
+    if require_rocq:
+        require(report.get("result_basis") == "rocq_whole_program",
+                "missing whole-program Rocq certification for the fresh verdict")
     require(verdict in {"equivalent", "different"}, f"unaccepted verdict: {verdict}")
     require(result["obligations"] == [], "unresolved proof obligations")
     if manifest.get("observation") == "packet_delivery":
@@ -241,6 +244,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per verifier invocation")
     parser.add_argument("--solver-timeout", type=int, default=30, help="seconds per solver query")
+    parser.add_argument("--legacy-verdicts", action="store_true",
+                        help="audit historical Isla/SMT verdicts without the whole-program Rocq gate")
     add_model_arguments(parser)
     args = parser.parse_args()
     binary = args.binary.resolve()
@@ -262,7 +267,8 @@ def main():
                 name = pair_name(pair)
                 try:
                     verdict = check_row(binary, pair, args.matrix, summaries[name],
-                                        args.timeout, args.solver_timeout)
+                                        args.timeout, args.solver_timeout,
+                                        require_rocq=args.packet_delivery and not args.legacy_verdicts and not args.pr4_baseline)
                 except (ValueError, TypeError, KeyError, OSError, IndexError) as error:
                     print(f"{name}: rejected: {error}", flush=True)
                     return "rejected"

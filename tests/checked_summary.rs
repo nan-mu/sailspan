@@ -28,7 +28,7 @@ fn summary_binds_source_bytes_and_rejects_a_changed_action() {
         String::from_utf8_lossy(&output.stderr)
     );
     let mut receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let bytes = fs::read(elf).unwrap();
+    let bytes = fs::read(&elf).unwrap();
     let offsets = &receipt["sides"][0]["file_offsets"];
     for (index, expected) in [[0xb4, 0, 0, 0, 1, 0, 0, 0], [0x95, 0, 0, 0, 0, 0, 0, 0]]
         .iter()
@@ -52,12 +52,26 @@ fn summary_binds_source_bytes_and_rejects_a_changed_action() {
         serde_json::from_slice::<Value>(&other.stdout).unwrap(),
         receipt
     );
+    let stored_image = dir.path().join("drop.o");
+    fs::copy(&elf, &stored_image).unwrap();
+    shorter["left"]["program"] = "drop.o".into();
+    fs::write(&manifest, shorter.to_string()).unwrap();
+    let relocated = Command::new(program)
+        .arg("summarize")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(relocated.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&relocated.stdout).unwrap(),
+        receipt
+    );
     receipt["sides"][0]["claim"]["action"] = 2.into();
     let saved = dir.path().join("summary.json");
     fs::write(&saved, receipt.to_string()).unwrap();
     let failure = Command::new(program)
         .arg("verify")
-        .arg(manifest)
+        .arg(&manifest)
         .arg("--check-summary")
         .arg(saved)
         .args([".", "."])
@@ -65,6 +79,24 @@ fn summary_binds_source_bytes_and_rejects_a_changed_action() {
         .unwrap();
     assert!(!failure.status.success());
     assert!(String::from_utf8_lossy(&failure.stderr).contains("summary differs"));
+    shorter["contract"]["fixed_inputs"] = json!({"unknown_logical_field":1});
+    fs::write(&manifest, shorter.to_string()).unwrap();
+    let invalid = Command::new(program)
+        .arg("summarize")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("unknown logical input"));
+    shorter["contract"]["fixed_inputs"] = json!({});
+    shorter["contract"]["min_packet_length"] = 65.into();
+    fs::write(&manifest, shorter.to_string()).unwrap();
+    let empty = Command::new(program)
+        .arg("summarize")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(!empty.status.success());
 }
 
 #[test]
@@ -113,7 +145,7 @@ fn loop_summary_binds_the_real_backedge_target() {
     let summary: Value = serde_json::from_slice(&ok.stdout).unwrap();
     assert_eq!(
         summary["sides"][0]["claim"],
-        json!({"rule":"first_fallthrough","increment":1,"stop_value":5,"backedges":"(4 - entry_r0) mod 2^64"})
+        json!({"rule":"first_fallthrough","increment":1,"stop_value":5,"backedges":{"subtract_r0_from":4,"modulus_bits":64}})
     );
     fs::write(image, make_elf(0xff)).unwrap(); // -1 branches to jne itself.
     assert!(!run().status.success());

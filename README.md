@@ -56,6 +56,9 @@ checking. The [profile and packet memory rules](docs/xdp-packet-delivery.md)
 describe the precise scope and the paths that retain proof obligations.
 The release matrix runner and strict checker both accept `--packet-delivery`
 to rebuild and check manifests for this profile over their original domains.
+The strict packet-delivery checker requires a whole-program Rocq verdict.
+Use `--legacy-verdicts` on the checker to audit the historical Isla/SMT
+verdicts, which plain `verify` identifies as `result_basis: isla_smt`.
 
 ### Representative packet lengths
 
@@ -129,7 +132,9 @@ instructions on each side of an eBPF pair. Save it and use the same manifest
 to check the machine words against the generated Sail model. The same
 summary can be read against another packet domain when the images, models,
 layouts, bindings and rules match. Each check records the actual manifest and
-input contract in its result.
+input contract and satisfiability query in its result, along with the
+generated instance source, its SHA-256, checker binary identity, theorem
+assumptions and recursive library context.
 
 ```sh
 sailspan summarize "$pair" > summary.json

@@ -170,7 +170,7 @@ class ReportTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.matrix = Path(tmp.name)
 
-    def check(self, name, mutate, verdict="equivalent", *, undecided=False):
+    def check(self, name, mutate, verdict="equivalent", *, undecided=False, require_rocq=False):
         pair = self.matrix / f"{name}.pair.json"
         pair.write_text("{}")
         source = REPORTS / f"{name}.json.gz"
@@ -182,9 +182,13 @@ class ReportTests(unittest.TestCase):
         (self.matrix / source.name).write_bytes(gzip.compress(json.dumps(submitted).encode()))
         with patch.object(strict, "run_command", return_value=json.dumps(reference)) as command:
             try:
-                return strict.check_row("trusted", pair, self.matrix, {"verdict": verdict}, 1, 1)
+                return strict.check_row("trusted", pair, self.matrix, {"verdict": verdict}, 1, 1, require_rocq=require_rocq)
             finally:
                 command.assert_called_once_with(["trusted", "verify", pair], 1, f"{name} verify")
+
+    def test_legacy_verdict_cannot_satisfy_whole_program_gate(self):
+        with self.assertRaisesRegex(ValueError, "missing whole-program Rocq certification"):
+            self.check("copy-ebpf-short", lambda r: None, require_rocq=True)
 
     def test_missing_bounded_obligation_rejected(self):
         with self.assertRaisesRegex(ValueError, r"result\.queries: evidence list length differs"):
