@@ -204,7 +204,19 @@ pub fn execute_with_pins(
     pins: Option<&BTreeMap<String, u64>>,
     layout: Option<&str>,
 ) -> Result<Execution, String> {
-    std::panic::catch_unwind(|| execute_inner(ir, machine, binding, limits, pins, layout))
+    execute_with_packet_exit(ir, machine, binding, limits, pins, layout, false)
+}
+
+fn execute_with_packet_exit(
+    ir: &str,
+    machine: &[u8],
+    binding: &Binding,
+    limits: &Limits,
+    pins: Option<&BTreeMap<String, u64>>,
+    layout: Option<&str>,
+    capture: bool,
+) -> Result<Execution, String> {
+    std::panic::catch_unwind(|| execute_inner(ir, machine, binding, limits, pins, layout, capture))
         .map_err(panic_detail)?
 }
 
@@ -308,6 +320,7 @@ fn execute_inner(
     limits: &Limits,
     concrete: Option<&BTreeMap<String, u64>>,
     layout: Option<&str>,
+    capture: bool,
 ) -> Result<Execution, String> {
     if limits.packet_capacity > MAX_PACKET_LENGTH {
         return Err(format!(
@@ -323,7 +336,12 @@ fn execute_inner(
         concrete,
         InitialMode::Vector,
         |shared, inputs, isa, pc, state| {
-            local::compose(shared, &image, limits, inputs, isa, pc, state)
+            let packet = if capture {
+                Some(local::PacketRegisters::new(shared, limits.packet_capacity)?)
+            } else {
+                None
+            };
+            local::compose(shared, &image, limits, inputs, (isa, pc, packet), state)
         },
     )?;
     let (pinned_inputs, pinned_declarations, pinned_conditions) = pins;

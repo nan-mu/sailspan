@@ -26,6 +26,7 @@ fn path(condition: &str, fields: &str, visible_write: bool) -> Path {
     });
     Path {
         regions: Vec::new(),
+        packet_exit: None,
         relation: Relation {
             smtlib: "(declare-const v1 (_ BitVec 8))\n(declare-const v2 (_ BitVec 8))\n(define-fun v3 () (_ BitVec 8) (bvadd v1 #x01))\n".into(),
             predicate: condition.into(),

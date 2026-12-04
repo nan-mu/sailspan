@@ -41,10 +41,20 @@ pub struct Composition {
 pub struct Path {
     #[serde(skip)]
     pub regions: Vec<u64>,
+    #[serde(skip)]
+    pub(crate) packet_exit: Option<PacketExit>,
     pub relation: Relation,
     pub observations: Vec<Observation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub helper_calls: Vec<HelperCallSite>,
+}
+
+/// Values exported from the actual terminating Sail frame.
+#[derive(Debug, Clone)]
+pub(crate) struct PacketExit {
+    pub length: String,
+    pub bytes: Vec<String>,
+    pub context: Vec<String>,
 }
 
 /// Diagnostic argument and stack values captured by Sail at a helper call.
@@ -649,6 +659,37 @@ fn concrete_trace(
         *slot = value;
     }
     Ok(trace)
+}
+
+/// Extract and independently validate the raw machine events on a known
+/// witness input. The caller has already authenticated the input bit-vectors.
+pub(crate) fn raw_witness(
+    contract: &Contract,
+    execution: &Execution,
+    concrete: &BTreeMap<String, String>,
+) -> Result<(Vec<Observation>, Vec<Query>), String> {
+    let mut report = Report {
+        verdict: Verdict::Undecided,
+        obligations: Vec::new(),
+        queries: Vec::new(),
+        counterexample: None,
+    };
+    let (inputs, mut base) = check_contract(contract, &mut report)?;
+    for (name, value) in concrete {
+        base.push_str(&format!("(assert (= {name} {value}))\n"));
+    }
+    for path in prepare(execution, "__raw", &inputs)? {
+        let query = format!(
+            "{base}{}(assert {})\n",
+            path.relation.commands, path.relation.predicate,
+        );
+        if report.query("raw witness reachability", query)? {
+            let trace = concrete_trace(&mut report, &base, "raw witness events", &path)?;
+            confirm_trace(&mut report, &base, &inputs, execution, &trace, "raw", true)?;
+            return Ok((trace, report.queries));
+        }
+    }
+    Err("raw witness has no reachable complete trace".into())
 }
 
 /// Check a fixed claim against regenerated symbolic paths. Archived SMT scripts

@@ -148,7 +148,7 @@ fn walk<'a>(
                         pending.push((target, *state, trail.clone()));
                     }
                 }
-                Transfer::Terminate(_) => {
+                Transfer::Terminate { .. } => {
                     segment.finish_paths += 1;
                     segment.max_finish_steps = segment.max_finish_steps.max(steps);
                 }
@@ -613,6 +613,7 @@ fn prove_ranked(
                     image: &image,
                     isa,
                     pc,
+                    packet: None,
                     events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
                     task: TaskState::new(),
                     remaining_expansions: limits.max_paths,
@@ -860,6 +861,7 @@ mod tests {
                     image: &image,
                     isa,
                     pc,
+                    packet: None,
                     events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
                     task: TaskState::new(),
                     remaining_expansions: 16,
@@ -873,7 +875,7 @@ mod tests {
                 )?;
                 assert_eq!(outputs.len(), 1);
                 let output = outputs.pop().unwrap();
-                let Transfer::Terminate(checkpoint) = output.transfer else {
+                let Transfer::Terminate { checkpoint, .. } = output.transfer else {
                     panic!("Sail did not reach exit");
                 };
                 let [first, second, third, finish] = output.observations.as_slice() else {

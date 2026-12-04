@@ -1,5 +1,6 @@
 //! File-oriented entry points for paired execution and concrete witness replay.
 mod coverage;
+mod packet_delivery;
 pub use coverage::run as run_coverage;
 
 use crate::{
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
@@ -66,6 +68,27 @@ struct Pair {
     jit_boundaries: Option<PathBuf>,
     loop_invariant: Option<whole_model::LoopInvariant>,
     ranked_certificate: Option<PathBuf>,
+    observation: Option<ObservationMode>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ObservationMode {
+    OrderedTrace,
+    PacketDelivery,
+}
+
+impl ObservationMode {
+    fn packet_delivery(self) -> bool {
+        matches!(self, Self::PacketDelivery)
+    }
+
+    fn project(self, execution: &Execution) -> Cow<'_, Execution> {
+        match self {
+            Self::OrderedTrace => Cow::Borrowed(execution),
+            Self::PacketDelivery => Cow::Owned(packet_delivery::project(execution)),
+        }
+    }
 }
 
 struct Loaded<'a> {
@@ -124,13 +147,23 @@ impl<'a> Loaded<'a> {
     }
 
     fn execute(&self, limits: &Limits, input: Option<&BTreeMap<String, u64>>) -> Execution {
-        whole_model::execute_with_pins(
+        self.execute_for(limits, input, ObservationMode::OrderedTrace)
+    }
+
+    fn execute_for(
+        &self,
+        limits: &Limits,
+        input: Option<&BTreeMap<String, u64>>,
+        observation: ObservationMode,
+    ) -> Execution {
+        whole_model::execute_with_packet_exit(
             &self.model,
             &self.code,
             &self.side.binding,
             limits,
             input,
             self.layout.as_deref(),
+            observation.packet_delivery(),
         )
         .unwrap_or_else(|detail| Execution {
             composition: Default::default(),
@@ -172,6 +205,18 @@ fn helper_site_evidence(left: &Execution, right: &Execution) -> Option<Value> {
     let left = sites(left);
     let right = sites(right);
     (!left.is_empty() || !right.is_empty()).then(|| json!({"left": left, "right": right}))
+}
+
+fn raw_witness(
+    contract: &Contract,
+    left: &Execution,
+    right: &Execution,
+    input: &BTreeMap<String, String>,
+) -> Result<(Value, Vec<equivalence::Query>), String> {
+    let (left, mut queries) = equivalence::raw_witness(contract, left, input)?;
+    let (right, right_queries) = equivalence::raw_witness(contract, right, input)?;
+    queries.extend(right_queries);
+    Ok((json!({"left": left, "right": right}), queries))
 }
 
 fn contract(domain: &Domain, limits: &Limits) -> Result<Contract> {
@@ -275,9 +320,13 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     let left = Loaded::read(dir, &pair.left)?;
     let right = Loaded::read(dir, &pair.right)?;
     let domain = &pair.contract;
+    let observation = pair.observation.unwrap_or(ObservationMode::OrderedTrace);
     let limits = domain.limits(pair.max_steps, pair.max_paths);
     let mut evidence =
         json!({"left":left.evidence(),"right":right.evidence(),"contract":domain,"limits":limits});
+    if let Some(mode) = pair.observation {
+        evidence["observation"] = json!(mode);
+    }
     let mut equal_step = None;
     if matches!(
         (left.side.binding.isa, right.side.binding.isa),
@@ -336,7 +385,14 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     let saved = replay
         .map(|path| -> Result<Value> {
             let report: Value = serde_json::from_slice(&fs::read(path)?)?;
-            for field in ["left", "right", "contract", "limits", "witness_inputs"] {
+            for field in [
+                "left",
+                "right",
+                "contract",
+                "limits",
+                "witness_inputs",
+                "observation",
+            ] {
                 ensure!(
                     report.get(field) == evidence.get(field),
                     "replay {field} differs from original comparison"
@@ -397,7 +453,7 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         initial.extend(pins.iter().map(|(key, &value)| (key.clone(), value)));
     }
     let report = if let Some(certificate) =
-        certificate.filter(|_| witness_scope.is_none() && !check)
+        certificate.filter(|_| witness_scope.is_none() && !check && !observation.packet_delivery())
     {
         let mut report = equivalence::check_contract_only(&contract);
         if report.obligations.is_empty() {
@@ -424,17 +480,30 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         }
         report
     } else {
-        let a = left.execute(&limits, Some(&initial));
-        let b = right.execute(&limits, Some(&initial));
+        let a = left.execute_for(&limits, Some(&initial), observation);
+        let b = right.execute_for(&limits, Some(&initial), observation);
+        let projected_a = observation.project(&a);
+        let projected_b = observation.project(&b);
         if check {
             let saved = saved.context("missing certificate")?;
             ensure!(
                 saved.get("helper_call_sites") == helper_site_evidence(&a, &b).as_ref(),
                 "certificate helper call sites differ from fresh execution"
             );
-            let claim = serde_json::from_value(saved["result"]["counterexample"].clone())?;
-            let queries = equivalence::check_certificate(&contract, &a, &b, &claim)
-                .map_err(anyhow::Error::msg)?;
+            let claim: equivalence::Counterexample =
+                serde_json::from_value(saved["result"]["counterexample"].clone())?;
+            let mut queries =
+                equivalence::check_certificate(&contract, &projected_a, &projected_b, &claim)
+                    .map_err(anyhow::Error::msg)?;
+            if observation.packet_delivery() {
+                let (events, checks) =
+                    raw_witness(&contract, &a, &b, &claim.input).map_err(anyhow::Error::msg)?;
+                ensure!(
+                    saved.get("raw_witness") == Some(&events),
+                    "certificate raw events differ from fresh execution"
+                );
+                queries.extend(checks);
+            }
             serde_json::to_writer_pretty(
                 std::io::stdout().lock(),
                 &json!({"checked": true, "queries": queries}),
@@ -444,27 +513,47 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         }
         evidence["composition"] = json!({"left": a.composition, "right": b.composition});
         let mut helper_call_sites = None;
+        let mut raw_witness_evidence = None;
         let replay = |model: &BTreeMap<String, String>| {
             let input = concrete(model).map_err(|e| e.to_string())?;
-            if let Some(expected) = &replay_values {
+            let (source, target) = if let Some(expected) = &replay_values {
                 if &input != expected {
                     return Err("replay solver selected a different input".into());
                 }
                 // The standalone command already executed both models with
                 // this exact input, independently of the archived report.
-                helper_call_sites = helper_site_evidence(&a, &b);
-                Ok((a.clone(), b.clone()))
+                (Cow::Borrowed(&a), Cow::Borrowed(&b))
             } else {
-                let left = left.execute(&limits, Some(&input));
-                let right = right.execute(&limits, Some(&input));
-                helper_call_sites = helper_site_evidence(&left, &right);
-                Ok((left, right))
+                (
+                    Cow::Owned(left.execute_for(&limits, Some(&input), observation)),
+                    Cow::Owned(right.execute_for(&limits, Some(&input), observation)),
+                )
+            };
+            helper_call_sites = helper_site_evidence(&source, &target);
+            if observation.packet_delivery() {
+                raw_witness_evidence = Some(raw_witness(&contract, &source, &target, model)?);
             }
+            Ok((
+                observation.project(&source).into_owned(),
+                observation.project(&target).into_owned(),
+            ))
         };
-        let report = match witness_scope {
-            Some(pins) => equivalence::verify_witness_with_replay(&contract, &a, &b, pins, replay),
-            None => equivalence::verify_with_replay(&contract, &a, &b, replay),
+        let mut report = match witness_scope {
+            Some(pins) => equivalence::verify_witness_with_replay(
+                &contract,
+                &projected_a,
+                &projected_b,
+                pins,
+                replay,
+            ),
+            None => equivalence::verify_with_replay(&contract, &projected_a, &projected_b, replay),
         };
+        if matches!(report.verdict, Verdict::Different)
+            && let Some((events, queries)) = raw_witness_evidence
+        {
+            evidence["raw_witness"] = events;
+            report.queries.extend(queries);
+        }
         if matches!(report.verdict, Verdict::Different)
             && let Some(sites) = helper_call_sites
         {
@@ -482,6 +571,10 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     .into();
     evidence["result"] = serde_json::to_value(report)?;
     if let Some(old) = saved {
+        ensure!(
+            old.get("raw_witness") == evidence.get("raw_witness"),
+            "replay raw events differ from fresh execution"
+        );
         ensure!(
             old.get("helper_call_sites") == evidence.get("helper_call_sites"),
             "replay helper call sites differ from fresh execution"

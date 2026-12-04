@@ -15,7 +15,7 @@ use super::{
     name, observation, reg,
 };
 use crate::{
-    equivalence::{Execution, HelperCallSite, Obligation, Observation, Path},
+    equivalence::{Execution, HelperCallSite, Obligation, Observation, PacketExit, Path},
     model::collect_model,
     relation::{self, Inputs},
 };
@@ -70,7 +70,10 @@ enum Transfer<'a> {
         state: Box<MachineState<'a>>,
         target: Option<u64>,
     },
-    Terminate(Checkpoint<B129>),
+    Terminate {
+        checkpoint: Checkpoint<B129>,
+        packet_exit: Option<PacketExit>,
+    },
     Unresolved {
         detail: String,
         checkpoint: Checkpoint<B129>,
@@ -85,12 +88,64 @@ struct LocalOutput<'a> {
     location: u64,
 }
 
+pub(super) struct PacketRegisters {
+    length: Name,
+    bytes: Name,
+    context: Name,
+    capacity: usize,
+}
+
+impl PacketRegisters {
+    pub(super) fn new(shared: &State<'_>, capacity: usize) -> Result<Self, String> {
+        let upstream = ["xdp_initialize", "xdp_initialize_ebpf"]
+            .into_iter()
+            .any(|entry| name(shared, entry).is_ok_and(|id| shared.functions.contains_key(&id)));
+        if !upstream {
+            return Err("packet delivery requires the upstream XDP model".into());
+        }
+        Ok(Self {
+            length: name(shared, "xdp_len")?,
+            bytes: name(shared, "xdp_packet")?,
+            context: name(shared, "xdp_ctx_extra")?,
+            capacity,
+        })
+    }
+
+    fn capture(&self, frame: &Frame<'_>) -> Result<PacketExit, String> {
+        let length = reg(frame, self.length).ok_or("missing final packet length")?;
+        let Some(Value::Vector(bytes)) = reg(frame, self.bytes) else {
+            return Err("missing final Sail packet vector".into());
+        };
+        let bytes = bytes
+            .get(..self.capacity)
+            .ok_or("final packet shorter than its configured capacity")?
+            .iter()
+            .map(relation::value_expr)
+            .collect::<Result<Vec<_>, _>>()?;
+        let Some(Value::Vector(context)) = reg(frame, self.context) else {
+            return Err("missing final Sail context vector".into());
+        };
+        let context = context
+            .get(8..16)
+            .ok_or("final context does not contain its writable bytes")?
+            .iter()
+            .map(relation::value_expr)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(PacketExit {
+            length: relation::value_expr(length)?,
+            bytes,
+            context,
+        })
+    }
+}
+
 struct Evaluator<'a, 'b> {
     shared: &'b State<'a>,
     image: &'b Image,
     isa: u64,
     pc: Name,
     events: [Name; 2],
+    packet: Option<PacketRegisters>,
     task: TaskState<B129>,
     remaining_expansions: usize,
 }
@@ -325,7 +380,19 @@ impl<'a> Evaluator<'a, '_> {
                 }
                 let checkpoint = smt::checkpoint(solver);
                 let transfer = if events.iter().any(|(_, terminal)| *terminal) {
-                    Transfer::Terminate(checkpoint)
+                    let packet_exit = match &self.packet {
+                        Some(packet) if events.iter().any(|(event, _)| event.kind == "finish") => {
+                            match packet.capture(&frame) {
+                                Ok(exit) => Some(exit),
+                                Err(error) => return Ok(Some(fail(error, checkpoint))),
+                            }
+                        }
+                        _ => None,
+                    };
+                    Transfer::Terminate {
+                        checkpoint,
+                        packet_exit,
+                    }
                 } else {
                     let target = reg(&frame, self.pc).and_then(as_u64);
                     Transfer::Continue {
@@ -361,8 +428,7 @@ pub(super) fn compose<'a>(
     image: &Image,
     limits: &Limits,
     inputs: &Inputs,
-    isa: u64,
-    pc: Name,
+    (isa, pc, packet): (u64, Name, Option<PacketRegisters>),
     initial: MachineState<'a>,
 ) -> Result<Execution, String> {
     let mut evaluator = Evaluator {
@@ -371,6 +437,7 @@ pub(super) fn compose<'a>(
         pc,
         isa,
         events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
+        packet,
         task: TaskState::new().with_zero_announce_exit(false),
         remaining_expansions: limits.max_paths,
     };
@@ -445,8 +512,12 @@ pub(super) fn compose<'a>(
                     detail: "symbolic program counter requires a target resolution proof".into(),
                     relation: capture(state.checkpoint).ok(),
                 }),
-                Transfer::Terminate(checkpoint) => execution.paths.push(Path {
+                Transfer::Terminate {
+                    checkpoint,
+                    packet_exit,
+                } => execution.paths.push(Path {
                     regions: regions.clone(),
+                    packet_exit,
                     relation: capture(checkpoint)?,
                     observations,
                     helper_calls,

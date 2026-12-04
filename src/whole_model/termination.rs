@@ -201,7 +201,7 @@ fn walk<'a>(
                         pending.push((target, *state, trail.clone()));
                     }
                 }
-                Transfer::Terminate(_) => {
+                Transfer::Terminate { .. } => {
                     segment.finish_paths += 1;
                     segment.max_finish_steps = segment.max_finish_steps.max(steps);
                 }
@@ -350,6 +350,7 @@ fn prove_termination(
                     image: &image,
                     isa,
                     pc,
+                    packet: None,
                     events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
                     task: TaskState::new(),
                     remaining_expansions: limits.max_paths,

@@ -46,6 +46,15 @@ cargo test --locked
 
 The checked-in models implement a documented instruction and helper subset. [Sail model entries, observations and limits](model/README.md)
 
+### Packet delivery comparisons
+
+For the upstream packet-only profile, add `"observation": "packet_delivery"`
+to the pair manifest. The verifier compares the terminating packet and action
+from the actual Sail state. It records the raw ordered trace separately for
+a difference witness and authenticates both views during replay and certificate
+checking. The [profile and packet memory rules](docs/xdp-packet-delivery.md)
+describe the precise scope and the paths that retain proof obligations.
+
 ### Representative packet lengths
 
 Run `sailspan coverage tests/fixtures/upstream_xdp/configs/length-coverage.json`.
