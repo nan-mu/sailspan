@@ -59,6 +59,9 @@ def check_inputs(matrix, rebuilt, pairs, binary):
     require(digest(matrix / "sailspan") == runtime["binary_sha256"],
             "archived CLI identity differs")
     for name in sorted(expected):
+        require(isinstance(summaries[name], dict), f"{name}: invalid row summary")
+        timeout = summaries[name].get("verify_timeout_seconds")
+        require(timeout is None, f"{name}: verify timed out after {timeout}s; missing proof report")
         require((matrix / f"{name}.json.gz").is_file(), f"missing report: {name}")
     return summaries
 

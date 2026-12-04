@@ -41,7 +41,7 @@ pub use local::ranked::{RankedCertificate, RankedProof, prove_ranked_ebpf};
 pub use local::termination::{LoopInvariant, Termination, prove_ebpf_termination};
 use local::{ranked::prove_ranked_ebpf_for_jit, termination::prove_ebpf_termination_for_jit};
 pub use maps::{MapBinding, MapContract, MapKind};
-pub use verify::{run as verify_pair, run_coverage as packet_length_coverage};
+pub use verify::{run as verify_pair, run_coverage as packet_length_coverage, summary};
 
 fn is_reviewed_model(ir: &str) -> bool {
     // The induction cut replaces part of this model's register state. Bind

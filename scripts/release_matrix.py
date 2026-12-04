@@ -250,8 +250,14 @@ def verification_summary(data, certificate):
     return summary
 
 
-def verify(binary, pair):
-    report = subprocess.check_output([binary, "verify", pair])
+def verify(binary, pair, timeout=None):
+    try:
+        report = subprocess.check_output([binary, "verify", pair], timeout=timeout)
+    except subprocess.TimeoutExpired:
+        name = pair.name.removesuffix(".pair.json")
+        print(f"{name}: verify timed out after {timeout}s", flush=True)
+        return name, {"verdict": "undecided", "verify_timeout_seconds": timeout,
+                      "obligations": ["verify did not produce a complete report"]}
     destination = pair.with_suffix("").with_suffix(".json.gz")
     destination.write_bytes(gzip.compress(report, mtime=0))
     data = json.loads(report)
@@ -348,8 +354,11 @@ def main():
     parser.add_argument("output", type=Path, help="new output directory")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/sailspan")
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--timeout", type=int, help="seconds per verify invocation; timed-out rows stay undecided")
     add_model_arguments(parser)
     args = parser.parse_args()
+    if args.timeout is not None and args.timeout <= 0:
+        parser.error("--timeout must be positive")
     models = PR4_MODELS if args.pr4_baseline else UPSTREAM_MODELS
     try:
         required_model_files(models, args.model_dir)
@@ -362,7 +371,7 @@ def main():
     shutil.copy2(args.binary, binary)
     write_json(args.output / "runtime.json", runtime_identity(binary, args.output, pairs))
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        results = dict(pool.map(lambda p: verify(binary, p), pairs))
+        results = dict(pool.map(lambda p: verify(binary, p, args.timeout), pairs))
     write_json(args.output / "results.json", results)
 
 

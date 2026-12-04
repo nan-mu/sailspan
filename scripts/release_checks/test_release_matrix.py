@@ -17,6 +17,15 @@ REPORTS = (strict.ROOT / ".audit/taskbook/mcp/sailspan/pr4/full-domain/reports")
 
 
 class InputTests(unittest.TestCase):
+    def test_timed_out_row_remains_unaccepted(self):
+        with patch("subprocess.check_output", side_effect=subprocess.TimeoutExpired("verify", 12)):
+            name, summary = runner.verify(self.binary, self.pairs[0], timeout=12)
+        self.assertEqual(summary["verdict"], "undecided")
+        self.rows[name] = summary
+        self.summary.write_text(json.dumps(self.rows))
+        with self.assertRaisesRegex(ValueError, "verify timed out after 12s"):
+            strict.check_inputs(self.matrix, self.rebuilt, self.pairs, self.binary)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

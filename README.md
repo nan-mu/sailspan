@@ -121,3 +121,44 @@ cp "$model_tmp/model/ebpf.ir" model/ebpf.ir
 ```
 
 Compiler-generated local identifiers can change on regeneration. Run the semantic tests against the generated file. The included IR has SHA-256 `0b600ba1150c13b5090a8ce96b3094b18007cb12e2cb86965615582114918217`. [Upstream Sail model](https://github.com/OpenSourceVerif/sail-ebpf/tree/767a79b954aeec91464303220a65f92008cbdb8f/model)
+
+### Checking a Sail summary
+
+`sailspan summarize PAIR.json` writes a candidate for the two entry
+instructions on each side of an eBPF pair. Save it and use the same manifest
+to check the machine words against the generated Sail model. The same
+summary can be read against another packet domain when the images, models,
+layouts, bindings and rules match. Each check records the actual manifest and
+input contract in its result.
+
+```sh
+sailspan summarize "$pair" > summary.json
+sailspan verify "$pair" --check-summary summary.json "$support" "$ebpf_sources"
+```
+
+Set `support` to the support Dune build directory and `ebpf_sources` to the
+directory containing the generated `ebpf_xdp_types.v` and `ebpf_xdp.v`. The
+checker rebuilds the pinned support sources, model, and per-side propositions
+in a fresh directory using Rocq 9.2. It then runs the recursive compiled-library
+check. The [model build instructions](docs/sail-rocq-bridge.md) identify the
+source and toolchain versions.
+
+The release manifest `just_drop-ebpf.pair.json` exercises the constant-return
+rule on the ELF and portable image. For a two-instruction image consisting of
+`mov32 r0, imm; exit`, the rule checks both adapter event records after each
+step and preservation of the packet, length, context, map arrays, stack and
+read-only data. For equal actions it also checks that the two projected
+executions agree whenever the entry objects agree. For a prefix at entry zero
+consisting of `add64 r0,1; jne r0,5,-2`, the loop rule checks the upstream
+instruction executor at the two cutpoints. Starting from word `x`, after
+`k` backedges the next header contains `(x+k) mod 2^64`. The first
+fallthrough requires every earlier comparison to branch and the current
+incremented value to equal five. For every entry word the exact number of
+backedges is `(4-x) mod 2^64`. Its successor has slot PC 2 and preserves
+the entry packet. Each candidate records the applicable entry register
+conditions, linked instruction offsets, model, rule, and input identities.
+
+A successful check reports its per-side components. The pair verdict remains
+`undecided` while whole-program evidence is outstanding. A changed claim,
+unsupported instruction or model mismatch causes the checked command to exit
+with an error.
