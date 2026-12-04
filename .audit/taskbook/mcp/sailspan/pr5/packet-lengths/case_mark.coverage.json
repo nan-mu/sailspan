@@ -1,0 +1,39 @@
+{
+  "object": {
+    "binding": {
+      "entry": "xdp",
+      "isa": "ebpf"
+    },
+    "model": "ebpf-xdp.ir",
+    "program": "artifacts/case_mark/objects/case_mark_bpf.o"
+  },
+  "contract": {
+    "max_packet_length": 1518
+  },
+  "samples": [
+    {
+      "length": 0
+    },
+    {
+      "length": 81
+    },
+    {
+      "length": 82
+    },
+    {
+      "length": 83
+    },
+    {
+      "length": 1513
+    },
+    {
+      "length": 1514
+    },
+    {
+      "length": 1515
+    },
+    {
+      "length": 1518
+    }
+  ]
+}
