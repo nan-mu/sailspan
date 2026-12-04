@@ -293,3 +293,26 @@ Definition describes add_word branch_word : Prop :=
 Theorem checked_loop : describes increment branch.
 Proof. split; [exact first_exit_template|exact total_fallthrough]. Qed.
 Print Assumptions checked_loop.
+
+(* Each persisted numerical claim is a parameter of the proposition. *)
+Definition parameters add_word branch_word delta stop bias modulus : Prop :=
+  describes add_word branch_word /\
+  (forall x, uint (advance x) = ((uint x + delta) mod modulus)%Z) /\
+  (forall x, again x = negb (Z.eqb (uint (advance x)) stop)) /\
+  (forall x, Z.of_nat (first_count x) = ((bias - uint x) mod modulus)%Z).
+
+Theorem checked_parameters : parameters increment branch 1 5 4 (2^64).
+Proof.
+  split; [exact checked_loop|]. split; [exact advance_mod|]. split.
+  - intro x. pose proof (guard_formula x 0) as H.
+    rewrite header_eq, <- register_template in H. exact H.
+  - intro x. pose proof (uint_range x ltac:(lia)) as Hrange.
+    change (0 <= uint x <= word_modulus-1) in Hrange.
+    change (Z.of_nat (first_count x) = (4-uint x) mod word_modulus).
+    unfold first_count,word_modulus in *. destruct (Z.leb_spec (uint x) 4).
+    + rewrite Z2Nat.id, Z.mod_small by lia. reflexivity.
+    + rewrite Z2Nat.id by lia.
+      replace (4-uint x) with ((18446744073709551616+4-uint x)+(-1)*18446744073709551616) by ring.
+      rewrite Z.mod_add by discriminate. rewrite Z.mod_small by lia. reflexivity.
+Qed.
+Print Assumptions checked_parameters.
