@@ -187,7 +187,12 @@ def check_row(binary, pair, matrix, summary, timeout, solver_timeout):
     verdict = result["verdict"]
     require(verdict in {"equivalent", "different"}, f"unaccepted verdict: {verdict}")
     require(result["obligations"] == [], "unresolved proof obligations")
-    induced = "loop_invariant" in manifest or "ranked_certificate" in manifest
+    if manifest.get("observation") == "packet_delivery":
+        require(report.get("observation") == "packet_delivery", "missing packet-delivery identity")
+        induced = report.get("observation_proof") == "identical_terminating_steps"
+        require(not induced or "ranked_certificate" in manifest, "missing ranked proof input")
+    else:
+        induced = "loop_invariant" in manifest or "ranked_certificate" in manifest
     required = {"contract satisfiability": "sat"}
     if verdict == "equivalent":
         require(result["counterexample"] is None and "witness_inputs" not in manifest,
@@ -242,7 +247,8 @@ def main():
                 "jobs and timeouts must be positive")
         with tempfile.TemporaryDirectory(prefix="sailspan-release-") as tmp:
             rebuilt = Path(tmp)
-            pairs = prepare_matrix(args.archives, rebuilt, models=models, model_dir=args.model_dir)
+            pairs = prepare_matrix(args.archives, rebuilt, models=models, model_dir=args.model_dir,
+                                   packet_delivery=args.packet_delivery)
             controls = [p for p in pairs if pair_name(p).endswith("-short")]
             release = [p for p in pairs if not pair_name(p).endswith("-short")]
             require(len(release) == 39 and len(controls) == 24,

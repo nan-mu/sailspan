@@ -4,7 +4,7 @@ mod packet_delivery;
 pub use coverage::run as run_coverage;
 
 use crate::{
-    equivalence::{self, Contract, Execution, Obligation, Verdict},
+    equivalence::{self, CapturedExecution, Contract, Execution, Obligation, Verdict},
     whole_model::{self, Binding, ExecutionProfile, Limits},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -90,10 +90,10 @@ impl ObservationMode {
         }
     }
 
-    fn project(self, execution: &Execution) -> Cow<'_, Execution> {
+    fn project(self, capture: &CapturedExecution) -> Cow<'_, Execution> {
         match self {
-            Self::OrderedTrace => Cow::Borrowed(execution),
-            Self::PacketDelivery => Cow::Owned(packet_delivery::project(execution)),
+            Self::OrderedTrace => Cow::Borrowed(&capture.execution),
+            Self::PacketDelivery => Cow::Owned(packet_delivery::project(capture)),
         }
     }
 }
@@ -158,7 +158,7 @@ impl<'a> Loaded<'a> {
         limits: &Limits,
         input: Option<&BTreeMap<String, u64>>,
         profile: ExecutionProfile,
-    ) -> Execution {
+    ) -> CapturedExecution {
         whole_model::execute_for(
             &self.model,
             &self.code,
@@ -168,14 +168,16 @@ impl<'a> Loaded<'a> {
             self.layout.as_deref(),
             profile,
         )
-        .unwrap_or_else(|detail| Execution {
-            composition: Default::default(),
-            paths: Vec::new(),
-            obligations: vec![Obligation {
-                pc: None,
-                detail,
-                relation: None,
-            }],
+        .unwrap_or_else(|detail| CapturedExecution {
+            execution: Execution {
+                obligations: vec![Obligation {
+                    pc: None,
+                    detail,
+                    relation: None,
+                }],
+                ..Default::default()
+            },
+            completed: Vec::new(),
         })
     }
 }
@@ -512,7 +514,8 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         if check {
             let saved = saved.context("missing certificate")?;
             ensure!(
-                saved.get("helper_call_sites") == helper_site_evidence(&a, &b).as_ref(),
+                saved.get("helper_call_sites")
+                    == helper_site_evidence(&a.execution, &b.execution).as_ref(),
                 "certificate helper call sites differ from fresh execution"
             );
             let claim: equivalence::Counterexample =
@@ -522,7 +525,8 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
                     .map_err(anyhow::Error::msg)?;
             if observation.packet_delivery() {
                 let (events, checks) =
-                    raw_witness(&contract, &a, &b, &claim.input).map_err(anyhow::Error::msg)?;
+                    raw_witness(&contract, &a.execution, &b.execution, &claim.input)
+                        .map_err(anyhow::Error::msg)?;
                 ensure!(
                     saved.get("raw_witness") == Some(&events),
                     "certificate raw events differ from fresh execution"
@@ -536,7 +540,8 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
             println!();
             return Ok(());
         }
-        evidence["composition"] = json!({"left": a.composition, "right": b.composition});
+        evidence["composition"] =
+            json!({"left": a.execution.composition, "right": b.execution.composition});
         let mut helper_call_sites = None;
         let mut raw_witness_evidence = None;
         let replay = |model: &BTreeMap<String, String>| {
@@ -554,9 +559,14 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
                     Cow::Owned(right.execute_for(&limits, Some(&input), observation.profile())),
                 )
             };
-            helper_call_sites = helper_site_evidence(&source, &target);
+            helper_call_sites = helper_site_evidence(&source.execution, &target.execution);
             if observation.packet_delivery() {
-                raw_witness_evidence = Some(raw_witness(&contract, &source, &target, model)?);
+                raw_witness_evidence = Some(raw_witness(
+                    &contract,
+                    &source.execution,
+                    &target.execution,
+                    model,
+                )?);
             }
             Ok((
                 observation.project(&source).into_owned(),

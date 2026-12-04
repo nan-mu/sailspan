@@ -39,14 +39,24 @@ pub struct Composition {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Path {
-    #[serde(skip)]
-    pub regions: Vec<u64>,
-    #[serde(skip)]
-    pub(crate) packet_exit: Option<PacketExit>,
     pub relation: Relation,
     pub observations: Vec<Observation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub helper_calls: Vec<HelperCallSite>,
+}
+
+/// Metadata produced alongside completed paths for the corresponding
+/// file-oriented analysis. The library's raw execution API stays separate.
+#[derive(Clone, Default)]
+pub(crate) struct CapturedExecution {
+    pub execution: Execution,
+    pub completed: Vec<CompletedPath>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct CompletedPath {
+    pub regions: Vec<u64>,
+    pub packet_exit: Option<PacketExit>,
 }
 
 /// Values exported from the actual terminating Sail frame.
@@ -54,7 +64,7 @@ pub struct Path {
 pub(crate) struct PacketExit {
     pub length: String,
     pub bytes: Vec<String>,
-    pub context: Vec<String>,
+    pub context: BTreeMap<usize, String>,
 }
 
 /// Diagnostic argument and stack values captured by Sail at a helper call.

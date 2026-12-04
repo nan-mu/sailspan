@@ -46,3 +46,8 @@ ENTRY("bounds_after_write") int fault(struct xdp_context *ctx)
     p[3] = 2;
     return 2;
 }
+
+ENTRY("action_from_payload") int symbolic_action(struct xdp_context *ctx)
+{
+    return 2 + (PACKET[0] & 1);
+}

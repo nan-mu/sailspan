@@ -15,7 +15,9 @@ use super::{
     name, observation, reg,
 };
 use crate::{
-    equivalence::{Execution, HelperCallSite, Obligation, Observation, PacketExit, Path},
+    equivalence::{
+        CapturedExecution, CompletedPath, HelperCallSite, Obligation, Observation, PacketExit, Path,
+    },
     model::collect_model,
     relation::{self, Inputs},
 };
@@ -119,12 +121,14 @@ impl PacketRegisters {
         let Some(Value::Vector(context)) = reg(frame, self.context) else {
             return Err("missing final Sail context vector".into());
         };
-        let context = context
-            .get(8..16)
-            .ok_or("final context does not contain its writable bytes")?
-            .iter()
-            .map(relation::value_expr)
-            .collect::<Result<Vec<_>, _>>()?;
+        let context = (8..16)
+            .map(|offset| {
+                let value = context
+                    .get(offset)
+                    .ok_or("final context lacks a writable byte")?;
+                Ok((offset, relation::value_expr(value)?))
+            })
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
         Ok(PacketExit {
             length: relation::value_expr(length)?,
             bytes,
@@ -417,14 +421,26 @@ impl<'a> Evaluator<'a, '_> {
     }
 }
 
+pub(super) struct Traversal {
+    pub isa: u64,
+    pub pc: Name,
+    pub packet: Option<PacketRegisters>,
+    pub record_regions: bool,
+}
+
 pub(super) fn compose<'a>(
     shared: &State<'a>,
     image: &Image,
     limits: &Limits,
     inputs: &Inputs,
-    (isa, pc, packet): (u64, Name, Option<PacketRegisters>),
+    Traversal {
+        isa,
+        pc,
+        packet,
+        record_regions,
+    }: Traversal,
     initial: MachineState<'a>,
-) -> Result<Execution, String> {
+) -> Result<CapturedExecution, String> {
     let mut evaluator = Evaluator {
         shared,
         image,
@@ -435,7 +451,7 @@ pub(super) fn compose<'a>(
         task: TaskState::new().with_zero_announce_exit(false),
         remaining_expansions: limits.max_paths,
     };
-    let capture = |checkpoint| {
+    let capture_relation = |checkpoint| {
         let ctx = smt::Context::new(smt::Config::new());
         let solver = Solver::from_checkpoint(&ctx, checkpoint);
         relation::capture(shared, &solver, inputs, &BTreeMap::new())
@@ -451,10 +467,13 @@ pub(super) fn compose<'a>(
         Vec::new(),
         None,
     )]);
-    let mut execution = Execution::default();
+    let mut capture = CapturedExecution::default();
+    let execution = &mut capture.execution;
     while let Some((address, input, prefix, calls, mut regions, predecessor)) = pending.pop_front()
     {
-        regions.push(address);
+        if record_regions {
+            regions.push(address);
+        }
         let remaining = input.remaining_steps;
         let outputs = match image.regions.get(&address) {
             Some(Region::Node(body)) => {
@@ -473,12 +492,18 @@ pub(super) fn compose<'a>(
                 execution.obligations.push(Obligation {
                     pc: predecessor,
                     detail: format!("program counter {address:#x} is not a node or boundary entry"),
-                    relation: capture(input.state.checkpoint).ok(),
+                    relation: capture_relation(input.state.checkpoint).ok(),
                 });
                 continue;
             }
         };
-        for output in outputs {
+        let mut branches = outputs.into_iter().peekable();
+        while let Some(output) = branches.next() {
+            let path_regions = if branches.peek().is_none() {
+                std::mem::take(&mut regions)
+            } else {
+                regions.clone()
+            };
             let mut observations = prefix.clone();
             observations.extend(output.observations);
             let mut helper_calls = calls.clone();
@@ -495,7 +520,7 @@ pub(super) fn compose<'a>(
                     },
                     observations,
                     helper_calls,
-                    regions.clone(),
+                    path_regions,
                     Some(output.location),
                 )),
                 Transfer::Continue {
@@ -504,30 +529,34 @@ pub(super) fn compose<'a>(
                 } => execution.obligations.push(Obligation {
                     pc: Some(output.location),
                     detail: "symbolic program counter requires a target resolution proof".into(),
-                    relation: capture(state.checkpoint).ok(),
+                    relation: capture_relation(state.checkpoint).ok(),
                 }),
                 Transfer::Terminate {
                     checkpoint,
                     packet_exit,
-                } => execution.paths.push(Path {
-                    regions: regions.clone(),
-                    packet_exit,
-                    relation: capture(checkpoint)?,
-                    observations,
-                    helper_calls,
-                }),
+                } => {
+                    execution.paths.push(Path {
+                        relation: capture_relation(checkpoint)?,
+                        observations,
+                        helper_calls,
+                    });
+                    capture.completed.push(CompletedPath {
+                        regions: path_regions,
+                        packet_exit,
+                    });
+                }
                 Transfer::Unresolved { detail, checkpoint } => {
                     execution.obligations.push(Obligation {
                         pc: Some(output.location),
                         detail,
-                        relation: capture(checkpoint).ok(),
+                        relation: capture_relation(checkpoint).ok(),
                     })
                 }
             }
         }
     }
     execution.composition.machine_steps = limits.max_paths - evaluator.remaining_expansions;
-    Ok(execution)
+    Ok(capture)
 }
 
 #[cfg(test)]

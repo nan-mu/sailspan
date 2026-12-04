@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    equivalence::{Execution, Input, Observation},
+    equivalence::{CapturedExecution, Execution, Input, Observation},
     model::{call_model, local_config, name, panic_detail},
     relation::{self, Inputs},
 };
@@ -213,12 +213,13 @@ pub fn execute_with_pins(
         layout,
         ExecutionProfile::Trace,
     )
+    .map(|capture| capture.execution)
 }
 
 #[derive(Clone, Copy)]
 enum ExecutionProfile {
     Trace,
-    Upstream,
+    LengthCoverage,
     PacketDelivery,
 }
 
@@ -230,7 +231,7 @@ fn execute_for(
     pins: Option<&BTreeMap<String, u64>>,
     layout: Option<&str>,
     profile: ExecutionProfile,
-) -> Result<Execution, String> {
+) -> Result<CapturedExecution, String> {
     std::panic::catch_unwind(|| execute_inner(ir, machine, binding, limits, pins, layout, profile))
         .map_err(panic_detail)?
 }
@@ -336,14 +337,14 @@ fn execute_inner(
     concrete: Option<&BTreeMap<String, u64>>,
     layout: Option<&str>,
     profile: ExecutionProfile,
-) -> Result<Execution, String> {
+) -> Result<CapturedExecution, String> {
     if limits.packet_capacity > MAX_PACKET_LENGTH {
         return Err(format!(
             "model packet capacity is at most {MAX_PACKET_LENGTH} bytes"
         ));
     }
     let image = checked_image(machine, binding, limits, layout)?;
-    let (mut execution, pins) = with_initial(
+    let (mut capture, pins) = with_initial(
         ir,
         &image,
         binding,
@@ -351,7 +352,7 @@ fn execute_inner(
         concrete,
         match profile {
             ExecutionProfile::Trace => InitialMode::Vector,
-            ExecutionProfile::Upstream | ExecutionProfile::PacketDelivery => {
+            ExecutionProfile::LengthCoverage | ExecutionProfile::PacketDelivery => {
                 InitialMode::UpstreamVector
             }
         },
@@ -361,11 +362,18 @@ fn execute_inner(
             } else {
                 None
             };
-            local::compose(shared, &image, limits, inputs, (isa, pc, packet), state)
+            let configuration = local::Traversal {
+                isa,
+                pc,
+                packet,
+                record_regions: matches!(profile, ExecutionProfile::LengthCoverage),
+            };
+            local::compose(shared, &image, limits, inputs, configuration, state)
         },
     )?;
     let (pinned_inputs, pinned_declarations, pinned_conditions) = pins;
     if !pinned_inputs.is_empty() {
+        let execution = &mut capture.execution;
         let relations = execution
             .paths
             .iter_mut()
@@ -382,7 +390,7 @@ fn execute_inner(
             relation.inputs.extend(pinned_inputs.clone());
         }
     }
-    Ok(execution)
+    Ok(capture)
 }
 
 fn checked_image(

@@ -1,6 +1,6 @@
 //! Check length representatives against completed local-relation derivations.
 use super::{
-    Composition, Contract, Execution, Obligation, Query, Report, Verdict, check_contract,
+    CapturedExecution, Composition, Contract, Obligation, Query, Report, Verdict, check_contract,
     check_obligations, model_values,
     smt::{BoundRelation, or},
 };
@@ -58,7 +58,7 @@ pub(crate) struct Coverage<'a> {
 pub(crate) fn check<'a>(
     contract: &Contract,
     samples: &'a [Sample],
-    execute: impl FnOnce() -> Execution,
+    execute: impl FnOnce() -> CapturedExecution,
 ) -> Coverage<'a> {
     let mut coverage = Coverage {
         status: Status::Undecided,
@@ -104,12 +104,13 @@ pub(crate) fn check<'a>(
 
 fn evaluate(
     contract: &Contract,
-    execute: impl FnOnce() -> Execution,
+    execute: impl FnOnce() -> CapturedExecution,
     coverage: &mut Coverage<'_>,
     report: &mut Report,
 ) -> Result<(), String> {
     let (inputs, base) = check_contract(contract, report)?;
-    let execution = execute();
+    let capture = execute();
+    let execution = capture.execution;
     coverage.composition = execution.composition.clone();
     check_obligations(&base, &execution, "program", &inputs, report);
     let mut domains = Vec::new();
@@ -122,7 +123,7 @@ fn evaluate(
         sample_bases.push(script);
     }
     let keys = inputs.keys().cloned().collect::<Vec<_>>();
-    for (id, path) in execution.paths.iter().enumerate() {
+    for (id, (path, metadata)) in execution.paths.iter().zip(capture.completed).enumerate() {
         // The shared input vocabulary is retained, while each local
         // derivation's private symbols are alpha-renamed independently.
         let relation = BoundRelation::new(&path.relation, &format!("__class_{id}"), &inputs, &[])?;
@@ -161,7 +162,7 @@ fn evaluate(
         };
         coverage.classes.push(Class {
             id,
-            regions: path.regions.clone(),
+            regions: metadata.regions,
             observations: path
                 .observations
                 .iter()

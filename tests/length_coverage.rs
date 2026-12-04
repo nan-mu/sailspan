@@ -35,6 +35,7 @@ fn coverage_with_model(object: &str, model: &str, samples: Value, max_steps: usi
 
 #[test]
 fn representative_lengths_keep_the_two_payload_branches() {
+    // At the threshold, a free payload bit selects either of two paths.
     let object = "length_paths.o";
     let missing = coverage(object, json!([{"length": 63}, {"length": 65}]), 32);
     assert_eq!(missing["status"], "missing", "{missing}");
@@ -73,6 +74,7 @@ fn representative_lengths_keep_the_two_payload_branches() {
 
 #[test]
 fn representative_lengths_follow_the_recompiled_threshold() {
+    // Recompiling the same source moves the two branches from 64 to 65.
     let report = coverage(
         "length_paths_65.o",
         json!([{"length": 63}, {"length": 64}, {"length": 66, "fixed_bytes": {"65": 0}}]),

@@ -68,7 +68,7 @@ pub fn run(path: &Path) -> Result<()> {
     // Execute once. Each sample is a restriction of the same actual path
     // relations, including constraints from data_end and successful accesses.
     let mut report = serde_json::to_value(coverage::check(&contract, &samples, || {
-        loaded.execute_for(&limits, None, ExecutionProfile::Upstream)
+        loaded.execute_for(&limits, None, ExecutionProfile::LengthCoverage)
     }))?;
     report["object"] = loaded.evidence();
     report["contract"] = json!(manifest.contract);

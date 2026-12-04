@@ -54,6 +54,8 @@ from the actual Sail state. It records the raw ordered trace separately for
 a difference witness and authenticates both views during replay and certificate
 checking. The [profile and packet memory rules](docs/xdp-packet-delivery.md)
 describe the precise scope and the paths that retain proof obligations.
+The release matrix runner and strict checker both accept `--packet-delivery`
+to rebuild and check manifests for this profile over their original domains.
 
 ### Representative packet lengths
 

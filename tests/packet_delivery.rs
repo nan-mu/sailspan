@@ -54,6 +54,8 @@ fn run(left: Value, right: Value, contract: Value, verdict: &str) -> Value {
             true
         );
 
+        // The projected delivery remains correct, but raw evidence must also
+        // match the fresh execution.
         let mut forged = report.clone();
         forged["raw_witness"]["left"][0]["fields"]["value"] = json!("#x00000000000000ff");
         fs::write(&witness, forged.to_string()).unwrap();
@@ -80,6 +82,7 @@ fn independent_writes_and_restoration_preserve_delivery() {
 #[test]
 fn symbolic_alias_and_consumed_read_change_delivered_bytes() {
     let object = "upstream_xdp/packet_delivery.o";
+    // Byte 2 chooses whether the second address overlaps packet[0].
     let ordered = side(object, "forward");
     let reversed = side(object, "reverse");
     run(
@@ -153,5 +156,18 @@ fn helper_lookup_requires_its_own_observation_rule() {
                 .unwrap()
                 .contains("helper_call")),
         "{report}",
+    );
+}
+
+#[test]
+fn a_symbolic_action_can_prove_delivery() {
+    let object = "upstream_xdp/packet_delivery.o";
+    // Both action codes pass the packet to an observable consumer.
+    let side = side(object, "symbolic_action");
+    run(
+        side.clone(),
+        side,
+        json!({"min_packet_length":1, "max_packet_length":1}),
+        "equivalent",
     );
 }

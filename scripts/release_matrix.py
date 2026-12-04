@@ -102,7 +102,7 @@ def check_interpreter_image(package, index, mode, layout):
     require(image == (package / mode["image"]["path"]).read_bytes(), f"interpreter mismatch: {obj}")
 
 
-def prepare(archive, size, sha, output, models):
+def prepare(archive, size, sha, output, models, *, packet_delivery=False):
     require(archive.stat().st_size == size and digest(archive) == sha, str(archive))
     name = archive.stem
     package = output / "artifacts" / name
@@ -167,12 +167,15 @@ def prepare(archive, size, sha, output, models):
         pair = output / f"{name}-{mode['name']}.pair.json"
         manifest = {"contract": contract, "left": left, "right": right,
                     "max_steps": 2048, "max_paths": 16384}
+        if packet_delivery:
+            manifest["observation"] = "packet_delivery"
         proof_inputs = {}
-        if capacity and mode["name"] == "llvm-aot":
+        if capacity and mode["name"] == "llvm-aot" and not packet_delivery:
             proof_inputs["witness_inputs"] = f"{name}.input.json"
             write_json(output / proof_inputs["witness_inputs"], logical_input(CASES[name]))
         ranked_name = f"{name}-ranked.json"
-        if name == "noop" and mode["name"] in ("ebpf", "jit"):
+        allow_ranked = mode["name"] == "ebpf" or (mode["name"] == "jit" and not packet_delivery)
+        if name == "noop" and allow_ranked:
             if models == UPSTREAM_MODELS:
                 ranked_name = "noop-upstream-ranked.json"
             else:
@@ -181,7 +184,7 @@ def prepare(archive, size, sha, output, models):
                     "max_iterations": 65536, "packet_length": 8258, "packet_register": 2,
                 }
         ranked = ASSETS.parent / ranked_name
-        if mode["name"] in ("ebpf", "jit") and ranked.is_file():
+        if allow_ranked and ranked.is_file():
             proof_inputs["ranked_certificate"] = ranked.name
             shutil.copyfile(ranked, output / ranked.name)
         if mode["name"] == "jit" and proof_inputs:
@@ -294,6 +297,8 @@ def add_model_arguments(parser):
                         help="directory with the two trusted upstream XDP Jib models")
     parser.add_argument("--pr4-baseline", action="store_true",
                         help="reproduce the historical PR4 dual-ISA model")
+    parser.add_argument("--packet-delivery", action="store_true",
+                        help="select the upstream packet-delivery profile for original-domain checks")
 
 
 def required_model_files(models, model_dir):
@@ -316,8 +321,11 @@ def required_model_files(models, model_dir):
     return identities
 
 
-def prepare_matrix(archives, output, *, models=UPSTREAM_MODELS, model_dir=ROOT / "model"):
+def prepare_matrix(archives, output, *, models=UPSTREAM_MODELS, model_dir=ROOT / "model",
+                   packet_delivery=False):
     """Recover the pinned inputs without using a report or matrix summary."""
+    require(not packet_delivery or models == UPSTREAM_MODELS,
+            "packet delivery requires the upstream model set")
     for source, identity in required_model_files(models, model_dir).items():
         saved = output / source.name
         shutil.copyfile(source, saved)
@@ -327,7 +335,7 @@ def prepare_matrix(archives, output, *, models=UPSTREAM_MODELS, model_dir=ROOT /
         for archive, size, sha, _asset_id in csv.reader(file, delimiter="\t"):
             require(archive not in index, f"duplicate pinned archive: {archive}")
             info, batch = prepare(archives / archive, int(size), sha.removeprefix("sha256:"),
-                                  output, models)
+                                  output, models, packet_delivery=packet_delivery)
             index[archive] = info
             pairs.extend(batch)
     write_json(output / "inventory.json", index)
@@ -346,7 +354,8 @@ def main():
     try:
         required_model_files(models, args.model_dir)
         args.output.mkdir(parents=True, exist_ok=False)
-        pairs = prepare_matrix(args.archives, args.output, models=models, model_dir=args.model_dir)
+        pairs = prepare_matrix(args.archives, args.output, models=models, model_dir=args.model_dir,
+                               packet_delivery=args.packet_delivery)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
     binary = (args.output / "sailspan").resolve()
