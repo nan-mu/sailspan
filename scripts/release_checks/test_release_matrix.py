@@ -10,12 +10,22 @@ import unittest
 from unittest.mock import patch
 
 import check_release_matrix as strict
+import release_matrix as runner
 
 
 REPORTS = (strict.ROOT / ".audit/taskbook/mcp/sailspan/pr4/full-domain/reports")
 
 
 class InputTests(unittest.TestCase):
+    def test_timed_out_row_remains_unaccepted(self):
+        with patch("subprocess.check_output", side_effect=subprocess.TimeoutExpired("verify", 12)):
+            name, summary = runner.verify(self.binary, self.pairs[0], timeout=12)
+        self.assertEqual(summary["verdict"], "undecided")
+        self.rows[name] = summary
+        self.summary.write_text(json.dumps(self.rows))
+        with self.assertRaisesRegex(ValueError, "verify timed out after 12s"):
+            strict.check_inputs(self.matrix, self.rebuilt, self.pairs, self.binary)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -30,11 +40,8 @@ class InputTests(unittest.TestCase):
         self.binary = root / "trusted"
         self.binary.write_bytes(b"trusted verifier")
         shutil.copyfile(self.binary, self.matrix / "sailspan")
-        for path, content in [(self.rebuilt / "xdp.ir", b"trusted model"),
-                              (self.pairs[0], b'{"contract":{"max_packet_length":8258}}'),
-                              (self.pairs[1], b'{"contract":{"max_packet_length":0}}')]:
-            path.write_bytes(content)
-            shutil.copyfile(path, self.matrix / path.name)
+        self.fixture("xdp.ir", b"trusted model")
+        self.manifests("xdp.ir", "xdp.ir")
         self.summary = self.matrix / "results.json"
         self.summary.write_text(json.dumps(self.rows))
         for name in self.rows:
@@ -43,6 +50,39 @@ class InputTests(unittest.TestCase):
             "binary_sha256": strict.digest(self.binary),
             "model_sha256": strict.digest(self.rebuilt / "xdp.ir"),
         }))
+
+    def fixture(self, name, content):
+        path = self.rebuilt / name
+        path.write_bytes(content)
+        shutil.copyfile(path, self.matrix / name)
+
+    def manifests(self, ebpf, rv32):
+        for path, length in zip(self.pairs, (8258, 0), strict=True):
+            manifest = {"contract": {"max_packet_length": length},
+                        "left": {"model": ebpf}, "right": {"model": rv32}}
+            self.fixture(path.name, json.dumps(manifest).encode())
+
+    def test_upstream_matrix_binds_both_models(self):
+        for folder in (self.rebuilt, self.matrix):
+            (folder / "xdp.ir").unlink()
+        self.fixture("ebpf-xdp.ir", b"trusted eBPF model")
+        self.fixture("rv32-xdp.ir", b"trusted RV32 model")
+        self.manifests("ebpf-xdp.ir", "rv32-xdp.ir")
+        runtime = self.matrix / "runtime.json"
+        identity = {"binary_sha256": strict.digest(self.binary),
+                    "models": {name: strict.digest(self.rebuilt / name)
+                               for name in ("ebpf-xdp.ir", "rv32-xdp.ir")}}
+        runtime.write_text(json.dumps(identity))
+        self.assertEqual(self.check(), self.rows)
+        identity["models"].pop("rv32-xdp.ir")
+        runtime.write_text(json.dumps(identity))
+        with self.assertRaisesRegex(ValueError, "runtime identity differs"):
+            self.check()
+        identity["models"]["rv32-xdp.ir"] = strict.digest(self.rebuilt / "rv32-xdp.ir")
+        runtime.write_text(json.dumps(identity))
+        shutil.copyfile(self.matrix / "ebpf-xdp.ir", self.matrix / "rv32-xdp.ir")
+        with self.assertRaisesRegex(ValueError, "pinned input differs: rv32-xdp.ir"):
+            self.check()
 
     def check(self):
         return strict.check_inputs(self.matrix, self.rebuilt, self.pairs, self.binary)
@@ -82,13 +122,55 @@ class InputTests(unittest.TestCase):
             self.check()
 
 
+class ModelSelectionTests(unittest.TestCase):
+    def test_renamed_historical_and_probe_models_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            trusted = root / "model"
+            copies = root / "build"
+            trusted.mkdir()
+            copies.mkdir()
+            for model in ("xdp.ir", "rv32-xdp-probe.ir", "ebpf-xdp.ir", "rv32-xdp.ir"):
+                (trusted / model).write_text(model)
+            for model in runner.UPSTREAM_MODELS.values():
+                shutil.copyfile(trusted / model, copies / model)
+            with patch.object(runner, "ROOT", root):
+                self.assertEqual(set(runner.required_model_files(runner.UPSTREAM_MODELS, copies)),
+                                 {copies / model for model in runner.UPSTREAM_MODELS.values()})
+                for model in ("xdp.ir", "rv32-xdp-probe.ir"):
+                    with self.subTest(model=model), self.assertRaisesRegex(
+                            ValueError, "historical or diagnostic model"):
+                        shutil.copyfile(trusted / model, copies / "rv32-xdp.ir")
+                        runner.required_model_files(runner.UPSTREAM_MODELS, copies)
+                (copies / "rv32-xdp.ir").write_text("unbound alternate native build")
+                with self.assertRaisesRegex(ValueError, "differs from trusted release build"):
+                    runner.required_model_files(runner.UPSTREAM_MODELS, copies)
+
+
+    def test_copy_must_preserve_the_checked_model_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = root / "models"
+            output = root / "output"
+            model.mkdir()
+            output.mkdir()
+            (model / "xdp.ir").write_text("validated model")
+
+            def copy_changed_model(_source, destination):
+                destination.write_text("changed after validation")
+
+            with patch.object(runner.shutil, "copyfile", side_effect=copy_changed_model):
+                with self.assertRaisesRegex(ValueError, "release model changed during copy"):
+                    runner.prepare_matrix(root, output, models=runner.PR4_MODELS, model_dir=model)
+
+
 class ReportTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.matrix = Path(tmp.name)
 
-    def check(self, name, mutate, verdict="equivalent", *, undecided=False):
+    def check(self, name, mutate, verdict="equivalent", *, undecided=False, require_rocq=False):
         pair = self.matrix / f"{name}.pair.json"
         pair.write_text("{}")
         source = REPORTS / f"{name}.json.gz"
@@ -100,9 +182,13 @@ class ReportTests(unittest.TestCase):
         (self.matrix / source.name).write_bytes(gzip.compress(json.dumps(submitted).encode()))
         with patch.object(strict, "run_command", return_value=json.dumps(reference)) as command:
             try:
-                return strict.check_row("trusted", pair, self.matrix, {"verdict": verdict}, 1, 1)
+                return strict.check_row("trusted", pair, self.matrix, {"verdict": verdict}, 1, 1, require_rocq=require_rocq)
             finally:
                 command.assert_called_once_with(["trusted", "verify", pair], 1, f"{name} verify")
+
+    def test_legacy_verdict_cannot_satisfy_whole_program_gate(self):
+        with self.assertRaisesRegex(ValueError, "missing whole-program Rocq certification"):
+            self.check("copy-ebpf-short", lambda r: None, require_rocq=True)
 
     def test_missing_bounded_obligation_rejected(self):
         with self.assertRaisesRegex(ValueError, r"result\.queries: evidence list length differs"):

@@ -1,0 +1,9 @@
+--- a/src/lib/state.ml
++++ b/src/lib/state.ml
+@@ -115,0 +116,6 @@
++  | Typ_tuple members ->
++      let part t =
++        let name = string_of_id (id_of_regtyp builtins t) in
++        string_of_int (String.length name) ^ "_" ^ name
++      in
++      mk_id ("tuple_" ^ String.concat "_" (List.map part members))

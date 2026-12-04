@@ -1,13 +1,19 @@
 //! File-oriented entry points for paired execution and concrete witness replay.
+mod coverage;
+mod packet_delivery;
+pub mod summary;
+pub use coverage::run as run_coverage;
+
 use crate::{
-    equivalence::{self, Contract, Execution, Obligation, Verdict},
-    whole_model::{self, Binding, Limits},
+    equivalence::{self, CapturedExecution, Contract, Execution, Obligation, Verdict},
+    whole_model::{self, Binding, ExecutionProfile, Limits},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
@@ -38,6 +44,19 @@ struct Domain {
     fixed_inputs: BTreeMap<String, u64>,
 }
 
+impl Domain {
+    fn limits(&self, max_steps: Option<usize>, max_paths: Option<usize>) -> Limits {
+        let defaults = Limits::default();
+        Limits {
+            packet_capacity: self.max_packet_length,
+            map: self.map.clone(),
+            parameters: self.parameters.clone(),
+            max_steps: max_steps.unwrap_or(defaults.max_steps),
+            max_paths: max_paths.unwrap_or(defaults.max_paths),
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Pair {
@@ -50,6 +69,34 @@ struct Pair {
     jit_boundaries: Option<PathBuf>,
     loop_invariant: Option<whole_model::LoopInvariant>,
     ranked_certificate: Option<PathBuf>,
+    observation: Option<ObservationMode>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ObservationMode {
+    OrderedTrace,
+    PacketDelivery,
+}
+
+impl ObservationMode {
+    fn packet_delivery(self) -> bool {
+        matches!(self, Self::PacketDelivery)
+    }
+
+    fn profile(self) -> ExecutionProfile {
+        match self {
+            Self::OrderedTrace => ExecutionProfile::Trace,
+            Self::PacketDelivery => ExecutionProfile::PacketDelivery,
+        }
+    }
+
+    fn project(self, capture: &CapturedExecution) -> Cow<'_, Execution> {
+        match self {
+            Self::OrderedTrace => Cow::Borrowed(&capture.execution),
+            Self::PacketDelivery => Cow::Owned(packet_delivery::project(capture)),
+        }
+    }
 }
 
 struct Loaded<'a> {
@@ -107,23 +154,31 @@ impl<'a> Loaded<'a> {
         )
     }
 
-    fn execute(&self, limits: &Limits, input: Option<&BTreeMap<String, u64>>) -> Execution {
-        whole_model::execute_with_pins(
+    fn execute_for(
+        &self,
+        limits: &Limits,
+        input: Option<&BTreeMap<String, u64>>,
+        profile: ExecutionProfile,
+    ) -> CapturedExecution {
+        whole_model::execute_for(
             &self.model,
             &self.code,
             &self.side.binding,
             limits,
             input,
             self.layout.as_deref(),
+            profile,
         )
-        .unwrap_or_else(|detail| Execution {
-            composition: Default::default(),
-            paths: Vec::new(),
-            obligations: vec![Obligation {
-                pc: None,
-                detail,
-                relation: None,
-            }],
+        .unwrap_or_else(|detail| CapturedExecution {
+            execution: Execution {
+                obligations: vec![Obligation {
+                    pc: None,
+                    detail,
+                    relation: None,
+                }],
+                ..Default::default()
+            },
+            completed: Vec::new(),
         })
     }
 }
@@ -158,6 +213,109 @@ fn helper_site_evidence(left: &Execution, right: &Execution) -> Option<Value> {
     (!left.is_empty() || !right.is_empty()).then(|| json!({"left": left, "right": right}))
 }
 
+fn raw_witness(
+    contract: &Contract,
+    left: &Execution,
+    right: &Execution,
+    input: &BTreeMap<String, String>,
+) -> Result<(Value, Vec<equivalence::Query>), String> {
+    let (left, mut queries) = equivalence::raw_witness(contract, left, input)?;
+    let (right, right_queries) = equivalence::raw_witness(contract, right, input)?;
+    queries.extend(right_queries);
+    Ok((json!({"left": left, "right": right}), queries))
+}
+
+fn contract(domain: &Domain, limits: &Limits) -> Result<Contract> {
+    contract_with_offsets(domain, limits, [])
+}
+
+fn contract_with_offsets(
+    domain: &Domain,
+    limits: &Limits,
+    additional_offsets: impl IntoIterator<Item = usize>,
+) -> Result<Contract> {
+    let inputs = if limits.packet_capacity > whole_model::MAX_PACKET_LENGTH {
+        // Unconstrained byte variables can be omitted from a satisfiability
+        // query. Execution reports the backing-object limit before allocating it.
+        let pinned_offsets = domain
+            .fixed_inputs
+            .keys()
+            .filter_map(|name| name.strip_prefix("packet_")?.parse::<usize>().ok());
+        let offsets: std::collections::BTreeSet<_> = domain
+            .fixed_bytes
+            .keys()
+            .copied()
+            .chain(pinned_offsets)
+            .chain(additional_offsets)
+            .filter(|offset| *offset < limits.packet_capacity)
+            .collect();
+        whole_model::inputs_with_packet_offsets(limits, offsets)
+    } else {
+        whole_model::inputs(limits)
+    };
+    let mut predicates = vec![
+        format!(
+            "(bvule packet_length (_ bv{} 64))",
+            domain.max_packet_length
+        ),
+        format!(
+            "(bvuge packet_length (_ bv{} 64))",
+            domain.min_packet_length
+        ),
+    ];
+    add_fixed_inputs(&mut predicates, &inputs, &domain.fixed_inputs)?;
+    if let Some(map) = &domain.map {
+        predicates.push(map.predicate());
+    }
+    add_fixed_bytes(
+        &mut predicates,
+        domain.max_packet_length,
+        &domain.fixed_bytes,
+    );
+    Ok(Contract {
+        inputs,
+        predicate: format!("(and {})", predicates.join(" ")),
+    })
+}
+
+fn add_fixed_inputs(
+    predicates: &mut Vec<String>,
+    inputs: &[equivalence::Input],
+    fixed_inputs: &BTreeMap<String, u64>,
+) -> Result<()> {
+    for (key, value) in fixed_inputs {
+        let field = inputs
+            .iter()
+            .find(|f| &f.name == key)
+            .with_context(|| format!("unknown logical input {key}"))?;
+        ensure!(
+            field.width > 0 && field.width <= 64,
+            "invalid width for {key}"
+        );
+        if field.width < 64 && *value >= 1u64 << field.width {
+            predicates.push("false".into());
+        } else {
+            predicates.push(format!("(= {key} (_ bv{value} {}))", field.width));
+        }
+    }
+    Ok(())
+}
+
+fn add_fixed_bytes(
+    predicates: &mut Vec<String>,
+    capacity: usize,
+    fixed_bytes: &BTreeMap<usize, u8>,
+) {
+    for (offset, byte) in fixed_bytes {
+        if *offset >= capacity {
+            predicates.push("false".into());
+            break;
+        }
+        predicates.push(format!("(bvugt packet_length (_ bv{offset} 64))"));
+        predicates.push(format!("(= packet_{offset} (_ bv{byte} 8))"));
+    }
+}
+
 pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     let pair: Pair = serde_json::from_slice(&fs::read(manifest)?)?;
     ensure!(
@@ -168,20 +326,13 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     let left = Loaded::read(dir, &pair.left)?;
     let right = Loaded::read(dir, &pair.right)?;
     let domain = &pair.contract;
-    let mut limits = Limits {
-        packet_capacity: domain.max_packet_length,
-        map: domain.map.clone(),
-        parameters: domain.parameters.clone(),
-        ..Limits::default()
-    };
-    if let Some(steps) = pair.max_steps {
-        limits.max_steps = steps;
-    }
-    if let Some(paths) = pair.max_paths {
-        limits.max_paths = paths;
-    }
+    let observation = pair.observation.unwrap_or(ObservationMode::OrderedTrace);
+    let limits = domain.limits(pair.max_steps, pair.max_paths);
     let mut evidence =
         json!({"left":left.evidence(),"right":right.evidence(),"contract":domain,"limits":limits});
+    if let Some(mode) = pair.observation {
+        evidence["observation"] = json!(mode);
+    }
     let mut equal_step = None;
     if matches!(
         (left.side.binding.isa, right.side.binding.isa),
@@ -206,7 +357,11 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         evidence["witness_inputs"] = json!(candidate);
     }
     let mut jit_validation = None;
-    if let Some(path) = pair.jit_boundaries.as_ref().filter(|_| replay.is_none()) {
+    if let Some(path) = pair
+        .jit_boundaries
+        .as_ref()
+        .filter(|_| replay.is_none() && !observation.packet_delivery())
+    {
         let offsets: Vec<u64> = serde_json::from_slice(&fs::read(dir.join(path))?)
             .with_context(|| format!("invalid JIT boundary offsets in {}", path.display()))?;
         evidence["jit_steps"] = match whole_model::validate_jit_steps(
@@ -222,6 +377,16 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
             }
             Err(detail) => json!({"unavailable": detail}),
         };
+        if left.model != right.model {
+            evidence["jit_xdp_access"] = match super::jit::check_upstream_xdp_access(
+                left.step_inputs(),
+                right.step_inputs(),
+                &limits,
+            ) {
+                Ok(queries) => json!({"queries": queries}),
+                Err(detail) => json!({"unavailable": detail}),
+            };
+        }
     }
     evidence["load_time"] = json!({
         "left": left.checker.as_deref().map(|ir| crate::checker::check(ir,&left.code,&left.side.binding,limits.max_paths)),
@@ -230,7 +395,14 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     let saved = replay
         .map(|path| -> Result<Value> {
             let report: Value = serde_json::from_slice(&fs::read(path)?)?;
-            for field in ["left", "right", "contract", "limits", "witness_inputs"] {
+            for field in [
+                "left",
+                "right",
+                "contract",
+                "limits",
+                "witness_inputs",
+                "observation",
+            ] {
                 ensure!(
                     report.get(field) == evidence.get(field),
                     "replay {field} differs from original comparison"
@@ -243,64 +415,7 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
             Ok(report)
         })
         .transpose()?;
-    let inputs = if limits.packet_capacity > whole_model::MAX_PACKET_LENGTH {
-        // Unconstrained byte variables can be omitted from a satisfiability
-        // query. Execution reports the backing-object limit before allocating it.
-        let pinned_offsets = domain
-            .fixed_inputs
-            .keys()
-            .filter_map(|name| name.strip_prefix("packet_")?.parse::<usize>().ok());
-        let offsets: std::collections::BTreeSet<_> = domain
-            .fixed_bytes
-            .keys()
-            .copied()
-            .chain(pinned_offsets)
-            .filter(|offset| *offset < limits.packet_capacity)
-            .collect();
-        whole_model::inputs_with_packet_offsets(&limits, offsets)
-    } else {
-        whole_model::inputs(&limits)
-    };
-    let mut predicates = vec![
-        format!(
-            "(bvule packet_length (_ bv{} 64))",
-            domain.max_packet_length
-        ),
-        format!(
-            "(bvuge packet_length (_ bv{} 64))",
-            domain.min_packet_length
-        ),
-    ];
-    for (key, value) in &domain.fixed_inputs {
-        let field = inputs
-            .iter()
-            .find(|f| &f.name == key)
-            .with_context(|| format!("unknown logical input {key}"))?;
-        ensure!(
-            field.width > 0 && field.width <= 64,
-            "invalid width for {key}"
-        );
-        if field.width < 64 && *value >= 1u64 << field.width {
-            predicates.push("false".into());
-        } else {
-            predicates.push(format!("(= {key} (_ bv{value} {}))", field.width));
-        }
-    }
-    if let Some(map) = &domain.map {
-        predicates.push(map.predicate());
-    }
-    for (offset, byte) in &domain.fixed_bytes {
-        if *offset >= domain.max_packet_length {
-            predicates.push("false".into());
-            break;
-        }
-        predicates.push(format!("(bvugt packet_length (_ bv{offset} 64))"));
-        predicates.push(format!("(= packet_{offset} (_ bv{byte} 8))"));
-    }
-    let contract = Contract {
-        inputs,
-        predicate: format!("(and {})", predicates.join(" ")),
-    };
+    let contract = contract(domain, &limits)?;
     let replay_values = saved
         .as_ref()
         .map(|report| -> Result<_> {
@@ -347,21 +462,39 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     if let Some(pins) = witness_scope {
         initial.extend(pins.iter().map(|(key, &value)| (key.clone(), value)));
     }
-    let report = if let Some(certificate) =
-        certificate.filter(|_| witness_scope.is_none() && !check)
-    {
+    let exact_upstream_identity = equal_step.is_some()
+        && matches!(certificate, Some(Certificate::Ranked(_)))
+        && super::local::ranked::is_upstream_ebpf(&left.model);
+    let report = if let Some(certificate) = certificate.filter(|_| {
+        witness_scope.is_none()
+            && !check
+            && (!observation.packet_delivery() || exact_upstream_identity)
+    }) {
         let mut report = equivalence::check_contract_only(&contract);
         if report.obligations.is_empty() {
             match prove_lockstep(
-                &left,
-                &right,
+                (&left, &right),
                 &limits,
                 certificate,
                 equal_step.as_ref(),
                 jit_validation.as_ref(),
+                observation.packet_delivery(),
                 &mut evidence,
             ) {
-                Ok(_proof) => report.verdict = Verdict::Equivalent,
+                Ok(LockstepProof::IdenticalTerminatingSteps) => {
+                    report.verdict = Verdict::Equivalent;
+                    if observation.packet_delivery() {
+                        evidence["observation_proof"] = json!("identical_terminating_steps");
+                    }
+                }
+                Ok(LockstepProof::TerminatingRefinement) if !observation.packet_delivery() => {
+                    report.verdict = Verdict::Equivalent;
+                }
+                Ok(LockstepProof::TerminatingRefinement) => report.obligations.push(Obligation {
+                    pc: None,
+                    detail: "packet delivery requires compatible upstream refinement".into(),
+                    relation: None,
+                }),
                 Err(details) => {
                     report
                         .obligations
@@ -375,17 +508,32 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         }
         report
     } else {
-        let a = left.execute(&limits, Some(&initial));
-        let b = right.execute(&limits, Some(&initial));
+        let a = left.execute_for(&limits, Some(&initial), observation.profile());
+        let b = right.execute_for(&limits, Some(&initial), observation.profile());
+        let projected_a = observation.project(&a);
+        let projected_b = observation.project(&b);
         if check {
             let saved = saved.context("missing certificate")?;
             ensure!(
-                saved.get("helper_call_sites") == helper_site_evidence(&a, &b).as_ref(),
+                saved.get("helper_call_sites")
+                    == helper_site_evidence(&a.execution, &b.execution).as_ref(),
                 "certificate helper call sites differ from fresh execution"
             );
-            let claim = serde_json::from_value(saved["result"]["counterexample"].clone())?;
-            let queries = equivalence::check_certificate(&contract, &a, &b, &claim)
-                .map_err(anyhow::Error::msg)?;
+            let claim: equivalence::Counterexample =
+                serde_json::from_value(saved["result"]["counterexample"].clone())?;
+            let mut queries =
+                equivalence::check_certificate(&contract, &projected_a, &projected_b, &claim)
+                    .map_err(anyhow::Error::msg)?;
+            if observation.packet_delivery() {
+                let (events, checks) =
+                    raw_witness(&contract, &a.execution, &b.execution, &claim.input)
+                        .map_err(anyhow::Error::msg)?;
+                ensure!(
+                    saved.get("raw_witness") == Some(&events),
+                    "certificate raw events differ from fresh execution"
+                );
+                queries.extend(checks);
+            }
             serde_json::to_writer_pretty(
                 std::io::stdout().lock(),
                 &json!({"checked": true, "queries": queries}),
@@ -393,19 +541,55 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
             println!();
             return Ok(());
         }
-        evidence["composition"] = json!({"left": a.composition, "right": b.composition});
+        evidence["composition"] =
+            json!({"left": a.execution.composition, "right": b.execution.composition});
         let mut helper_call_sites = None;
+        let mut raw_witness_evidence = None;
         let replay = |model: &BTreeMap<String, String>| {
             let input = concrete(model).map_err(|e| e.to_string())?;
-            let left = left.execute(&limits, Some(&input));
-            let right = right.execute(&limits, Some(&input));
-            helper_call_sites = helper_site_evidence(&left, &right);
-            Ok((left, right))
+            let (source, target) = if let Some(expected) = &replay_values {
+                if &input != expected {
+                    return Err("replay solver selected a different input".into());
+                }
+                // The standalone command already executed both models with
+                // this exact input, independently of the archived report.
+                (Cow::Borrowed(&a), Cow::Borrowed(&b))
+            } else {
+                (
+                    Cow::Owned(left.execute_for(&limits, Some(&input), observation.profile())),
+                    Cow::Owned(right.execute_for(&limits, Some(&input), observation.profile())),
+                )
+            };
+            helper_call_sites = helper_site_evidence(&source.execution, &target.execution);
+            if observation.packet_delivery() {
+                raw_witness_evidence = Some(raw_witness(
+                    &contract,
+                    &source.execution,
+                    &target.execution,
+                    model,
+                )?);
+            }
+            Ok((
+                observation.project(&source).into_owned(),
+                observation.project(&target).into_owned(),
+            ))
         };
-        let report = match witness_scope {
-            Some(pins) => equivalence::verify_witness_with_replay(&contract, &a, &b, pins, replay),
-            None => equivalence::verify_with_replay(&contract, &a, &b, replay),
+        let mut report = match witness_scope {
+            Some(pins) => equivalence::verify_witness_with_replay(
+                &contract,
+                &projected_a,
+                &projected_b,
+                pins,
+                replay,
+            ),
+            None => equivalence::verify_with_replay(&contract, &projected_a, &projected_b, replay),
         };
+        if matches!(report.verdict, Verdict::Different)
+            && let Some((events, queries)) = raw_witness_evidence
+        {
+            evidence["raw_witness"] = events;
+            report.queries.extend(queries);
+        }
         if matches!(report.verdict, Verdict::Different)
             && let Some(sites) = helper_call_sites
         {
@@ -421,8 +605,13 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     )?
     .trim()
     .into();
+    evidence["result_basis"] = json!("isla_smt");
     evidence["result"] = serde_json::to_value(report)?;
     if let Some(old) = saved {
+        ensure!(
+            old.get("raw_witness") == evidence.get("raw_witness"),
+            "replay raw events differ from fresh execution"
+        );
         ensure!(
             old.get("helper_call_sites") == evidence.get("helper_call_sites"),
             "replay helper call sites differ from fresh execution"
@@ -452,6 +641,13 @@ enum Certificate<'a> {
 enum SourceProof {
     Loop(whole_model::Termination),
     Ranked(whole_model::RankedProof),
+}
+
+impl SourceProof {
+    fn covers_packet_only(&self) -> bool {
+        matches!(self, Self::Ranked(proof) if proof.observations.iter()
+            .all(|kind| matches!(kind.as_str(), "packet_write" | "finish")))
+    }
 }
 
 pub(super) struct JitSourceProof<'a>(&'a SourceProof);
@@ -532,12 +728,12 @@ enum LockstepProof {
 }
 
 fn prove_lockstep(
-    left: &Loaded<'_>,
-    right: &Loaded<'_>,
+    (left, right): (&Loaded<'_>, &Loaded<'_>),
     limits: &Limits,
     certificate: Certificate<'_>,
     identity: Option<&whole_model::EqualStep>,
     jit: Option<&whole_model::JitValidation>,
+    packet_only: bool,
     evidence: &mut Value,
 ) -> Result<LockstepProof, Vec<String>> {
     let left_proof = certificate.prove(left, limits, jit);
@@ -580,9 +776,16 @@ fn prove_lockstep(
         }
     } else {
         let right_proof = certificate.prove(right, limits, None);
-        if left_proof.is_ok() && right_proof.is_ok() && identity.is_some() {
+        let matches_profile = !packet_only
+            || [&left_proof, &right_proof]
+                .into_iter()
+                .all(|proof| proof.as_ref().is_ok_and(SourceProof::covers_packet_only));
+        if left_proof.is_ok() && right_proof.is_ok() && identity.is_some() && matches_profile {
             result = Ok(LockstepProof::IdenticalTerminatingSteps);
         } else if let Err(details) = &mut result {
+            if !matches_profile {
+                details.push("packet-only operation coverage is unproved".into());
+            }
             if left_proof.is_err() {
                 details.push("left termination or operation coverage is unproved".into());
             }
@@ -590,7 +793,13 @@ fn prove_lockstep(
                 details.push("right termination or operation coverage is unproved".into());
             }
             if identity.is_none() {
-                details.push("eBPF machine step identity is unproved".into());
+                let missing = match (left.side.binding.isa, right.side.binding.isa) {
+                    (whole_model::Isa::Ebpf, whole_model::Isa::Ebpf) => {
+                        "eBPF machine step identity is unproved"
+                    }
+                    _ => "cross-ISA translation refinement is unproved",
+                };
+                details.push(missing.into());
             }
         }
         export_termination(right_proof)

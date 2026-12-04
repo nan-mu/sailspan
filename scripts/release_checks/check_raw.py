@@ -269,7 +269,7 @@ def verify_row(matrix, reports, inventory, name, mode, prefix, decimal):
                 and set(binding) <= {"isa", "entry", "packet_base", "ctx_base", "stack_top",
                                      "code_base", "map", "lookup_target"}
                 and (binding["isa"], binding["entry"]) == (("ebpf", "xdp") if is_bpf else ("rv32", "0"))
-                and (binding["code_base"] == 0 if is_bpf else 0 < binding["code_base"] < 1 << 32)
+                and (binding["code_base"] == 0 if is_bpf else 0 <= binding["code_base"] < 1 << 32)
                 and ("map" in binding) == bool(map_contract)
                 and ("lookup_target" in binding) == (bool(map_contract) and not is_bpf),
                 f"unsupported or inconsistent {side} binding")

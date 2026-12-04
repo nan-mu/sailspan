@@ -1,0 +1,775 @@
+{
+  "checked_code": "e0f1e42c289e74bafcbb7deaf617f9a448e8266c",
+  "rows": {
+    "bsort-ebpf-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "70530a2989c4bd53bffe2517318eaab1f047f919ea787fe4af35aa316eaa907b",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      }
+    },
+    "bsort-ebpf": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "31c67180bf5a981099ee333bbc884eba1b81f9b8c31622d6c38cf887a08f6c09",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      },
+      "source_rank_obligations": 11
+    },
+    "bsort-jit-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "bsort-jit": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "undecided",
+      "report_sha256": "3275f711ca569bcaccbc3c2713c75e3153d92ee91e8a9564dd11d8ec58fc4ca8",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      },
+      "open_obligations": [
+        "right termination or operation coverage is unproved",
+        "cross-ISA translation refinement is unproved"
+      ],
+      "source_rank_obligations": 11,
+      "independently_rechecked_access_queries": 140
+    },
+    "bsort-llvm-aot-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "cb4044e17de9ca2f6d63db577102ec50169d7a61714b398646b6048d3855d298",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      }
+    },
+    "bsort-llvm-aot": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "case_mark-ebpf": {
+      "contract": {
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "a40188481cbe9c2840dca43d01b47466c98a0c74ba2867e1888ac34de72a5d32",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      }
+    },
+    "case_mark-jit": {
+      "contract": {
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "case_mark-llvm-aot": {
+      "contract": {
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "case_swap-ebpf": {
+      "contract": {
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "7a7e54ca8a285751a1b85bc450a8fec61d2fad403ee89010036577189d137b20",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      }
+    },
+    "case_swap-jit": {
+      "contract": {
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "case_swap-llvm-aot": {
+      "contract": {
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "copy-ebpf-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "418417e78cd4aca7b13d795ce23199967ca8b4bcef9a4914975cc8f589579577",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      }
+    },
+    "copy-ebpf": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "3ebd5171beec79ef28ac17103d733777981a8764f86a3d518b7439d2d40cca8a",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      },
+      "source_rank_obligations": 5
+    },
+    "copy-jit-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "copy-jit": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "undecided",
+      "report_sha256": "56b76b26e1bb89bbc25eafb4b0f6e29ffaf66b24c3d63756cf176408af07f74a",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      },
+      "open_obligations": [
+        "right termination or operation coverage is unproved",
+        "cross-ISA translation refinement is unproved"
+      ],
+      "source_rank_obligations": 5,
+      "independently_rechecked_access_queries": 140
+    },
+    "copy-llvm-aot-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "0319517f7d4d1326ec74d0b3eddb2be9f5a8f567fd5f16dfb7dc9f827b69b8f4",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      }
+    },
+    "copy-llvm-aot": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "firewall-ebpf": {
+      "contract": {
+        "map": {
+          "entries": 256,
+          "id": 1,
+          "kind": "hash",
+          "value_bytes": 4
+        },
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "4fb8df98126579b487e62a54c30c3bf906efdc3da346e6af83550da056095747",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      }
+    },
+    "firewall-jit": {
+      "contract": {
+        "map": {
+          "entries": 256,
+          "id": 1,
+          "kind": "hash",
+          "value_bytes": 4
+        },
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "firewall-llvm-aot": {
+      "contract": {
+        "map": {
+          "entries": 256,
+          "id": 1,
+          "kind": "hash",
+          "value_bytes": 4
+        },
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "aa704ae4e18eef7f5421ffdc630c5568468aab8d46658ecadd27061277b2cf42",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      }
+    },
+    "fletcher32-ebpf-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "40f7a7ad8b6b197041aec9b3f6b20a401d101424417ea4f819d31e3ce70afd17",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      }
+    },
+    "fletcher32-ebpf": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "7d2ce12c7ce17df5b9be44bc0378335948ce05b11d4c479ba08457fb77c13975",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      },
+      "source_rank_obligations": 10
+    },
+    "fletcher32-jit-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "fletcher32-jit": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "undecided",
+      "report_sha256": "03ea81d815277dd476b1cb2a552c60d4bb1b3aa7d812626ae2a574c841368b06",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      },
+      "open_obligations": [
+        "right termination or operation coverage is unproved",
+        "cross-ISA translation refinement is unproved"
+      ],
+      "source_rank_obligations": 10,
+      "independently_rechecked_access_queries": 140
+    },
+    "fletcher32-llvm-aot-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "98f547239d4fe93e2e6d99ba88be23545b5532798bdf9492aba6b219d760ce94",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      }
+    },
+    "fletcher32-llvm-aot": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "just_drop-ebpf": {
+      "contract": {
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "6ff1d9b67d5ae0942de57fe7fb53ec4778ff18386ab9212083a0af77faabd2a9",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      }
+    },
+    "just_drop-jit": {
+      "contract": {
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "68e069443addd60d8620893335b02c8271b24588fc25c33354f4f7e7d0dc0fe6",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      }
+    },
+    "just_drop-llvm-aot": {
+      "contract": {
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "8622ef2e5ac3f4cbffa07cdd29f1ff53a8ebc07aeadb0f740b9bf29ffdaccf34",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      }
+    },
+    "just_tx-ebpf": {
+      "contract": {
+        "map": {
+          "entries": 256,
+          "id": 1,
+          "kind": "array",
+          "value_bytes": 4
+        },
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "22ed86b220dc6103eafea318c9ac8bc867e3cc8868a33f8299a552c34e6fd880",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      }
+    },
+    "just_tx-jit": {
+      "contract": {
+        "map": {
+          "entries": 256,
+          "id": 1,
+          "kind": "array",
+          "value_bytes": 4
+        },
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "just_tx-llvm-aot": {
+      "contract": {
+        "map": {
+          "entries": 256,
+          "id": 1,
+          "kind": "array",
+          "value_bytes": 4
+        },
+        "max_packet_length": 1518
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "log2-ebpf-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "2555f2d32bb83c8feefe866b0f037f20d25d1d654bf3259721958b48610a1b2d",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      }
+    },
+    "log2-ebpf": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "03961ba54ad4ef4753eb27c973c8a52df61ef1ad39e2e7e3432596cfe9a17d2b",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      },
+      "source_rank_obligations": 105
+    },
+    "log2-jit-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "log2-jit": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "undecided",
+      "report_sha256": "24d4b3cbdeafd667b54443f3947fb708fc12ca841b9443dbf6f2227104def84c",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      },
+      "open_obligations": [
+        "right termination or operation coverage is unproved",
+        "cross-ISA translation refinement is unproved"
+      ],
+      "source_rank_obligations": 105,
+      "independently_rechecked_access_queries": 140
+    },
+    "log2-llvm-aot-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "cf1e7b63e1411b166ad6add09a3730bacd970cce21adc54120da5bbc714db795",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      }
+    },
+    "log2-llvm-aot": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "matmul-ebpf-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "fa08888b95198919cd6f050b10ed07b3c2501fb08a6eb0afccb9f50a6b894125",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      }
+    },
+    "matmul-ebpf": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "3a41897598b01a848e299c9560ef2ed7fbeaa0d3abdef2b9a1680264a631b515",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      },
+      "source_rank_obligations": 9
+    },
+    "matmul-jit-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "matmul-jit": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "undecided",
+      "report_sha256": "3cc379915fc1f9114a630ffab485e010aeaae68ed39d5515664dbcbe276b94f3",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      },
+      "open_obligations": [
+        "right termination or operation coverage is unproved",
+        "cross-ISA translation refinement is unproved"
+      ],
+      "source_rank_obligations": 9,
+      "independently_rechecked_access_queries": 140
+    },
+    "matmul-llvm-aot-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "2502dba5c643e08b3d27ff2e013f292a7b707f6d97e367e98d3d4401a9eedd9a",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      }
+    },
+    "matmul-llvm-aot": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "noop-ebpf-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "1bd6c8de3606f6e46afc46ca4a1556796b2295f4f5f10d18cf0e79a47e3c7129",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      }
+    },
+    "noop-ebpf": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "6f491356e65e26afd5e563b68dce8b8cceae5821ebc66f02500a1b6c0de960be",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      },
+      "source_rank_obligations": 2
+    },
+    "noop-jit-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "noop-jit": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "undecided",
+      "report_sha256": "8cc926187195edb4b456426263aa7d0b01f9afd236af0865c439fb76d7b5b5a5",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      },
+      "open_obligations": [
+        "right termination or operation coverage is unproved",
+        "cross-ISA translation refinement is unproved"
+      ],
+      "source_rank_obligations": 2,
+      "independently_rechecked_access_queries": 140
+    },
+    "noop-llvm-aot-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "8c930ec7783107a1f055be9e04a4fcd1e6fcb1920cafaae2e32b3532b9f7b0c0",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      }
+    },
+    "noop-llvm-aot": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "prime-ebpf-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "6675189a95c7eba78795016b3bd135305219fed2caaa316c745736231df6c78a",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      }
+    },
+    "prime-ebpf": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "7fa0e9d435fcc0f0c88ab3fb801853fc87d23606f9763e3e4123a4f30f024282",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      },
+      "source_rank_obligations": 13
+    },
+    "prime-jit-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "prime-jit": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "undecided",
+      "report_sha256": "7814cc4e785f562507ed43c618db90cb26496026147652c090808770a0f488f6",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      },
+      "open_obligations": [
+        "right termination or operation coverage is unproved",
+        "cross-ISA translation refinement is unproved"
+      ],
+      "source_rank_obligations": 13,
+      "independently_rechecked_access_queries": 140
+    },
+    "prime-llvm-aot-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "90a10ff9b422e262805608cbd77990fe8a51627d63dc94ff9be2d586da3278ef",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      }
+    },
+    "prime-llvm-aot": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "strcmp-ebpf-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "12fde77e1540a2629568a9d0e2965549f3c1e97f500399fa0ced1f00b2ba6a53",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      }
+    },
+    "strcmp-ebpf": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "equivalent",
+      "report_sha256": "9c42205285323ae529943f3c16b38b25bd834a9a34eb6320dea911656882e0d7",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+      },
+      "source_rank_obligations": 7
+    },
+    "strcmp-jit-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    },
+    "strcmp-jit": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "verdict": "undecided",
+      "report_sha256": "a6f4c65bb7b45b194827a47cc86c4b4bceb43883b430502954c51b954b8f1027",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      },
+      "open_obligations": [
+        "right termination or operation coverage is unproved",
+        "cross-ISA translation refinement is unproved"
+      ],
+      "source_rank_obligations": 7,
+      "independently_rechecked_access_queries": 140
+    },
+    "strcmp-llvm-aot-short": {
+      "contract": {
+        "max_packet_length": 0
+      },
+      "original_domain": false,
+      "verdict": "equivalent",
+      "report_sha256": "0e91b61d8ce8f45dc72767b84fbbc16a16e6089a0b78b7cdb1cb8d7b6b82780c",
+      "models": {
+        "left": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+        "right": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+      }
+    },
+    "strcmp-llvm-aot": {
+      "contract": {
+        "max_packet_length": 8258
+      },
+      "original_domain": true,
+      "execution_status": "timeout",
+      "timeout_seconds": 180
+    }
+  },
+  "original": {
+    "equivalent": 16,
+    "undecided": 8,
+    "timeout": 15
+  },
+  "short": {
+    "equivalent": 16,
+    "timeout": 8
+  },
+  "rebuild_sha256": {
+    "ebpf-xdp.ir": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+    "rv32-xdp.ir": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7",
+    "checker.ir": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede"
+  }
+}

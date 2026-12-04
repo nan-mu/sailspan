@@ -201,7 +201,7 @@ fn walk<'a>(
                         pending.push((target, *state, trail.clone()));
                     }
                 }
-                Transfer::Terminate(_) => {
+                Transfer::Terminate { .. } => {
                     segment.finish_paths += 1;
                     segment.max_finish_steps = segment.max_finish_steps.max(steps);
                 }
@@ -251,13 +251,10 @@ fn arbitrary_cut<'a>(
     ] {
         frame.regs_mut().assign(name(shared, ident)?, value, shared);
     }
-    let mut state = MachineState {
-        frame,
-        checkpoint: smt::checkpoint(&mut solver),
-    };
+    let state = MachineState::new(frame, smt::checkpoint(&mut solver));
     let (claim, initial_counter) = invariant(shared, &state, binding, hint)?;
     solver.assert(claim);
-    state.checkpoint = smt::checkpoint(&mut solver);
+    let state = MachineState::new(state.frame, smt::checkpoint(&mut solver));
     Ok((state, initial_counter))
 }
 
@@ -353,6 +350,7 @@ fn prove_termination(
                     image: &image,
                     isa,
                     pc,
+                    packet: None,
                     events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
                     task: TaskState::new(),
                     remaining_expansions: limits.max_paths,

@@ -1,4 +1,5 @@
 //! Compare ordered observations from two independently executed models.
+pub(crate) mod coverage;
 mod smt;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,6 +43,28 @@ pub struct Path {
     pub observations: Vec<Observation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub helper_calls: Vec<HelperCallSite>,
+}
+
+/// Metadata produced alongside completed paths for the corresponding
+/// file-oriented analysis. The library's raw execution API stays separate.
+#[derive(Clone, Default)]
+pub(crate) struct CapturedExecution {
+    pub execution: Execution,
+    pub completed: Vec<CompletedPath>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct CompletedPath {
+    pub regions: Vec<u64>,
+    pub packet_exit: Option<PacketExit>,
+}
+
+/// Values exported from the actual terminating Sail frame.
+#[derive(Debug, Clone)]
+pub(crate) struct PacketExit {
+    pub length: String,
+    pub bytes: Vec<String>,
+    pub context: BTreeMap<usize, String>,
 }
 
 /// Diagnostic argument and stack values captured by Sail at a helper call.
@@ -155,8 +178,20 @@ fn prepare(
         .iter()
         .enumerate()
         .map(|(i, path)| {
-            let relation = BoundRelation::new(&path.relation, &format!("{side}_{i}"), inputs)
-                .map_err(|e| format!("{side} path {i}: {e}"))?;
+            let observed = path
+                .observations
+                .iter()
+                .flat_map(|event| event.fields.values())
+                .chain(
+                    path.helper_calls
+                        .iter()
+                        .flat_map(|call| call.arguments.iter().chain(&call.frame_bytes)),
+                )
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            let relation =
+                BoundRelation::new(&path.relation, &format!("{side}_{i}"), inputs, &observed)
+                    .map_err(|e| format!("{side} path {i}: {e}"))?;
             let observations = path
                 .observations
                 .iter()
@@ -228,7 +263,7 @@ fn check_obligations(
         let purpose = format!("{side} obligation {i} reachability");
         let reachable = obligation.relation.as_ref().map(|relation| {
             let relation =
-                BoundRelation::new(relation, &format!("__{side}_obligation_{i}"), inputs)?;
+                BoundRelation::new(relation, &format!("__{side}_obligation_{i}"), inputs, &[])?;
             report.query(
                 &purpose,
                 format!(
@@ -417,7 +452,7 @@ fn evaluate(
         let Some(relation) = &obligation.relation else {
             return Ok(());
         };
-        let path = BoundRelation::new(relation, &format!("__pending_{i}"), &inputs)?;
+        let path = BoundRelation::new(relation, &format!("__pending_{i}"), &inputs, &[])?;
         witness_domain.push_str(&path.commands);
         witness_domain.push_str(&format!("(assert (not {}))\n", path.coverage));
     }
@@ -634,6 +669,37 @@ fn concrete_trace(
         *slot = value;
     }
     Ok(trace)
+}
+
+/// Extract and independently validate the raw machine events on a known
+/// witness input. The caller has already authenticated the input bit-vectors.
+pub(crate) fn raw_witness(
+    contract: &Contract,
+    execution: &Execution,
+    concrete: &BTreeMap<String, String>,
+) -> Result<(Vec<Observation>, Vec<Query>), String> {
+    let mut report = Report {
+        verdict: Verdict::Undecided,
+        obligations: Vec::new(),
+        queries: Vec::new(),
+        counterexample: None,
+    };
+    let (inputs, mut base) = check_contract(contract, &mut report)?;
+    for (name, value) in concrete {
+        base.push_str(&format!("(assert (= {name} {value}))\n"));
+    }
+    for path in prepare(execution, "__raw", &inputs)? {
+        let query = format!(
+            "{base}{}(assert {})\n",
+            path.relation.commands, path.relation.predicate,
+        );
+        if report.query("raw witness reachability", query)? {
+            let trace = concrete_trace(&mut report, &base, "raw witness events", &path)?;
+            confirm_trace(&mut report, &base, &inputs, execution, &trace, "raw", true)?;
+            return Ok((trace, report.queries));
+        }
+    }
+    Err("raw witness has no reachable complete trace".into())
 }
 
 /// Check a fixed claim against regenerated symbolic paths. Archived SMT scripts

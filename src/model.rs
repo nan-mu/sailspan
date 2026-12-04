@@ -1,5 +1,5 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
 use isla_lib::bitvector::{BV, b129::B129};
 use isla_lib::config::{ISAConfig, Tool};
@@ -334,7 +334,8 @@ struct Branch<'a> {
     memory: Sym,
 }
 
-type Outcome<'a> = (Result<(Value, Frame<'a>), String>, Checkpoint<B129>);
+type ModelExit<'a> = Result<(Value, Frame<'a>), String>;
+type Outcome<'a> = (ModelExit<'a>, Checkpoint<B129>);
 
 pub(crate) fn call_model<'a>(
     shared: &State<'a>,
@@ -344,6 +345,27 @@ pub(crate) fn call_model<'a>(
     function: &str,
     arguments: &[Value],
 ) -> Result<Vec<Outcome<'a>>, String> {
+    collect_model(
+        shared,
+        frame,
+        task_state,
+        cp,
+        function,
+        arguments,
+        |outcome, solver| (outcome, smt::checkpoint(solver)),
+    )
+}
+
+/// Collect each model exit while its original solver is still live.
+pub(crate) fn collect_model<'a, T>(
+    shared: &State<'a>,
+    frame: &Frame<'a>,
+    task_state: &TaskState<B129>,
+    cp: Checkpoint<B129>,
+    function: &str,
+    arguments: &[Value],
+    collect: impl FnMut(ModelExit<'a>, &mut Solver<B129>) -> T,
+) -> Result<Vec<T>, String> {
     let f = name(shared, function)?;
     let (params, ty, body) = shared
         .functions
@@ -351,21 +373,24 @@ pub(crate) fn call_model<'a>(
         .ok_or_else(|| format!("missing {function} body"))?;
     let call = frame.new_call(f, params, ty, Some(arguments), body);
     let task = call.task_with_checkpoint(TaskId::fresh(), task_state, cp);
-    let paths = Mutex::new(Vec::new());
-    executor::start_single(task, shared, &paths, &|_, _, run, _, mut solver, paths| {
-        let outcome = match run {
-            Ok((Run::Finished(val), frame)) => Ok((val, frame)),
-            Ok((Run::Dead, _)) => return,
-            Ok((Run::Exit, _)) => Err("Sail exit".into()),
-            Ok((Run::Suspended, _)) => Err("suspended model execution".into()),
-            Err((err, _)) => Err(err.to_string()),
-        };
-        paths
-            .lock()
-            .unwrap()
-            .push((outcome, smt::checkpoint(&mut solver)));
-    });
-    Ok(paths.into_inner().unwrap())
+    let results = RefCell::new((Vec::new(), collect));
+    executor::start_single(
+        task,
+        shared,
+        &results,
+        &|_, _, run, _, mut solver, results| {
+            let outcome = match run {
+                Ok((Run::Finished(val), frame)) => Ok((val, frame)),
+                Ok((Run::Dead, _)) => return,
+                Ok((Run::Exit, _)) => Err("Sail exit".into()),
+                Ok((Run::Suspended, _)) => Err("suspended model execution".into()),
+                Err((err, _)) => Err(err.to_string()),
+            };
+            let (results, collect) = &mut *results.borrow_mut();
+            results.push(collect(outcome, &mut solver));
+        },
+    );
+    Ok(results.into_inner().0)
 }
 
 fn execute_instruction<'a>(

@@ -9,7 +9,8 @@ import re
 import subprocess
 import tempfile
 
-from release_matrix import ROOT, digest, prepare_matrix, require, verification_summary
+from release_matrix import (PR4_MODELS, ROOT, UPSTREAM_MODELS, add_model_arguments,
+                            digest, prepare_matrix, require, runtime_identity, verification_summary)
 
 
 def unique_object(items):
@@ -53,12 +54,14 @@ def check_inputs(matrix, rebuilt, pairs, binary):
             require(saved.is_file() and digest(saved) == digest(path),
                     f"pinned input differs: {relative}")
     runtime = load(matrix / "runtime.json")
-    require(runtime == {"binary_sha256": digest(binary),
-                        "model_sha256": digest(rebuilt / "xdp.ir")},
+    require(runtime == runtime_identity(binary, rebuilt, pairs),
             "runtime identity differs from the trusted CLI and rebuilt model")
     require(digest(matrix / "sailspan") == runtime["binary_sha256"],
             "archived CLI identity differs")
     for name in sorted(expected):
+        require(isinstance(summaries[name], dict), f"{name}: invalid row summary")
+        timeout = summaries[name].get("verify_timeout_seconds")
+        require(timeout is None, f"{name}: verify timed out after {timeout}s; missing proof report")
         require((matrix / f"{name}.json.gz").is_file(), f"missing report: {name}")
     return summaries
 
@@ -175,7 +178,7 @@ def inductive_queries(manifest, report):
             [query for rule in validation["rules"] for query in rule["queries"]])
 
 
-def check_row(binary, pair, matrix, summary, timeout, solver_timeout):
+def check_row(binary, pair, matrix, summary, timeout, solver_timeout, require_rocq=False):
     name = pair_name(pair)
     manifest = load(pair)
     saved_path = matrix / f"{name}.json.gz"
@@ -185,9 +188,17 @@ def check_row(binary, pair, matrix, summary, timeout, solver_timeout):
     compare(saved, report, name)
     result = report["result"]
     verdict = result["verdict"]
+    if require_rocq:
+        require(report.get("result_basis") == "rocq_whole_program",
+                "missing whole-program Rocq certification for the fresh verdict")
     require(verdict in {"equivalent", "different"}, f"unaccepted verdict: {verdict}")
     require(result["obligations"] == [], "unresolved proof obligations")
-    induced = "loop_invariant" in manifest or "ranked_certificate" in manifest
+    if manifest.get("observation") == "packet_delivery":
+        require(report.get("observation") == "packet_delivery", "missing packet-delivery identity")
+        induced = report.get("observation_proof") == "identical_terminating_steps"
+        require(not induced or "ranked_certificate" in manifest, "missing ranked proof input")
+    else:
+        induced = "loop_invariant" in manifest or "ranked_certificate" in manifest
     required = {"contract satisfiability": "sat"}
     if verdict == "equivalent":
         require(result["counterexample"] is None and "witness_inputs" not in manifest,
@@ -233,14 +244,19 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--timeout", type=int, default=900, help="seconds per verifier invocation")
     parser.add_argument("--solver-timeout", type=int, default=30, help="seconds per solver query")
+    parser.add_argument("--legacy-verdicts", action="store_true",
+                        help="audit historical Isla/SMT verdicts without the whole-program Rocq gate")
+    add_model_arguments(parser)
     args = parser.parse_args()
     binary = args.binary.resolve()
+    models = PR4_MODELS if args.pr4_baseline else UPSTREAM_MODELS
     try:
         require(min(args.jobs, args.timeout, args.solver_timeout) > 0,
                 "jobs and timeouts must be positive")
         with tempfile.TemporaryDirectory(prefix="sailspan-release-") as tmp:
             rebuilt = Path(tmp)
-            pairs = prepare_matrix(args.archives, rebuilt)
+            pairs = prepare_matrix(args.archives, rebuilt, models=models, model_dir=args.model_dir,
+                                   packet_delivery=args.packet_delivery)
             controls = [p for p in pairs if pair_name(p).endswith("-short")]
             release = [p for p in pairs if not pair_name(p).endswith("-short")]
             require(len(release) == 39 and len(controls) == 24,
@@ -251,7 +267,8 @@ def main():
                 name = pair_name(pair)
                 try:
                     verdict = check_row(binary, pair, args.matrix, summaries[name],
-                                        args.timeout, args.solver_timeout)
+                                        args.timeout, args.solver_timeout,
+                                        require_rocq=args.packet_delivery and not args.legacy_verdicts and not args.pr4_baseline)
                 except (ValueError, TypeError, KeyError, OSError, IndexError) as error:
                     print(f"{name}: rejected: {error}", flush=True)
                     return "rejected"

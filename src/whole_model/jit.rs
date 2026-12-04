@@ -1098,6 +1098,37 @@ pub fn validate_jit_steps(
     std::panic::catch_unwind(|| validate(left, right, limits, offsets)).map_err(panic_detail)?
 }
 
+// This checks only the shared XDP object transition. Native memory request
+// formation, split/commit, alignment and local register refinement remain
+// separate premises of a whole-program JIT proof.
+pub(super) fn check_upstream_xdp_access(
+    left: Side<'_>,
+    right: Side<'_>,
+    limits: &Limits,
+) -> Result<Vec<Query>, String> {
+    let (left_ir, elf, source, _) = left;
+    let (right_ir, machine, target, _) = right;
+    if !matches!((source.isa, target.isa), (Isa::Ebpf, Isa::Rv32)) || limits.map.is_some() {
+        return Err("the access lemma requires a mapless eBPF/RV32 pair".into());
+    }
+    if limits.packet_capacity > super::MAX_PACKET_LENGTH {
+        return Err("packet domain exceeds Sail backing capacity".into());
+    }
+    super::validate_binding(source, limits, elf.len())?;
+    super::validate_binding(target, limits, machine.len())?;
+    let relocation = StackRelocation::new(source.stack_top, target.stack_top)?;
+    std::panic::catch_unwind(|| {
+        access_lemma::check_upstream(
+            (left_ir, source),
+            (right_ir, target),
+            limits.packet_capacity,
+            &relocation,
+        )
+        .map(|proof| proof.queries)
+    })
+    .map_err(panic_detail)?
+}
+
 fn validate(
     left: Side<'_>,
     right: Side<'_>,

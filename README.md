@@ -7,11 +7,16 @@ Sailspan analyzes little-endian ELF64 eBPF relocatable objects. It partitions ex
 Run `verify` with a JSON pair manifest. Paths in the manifest are relative to the manifest file. The two sides can use different instruction sets, entry points, addresses and model revisions.
 
 ```sh
-cargo run --locked -- verify tests/fixtures/xdp/pair.json > difference.json
-cargo run --locked -- replay tests/fixtures/xdp/pair.json difference.json > replay.json
-cargo run --locked -- check-certificate tests/fixtures/xdp/pair.json difference.json > checked.json
-cargo run --locked -- verify tests/fixtures/xdp/v0.1.3/case_swap/llvm-aot.pair.json > case-swap.json
+cargo run --locked -- verify tests/fixtures/upstream_xdp/configs/packet-range.json > difference.json
+cargo run --locked -- replay tests/fixtures/upstream_xdp/configs/packet-range.json difference.json > replay.json
+cargo run --locked -- check-certificate tests/fixtures/upstream_xdp/configs/packet-range.json difference.json > checked.json
 ```
+
+The [upstream XDP models](model/upstream/README.md) execute the eBPF ELF
+and the chip-independent RV32IMC image. The [example manifests](tests/fixtures/upstream_xdp/configs)
+vary packet length, map kind and map capacity. For a portable RV32 image,
+`code_base: 0` binds the image slot. With a verified helper relocation,
+`lookup_target: 0` binds the dispatcher symbol separately.
 
 Read `result.verdict`. The ordinary path comparison establishes equivalence through contract satisfiability, complete terminating-path coverage, determinism and an unsatisfiable query for different ordered observations. A mapless eBPF pair can also supply a `loop_invariant` hint. This proof checks exact loaded transition identity, the original contract’s satisfiability, and each side’s termination and operation coverage under the reviewed Sail model. Each return to the cut must preserve the invariant and strictly increase the bounded counter. The report records the instantiated invariant, checks, visited PCs and edges in `termination`. A `different` result includes the shared input, both concrete event lists with original file byte offsets, and the zero-based index of the first difference. The verifier reruns both machine programs at that input. The standalone replay command checks the artifact hashes, bindings, contract and budgets before checking the witness again. Each query records the SMT-LIB script and Z3 response. `undecided` includes reachable missing semantics or other remaining obligations. `invalid_contract` identifies an empty or inconsistent input domain. Successful report generation exits zero for all four verdicts.
 
@@ -40,6 +45,42 @@ cargo test --locked
 ```
 
 The checked-in models implement a documented instruction and helper subset. [Sail model entries, observations and limits](model/README.md)
+
+### Packet delivery comparisons
+
+For the upstream packet-only profile, add `"observation": "packet_delivery"`
+to the pair manifest. The verifier compares the terminating packet and action
+from the actual Sail state. It records the raw ordered trace separately for
+a difference witness and authenticates both views during replay and certificate
+checking. The [profile and packet memory rules](docs/xdp-packet-delivery.md)
+describe the precise scope and the paths that retain proof obligations.
+The release matrix runner and strict checker both accept `--packet-delivery`
+to rebuild and check manifests for this profile over their original domains.
+The strict packet-delivery checker requires a whole-program Rocq verdict.
+Use `--legacy-verdicts` on the checker to audit the historical Isla/SMT
+verdicts, which plain `verify` identifies as `result_basis: isla_smt`.
+
+### Representative packet lengths
+
+Run `sailspan coverage tests/fixtures/upstream_xdp/configs/length-coverage.json`.
+The manifest names one machine object and its model, binding, and optional
+layout using the same fields as a paired side. The full `contract` remains in
+force. Each sample sets a `length`, with optional `fixed_bytes` and
+`fixed_inputs`. Use `fixed_bytes` to require the indicated byte to be present
+in the live packet. Unlisted inputs remain symbolic.
+
+A class is one completed derivation through the machine's Node and Boundary
+relations. It retains the path condition and ordered observation locations.
+The checker executes the machine once with symbolic length and intersects the
+exported relations with each sample. Different feasible derivations remain
+separate even if their actions match. The report includes the sample
+predicates, legal-sample results, reachable class IDs, completed region
+sequences and observations, and a legal input for each omitted class. The
+exported queries check each claim and the absence of a completed-class gap in
+the full contract. A reachable unfinished execution or solver failure leaves
+the result `undecided`. This entry currently enumerates completed paths
+within the step and expansion budgets. Inductive loop families still require
+a coverage proof.
 
 ## Run the analysis
 
@@ -83,3 +124,46 @@ cp "$model_tmp/model/ebpf.ir" model/ebpf.ir
 ```
 
 Compiler-generated local identifiers can change on regeneration. Run the semantic tests against the generated file. The included IR has SHA-256 `0b600ba1150c13b5090a8ce96b3094b18007cb12e2cb86965615582114918217`. [Upstream Sail model](https://github.com/OpenSourceVerif/sail-ebpf/tree/767a79b954aeec91464303220a65f92008cbdb8f/model)
+
+### Checking a Sail summary
+
+`sailspan summarize PAIR.json` writes a candidate for the two entry
+instructions on each side of an eBPF pair. Save it and use the same manifest
+to check the machine words against the generated Sail model. The same
+summary can be read against another packet domain when the images, models,
+layouts, bindings and rules match. Each check records the actual manifest and
+input contract and satisfiability query in its result, along with the
+generated instance source, its SHA-256, checker binary identity, theorem
+assumptions and recursive library context.
+
+```sh
+sailspan summarize "$pair" > summary.json
+sailspan verify "$pair" --check-summary summary.json "$support" "$ebpf_sources"
+```
+
+Set `support` to the support Dune build directory and `ebpf_sources` to the
+directory containing the generated `ebpf_xdp_types.v` and `ebpf_xdp.v`. The
+checker rebuilds the pinned support sources, model, and per-side propositions
+in a fresh directory using Rocq 9.2. It then runs the recursive compiled-library
+check. The [model build instructions](docs/sail-rocq-bridge.md) identify the
+source and toolchain versions.
+
+The release manifest `just_drop-ebpf.pair.json` exercises the constant-return
+rule on the ELF and portable image. For a two-instruction image consisting of
+`mov32 r0, imm; exit`, the rule checks both adapter event records after each
+step and preservation of the packet, length, context, map arrays, stack and
+read-only data. For equal actions it also checks that the two projected
+executions agree whenever the entry objects agree. For a prefix at entry zero
+consisting of `add64 r0,1; jne r0,5,-2`, the loop rule checks the upstream
+instruction executor at the two cutpoints. Starting from word `x`, after
+`k` backedges the next header contains `(x+k) mod 2^64`. The first
+fallthrough requires every earlier comparison to branch and the current
+incremented value to equal five. For every entry word the exact number of
+backedges is `(4-x) mod 2^64`. Its successor has slot PC 2 and preserves
+the entry packet. Each candidate records the applicable entry register
+conditions, linked instruction offsets, model, rule, and input identities.
+
+A successful check reports its per-side components. The pair verdict remains
+`undecided` while whole-program evidence is outstanding. A changed claim,
+unsupported instruction or model mismatch causes the checked command to exit
+with an error.

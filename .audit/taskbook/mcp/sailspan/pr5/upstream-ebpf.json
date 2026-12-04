@@ -1,0 +1,250 @@
+[
+  {
+    "program": "noop",
+    "verdict": "equivalent",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 8258,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+    "left_program_sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce",
+    "right_program_sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
+    "right_layout_sha256": "2f94efd78f3d8e324ee2ee6627c3e7531798161f93c0f46563367bdb82a327fa",
+    "termination": {
+      "left": {
+        "modeled_pcs": 251,
+        "modeled_edges": 264,
+        "unsat_obligations": 2,
+        "step_bound": "3277000"
+      },
+      "right": {
+        "modeled_pcs": 251,
+        "modeled_edges": 264,
+        "unsat_obligations": 2,
+        "step_bound": "3277000"
+      }
+    },
+    "report_sha256": "6f491356e65e26afd5e563b68dce8b8cceae5821ebc66f02500a1b6c0de960be"
+  },
+  {
+    "program": "copy",
+    "verdict": "equivalent",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 8258,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+    "left_program_sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070",
+    "right_program_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
+    "right_layout_sha256": "fee51bb4d3679f320c43f66e8deb9ad15e4025eeabf12c6b23ca0a0f9d97a54c",
+    "termination": {
+      "left": {
+        "modeled_pcs": 308,
+        "modeled_edges": 324,
+        "unsat_obligations": 5,
+        "step_bound": "17989841130"
+      },
+      "right": {
+        "modeled_pcs": 308,
+        "modeled_edges": 324,
+        "unsat_obligations": 5,
+        "step_bound": "17989841130"
+      }
+    },
+    "report_sha256": "3ebd5171beec79ef28ac17103d733777981a8764f86a3d518b7439d2d40cca8a"
+  },
+  {
+    "program": "bsort",
+    "verdict": "equivalent",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 8258,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+    "left_program_sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449",
+    "right_program_sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
+    "right_layout_sha256": "d7e823f003cd550eb253c397fc09e17c6563f34a50ca027a6adf50b9b8793328",
+    "termination": {
+      "left": {
+        "modeled_pcs": 462,
+        "modeled_edges": 482,
+        "unsat_obligations": 11,
+        "step_bound": "353354794479"
+      },
+      "right": {
+        "modeled_pcs": 462,
+        "modeled_edges": 482,
+        "unsat_obligations": 11,
+        "step_bound": "353354794479"
+      }
+    },
+    "report_sha256": "31c67180bf5a981099ee333bbc884eba1b81f9b8c31622d6c38cf887a08f6c09"
+  },
+  {
+    "program": "matmul",
+    "verdict": "equivalent",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 8258,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+    "left_program_sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867",
+    "right_program_sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
+    "right_layout_sha256": "66cf30b15890b0929dc5cb40a8b5677e2a6f5f8f7aff817642196b43facfdd09",
+    "termination": {
+      "left": {
+        "modeled_pcs": 516,
+        "modeled_edges": 535,
+        "unsat_obligations": 9,
+        "step_bound": "24822362100266"
+      },
+      "right": {
+        "modeled_pcs": 516,
+        "modeled_edges": 535,
+        "unsat_obligations": 9,
+        "step_bound": "24822362100266"
+      }
+    },
+    "report_sha256": "3a41897598b01a848e299c9560ef2ed7fbeaa0d3abdef2b9a1680264a631b515"
+  },
+  {
+    "program": "fletcher32",
+    "verdict": "equivalent",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 8258,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+    "left_program_sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd",
+    "right_program_sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
+    "right_layout_sha256": "2c3ac2a8ccfdeffc5db905058db6457d3dc1b02f37d17945771dede675c15524",
+    "termination": {
+      "left": {
+        "modeled_pcs": 379,
+        "modeled_edges": 399,
+        "unsat_obligations": 10,
+        "step_bound": "16651378977"
+      },
+      "right": {
+        "modeled_pcs": 379,
+        "modeled_edges": 399,
+        "unsat_obligations": 10,
+        "step_bound": "16651378977"
+      }
+    },
+    "report_sha256": "7d2ce12c7ce17df5b9be44bc0378335948ce05b11d4c479ba08457fb77c13975"
+  },
+  {
+    "program": "strcmp",
+    "verdict": "equivalent",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 8258,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+    "left_program_sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b",
+    "right_program_sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
+    "right_layout_sha256": "328e82a695a1a6c770ea22007f6cf831192beb43a30e29b6fed7780337890e87",
+    "termination": {
+      "left": {
+        "modeled_pcs": 410,
+        "modeled_edges": 430,
+        "unsat_obligations": 7,
+        "step_bound": "29267054903"
+      },
+      "right": {
+        "modeled_pcs": 410,
+        "modeled_edges": 430,
+        "unsat_obligations": 7,
+        "step_bound": "29267054903"
+      }
+    },
+    "report_sha256": "9c42205285323ae529943f3c16b38b25bd834a9a34eb6320dea911656882e0d7"
+  },
+  {
+    "program": "log2",
+    "verdict": "equivalent",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 8258,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+    "left_program_sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc",
+    "right_program_sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
+    "right_layout_sha256": "259352da8eaf7a19a999346db0165ff657f785d57d7782ec6cb7ee10ddacf118",
+    "termination": {
+      "left": {
+        "modeled_pcs": 519,
+        "modeled_edges": 567,
+        "unsat_obligations": 105,
+        "step_bound": "20710216468"
+      },
+      "right": {
+        "modeled_pcs": 519,
+        "modeled_edges": 567,
+        "unsat_obligations": 105,
+        "step_bound": "20710216468"
+      }
+    },
+    "report_sha256": "03961ba54ad4ef4753eb27c973c8a52df61ef1ad39e2e7e3432596cfe9a17d2b"
+  },
+  {
+    "program": "prime",
+    "verdict": "equivalent",
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 8258,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+    "left_program_sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3",
+    "right_program_sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
+    "right_layout_sha256": "96168234147f55f707cfa7c55bed468d08d6a72fc26e0dd2ce1fcc326a929afb",
+    "termination": {
+      "left": {
+        "modeled_pcs": 326,
+        "modeled_edges": 344,
+        "unsat_obligations": 13,
+        "step_bound": "255184014524701"
+      },
+      "right": {
+        "modeled_pcs": 326,
+        "modeled_edges": 344,
+        "unsat_obligations": 13,
+        "step_bound": "255184014524701"
+      }
+    },
+    "report_sha256": "7fa0e9d435fcc0f0c88ab3fb801853fc87d23606f9763e3e4123a4f30f024282"
+  }
+]

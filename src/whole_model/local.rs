@@ -15,11 +15,15 @@ use super::{
     name, observation, reg,
 };
 use crate::{
-    equivalence::{Execution, HelperCallSite, Obligation, Observation, Path},
-    model::call_model,
+    equivalence::{
+        CapturedExecution, CompletedPath, HelperCallSite, Obligation, Observation, PacketExit, Path,
+    },
+    model::collect_model,
     relation::{self, Inputs},
 };
 
+#[path = "fresh_domains.rs"]
+mod fresh_domains;
 #[path = "ranked.rs"]
 pub(super) mod ranked;
 #[path = "termination.rs"]
@@ -31,7 +35,31 @@ pub(super) mod termination;
 /// are scoped by their separate checkpoints and renamed on export.
 pub(super) struct MachineState<'a> {
     pub frame: Frame<'a>,
-    pub checkpoint: Checkpoint<B129>,
+    checkpoint: Checkpoint<B129>,
+    reachable: bool,
+}
+
+impl<'a> MachineState<'a> {
+    pub(super) fn new(frame: Frame<'a>, checkpoint: Checkpoint<B129>) -> Self {
+        Self {
+            frame,
+            checkpoint,
+            reachable: false,
+        }
+    }
+
+    pub(super) fn checkpoint(&self) -> &Checkpoint<B129> {
+        &self.checkpoint
+    }
+
+    /// This constructor is only for checkpoints just checked satisfiable.
+    fn reachable(frame: Frame<'a>, checkpoint: Checkpoint<B129>) -> Self {
+        Self {
+            frame,
+            checkpoint,
+            reachable: true,
+        }
+    }
 }
 
 struct LocalInput<'a> {
@@ -44,7 +72,10 @@ enum Transfer<'a> {
         state: Box<MachineState<'a>>,
         target: Option<u64>,
     },
-    Terminate(Checkpoint<B129>),
+    Terminate {
+        checkpoint: Checkpoint<B129>,
+        packet_exit: Option<PacketExit>,
+    },
     Unresolved {
         detail: String,
         checkpoint: Checkpoint<B129>,
@@ -59,12 +90,60 @@ struct LocalOutput<'a> {
     location: u64,
 }
 
+pub(super) struct PacketRegisters {
+    length: Name,
+    bytes: Name,
+    context: Name,
+    capacity: usize,
+}
+
+impl PacketRegisters {
+    pub(super) fn new(shared: &State<'_>, capacity: usize) -> Result<Self, String> {
+        Ok(Self {
+            length: name(shared, "xdp_len")?,
+            bytes: name(shared, "xdp_packet")?,
+            context: name(shared, "xdp_ctx_extra")?,
+            capacity,
+        })
+    }
+
+    fn capture(&self, frame: &Frame<'_>) -> Result<PacketExit, String> {
+        let length = reg(frame, self.length).ok_or("missing final packet length")?;
+        let Some(Value::Vector(bytes)) = reg(frame, self.bytes) else {
+            return Err("missing final Sail packet vector".into());
+        };
+        let bytes = bytes
+            .get(..self.capacity)
+            .ok_or("final packet shorter than its configured capacity")?
+            .iter()
+            .map(relation::value_expr)
+            .collect::<Result<Vec<_>, _>>()?;
+        let Some(Value::Vector(context)) = reg(frame, self.context) else {
+            return Err("missing final Sail context vector".into());
+        };
+        let context = (8..16)
+            .map(|offset| {
+                let value = context
+                    .get(offset)
+                    .ok_or("final context lacks a writable byte")?;
+                Ok((offset, relation::value_expr(value)?))
+            })
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        Ok(PacketExit {
+            length: relation::value_expr(length)?,
+            bytes,
+            context,
+        })
+    }
+}
+
 struct Evaluator<'a, 'b> {
     shared: &'b State<'a>,
     image: &'b Image,
     isa: u64,
     pc: Name,
     events: [Name; 2],
+    packet: Option<PacketRegisters>,
     task: TaskState<B129>,
     remaining_expansions: usize,
 }
@@ -129,7 +208,7 @@ impl<'a> Evaluator<'a, '_> {
     fn instruction_observed(
         &mut self,
         address: u64,
-        input: LocalInput<'a>,
+        mut input: LocalInput<'a>,
         mut observe: impl FnMut(&MachineState<'a>, &Solver<B129>) -> Result<(), String>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
         let instruction = &self.image.instructions[&address];
@@ -146,155 +225,192 @@ impl<'a> Evaluator<'a, '_> {
             consumed_steps: 0,
             location,
         };
-        let ctx = smt::Context::new(smt::Config::new());
-        let mut solver = Solver::from_checkpoint(&ctx, input.state.checkpoint.clone());
-        let issue = match solver.check_sat(SourceLoc::unknown()) {
-            SmtResult::Unsat => return Ok(Vec::new()),
-            SmtResult::Unknown => Some("Isla solver returned unknown"),
-            SmtResult::Sat if self.remaining_expansions == 0 => {
-                Some("path exploration budget exhausted")
+        if !input.state.reachable {
+            let ctx = smt::Context::new(smt::Config::new());
+            let mut solver = Solver::from_checkpoint(&ctx, input.state.checkpoint.clone());
+            match solver.check_sat(SourceLoc::unknown()) {
+                SmtResult::Unsat => return Ok(Vec::new()),
+                SmtResult::Unknown => {
+                    return Ok(vec![fail(
+                        "Isla solver returned unknown".into(),
+                        input.state.checkpoint,
+                    )]);
+                }
+                SmtResult::Sat => {}
             }
-            SmtResult::Sat if input.remaining_steps == 0 => {
-                Some("execution step budget exhausted at a reachable continuation")
-            }
-            SmtResult::Sat => instruction.unresolved.as_deref(),
+        }
+        let issue = if self.remaining_expansions == 0 {
+            Some("path exploration budget exhausted")
+        } else if input.remaining_steps == 0 {
+            Some("execution step budget exhausted at a reachable continuation")
+        } else {
+            instruction.unresolved.as_deref()
         };
         if let Some(detail) = issue {
-            return Ok(vec![fail(detail.into(), smt::checkpoint(&mut solver))]);
+            return Ok(vec![fail(detail.into(), input.state.checkpoint)]);
         }
         self.remaining_expansions -= 1;
-        let outcomes = call_model(
+        if !self.image.zero_helper_calls.is_empty() {
+            let call = self.image.zero_helper_calls.contains(&address);
+            let upper = address
+                .checked_add(4)
+                .is_some_and(|lower| self.image.zero_helper_calls.contains(&lower));
+            for (register, value) in [
+                ("rv32_zero_helper_site", call),
+                ("rv32_zero_helper_upper", upper),
+            ] {
+                input.state.frame.regs_mut().assign(
+                    name(self.shared, register)?,
+                    Value::Bool(value),
+                    self.shared,
+                );
+            }
+        }
+        let prefix = fresh_domains::sat_prefix(&input.state.checkpoint);
+        let outcomes = collect_model(
             self.shared,
             &input.state.frame,
             &self.task,
-            smt::checkpoint(&mut solver),
+            input.state.checkpoint.clone(),
             "xdp_step",
             &[
                 bv(self.isa, 8),
                 bv(instruction.word, 64),
                 bv(instruction.extra, 64),
             ],
-        )?;
-        let mut exits = Vec::new();
-        for (outcome, checkpoint) in outcomes {
-            let ctx = smt::Context::new(smt::Config::new());
-            let mut solver = Solver::from_checkpoint(&ctx, checkpoint);
-            match solver.check_sat(SourceLoc::unknown()) {
-                SmtResult::Unsat => continue,
-                SmtResult::Unknown => {
-                    exits.push(fail(
-                        "Isla solver returned unknown".into(),
-                        smt::checkpoint(&mut solver),
-                    ));
-                    continue;
-                }
-                SmtResult::Sat => {}
-            }
-            observe(&input.state, &solver)?;
-            let (ret, frame) = match outcome {
-                Ok(pair) => pair,
-                Err(detail) => {
-                    exits.push(fail(detail, smt::checkpoint(&mut solver)));
-                    continue;
-                }
-            };
-            if !matches!(ret, Value::Unit) {
-                return Err("xdp_step did not return unit".into());
-            }
-            if let Some((value, loc)) = frame.get_exception() {
-                exits.push(fail(
-                    format!("model exception at {loc}: {}", value.to_string(self.shared)),
-                    smt::checkpoint(&mut solver),
-                ));
-                continue;
-            }
-            let events = self
-                .events
-                .into_iter()
-                .map(|event| observation(self.shared, reg(&frame, event), location))
-                .filter_map(Result::transpose)
-                .collect::<Result<Vec<_>, _>>();
-            let mut events = match events {
-                Ok(events) => events,
-                Err(detail) => {
-                    exits.push(fail(detail, smt::checkpoint(&mut solver)));
-                    continue;
-                }
-            };
-            let valid = match events.as_mut_slice() {
-                [] => true,
-                [(event, false)] if event.kind == "helper_call" => event
-                    .fields
-                    .get("helper_id")
-                    .is_some_and(|id| id != "#x0000000000000001"),
-                [(event, _)] => !matches!(event.kind.as_str(), "helper_call" | "map_lookup"),
-                [(call, false), (result, false)] => {
-                    // Preserve the public logical-argument projection. Sail's
-                    // map helper resolves object identity and dereferences the
-                    // key. The generic invocation carries the helper ID only.
-                    if call.kind == "helper_call"
-                        && result.kind == "map_lookup"
-                        && call
-                            .fields
-                            .get("helper_id")
-                            .is_some_and(|id| id == "#x0000000000000001")
-                    {
-                        for field in ["map_id", "key"] {
-                            call.fields
-                                .insert(field.into(), result.fields[field].clone());
-                        }
-                        true
-                    } else {
-                        false
+            |outcome, solver| -> Result<Option<LocalOutput<'a>>, String> {
+                let status = if fresh_domains::extends_sat(&prefix, solver.trace()) {
+                    SmtResult::Sat
+                } else {
+                    solver.check_sat(SourceLoc::unknown())
+                };
+                match status {
+                    SmtResult::Unsat => return Ok(None),
+                    SmtResult::Unknown => {
+                        return Ok(Some(fail(
+                            "Isla solver returned unknown".into(),
+                            smt::checkpoint(solver),
+                        )));
                     }
+                    SmtResult::Sat => {}
                 }
-                _ => false,
-            };
-            if !valid {
-                exits.push(fail(
-                    "invalid Sail observation sequence".into(),
-                    smt::checkpoint(&mut solver),
-                ));
-                continue;
-            }
-            let mut helper_calls = Vec::new();
-            if let Some((event, _)) = events.first_mut()
-                && event.kind == "helper_call"
-            {
-                let snapshot = (|| {
-                    super::helper::logical_arguments(self.shared, &frame, event)?;
-                    let site = super::helper::snapshot(self.shared, &frame, location)?;
-                    if event.fields["helper_id"] != format!("#x{:016x}", site.id) {
-                        return Err("Sail helper snapshot disagrees with observation".into());
-                    }
-                    Ok(site)
-                })();
-                match snapshot {
-                    Ok(site) => helper_calls.push(site),
+                observe(&input.state, solver)?;
+                let (ret, frame) = match outcome {
+                    Ok(pair) => pair,
                     Err(detail) => {
-                        exits.push(fail(detail, smt::checkpoint(&mut solver)));
-                        continue;
+                        return Ok(Some(fail(detail, smt::checkpoint(solver))));
+                    }
+                };
+                if !matches!(ret, Value::Unit) {
+                    return Err("xdp_step did not return unit".into());
+                }
+                if let Some((value, loc)) = frame.get_exception() {
+                    return Ok(Some(fail(
+                        format!("model exception at {loc}: {}", value.to_string(self.shared)),
+                        smt::checkpoint(solver),
+                    )));
+                }
+                let events = self
+                    .events
+                    .into_iter()
+                    .map(|event| observation(self.shared, reg(&frame, event), location))
+                    .filter_map(Result::transpose)
+                    .collect::<Result<Vec<_>, _>>();
+                let mut events = match events {
+                    Ok(events) => events,
+                    Err(detail) => {
+                        return Ok(Some(fail(detail, smt::checkpoint(solver))));
+                    }
+                };
+                let valid = match events.as_mut_slice() {
+                    [] => true,
+                    [(event, false)] if event.kind == "helper_call" => event
+                        .fields
+                        .get("helper_id")
+                        .is_some_and(|id| id != "#x0000000000000001"),
+                    [(event, _)] => !matches!(event.kind.as_str(), "helper_call" | "map_lookup"),
+                    [(call, false), (result, false)] => {
+                        // Preserve the public logical-argument projection. Sail's
+                        // map helper resolves object identity and dereferences the
+                        // key. The generic invocation carries the helper ID only.
+                        if call.kind == "helper_call"
+                            && result.kind == "map_lookup"
+                            && call
+                                .fields
+                                .get("helper_id")
+                                .is_some_and(|id| id == "#x0000000000000001")
+                        {
+                            for field in ["map_id", "key"] {
+                                call.fields
+                                    .insert(field.into(), result.fields[field].clone());
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if !valid {
+                    return Ok(Some(fail(
+                        "invalid Sail observation sequence".into(),
+                        smt::checkpoint(solver),
+                    )));
+                }
+                let mut helper_calls = Vec::new();
+                if let Some((event, _)) = events.first_mut()
+                    && event.kind == "helper_call"
+                {
+                    let snapshot = (|| {
+                        super::helper::logical_arguments(self.shared, &frame, event)?;
+                        let site = super::helper::snapshot(self.shared, &frame, location)?;
+                        if event.fields["helper_id"] != format!("#x{:016x}", site.id) {
+                            return Err("Sail helper snapshot disagrees with observation".into());
+                        }
+                        Ok(site)
+                    })();
+                    match snapshot {
+                        Ok(site) => helper_calls.push(site),
+                        Err(detail) => {
+                            return Ok(Some(fail(detail, smt::checkpoint(solver))));
+                        }
                     }
                 }
-            }
-            let checkpoint = smt::checkpoint(&mut solver);
-            let transfer = if events.iter().any(|(_, terminal)| *terminal) {
-                Transfer::Terminate(checkpoint)
-            } else {
-                let target = reg(&frame, self.pc).and_then(as_u64);
-                Transfer::Continue {
-                    state: Box::new(MachineState { frame, checkpoint }),
-                    target,
-                }
-            };
-            exits.push(LocalOutput {
-                transfer,
-                observations: events.into_iter().map(|(event, _)| event).collect(),
-                helper_calls,
-                consumed_steps: 1,
-                location,
-            });
-        }
+                let checkpoint = smt::checkpoint(solver);
+                let transfer = if events.iter().any(|(_, terminal)| *terminal) {
+                    let packet_exit = match &self.packet {
+                        Some(packet) if events.iter().any(|(event, _)| event.kind == "finish") => {
+                            match packet.capture(&frame) {
+                                Ok(exit) => Some(exit),
+                                Err(error) => return Ok(Some(fail(error, checkpoint))),
+                            }
+                        }
+                        _ => None,
+                    };
+                    Transfer::Terminate {
+                        checkpoint,
+                        packet_exit,
+                    }
+                } else {
+                    let target = reg(&frame, self.pc).and_then(as_u64);
+                    Transfer::Continue {
+                        state: Box::new(MachineState::reachable(frame, checkpoint)),
+                        target,
+                    }
+                };
+                Ok(Some(LocalOutput {
+                    transfer,
+                    observations: events.into_iter().map(|(event, _)| event).collect(),
+                    helper_calls,
+                    consumed_steps: 1,
+                    location,
+                }))
+            },
+        )?;
+        let mut exits = outcomes
+            .into_iter()
+            .filter_map(Result::transpose)
+            .collect::<Result<Vec<_>, _>>()?;
         if exits.is_empty() {
             exits.push(fail(
                 "reachable Sail instruction has no feasible successor".into(),
@@ -305,25 +421,37 @@ impl<'a> Evaluator<'a, '_> {
     }
 }
 
+pub(super) struct Traversal {
+    pub isa: u64,
+    pub pc: Name,
+    pub packet: Option<PacketRegisters>,
+    pub record_regions: bool,
+}
+
 pub(super) fn compose<'a>(
     shared: &State<'a>,
     image: &Image,
     limits: &Limits,
     inputs: &Inputs,
-    isa: u64,
-    pc: Name,
+    Traversal {
+        isa,
+        pc,
+        packet,
+        record_regions,
+    }: Traversal,
     initial: MachineState<'a>,
-) -> Result<Execution, String> {
+) -> Result<CapturedExecution, String> {
     let mut evaluator = Evaluator {
         shared,
         image,
         pc,
         isa,
         events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
-        task: TaskState::new(),
+        packet,
+        task: TaskState::new().with_zero_announce_exit(false),
         remaining_expansions: limits.max_paths,
     };
-    let capture = |checkpoint| {
+    let capture_relation = |checkpoint| {
         let ctx = smt::Context::new(smt::Config::new());
         let solver = Solver::from_checkpoint(&ctx, checkpoint);
         relation::capture(shared, &solver, inputs, &BTreeMap::new())
@@ -336,10 +464,16 @@ pub(super) fn compose<'a>(
         },
         Vec::new(),
         Vec::new(),
+        Vec::new(),
         None,
     )]);
-    let mut execution = Execution::default();
-    while let Some((address, input, prefix, calls, predecessor)) = pending.pop_front() {
+    let mut capture = CapturedExecution::default();
+    let execution = &mut capture.execution;
+    while let Some((address, input, prefix, calls, mut regions, predecessor)) = pending.pop_front()
+    {
+        if record_regions {
+            regions.push(address);
+        }
         let remaining = input.remaining_steps;
         let outputs = match image.regions.get(&address) {
             Some(Region::Node(body)) => {
@@ -358,12 +492,18 @@ pub(super) fn compose<'a>(
                 execution.obligations.push(Obligation {
                     pc: predecessor,
                     detail: format!("program counter {address:#x} is not a node or boundary entry"),
-                    relation: capture(input.state.checkpoint).ok(),
+                    relation: capture_relation(input.state.checkpoint).ok(),
                 });
                 continue;
             }
         };
-        for output in outputs {
+        let mut branches = outputs.into_iter().peekable();
+        while let Some(output) = branches.next() {
+            let path_regions = if branches.peek().is_none() {
+                std::mem::take(&mut regions)
+            } else {
+                regions.clone()
+            };
             let mut observations = prefix.clone();
             observations.extend(output.observations);
             let mut helper_calls = calls.clone();
@@ -380,6 +520,7 @@ pub(super) fn compose<'a>(
                     },
                     observations,
                     helper_calls,
+                    path_regions,
                     Some(output.location),
                 )),
                 Transfer::Continue {
@@ -388,23 +529,36 @@ pub(super) fn compose<'a>(
                 } => execution.obligations.push(Obligation {
                     pc: Some(output.location),
                     detail: "symbolic program counter requires a target resolution proof".into(),
-                    relation: capture(state.checkpoint).ok(),
+                    relation: capture_relation(state.checkpoint).ok(),
                 }),
-                Transfer::Terminate(checkpoint) => execution.paths.push(Path {
-                    relation: capture(checkpoint)?,
-                    observations,
-                    helper_calls,
-                }),
+                Transfer::Terminate {
+                    checkpoint,
+                    packet_exit,
+                } => {
+                    execution.paths.push(Path {
+                        relation: capture_relation(checkpoint)?,
+                        observations,
+                        helper_calls,
+                    });
+                    capture.completed.push(CompletedPath {
+                        regions: path_regions,
+                        packet_exit,
+                    });
+                }
                 Transfer::Unresolved { detail, checkpoint } => {
                     execution.obligations.push(Obligation {
                         pc: Some(output.location),
                         detail,
-                        relation: capture(checkpoint).ok(),
+                        relation: capture_relation(checkpoint).ok(),
                     })
                 }
             }
         }
     }
     execution.composition.machine_steps = limits.max_paths - evaluator.remaining_expansions;
-    Ok(execution)
+    Ok(capture)
 }
+
+#[cfg(test)]
+#[path = "loop_tests.rs"]
+mod loop_tests;

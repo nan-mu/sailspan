@@ -1,0 +1,27 @@
+{
+  "object": {
+    "binding": {
+      "entry": "xdp",
+      "isa": "ebpf",
+      "packet_base": 131072
+    },
+    "model": "ebpf-xdp.ir",
+    "program": "artifacts/matmul/objects/matmul_bpf.o"
+  },
+  "contract": {
+    "max_packet_length": 8258
+  },
+  "samples": [
+    {
+      "length": 0
+    },
+    {
+      "length": 8257
+    },
+    {
+      "length": 8258
+    }
+  ],
+  "max_steps": 128,
+  "max_paths": 1024
+}

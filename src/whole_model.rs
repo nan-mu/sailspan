@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use isla_lib::{
     bitvector::{BV, b129::B129},
-    executor::LocalFrame,
+    executor::{LocalFrame, TaskState},
     init::initialize_architecture,
     ir::{AssertionMode, IRTypeInfo, Name, SharedState, Symtab, Val},
     ir_lexer::new_ir_lexer,
@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    equivalence::{Execution, Input, Observation},
-    model::{local_config, name, panic_detail},
+    equivalence::{CapturedExecution, Execution, Input, Observation},
+    model::{call_model, local_config, name, panic_detail},
     relation::{self, Inputs},
 };
 
@@ -33,6 +33,7 @@ pub use jit::{JitMemory, JitRule, JitValidation, validate_jit_steps};
 mod local;
 pub use identity::{EqualStep, equal_ebpf_steps};
 mod maps;
+mod pmp;
 mod portable;
 mod vector;
 mod verify;
@@ -40,7 +41,7 @@ pub use local::ranked::{RankedCertificate, RankedProof, prove_ranked_ebpf};
 pub use local::termination::{LoopInvariant, Termination, prove_ebpf_termination};
 use local::{ranked::prove_ranked_ebpf_for_jit, termination::prove_ebpf_termination_for_jit};
 pub use maps::{MapBinding, MapContract, MapKind};
-pub use verify::run as verify_pair;
+pub use verify::{run as verify_pair, run_coverage as packet_length_coverage, summary};
 
 fn is_reviewed_model(ir: &str) -> bool {
     // The induction cut replaces part of this model's register state. Bind
@@ -203,7 +204,35 @@ pub fn execute_with_pins(
     pins: Option<&BTreeMap<String, u64>>,
     layout: Option<&str>,
 ) -> Result<Execution, String> {
-    std::panic::catch_unwind(|| execute_inner(ir, machine, binding, limits, pins, layout))
+    execute_for(
+        ir,
+        machine,
+        binding,
+        limits,
+        pins,
+        layout,
+        ExecutionProfile::Trace,
+    )
+    .map(|capture| capture.execution)
+}
+
+#[derive(Clone, Copy)]
+enum ExecutionProfile {
+    Trace,
+    LengthCoverage,
+    PacketDelivery,
+}
+
+fn execute_for(
+    ir: &str,
+    machine: &[u8],
+    binding: &Binding,
+    limits: &Limits,
+    pins: Option<&BTreeMap<String, u64>>,
+    layout: Option<&str>,
+    profile: ExecutionProfile,
+) -> Result<CapturedExecution, String> {
+    std::panic::catch_unwind(|| execute_inner(ir, machine, binding, limits, pins, layout, profile))
         .map_err(panic_detail)?
 }
 
@@ -307,26 +336,44 @@ fn execute_inner(
     limits: &Limits,
     concrete: Option<&BTreeMap<String, u64>>,
     layout: Option<&str>,
-) -> Result<Execution, String> {
+    profile: ExecutionProfile,
+) -> Result<CapturedExecution, String> {
     if limits.packet_capacity > MAX_PACKET_LENGTH {
         return Err(format!(
             "model packet capacity is at most {MAX_PACKET_LENGTH} bytes"
         ));
     }
     let image = checked_image(machine, binding, limits, layout)?;
-    let (mut execution, pins) = with_initial(
+    let (mut capture, pins) = with_initial(
         ir,
         &image,
         binding,
         limits,
         concrete,
-        InitialMode::Vector,
+        match profile {
+            ExecutionProfile::Trace => InitialMode::Vector,
+            ExecutionProfile::LengthCoverage | ExecutionProfile::PacketDelivery => {
+                InitialMode::UpstreamVector
+            }
+        },
         |shared, inputs, isa, pc, state| {
-            local::compose(shared, &image, limits, inputs, isa, pc, state)
+            let packet = if matches!(profile, ExecutionProfile::PacketDelivery) {
+                Some(local::PacketRegisters::new(shared, limits.packet_capacity)?)
+            } else {
+                None
+            };
+            let configuration = local::Traversal {
+                isa,
+                pc,
+                packet,
+                record_regions: matches!(profile, ExecutionProfile::LengthCoverage),
+            };
+            local::compose(shared, &image, limits, inputs, configuration, state)
         },
     )?;
     let (pinned_inputs, pinned_declarations, pinned_conditions) = pins;
     if !pinned_inputs.is_empty() {
+        let execution = &mut capture.execution;
         let relations = execution
             .paths
             .iter_mut()
@@ -343,7 +390,7 @@ fn execute_inner(
             relation.inputs.extend(pinned_inputs.clone());
         }
     }
-    Ok(execution)
+    Ok(capture)
 }
 
 fn checked_image(
@@ -361,6 +408,7 @@ type Pins = (BTreeMap<String, String>, String, String);
 #[derive(Clone, Copy)]
 enum InitialMode {
     Vector,
+    UpstreamVector,
     VectorJit,
     Ranked,
     RankedJit,
@@ -390,6 +438,7 @@ fn with_initial<T>(
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
     vector::install(&mut defs, array_packet);
+    pmp::install(&mut defs, &symbols);
     if matches!(mode, InitialMode::VectorJit | InitialMode::RankedJit) {
         jit::install_access_trace(&mut defs, &mut symbols)?;
     }
@@ -410,6 +459,18 @@ fn with_initial<T>(
         true,
     );
     let shared = &arch.shared_state;
+    let mut initializers = ["xdp_initialize_ebpf", "xdp_initialize"]
+        .into_iter()
+        .filter(|name_str| {
+            name(shared, name_str).is_ok_and(|id| shared.functions.contains_key(&id))
+        });
+    let initializer = initializers.next();
+    if matches!(mode, InitialMode::UpstreamVector) && initializer.is_none() {
+        return Err("this analysis requires an upstream XDP model initializer".into());
+    }
+    if initializers.next().is_some() {
+        return Err("model exports more than one XDP initializer".into());
+    }
     let entry = name(shared, "xdp_step")?;
     let (params, ty, body) = shared
         .functions
@@ -463,6 +524,11 @@ fn with_initial<T>(
     }
     let value = |key: &str| match pinned(key) {
         Some(value) => bv(value, if key == "packet_length" { 64 } else { 8 }),
+        None if initializer.is_some() && key == "packet_length" && limits.packet_capacity == 0 => {
+            // The contract already equates the logical packet length to zero.
+            // Keep that binding in the solver while executing with the literal.
+            bv(0, 64)
+        }
         None => Val::Symbolic(shared_inputs[key]),
     };
     match pinned("packet_length") {
@@ -544,6 +610,22 @@ fn with_initial<T>(
             shared,
         );
     }
+    if !image.zero_helper_calls.is_empty() {
+        for (register, value) in [
+            ("rv32_zero_helper_enabled", true),
+            ("rv32_zero_helper_site", false),
+            ("rv32_zero_helper_upper", false),
+            ("rv32_zero_helper_prepared", false),
+        ] {
+            let id = name(shared, register)?;
+            if reg(&frame, id).is_none() {
+                return Err(format!(
+                    "zero-based helper requires the {register} model register"
+                ));
+            }
+            frame.regs_mut().assign(id, Val::Bool(value), shared);
+        }
+    }
     if image.jit_frame && binding.lookup_target.is_some() {
         frame
             .regs_mut()
@@ -582,15 +664,56 @@ fn with_initial<T>(
         }
     }
 
+    let mut checkpoint = smt::checkpoint(&mut solver);
+    if let Some(initializer) = initializer {
+        let mut initialized = call_model(
+            shared,
+            &frame,
+            &TaskState::new(),
+            checkpoint,
+            initializer,
+            &[bv(isa, 8)],
+        )?;
+        if initialized.len() != 1 {
+            return Err("XDP initialization did not produce a single state".into());
+        }
+        let (outcome, next) = initialized.pop().unwrap();
+        let (value, mut state) = outcome?;
+        if state.get_exception().is_some() {
+            return Err("XDP initialization raised a Sail exception".into());
+        }
+        if !matches!(value, Value::Bool(true)) {
+            return Err("XDP model refused the ISA or entry binding".into());
+        }
+        if initializer == "xdp_initialize_ebpf" {
+            // The upstream eBPF exporter represents the empty list literal as an
+            // uninitialized Jib local. Materialize its initial Isla value,
+            // as the single-object evaluator does at an empty call boundary.
+            let control_id = name(shared, "runtime_control")?;
+            let Some(Value::Struct(mut control)) = reg(&state, control_id).cloned() else {
+                return Err("eBPF initializer did not construct runtime_control".into());
+            };
+            let stack = name(shared, "internal_call_stack")?;
+            match control.get(&stack) {
+                Some(Value::Poison) => {
+                    control.insert(stack, Value::List(vec![]));
+                    state
+                        .regs_mut()
+                        .assign(control_id, Value::Struct(control), shared);
+                }
+                Some(Value::List(frames)) if frames.is_empty() => {}
+                _ => return Err("eBPF initializer did not leave an empty call stack".into()),
+            }
+        }
+        frame = state;
+        checkpoint = next;
+    }
     let result = run(
         shared,
         &shared_inputs,
         isa,
         pc,
-        local::MachineState {
-            frame,
-            checkpoint: smt::checkpoint(&mut solver),
-        },
+        local::MachineState::new(frame, checkpoint),
     )?;
     Ok((
         result,

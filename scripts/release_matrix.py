@@ -19,6 +19,8 @@ from exb2_witness_pairs import CASES, logical_input
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "tests/fixtures/xdp/v0.1.3/assets.tsv"
 JIT_OFFSETS = ROOT / ".audit/taskbook/mcp/sailspan/pr4/exb2-jit-refinement/offsets"
+PR4_MODELS = {"ebpf": "xdp.ir", "rv32": "xdp.ir"}
+UPSTREAM_MODELS = {"ebpf": "ebpf-xdp.ir", "rv32": "rv32-xdp.ir"}
 
 
 def digest(path):
@@ -100,7 +102,7 @@ def check_interpreter_image(package, index, mode, layout):
     require(image == (package / mode["image"]["path"]).read_bytes(), f"interpreter mismatch: {obj}")
 
 
-def prepare(archive, size, sha, output):
+def prepare(archive, size, sha, output, models, *, packet_delivery=False):
     require(archive.stat().st_size == size and digest(archive) == sha, str(archive))
     name = archive.stem
     package = output / "artifacts" / name
@@ -133,16 +135,22 @@ def prepare(archive, size, sha, output):
         is_ebpf = mode["name"] == "ebpf"
         if is_ebpf:
             check_interpreter_image(package, index, mode, layout)
-        left = {"program": prefix + index["bpf"]["path"], "model": "xdp.ir",
+        right_isa = "ebpf" if is_ebpf else "rv32"
+        left = {"program": prefix + index["bpf"]["path"], "model": models["ebpf"],
                 "binding": {"isa": "ebpf", "entry": "xdp"}}
         right = {"program": prefix + mode["image"]["path"], "layout": prefix + path,
-                 "model": "xdp.ir", "binding": {"isa": "ebpf" if is_ebpf else "rv32",
-                                               "entry": str(layout["entry_offset"])}}
+                 "model": models[right_isa], "binding": {"isa": right_isa,
+                                                       "entry": str(layout["entry_offset"])}}
         if capacity:
             # Leave enough disjoint address space for the entire EXB2 packet.
             left["binding"]["packet_base"] = right["binding"]["packet_base"] = 0x20000
         if not is_ebpf:
-            right["binding"]["code_base"] = 0x10000
+            if models == UPSTREAM_MODELS:
+                right["binding"].update(code_base=0, ctx_base=0x30000, stack_top=0x40000)
+                if any(fixup["target"] == "helper_dispatcher" for fixup in layout["fixups"]):
+                    right["binding"]["lookup_target"] = 0
+            else:
+                right["binding"]["code_base"] = 0x10000
         if layout["maps"]:
             m, = layout["maps"]
             require(m["value_layout"] == [32], m)
@@ -152,22 +160,31 @@ def prepare(archive, size, sha, output):
             left["binding"]["map"] = binding
             right["binding"]["map"] = binding
             if not is_ebpf:
-                right["binding"].update(lookup_target=0x8000,
-                                        map={**binding, "handle": 0x10000 + m["offset"]})
+                code_base = right["binding"]["code_base"]
+                right["binding"]["map"] = {**binding, "handle": code_base + m["offset"]}
+                if models == PR4_MODELS:
+                    right["binding"]["lookup_target"] = 0x8000
         pair = output / f"{name}-{mode['name']}.pair.json"
         manifest = {"contract": contract, "left": left, "right": right,
                     "max_steps": 2048, "max_paths": 16384}
+        if packet_delivery:
+            manifest["observation"] = "packet_delivery"
         proof_inputs = {}
-        if capacity and mode["name"] == "llvm-aot":
+        if capacity and mode["name"] == "llvm-aot" and not packet_delivery:
             proof_inputs["witness_inputs"] = f"{name}.input.json"
             write_json(output / proof_inputs["witness_inputs"], logical_input(CASES[name]))
-        if name == "noop" and mode["name"] in ("ebpf", "jit"):
-            proof_inputs["loop_invariant"] = {
-                "header_pc": 1368, "counter_register": 6, "limit_register": 5,
-                "max_iterations": 65536, "packet_length": 8258, "packet_register": 2,
-            }
-        ranked = ASSETS.parent / f"{name}-ranked.json"
-        if mode["name"] in ("ebpf", "jit") and ranked.is_file():
+        ranked_name = f"{name}-ranked.json"
+        allow_ranked = mode["name"] == "ebpf" or (mode["name"] == "jit" and not packet_delivery)
+        if name == "noop" and allow_ranked:
+            if models == UPSTREAM_MODELS:
+                ranked_name = "noop-upstream-ranked.json"
+            else:
+                proof_inputs["loop_invariant"] = {
+                    "header_pc": 1368, "counter_register": 6, "limit_register": 5,
+                    "max_iterations": 65536, "packet_length": 8258, "packet_register": 2,
+                }
+        ranked = ASSETS.parent / ranked_name
+        if allow_ranked and ranked.is_file():
             proof_inputs["ranked_certificate"] = ranked.name
             shutil.copyfile(ranked, output / ranked.name)
         if mode["name"] == "jit" and proof_inputs:
@@ -233,8 +250,14 @@ def verification_summary(data, certificate):
     return summary
 
 
-def verify(binary, pair):
-    report = subprocess.check_output([binary, "verify", pair])
+def verify(binary, pair, timeout=None):
+    try:
+        report = subprocess.check_output([binary, "verify", pair], timeout=timeout)
+    except subprocess.TimeoutExpired:
+        name = pair.name.removesuffix(".pair.json")
+        print(f"{name}: verify timed out after {timeout}s", flush=True)
+        return name, {"verdict": "undecided", "verify_timeout_seconds": timeout,
+                      "obligations": ["verify did not produce a complete report"]}
     destination = pair.with_suffix("").with_suffix(".json.gz")
     destination.write_bytes(gzip.compress(report, mtime=0))
     data = json.loads(report)
@@ -261,15 +284,64 @@ def verify(binary, pair):
     return stem, summary
 
 
-def prepare_matrix(archives, output):
+def runtime_identity(binary, directory, pairs):
+    models = set()
+    for pair in pairs:
+        manifest = json.loads(pair.read_text())
+        models.update(manifest[side]["model"] for side in ("left", "right"))
+    identity = {"binary_sha256": digest(binary)}
+    if models == {"xdp.ir"}:
+        identity["model_sha256"] = digest(directory / "xdp.ir")
+    else:
+        require(models == set(UPSTREAM_MODELS.values()), "unexpected release model set")
+        identity["models"] = {name: digest(directory / name) for name in sorted(models)}
+    return identity
+
+
+def add_model_arguments(parser):
+    parser.add_argument("--model-dir", type=Path, default=ROOT / "model",
+                        help="directory with the two trusted upstream XDP Jib models")
+    parser.add_argument("--pr4-baseline", action="store_true",
+                        help="reproduce the historical PR4 dual-ISA model")
+    parser.add_argument("--packet-delivery", action="store_true",
+                        help="select the upstream packet-delivery profile for original-domain checks")
+
+
+def required_model_files(models, model_dir):
+    require(models in (PR4_MODELS, UPSTREAM_MODELS), "unknown release model set")
+    sources = [model_dir / name for name in sorted(set(models.values()))]
+    for source in sources:
+        require(source.is_file(), f"missing required release model: {source}")
+    identities = {source: digest(source) for source in sources}
+    if models == UPSTREAM_MODELS:
+        trusted = ROOT / "model"
+        excluded = {digest(trusted / name) for name in ("xdp.ir", "rv32-xdp-probe.ir")}
+        model_hashes = set()
+        for source, identity in identities.items():
+            require(identity not in excluded, f"historical or diagnostic model: {source}")
+            reference = trusted / source.name
+            require(reference.is_file() and digest(reference) == identity,
+                    f"upstream model differs from trusted release build: {source}")
+            model_hashes.add(identity)
+        require(len(model_hashes) == len(sources), "release ISA models must be distinct")
+    return identities
+
+
+def prepare_matrix(archives, output, *, models=UPSTREAM_MODELS, model_dir=ROOT / "model",
+                   packet_delivery=False):
     """Recover the pinned inputs without using a report or matrix summary."""
-    shutil.copyfile(ROOT / "model/xdp.ir", output / "xdp.ir")
+    require(not packet_delivery or models == UPSTREAM_MODELS,
+            "packet delivery requires the upstream model set")
+    for source, identity in required_model_files(models, model_dir).items():
+        saved = output / source.name
+        shutil.copyfile(source, saved)
+        require(digest(saved) == identity, f"release model changed during copy: {source}")
     index, pairs = {}, []
     with ASSETS.open() as file:
         for archive, size, sha, _asset_id in csv.reader(file, delimiter="\t"):
             require(archive not in index, f"duplicate pinned archive: {archive}")
             info, batch = prepare(archives / archive, int(size), sha.removeprefix("sha256:"),
-                                  output)
+                                  output, models, packet_delivery=packet_delivery)
             index[archive] = info
             pairs.extend(batch)
     write_json(output / "inventory.json", index)
@@ -282,17 +354,24 @@ def main():
     parser.add_argument("output", type=Path, help="new output directory")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/sailspan")
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--timeout", type=int, help="seconds per verify invocation; timed-out rows stay undecided")
+    add_model_arguments(parser)
     args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=False)
-    pairs = prepare_matrix(args.archives, args.output)
-    model = args.output / "xdp.ir"
+    if args.timeout is not None and args.timeout <= 0:
+        parser.error("--timeout must be positive")
+    models = PR4_MODELS if args.pr4_baseline else UPSTREAM_MODELS
+    try:
+        required_model_files(models, args.model_dir)
+        args.output.mkdir(parents=True, exist_ok=False)
+        pairs = prepare_matrix(args.archives, args.output, models=models, model_dir=args.model_dir,
+                               packet_delivery=args.packet_delivery)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{error}\n")
     binary = (args.output / "sailspan").resolve()
     shutil.copy2(args.binary, binary)
-    write_json(args.output / "runtime.json", {
-        "model_sha256": digest(model), "binary_sha256": digest(binary),
-    })
+    write_json(args.output / "runtime.json", runtime_identity(binary, args.output, pairs))
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        results = dict(pool.map(lambda p: verify(binary, p), pairs))
+        results = dict(pool.map(lambda p: verify(binary, p, args.timeout), pairs))
     write_json(args.output / "results.json", results)
 
 
