@@ -1,0 +1,114 @@
+{
+  "bsort-ebpf-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/bsort-ebpf-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "bsort-jit-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/bsort-jit-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "copy-ebpf-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/copy-ebpf-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "copy-jit-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/copy-jit-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "fletcher32-ebpf-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/fletcher32-ebpf-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "fletcher32-jit-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/fletcher32-jit-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "log2-ebpf-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/log2-ebpf-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "log2-jit-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/log2-jit-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "matmul-ebpf-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/matmul-ebpf-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "matmul-jit-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/matmul-jit-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "noop-ebpf-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/noop-ebpf-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "noop-jit-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/noop-jit-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "prime-ebpf-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/prime-ebpf-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "prime-jit-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/prime-jit-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "strcmp-ebpf-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/strcmp-ebpf-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "strcmp-jit-length-0-8257": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "report": "reports/strcmp-jit-length-0-8257.json.gz",
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  }
+}

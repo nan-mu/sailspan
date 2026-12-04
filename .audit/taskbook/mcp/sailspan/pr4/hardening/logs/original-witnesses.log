@@ -1,0 +1,4 @@
+just_tx-llvm-aot matched, replayed, checked, mutation rejected
+case_swap-llvm-aot matched, replayed, checked, mutation rejected
+case_mark-llvm-aot matched, replayed, checked, mutation rejected
+just_tx-jit matched, replayed, checked, mutation rejected

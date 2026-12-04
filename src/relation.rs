@@ -48,7 +48,7 @@ pub enum Access {
     },
 }
 
-fn value_smt(value: &Val<B129>) -> Result<Exp<Sym>, String> {
+pub(crate) fn value_smt(value: &Val<B129>) -> Result<Exp<Sym>, String> {
     if let Val::MixedBits(parts) = value {
         return parts
             .iter()

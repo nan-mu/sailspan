@@ -1,0 +1,3 @@
+Original: {'certificate_queries': 6, 'first_difference': 0, 'independently_rechecked_queries': 16, 'obligations': [], 'standalone_replay': True, 'verdict': 'different'}
+Altered: {'certificate_queries': 0, 'first_difference': 999, 'independently_rechecked_queries': 16, 'obligations': ['unresolved'], 'standalone_replay': False, 'verdict': 'different'}
+check_row returned different

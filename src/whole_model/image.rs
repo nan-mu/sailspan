@@ -1,0 +1,333 @@
+use std::collections::BTreeMap;
+
+use object::{Object, ObjectSection, SectionIndex};
+
+use super::{Binding, Isa, MapContract, portable};
+use crate::program;
+
+pub(crate) struct Instruction {
+    pub word: u64,
+    pub extra: u64,
+    pub file_offset: u64,
+    pub unresolved: Option<String>,
+}
+
+pub(super) enum Region {
+    Node(Vec<u64>),
+    Boundary,
+}
+
+pub(crate) struct Image {
+    pub entry: u64,
+    pub instructions: BTreeMap<u64, Instruction>,
+    pub(super) regions: BTreeMap<u64, Region>,
+    pub rodata: Option<(u64, Vec<u8>)>,
+    pub(super) jit_frame: bool,
+}
+
+impl Image {
+    pub fn load(machine: &[u8], binding: &Binding) -> Result<Self, String> {
+        Self::load_with_layout(machine, binding, None, None)
+    }
+
+    pub(super) fn load_with_layout(
+        machine: &[u8],
+        binding: &Binding,
+        layout: Option<&str>,
+        map: Option<&MapContract>,
+    ) -> Result<Self, String> {
+        match (binding.isa, layout) {
+            (Isa::Ebpf, None) => Self::ebpf(machine, binding, map),
+            (Isa::Ebpf, Some(layout)) => portable::ebpf_image(layout, machine, binding, map),
+            (Isa::Rv32, _) => Self::rv32(machine, binding, layout, map),
+        }
+    }
+
+    fn ebpf(
+        machine: &[u8],
+        binding: &Binding,
+        contract: Option<&MapContract>,
+    ) -> Result<Self, String> {
+        let entry = &binding.entry;
+        let elf = object::File::parse(machine).map_err(|e| e.to_string())?;
+        let object = program::inspect(machine).map_err(|e| format!("{e:#}"))?;
+        let mut section_bases = Vec::new();
+        let mut next = 0u64;
+        for section in &object.sections {
+            section_bases.push(next);
+            // Leave a guard slot between sections so implicit fallthrough
+            // cannot silently cross a section boundary.
+            next = next
+                .checked_add(section.slots as u64 * 8 + 8)
+                .ok_or("image is too large")?;
+        }
+        let address =
+            |inst: &program::Instruction| section_bases[inst.section] + inst.slot as u64 * 8;
+        let mut candidates: Vec<_> = object
+            .sections
+            .iter()
+            .flat_map(|section| {
+                section
+                    .entries
+                    .iter()
+                    .filter(move |symbol| symbol.name == *entry)
+            })
+            .map(|symbol| address(&object.instructions[symbol.instruction]))
+            .chain(
+                object
+                    .sections
+                    .iter()
+                    .filter(|section| section.name == *entry)
+                    .map(|section| section_bases[section.index]),
+            )
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+        let &[entry] = candidates.as_slice() else {
+            return Err(if candidates.is_empty() {
+                format!("no eBPF entry `{entry}`")
+            } else {
+                format!("ambiguous eBPF entry `{entry}`")
+            });
+        };
+        let boundaries: BTreeMap<_, _> = object
+            .boundaries
+            .iter()
+            .map(|b| (b.instruction, b))
+            .collect();
+        let mut instructions = BTreeMap::new();
+        for inst in &object.instructions {
+            let pc = address(inst);
+            let mut word = u64::from_le_bytes(inst.bytes[..8].try_into().unwrap());
+            let mut extra = inst
+                .bytes
+                .get(8..16)
+                .map_or(0, |bytes| u64::from_le_bytes(bytes.try_into().unwrap()));
+            let mut unresolved = None;
+            match inst.core_relocations.as_slice() {
+                [] => {}
+                [reloc] if matches!(word & 0xff, 0x61..=0x63 | 0x69..=0x6b | 0xb7) => {
+                    match program::xdp_core_offsets(machine, reloc) {
+                        Ok((local, offset, _))
+                            if word & 0xff == 0xb7
+                                && word & 0xffff_f000 == 0
+                                && (word >> 32) as i32 == i32::from(local) =>
+                        {
+                            word = (word & 0xffff_ffff) | (u64::from(offset as u16) << 32);
+                        }
+                        Ok((local, offset, width))
+                            if word & 0xff != 0xb7
+                                && width == (if word & 8 == 0 { 4 } else { 2 })
+                                && (word >> 16) as i16 == local =>
+                        {
+                            word = (word & !(0xffff << 16)) | (u64::from(offset as u16) << 16);
+                        }
+                        Ok((local, _, _)) => {
+                            unresolved = Some(format!(
+                                "CO-RE instruction encoding or width disagrees with local BTF field at {local} (encoded displacement {})",
+                                (word >> 16) as i16
+                            ))
+                        }
+                        Err(error) => unresolved = Some(format!("CO-RE field binding: {error:#}")),
+                    }
+                }
+                _ => unresolved = Some("unresolved CO-RE binding".into()),
+            }
+            if let [reloc] = inst.relocations.as_slice()
+                && let Some(map) = &binding.map
+                && map.symbol.as_deref() == Some(&reloc.symbol)
+                && reloc.kind == object::elf::R_BPF_64_64
+                && reloc.offset == inst.slot as u64 * 8
+                && reloc.addend == 0
+                && (word & 0xff == 0x18)
+                && (word >> 12 & 0xf) <= 1
+                && word & 0xffff_0000 == 0
+                && word >> 32 == 0
+                && extra == 0
+                && reloc
+                    .symbol_section
+                    .and_then(|index| elf.section_by_index(SectionIndex(index)).ok())
+                    .and_then(|section| section.name().ok())
+                    .is_some_and(|name| matches!(name, ".maps" | "maps"))
+            {
+                if let Some(contract) = contract {
+                    let kind = match contract.kind {
+                        super::MapKind::Array => 2,
+                        super::MapKind::Hash => 1,
+                    };
+                    match program::elf_map_shape(machine, reloc) {
+                        Ok([ty, key, value, entries])
+                            if ty == kind
+                                && key == 4
+                                && value == contract.value_bytes
+                                && entries as usize == contract.entries => {}
+                        Ok(shape) => {
+                            unresolved = Some(format!(
+                                "map {} ELF declaration {shape:?} disagrees with contract",
+                                reloc.symbol
+                            ))
+                        }
+                        Err(error) => {
+                            unresolved =
+                                Some(format!("map {} ELF declaration: {error:#}", reloc.symbol))
+                        }
+                    }
+                }
+                // ELF links the map handle as a pseudo LDDW operand.
+                word = (word & 0x0000_0fff) | 0x1000 | (map.handle << 32);
+                extra = map.handle & 0xffff_ffff_0000_0000;
+            } else if let [reloc] = inst.relocations.as_slice()
+                && let Some(boundary) = boundaries.get(&inst.id)
+                && matches!(boundary.kind, program::BoundaryKind::Call)
+                && reloc.kind == object::elf::R_BPF_64_32
+                && let Some(target) = boundary.target
+            {
+                let dest = address(&object.instructions[target]);
+                let delta = (i128::from(dest) - i128::from(pc)) / 8 - 1;
+                if let Ok(imm) = i32::try_from(delta) {
+                    word = (word & 0xffff_ffff) | (u64::from(imm as u32) << 32);
+                } else {
+                    unresolved = Some("eBPF call relocation exceeds the immediate range".into());
+                }
+            } else if !inst.relocations.is_empty() {
+                let names = inst
+                    .relocations
+                    .iter()
+                    .map(|r| r.symbol.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                unresolved = Some(format!("unresolved ELF binding for {names}"));
+            }
+            instructions.insert(
+                pc,
+                Instruction {
+                    word,
+                    extra,
+                    file_offset: inst.file_offset,
+                    unresolved,
+                },
+            );
+        }
+        let mut regions = BTreeMap::new();
+        for node in &object.nodes {
+            let body: Vec<_> = node
+                .instructions
+                .iter()
+                .map(|&id| address(&object.instructions[id]))
+                .collect();
+            regions.insert(body[0], Region::Node(body));
+        }
+        for boundary in &object.boundaries {
+            regions.insert(
+                address(&object.instructions[boundary.instruction]),
+                Region::Boundary,
+            );
+        }
+        Ok(Self {
+            entry,
+            instructions,
+            regions,
+            rodata: None,
+            jit_frame: false,
+        })
+    }
+
+    fn rv32(
+        machine: &[u8],
+        binding: &Binding,
+        layout: Option<&str>,
+        map: Option<&MapContract>,
+    ) -> Result<Self, String> {
+        let entry = if let Some(hex) = binding.entry.strip_prefix("0x") {
+            u64::from_str_radix(hex, 16)
+        } else {
+            binding.entry.parse()
+        }
+        .map_err(|_| "RV32 entry must be a raw image byte offset")?;
+        if !entry.is_multiple_of(2) || entry >= machine.len() as u64 {
+            return Err("RV32 entry is outside the raw image or misaligned".into());
+        }
+        let end = binding
+            .code_base
+            .checked_add(machine.len() as u64)
+            .ok_or("RV32 image end overflows")?;
+        if !machine.len().is_multiple_of(2)
+            || !binding.code_base.is_multiple_of(2)
+            || end > 0xfffffffe
+        {
+            return Err(
+                "RV32 image must be halfword aligned and fit below the return sentinel".into(),
+            );
+        }
+        if let Some(target) = binding.lookup_target
+            && (target == 0
+                || !target.is_multiple_of(2)
+                || target >= 0xfffffffe
+                || (binding.code_base..end).contains(&target))
+        {
+            return Err("RV32 helper target must be a nonzero, aligned external address".into());
+        }
+        // The C extension permits a halfword-aligned PC. If control transfers
+        // into the second half of a word, the bytes at that new PC are fetched.
+        let parsed = layout
+            .map(|layout| portable::bind(layout, machine, binding, map, entry))
+            .transpose()?;
+        let fallback_code = std::iter::once(0..machine.len()).collect::<Vec<_>>();
+        let (code, machine, rodata) = match &parsed {
+            Some(bound) => (
+                bound.code.as_slice(),
+                bound.image.as_slice(),
+                bound.rodata.as_ref().map(|range| {
+                    (
+                        binding.code_base + range.start as u64,
+                        bound.image[range.clone()].to_vec(),
+                    )
+                }),
+            ),
+            None => (fallback_code.as_slice(), machine, None),
+        };
+        let instructions: BTreeMap<_, _> = code
+            .iter()
+            .flat_map(|range| {
+                range.clone().step_by(2).map(move |offset| {
+                    let file_offset = offset as u64;
+                    let low = u16::from_le_bytes(machine[offset..offset + 2].try_into().unwrap());
+                    let (word, unresolved) = if low & 3 != 3 {
+                        (u64::from(low), None)
+                    } else if offset + 4 <= range.end {
+                        (
+                            u64::from(u32::from_le_bytes(
+                                machine[offset..offset + 4].try_into().unwrap(),
+                            )),
+                            None,
+                        )
+                    } else {
+                        (
+                            u64::from(low),
+                            Some("truncated RV32 instruction fetch".into()),
+                        )
+                    };
+                    (
+                        binding.code_base + file_offset,
+                        Instruction {
+                            word,
+                            extra: 0,
+                            file_offset,
+                            unresolved,
+                        },
+                    )
+                })
+            })
+            .collect();
+        Ok(Self {
+            entry: binding.code_base + entry,
+            regions: instructions
+                .keys()
+                .map(|&pc| (pc, Region::Boundary))
+                .collect(),
+            instructions,
+            rodata,
+            jit_frame: parsed.as_ref().is_some_and(|bound| bound.jit_frame),
+        })
+    }
+}

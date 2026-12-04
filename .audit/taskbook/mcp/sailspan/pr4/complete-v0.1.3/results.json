@@ -1,0 +1,465 @@
+{
+  "bsort-ebpf": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "bsort-ebpf-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "bsort-jit": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "bsort-jit-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "bsort-llvm-aot": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "bsort-llvm-aot-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "case_mark-ebpf": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "case_mark-jit": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "case_mark-llvm-aot": {
+    "first_difference": 0,
+    "independently_rechecked_queries": 13,
+    "obligations": [],
+    "standalone_replay": true,
+    "verdict": "different"
+  },
+  "case_swap-ebpf": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "case_swap-jit": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "case_swap-llvm-aot": {
+    "first_difference": 0,
+    "independently_rechecked_queries": 13,
+    "obligations": [],
+    "standalone_replay": true,
+    "verdict": "different"
+  },
+  "copy-ebpf": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "copy-ebpf-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "copy-jit": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "copy-jit-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "copy-llvm-aot": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "copy-llvm-aot-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "firewall-ebpf": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: map contract requires 1\u20134 entries with 4 or 8 bytes per value",
+      "right: map contract requires 1\u20134 entries with 4 or 8 bytes per value"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "firewall-jit": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: map contract requires 1\u20134 entries with 4 or 8 bytes per value",
+      "right: map contract requires 1\u20134 entries with 4 or 8 bytes per value"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "firewall-llvm-aot": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: map contract requires 1\u20134 entries with 4 or 8 bytes per value",
+      "right: map contract requires 1\u20134 entries with 4 or 8 bytes per value"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "fletcher32-ebpf": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "fletcher32-ebpf-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "fletcher32-jit": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "fletcher32-jit-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "fletcher32-llvm-aot": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "fletcher32-llvm-aot-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "just_drop-ebpf": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "just_drop-jit": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "just_drop-llvm-aot": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "just_tx-ebpf": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "just_tx-jit": {
+    "first_difference": 2,
+    "independently_rechecked_queries": 13,
+    "obligations": [],
+    "standalone_replay": true,
+    "verdict": "different"
+  },
+  "just_tx-llvm-aot": {
+    "first_difference": 4,
+    "independently_rechecked_queries": 13,
+    "obligations": [],
+    "standalone_replay": true,
+    "verdict": "different"
+  },
+  "log2-ebpf": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "log2-ebpf-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "log2-jit": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "log2-jit-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "log2-llvm-aot": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "log2-llvm-aot-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "matmul-ebpf": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "matmul-ebpf-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "matmul-jit": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "matmul-jit-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "matmul-llvm-aot": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "matmul-llvm-aot-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "noop-ebpf": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "noop-ebpf-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "noop-jit": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "noop-jit-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "noop-llvm-aot": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "noop-llvm-aot-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "prime-ebpf": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "prime-ebpf-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "prime-jit": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "prime-jit-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "prime-llvm-aot": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "prime-llvm-aot-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "strcmp-ebpf": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "strcmp-ebpf-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "strcmp-jit": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "strcmp-jit-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "strcmp-llvm-aot": {
+    "independently_rechecked_queries": 1,
+    "obligations": [
+      "left: model packet capacity is at most 4096 bytes",
+      "right: model packet capacity is at most 4096 bytes"
+    ],
+    "standalone_replay": false,
+    "verdict": "undecided"
+  },
+  "strcmp-llvm-aot-short": {
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  }
+}

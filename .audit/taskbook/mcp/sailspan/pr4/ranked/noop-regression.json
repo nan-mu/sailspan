@@ -1,0 +1,61 @@
+{
+  "result": "equivalent",
+  "equal_step": {
+    "established": {
+      "entry_pc": 0,
+      "instructions": 251
+    }
+  },
+  "termination": {
+    "invariant": {
+      "counter_register": 6,
+      "header_pc": 1368,
+      "limit_register": 5,
+      "max_iterations": 65536,
+      "packet_length": 8258,
+      "packet_register": 2
+    },
+    "left": {
+      "entry_segment": {
+        "cut_paths": 1,
+        "finish_paths": 12,
+        "max_cut_steps": 150,
+        "max_finish_steps": 144
+      },
+      "logical_packet_capacity": 8258,
+      "loop_segment": {
+        "cut_paths": 1,
+        "finish_paths": 2,
+        "max_cut_steps": 19,
+        "max_finish_steps": 50
+      },
+      "max_machine_steps": 1245365,
+      "modeled_packet_prefix": 8258,
+      "observations": [
+        "finish",
+        "packet_write"
+      ]
+    },
+    "right": {
+      "entry_segment": {
+        "cut_paths": 1,
+        "finish_paths": 12,
+        "max_cut_steps": 150,
+        "max_finish_steps": 144
+      },
+      "logical_packet_capacity": 8258,
+      "loop_segment": {
+        "cut_paths": 1,
+        "finish_paths": 2,
+        "max_cut_steps": 19,
+        "max_finish_steps": 50
+      },
+      "max_machine_steps": 1245365,
+      "modeled_packet_prefix": 8258,
+      "observations": [
+        "finish",
+        "packet_write"
+      ]
+    }
+  }
+}

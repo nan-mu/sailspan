@@ -1,0 +1,338 @@
+{
+  "bsort-ebpf-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "bsort-jit-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "bsort-llvm-aot-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "copy-ebpf-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "copy-jit-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "copy-llvm-aot-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "fletcher32-ebpf-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "fletcher32-jit-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "fletcher32-llvm-aot-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "log2-ebpf-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "log2-jit-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "log2-llvm-aot-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "matmul-ebpf-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "matmul-jit-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "matmul-llvm-aot-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "noop-ebpf-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "noop-jit-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "noop-llvm-aot-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "prime-ebpf-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "prime-jit-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "prime-llvm-aot-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "strcmp-ebpf-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "strcmp-jit-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  },
+  "strcmp-llvm-aot-short": {
+    "contract": {
+      "fixed_bytes": {},
+      "fixed_inputs": {},
+      "map": null,
+      "max_packet_length": 0,
+      "min_packet_length": 0,
+      "parameters": {}
+    },
+    "independently_rechecked_queries": 6,
+    "obligations": [],
+    "standalone_replay": false,
+    "verdict": "equivalent"
+  }
+}

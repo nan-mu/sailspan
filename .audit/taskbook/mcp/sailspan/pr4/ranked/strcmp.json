@@ -1,0 +1,41 @@
+{
+  "rank_bounds": [65536, 4096],
+  "cuts": {
+    "1920": {
+      "invariant": [
+        {"eq": ["length", {"constant": 8258}]},
+        {"eq": [{"register": 1}, {"constant": 139330}]},
+        {"eq": [{"register": 2}, {"constant": 131072}]},
+        {"eq": [{"register": 10}, {"constant": 16384}]},
+        {"le": [{"constant": 1}, {"low32": 6}]},
+        {"le": [{"low32": 6}, {"constant": 65536}]},
+        {"lt": [{"stack": {"offset": 944, "width": 4}}, {"low32": 6}]},
+        {"eq": [{"register": 5}, {"constant": 131136}]},
+        {"le": [{"low32": 8}, {"constant": 4096}]},
+        {"le": [{"constant": 1}, {"stack": {"offset": 992, "width": 8}}]},
+        {"le": [{"stack": {"offset": 992, "width": 8}}, {"constant": 4097}]},
+        {"le": [{"stack": {"offset": 968, "width": 4}}, {"low32": 8}]}
+      ],
+      "rank": [{"sub": [{"low32": 6}, {"stack": {"offset": 944, "width": 4}}]}, {"constant": 4096}]
+    },
+    "2120": {
+      "invariant": [
+        {"eq": ["length", {"constant": 8258}]},
+        {"eq": [{"register": 1}, {"constant": 139330}]},
+        {"eq": [{"register": 2}, {"constant": 131072}]},
+        {"eq": [{"register": 10}, {"constant": 16384}]},
+        {"le": [{"constant": 1}, {"low32": 6}]},
+        {"le": [{"low32": 6}, {"constant": 65536}]},
+        {"lt": [{"stack": {"offset": 944, "width": 4}}, {"low32": 6}]},
+        {"eq": [{"register": 5}, {"constant": 131136}]},
+        {"le": [{"low32": 8}, {"constant": 4096}]},
+        {"le": [{"constant": 1}, {"stack": {"offset": 992, "width": 8}}]},
+        {"le": [{"stack": {"offset": 992, "width": 8}}, {"constant": 4097}]},
+        {"le": [{"stack": {"offset": 968, "width": 4}}, {"low32": 8}]},
+        {"lt": [{"low32": 3}, {"stack": {"offset": 968, "width": 4}}]},
+        {"eq": [{"stack": {"offset": 960, "width": 8}}, {"add": [{"register": 5}, {"stack": {"offset": 992, "width": 8}}]}]}
+      ],
+      "rank": [{"sub": [{"low32": 6}, {"stack": {"offset": 944, "width": 4}}]}, {"sub": [{"constant": 4095}, {"low32": 3}]}]
+    }
+  }
+}

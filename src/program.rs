@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod listing;
 mod metadata;
+pub use metadata::xdp_core_offset;
+pub(crate) use metadata::{elf_map_shape, xdp_core_offsets};
 #[cfg(test)]
 mod tests;
 

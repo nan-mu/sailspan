@@ -299,8 +299,23 @@ fn analyze(args: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
+fn dispatch(args: &[PathBuf]) -> Result<()> {
+    match args {
+        [cmd, manifest] if cmd == Path::new("verify") => {
+            sailspan::whole_model::verify_pair(manifest, None, false)
+        }
+        [cmd, manifest, report] if cmd == Path::new("replay") => {
+            sailspan::whole_model::verify_pair(manifest, Some(report), false)
+        }
+        [cmd, manifest, report] if cmd == Path::new("check-certificate") => {
+            sailspan::whole_model::verify_pair(manifest, Some(report), true)
+        }
+        _ => analyze(args),
+    }
+}
+
 fn main() -> std::process::ExitCode {
-    match analyze(
+    match dispatch(
         &env::args_os()
             .skip(1)
             .map(PathBuf::from)

@@ -1,0 +1,2 @@
+context store: actual=([], 8192), expected=([(0, 8, 1, 0)], 8192)
+positive decimal: actual=([], 0), expected=([], 42)

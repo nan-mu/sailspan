@@ -1,0 +1,362 @@
+{
+  "rank_bounds": [
+    65536,
+    1025
+  ],
+  "cuts": {
+    "2952": {
+      "invariant": [
+        {
+          "eq": [
+            {
+              "register": 2
+            },
+            {
+              "constant": 131072
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "register": 10
+            },
+            {
+              "constant": 16384
+            }
+          ]
+        },
+        {
+          "eq": [
+            "length",
+            {
+              "constant": 8258
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "register": 1
+            },
+            {
+              "constant": 139330
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "stack": {
+                "offset": 1000,
+                "width": 8
+              }
+            },
+            {
+              "constant": 131136
+            }
+          ]
+        },
+        {
+          "le": [
+            {
+              "low32": 0
+            },
+            {
+              "constant": 65536
+            }
+          ]
+        },
+        {
+          "le": [
+            {
+              "stack": {
+                "offset": 976,
+                "width": 4
+              }
+            },
+            {
+              "constant": 1024
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "low32": 7
+            },
+            {
+              "stack": {
+                "offset": 984,
+                "width": 4
+              }
+            }
+          ]
+        },
+        {
+          "le": [
+            {
+              "low32": 7
+            },
+            {
+              "constant": 1
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "stack": {
+                "offset": 1008,
+                "width": 4
+              }
+            },
+            {
+              "add": [
+                {
+                  "low32": 7
+                },
+                {
+                  "constant": 2
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lt": [
+            {
+              "low32": 8
+            },
+            {
+              "low32": 0
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "low32": 5
+            },
+            {
+              "stack": {
+                "offset": 976,
+                "width": 4
+              }
+            }
+          ]
+        }
+      ],
+      "rank": [
+        {
+          "sub": [
+            {
+              "low32": 0
+            },
+            {
+              "low32": 8
+            }
+          ]
+        },
+        {
+          "constant": 1025
+        }
+      ]
+    },
+    "1784": {
+      "invariant": [
+        {
+          "eq": [
+            {
+              "register": 2
+            },
+            {
+              "constant": 131072
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "register": 10
+            },
+            {
+              "constant": 16384
+            }
+          ]
+        },
+        {
+          "eq": [
+            "length",
+            {
+              "constant": 8258
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "register": 1
+            },
+            {
+              "constant": 139330
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "stack": {
+                "offset": 1000,
+                "width": 8
+              }
+            },
+            {
+              "constant": 131136
+            }
+          ]
+        },
+        {
+          "le": [
+            {
+              "low32": 0
+            },
+            {
+              "constant": 65536
+            }
+          ]
+        },
+        {
+          "le": [
+            {
+              "stack": {
+                "offset": 976,
+                "width": 4
+              }
+            },
+            {
+              "constant": 1024
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "low32": 7
+            },
+            {
+              "stack": {
+                "offset": 984,
+                "width": 4
+              }
+            }
+          ]
+        },
+        {
+          "le": [
+            {
+              "low32": 7
+            },
+            {
+              "constant": 1
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "stack": {
+                "offset": 1008,
+                "width": 4
+              }
+            },
+            {
+              "add": [
+                {
+                  "low32": 7
+                },
+                {
+                  "constant": 2
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "lt": [
+            {
+              "stack": {
+                "offset": 960,
+                "width": 4
+              }
+            },
+            {
+              "low32": 0
+            }
+          ]
+        },
+        {
+          "lt": [
+            {
+              "low32": 3
+            },
+            {
+              "low32": 9
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "low32": 9
+            },
+            {
+              "stack": {
+                "offset": 992,
+                "width": 4
+              }
+            }
+          ]
+        },
+        {
+          "le": [
+            {
+              "low32": 9
+            },
+            {
+              "stack": {
+                "offset": 976,
+                "width": 4
+              }
+            }
+          ]
+        }
+      ],
+      "rank": [
+        {
+          "sub": [
+            {
+              "low32": 0
+            },
+            {
+              "stack": {
+                "offset": 960,
+                "width": 4
+              }
+            }
+          ]
+        },
+        {
+          "sub": [
+            {
+              "low32": 9
+            },
+            {
+              "low32": 3
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

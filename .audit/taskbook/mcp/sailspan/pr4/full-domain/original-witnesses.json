@@ -1,0 +1,54 @@
+{
+  "case_mark-llvm-aot": {
+    "archived_claim_sha256": "ef0305bf9cb1a0bbedbd96967d9567747e9243696e67c713e859df26647a608a",
+    "checks": {
+      "fixed input satisfies contract": "sat",
+      "left replay path 0 divergence": "unsat",
+      "left replay path 0 reachability": "sat",
+      "opposite of certified first difference": "unsat",
+      "right replay path 0 divergence": "unsat",
+      "right replay path 0 reachability": "sat"
+    },
+    "complete_witness_matches": true,
+    "first_difference": 0
+  },
+  "case_swap-llvm-aot": {
+    "archived_claim_sha256": "cd94b61bacba6a80f695dab773b7ff982d2f6164255ede9c4ecacce998c3b01d",
+    "checks": {
+      "fixed input satisfies contract": "sat",
+      "left replay path 0 divergence": "unsat",
+      "left replay path 0 reachability": "sat",
+      "opposite of certified first difference": "unsat",
+      "right replay path 0 divergence": "unsat",
+      "right replay path 0 reachability": "sat"
+    },
+    "complete_witness_matches": true,
+    "first_difference": 0
+  },
+  "just_tx-jit": {
+    "archived_claim_sha256": "dc2857922cb6973a0b3c54eb810fea1cfcb6cc4b45a33cfb47e29d08445d84a0",
+    "checks": {
+      "fixed input satisfies contract": "sat",
+      "left replay path 0 divergence": "unsat",
+      "left replay path 0 reachability": "sat",
+      "opposite of certified first difference": "unsat",
+      "right replay path 0 divergence": "unsat",
+      "right replay path 0 reachability": "sat"
+    },
+    "complete_witness_matches": true,
+    "first_difference": 2
+  },
+  "just_tx-llvm-aot": {
+    "archived_claim_sha256": "773be87da00d341da361b4077bce7bc0991ac5cbda7e7835c2627176c26f7953",
+    "checks": {
+      "fixed input satisfies contract": "sat",
+      "left replay path 0 divergence": "unsat",
+      "left replay path 0 reachability": "sat",
+      "opposite of certified first difference": "unsat",
+      "right replay path 0 divergence": "unsat",
+      "right replay path 0 reachability": "sat"
+    },
+    "complete_witness_matches": true,
+    "first_difference": 4
+  }
+}

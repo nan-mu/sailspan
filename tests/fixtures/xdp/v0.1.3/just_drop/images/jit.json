@@ -1,0 +1,19 @@
+{
+  "schema": "libbpf-mcu.portable-image.v1",
+  "program": "just_drop",
+  "mode": "jit",
+  "base": 0,
+  "entry_offset": 0,
+  "alignment": 4,
+  "regions": [
+    {
+      "name": ".text",
+      "kind": "code",
+      "offset": 0,
+      "size": 124,
+      "alignment": 4
+    }
+  ],
+  "maps": [],
+  "fixups": []
+}

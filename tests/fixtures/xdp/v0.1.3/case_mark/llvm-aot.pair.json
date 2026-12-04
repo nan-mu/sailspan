@@ -1,0 +1,24 @@
+{
+  "left": {
+    "program": "objects/case_mark_bpf.o",
+    "model": "../../../../../model/xdp.ir",
+    "binding": {
+      "isa": "ebpf",
+      "entry": "xdp"
+    }
+  },
+  "right": {
+    "program": "images/llvm-aot.bin",
+    "model": "../../../../../model/xdp.ir",
+    "binding": {
+      "isa": "rv32",
+      "entry": "0"
+    },
+    "layout": "images/llvm-aot.json"
+  },
+  "contract": {
+    "max_packet_length": 1518
+  },
+  "max_steps": 2048,
+  "max_paths": 16384
+}

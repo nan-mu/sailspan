@@ -1,0 +1,142 @@
+{
+  "cuts": {
+    "1368": {
+      "invariant": [
+        {
+          "lt": [
+            {
+              "register": 6
+            },
+            {
+              "register": 5
+            }
+          ]
+        },
+        {
+          "le": [
+            {
+              "register": 5
+            },
+            {
+              "constant": 65536
+            }
+          ]
+        },
+        {
+          "eq": [
+            "length",
+            {
+              "constant": 8258
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "register": 2
+            },
+            {
+              "constant": 131072
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "register": 10
+            },
+            {
+              "constant": 16384
+            }
+          ]
+        }
+      ],
+      "rank": [
+        {
+          "sub": [
+            {
+              "constant": 65536
+            },
+            {
+              "register": 6
+            }
+          ]
+        },
+        {
+          "constant": 1
+        }
+      ]
+    },
+    "1376": {
+      "invariant": [
+        {
+          "lt": [
+            {
+              "register": 6
+            },
+            {
+              "register": 5
+            }
+          ]
+        },
+        {
+          "le": [
+            {
+              "register": 5
+            },
+            {
+              "constant": 65536
+            }
+          ]
+        },
+        {
+          "eq": [
+            "length",
+            {
+              "constant": 8258
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "register": 2
+            },
+            {
+              "constant": 131072
+            }
+          ]
+        },
+        {
+          "eq": [
+            {
+              "register": 10
+            },
+            {
+              "constant": 16384
+            }
+          ]
+        }
+      ],
+      "rank": [
+        {
+          "sub": [
+            {
+              "constant": 65536
+            },
+            {
+              "register": 6
+            }
+          ]
+        },
+        {
+          "constant": 0
+        }
+      ]
+    }
+  },
+  "rank_bounds": [
+    65536,
+    1
+  ]
+}
