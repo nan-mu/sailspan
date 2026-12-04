@@ -470,8 +470,7 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         let mut report = equivalence::check_contract_only(&contract);
         if report.obligations.is_empty() {
             match prove_lockstep(
-                &left,
-                &right,
+                (&left, &right),
                 &limits,
                 certificate,
                 equal_step.as_ref(),
@@ -717,8 +716,7 @@ enum LockstepProof {
 }
 
 fn prove_lockstep(
-    left: &Loaded<'_>,
-    right: &Loaded<'_>,
+    (left, right): (&Loaded<'_>, &Loaded<'_>),
     limits: &Limits,
     certificate: Certificate<'_>,
     identity: Option<&whole_model::EqualStep>,
