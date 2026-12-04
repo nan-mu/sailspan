@@ -1,0 +1,42 @@
+--- a/rv32_xdp.v
++++ b/rv32_xdp.v
+@@ -7593 +7593 @@
+-   lowest_index_of ((autocast (T := mword)  x)) (('b"0")).
++   lowest_index_of (n:=n) x (('b"0")).
+@@ -7596 +7596 @@
+-   lowest_index_of ((autocast (T := mword)  x)) (('b"1")).
++   lowest_index_of (n:=n) x (('b"1")).
+@@ -7599 +7599 @@
+-   highest_index_of ((autocast (T := mword)  x)) (('b"0")).
++   highest_index_of (n:=n) x (('b"0")).
+@@ -7602 +7602 @@
+-   highest_index_of ((autocast (T := mword)  x)) (('b"1")).
++   highest_index_of (n:=n) x (('b"1")).
+@@ -34846,0 +34847,17 @@
++Definition zero_textra : TExtra :=
++  {| TExtra_mhvalue := zeros' 13; TExtra_mhselect := zeros' 3;
++     TExtra_sbytemask := zeros' 4; TExtra_svalue := zeros' 32;
++     TExtra_sselect := zeros' 2 |}.
++Definition reset_textra : TExtra :=
++  match make_textra (zeros' 32) with
++  | Interface.Ret t => t
++  | _ => zero_textra
++  end.
++Lemma reset_textra_pure : make_textra (zeros' 32) = returnM reset_textra.
++Proof.
++  unfold reset_textra, make_textra.
++  assert (HS : hartSupports Ext_S = returnM false).
++  { unfold hartSupports. destruct (Zwf_guarded (hartSupports_measure Ext_S)); reflexivity. }
++  rewrite HS. reflexivity.
++Qed.
++Print Assumptions reset_textra_pure.
+@@ -34848,7 +34865,2 @@
+-unwrap_value
+-((make_textra ((zeros' (32)))) >>$= fun '(w__6) =>
+-returnM ((T_disabled
+-            (({| TDisabled_dmode := false;
+-                 TDisabled_data := zeros' ((Z.sub (32) (5)));
+-                 TDisabled_tdata2 := zeros' (32);
+-                 TDisabled_textra := w__6 |}))))).
++  T_disabled {| TDisabled_dmode := false; TDisabled_data := zeros' (32-5);
++                TDisabled_tdata2 := zeros' 32; TDisabled_textra := reset_textra |}.

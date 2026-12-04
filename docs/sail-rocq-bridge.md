@@ -25,7 +25,11 @@ set -eu -o pipefail
 root=$PWD
 d=$(mktemp -d)
 u=$root/model/upstream
-img=sha256:5e07884a9f19753ba8e01acc864aac4bbd6d751cabb5cece05c488e64a9007d5
+docker build --iidfile "$d/toolchain-id" - <<'DOCKERFILE'
+FROM cgr.dev/chainguard/wolfi-base@sha256:f451ed0bb366a673c00f8c785c525714aee443096c7e2376b7b98aa0b74c88d7
+RUN apk add --no-cache sail=0.20.3-r1 isla-sail=0.20.3-r1
+DOCKERFILE
+img=$(cat "$d/toolchain-id")
 mkdir -p "$d"/{ebpf,rv32,eo,ro,decoder}
 git -C "$EBPF_GIT" archive 767a79b954aeec91464303220a65f92008cbdb8f model |
   tar -xf - -C "$d/ebpf"
@@ -218,12 +222,65 @@ For diagnosis, four generated calls to `lowest_index_of` and `highest_index_of`
 were given the original input width. Loading the upstream handwritten extras and
 transparent `Z.quot` and `Z.rem` primitives moved checking to
 `trig_reset_val` at line 34849. The generated pure top-level value uses the
-pure early-return bind on `make_textra (zeros' 32) : M TExtra`. In the upstream
-source this constructor consults `hartSupports(Ext_S)`; the register vector
-`triggers` is initialized from the resulting value. Preserving when and against
-which state these reads execute requires a semantics argument. The full
-instruction model has no checked main library from this experiment.
-[Upstream initialization](https://github.com/riscv/sail-riscv/blob/61a273bd1b25a4ffd70fa6ada5918ded0b101127/model/extensions/Sdtrig/sdtrig_types.sail#L359)
+pure early-return bind on `make_textra (zeros' 32) : M TExtra`. The fixed platform
+generates `hartSupports Ext_S = returnM false`. The diagnostic proves that the
+original constructor returns its computed value with no effect at this input.
+Rocq checked `reset_textra_pure` and printed `Closed under the global context`
+before stopping at line 39322 on the unresolved impure primitive
+`plat_term_write`. Its call in the HTIF terminal branch has a C++ platform
+implementation and no bound Rocq definition. Preserving the platform effect or
+proving its exclusion over the entire legal address/transition domain remains
+open. The failed full module yields no compiled main library. [Reset source](https://github.com/riscv/sail-riscv/blob/61a273bd1b25a4ffd70fa6ada5918ded0b101127/model/extensions/Sdtrig/sdtrig_types.sail#L359) · [Terminal dispatch](https://github.com/riscv/sail-riscv/blob/61a273bd1b25a4ffd70fa6ada5918ded0b101127/model/sys/platform.sail#L351)
+
+To reproduce the diagnostic, use a separate OCaml switch with the Sail 0.20.3
+build dependencies including Ott. Keep the Rocq switch used to build the support
+libraries on PATH for the `rocq` commands. The two patches apply only to scratch
+sources. The first names tuples in the exporter. The second supplies the four
+width arguments and checks the specialization of the monadic reset. Neither patch
+enters the published Jib build or the successful proof-check entry point.
+
+```bash
+pin=3df54034910b31a1e00d948ee965b2e9603d68e0
+curl -fLsS "https://codeload.github.com/rems-project/sail/tar.gz/$pin" -o "$d/compiler.tgz"
+(cd "$d" && echo 'face756e7ac2d01470fc27caeabf345c02befc0c46ff9b701913f0cb2533d221  compiler.tgz' | shasum -a 256 -c -)
+tar -xzf "$d/compiler.tgz" -C "$d"
+compiler="$d/sail-$pin"
+patch -p1 -d "$compiler" < "$root/proof/diagnostics/grouped-tuples.patch"
+mkdir -p "$d/plugins" "$d/full-rv"
+# The separate Sail build switch in this run was named default.
+targets=()
+for backend in c coq lean lem smt; do
+  plugin_target="src/sail_${backend}_backend/sail_plugin_${backend}.cmxs"
+  targets+=("$plugin_target")
+  ln -sf "$compiler/_build/default/$plugin_target" "$d/plugins/"
+done
+(cd "$compiler" && opam exec --switch=default -- dune build --release src/bin/sail.exe "${targets[@]}")
+(cd "$d/full-rv" && SAIL_DIR="$compiler" SAIL_PLUGIN_DIR="$d/plugins" \
+  "$compiler/_build/default/src/bin/sail.exe" --rocq --all-modules \
+  --config "$d/rv32/model/rv32_profile.json" -o rv32_xdp "$d/rv32/model/riscv.sail_project")
+cd "$d/full-rv"
+rocq compile -q "${q[@]}" rv32_xdp_types.v
+# After compilation of riscv_extras.v in the environment control above:
+patch -p1 < "$root/proof/diagnostics/rv32-elaboration.patch"
+printf 'From Stdlib Require Import ZArith.\nDefinition tdiv_int := Z.quot.\nDefinition tmod_int := Z.rem.\n' > Primitives.v
+# Full main: currently exits 1 at the platform terminal call.
+rocq compile -q "${q[@]}" -Q "$d/env" '' -require-import riscv_extras -l Primitives.v rv32_xdp.v
+```
+
+The diagnostic also compiles the exact prefix ending after the HTIF range
+predicates. `disabled_terminal_window` proves that the next operation is a
+typed read of `htif_tohost_base` and that a `None` response yields `false` for
+arbitrary address and width. The upstream reset writes `None`; `enable_htif`
+can write `Some`. Establishing preservation from the actual program entry
+through every reachable transition is still required.
+
+```bash
+awk '/^Definition MSIP_BASE :/{found=1; exit} {print} END {if (!found) exit 1}' rv32_xdp.v >rv32_prefix.v
+rocq compile -q "${q[@]}" -Q "$d/env" '' -require-import riscv_extras -l Primitives.v rv32_prefix.v
+cp "$root/proof/diagnostics/RvPlatform.v" .
+rocq compile -q "${q[@]}" -Q "$d/env" '' RvPlatform.v
+rocq check "${q[@]}" -Q "$d/env" '' -Q . '' -silent -o RvPlatform
+```
 
 ## Check the PR5 proof sources
 
