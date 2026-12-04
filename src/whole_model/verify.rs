@@ -5,7 +5,7 @@ pub use coverage::run as run_coverage;
 
 use crate::{
     equivalence::{self, Contract, Execution, Obligation, Verdict},
-    whole_model::{self, Binding, Limits},
+    whole_model::{self, Binding, ExecutionProfile, Limits},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -83,6 +83,13 @@ impl ObservationMode {
         matches!(self, Self::PacketDelivery)
     }
 
+    fn profile(self) -> ExecutionProfile {
+        match self {
+            Self::OrderedTrace => ExecutionProfile::Trace,
+            Self::PacketDelivery => ExecutionProfile::PacketDelivery,
+        }
+    }
+
     fn project(self, execution: &Execution) -> Cow<'_, Execution> {
         match self {
             Self::OrderedTrace => Cow::Borrowed(execution),
@@ -146,24 +153,20 @@ impl<'a> Loaded<'a> {
         )
     }
 
-    fn execute(&self, limits: &Limits, input: Option<&BTreeMap<String, u64>>) -> Execution {
-        self.execute_for(limits, input, ObservationMode::OrderedTrace)
-    }
-
     fn execute_for(
         &self,
         limits: &Limits,
         input: Option<&BTreeMap<String, u64>>,
-        observation: ObservationMode,
+        profile: ExecutionProfile,
     ) -> Execution {
-        whole_model::execute_with_packet_exit(
+        whole_model::execute_for(
             &self.model,
             &self.code,
             &self.side.binding,
             limits,
             input,
             self.layout.as_deref(),
-            observation.packet_delivery(),
+            profile,
         )
         .unwrap_or_else(|detail| Execution {
             composition: Default::default(),
@@ -351,7 +354,11 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         evidence["witness_inputs"] = json!(candidate);
     }
     let mut jit_validation = None;
-    if let Some(path) = pair.jit_boundaries.as_ref().filter(|_| replay.is_none()) {
+    if let Some(path) = pair
+        .jit_boundaries
+        .as_ref()
+        .filter(|_| replay.is_none() && !observation.packet_delivery())
+    {
         let offsets: Vec<u64> = serde_json::from_slice(&fs::read(dir.join(path))?)
             .with_context(|| format!("invalid JIT boundary offsets in {}", path.display()))?;
         evidence["jit_steps"] = match whole_model::validate_jit_steps(
@@ -452,9 +459,14 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     if let Some(pins) = witness_scope {
         initial.extend(pins.iter().map(|(key, &value)| (key.clone(), value)));
     }
-    let report = if let Some(certificate) =
-        certificate.filter(|_| witness_scope.is_none() && !check && !observation.packet_delivery())
-    {
+    let exact_upstream_identity = equal_step.is_some()
+        && matches!(certificate, Some(Certificate::Ranked(_)))
+        && super::local::ranked::is_upstream_ebpf(&left.model);
+    let report = if let Some(certificate) = certificate.filter(|_| {
+        witness_scope.is_none()
+            && !check
+            && (!observation.packet_delivery() || exact_upstream_identity)
+    }) {
         let mut report = equivalence::check_contract_only(&contract);
         if report.obligations.is_empty() {
             match prove_lockstep(
@@ -464,9 +476,23 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
                 certificate,
                 equal_step.as_ref(),
                 jit_validation.as_ref(),
+                observation.packet_delivery(),
                 &mut evidence,
             ) {
-                Ok(_proof) => report.verdict = Verdict::Equivalent,
+                Ok(LockstepProof::IdenticalTerminatingSteps) => {
+                    report.verdict = Verdict::Equivalent;
+                    if observation.packet_delivery() {
+                        evidence["observation_proof"] = json!("identical_terminating_steps");
+                    }
+                }
+                Ok(LockstepProof::TerminatingRefinement) if !observation.packet_delivery() => {
+                    report.verdict = Verdict::Equivalent;
+                }
+                Ok(LockstepProof::TerminatingRefinement) => report.obligations.push(Obligation {
+                    pc: None,
+                    detail: "packet delivery requires compatible upstream refinement".into(),
+                    relation: None,
+                }),
                 Err(details) => {
                     report
                         .obligations
@@ -480,8 +506,8 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         }
         report
     } else {
-        let a = left.execute_for(&limits, Some(&initial), observation);
-        let b = right.execute_for(&limits, Some(&initial), observation);
+        let a = left.execute_for(&limits, Some(&initial), observation.profile());
+        let b = right.execute_for(&limits, Some(&initial), observation.profile());
         let projected_a = observation.project(&a);
         let projected_b = observation.project(&b);
         if check {
@@ -525,8 +551,8 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
                 (Cow::Borrowed(&a), Cow::Borrowed(&b))
             } else {
                 (
-                    Cow::Owned(left.execute_for(&limits, Some(&input), observation)),
-                    Cow::Owned(right.execute_for(&limits, Some(&input), observation)),
+                    Cow::Owned(left.execute_for(&limits, Some(&input), observation.profile())),
+                    Cow::Owned(right.execute_for(&limits, Some(&input), observation.profile())),
                 )
             };
             helper_call_sites = helper_site_evidence(&source, &target);
@@ -604,6 +630,13 @@ enum Certificate<'a> {
 enum SourceProof {
     Loop(whole_model::Termination),
     Ranked(whole_model::RankedProof),
+}
+
+impl SourceProof {
+    fn covers_packet_only(&self) -> bool {
+        matches!(self, Self::Ranked(proof) if proof.observations.iter()
+            .all(|kind| matches!(kind.as_str(), "packet_write" | "finish")))
+    }
 }
 
 pub(super) struct JitSourceProof<'a>(&'a SourceProof);
@@ -690,6 +723,7 @@ fn prove_lockstep(
     certificate: Certificate<'_>,
     identity: Option<&whole_model::EqualStep>,
     jit: Option<&whole_model::JitValidation>,
+    packet_only: bool,
     evidence: &mut Value,
 ) -> Result<LockstepProof, Vec<String>> {
     let left_proof = certificate.prove(left, limits, jit);
@@ -732,9 +766,16 @@ fn prove_lockstep(
         }
     } else {
         let right_proof = certificate.prove(right, limits, None);
-        if left_proof.is_ok() && right_proof.is_ok() && identity.is_some() {
+        let matches_profile = !packet_only
+            || [&left_proof, &right_proof]
+                .into_iter()
+                .all(|proof| proof.as_ref().is_ok_and(SourceProof::covers_packet_only));
+        if left_proof.is_ok() && right_proof.is_ok() && identity.is_some() && matches_profile {
             result = Ok(LockstepProof::IdenticalTerminatingSteps);
         } else if let Err(details) = &mut result {
+            if !matches_profile {
+                details.push("packet-only operation coverage is unproved".into());
+            }
             if left_proof.is_err() {
                 details.push("left termination or operation coverage is unproved".into());
             }

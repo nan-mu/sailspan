@@ -2,11 +2,15 @@ use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
 fn coverage(object: &str, samples: Value, max_steps: usize) -> Value {
+    coverage_with_model(object, "ebpf-xdp.ir", samples, max_steps)
+}
+
+fn coverage_with_model(object: &str, model: &str, samples: Value, max_steps: usize) -> Value {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = json!({
         "object": {
             "program": root.join("tests/fixtures/upstream_xdp").join(object),
-            "model": root.join("model/ebpf-xdp.ir"),
+            "model": root.join("model").join(model),
             "binding": {"isa": "ebpf", "entry": "length_paths"}
         },
         "contract": {"min_packet_length": 63, "max_packet_length": 65},
@@ -93,4 +97,21 @@ fn exhausted_execution_stays_open() {
     let report = coverage("length_paths.o", json!([{"length": 64}]), 1);
     assert_eq!(report["status"], "undecided", "{report}");
     assert!(!report["obligations"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn coverage_requires_the_upstream_model_entry() {
+    let report = coverage_with_model("length_paths.o", "xdp.ir", json!([{"length":64}]), 32);
+    assert_eq!(report["status"], "undecided", "{report}");
+    assert!(
+        report["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|obligation| obligation["detail"]
+                .as_str()
+                .unwrap()
+                .contains("upstream XDP")),
+        "{report}",
+    );
 }

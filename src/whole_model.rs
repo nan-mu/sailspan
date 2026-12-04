@@ -204,19 +204,34 @@ pub fn execute_with_pins(
     pins: Option<&BTreeMap<String, u64>>,
     layout: Option<&str>,
 ) -> Result<Execution, String> {
-    execute_with_packet_exit(ir, machine, binding, limits, pins, layout, false)
+    execute_for(
+        ir,
+        machine,
+        binding,
+        limits,
+        pins,
+        layout,
+        ExecutionProfile::Trace,
+    )
 }
 
-fn execute_with_packet_exit(
+#[derive(Clone, Copy)]
+enum ExecutionProfile {
+    Trace,
+    Upstream,
+    PacketDelivery,
+}
+
+fn execute_for(
     ir: &str,
     machine: &[u8],
     binding: &Binding,
     limits: &Limits,
     pins: Option<&BTreeMap<String, u64>>,
     layout: Option<&str>,
-    capture: bool,
+    profile: ExecutionProfile,
 ) -> Result<Execution, String> {
-    std::panic::catch_unwind(|| execute_inner(ir, machine, binding, limits, pins, layout, capture))
+    std::panic::catch_unwind(|| execute_inner(ir, machine, binding, limits, pins, layout, profile))
         .map_err(panic_detail)?
 }
 
@@ -320,7 +335,7 @@ fn execute_inner(
     limits: &Limits,
     concrete: Option<&BTreeMap<String, u64>>,
     layout: Option<&str>,
-    capture: bool,
+    profile: ExecutionProfile,
 ) -> Result<Execution, String> {
     if limits.packet_capacity > MAX_PACKET_LENGTH {
         return Err(format!(
@@ -334,9 +349,14 @@ fn execute_inner(
         binding,
         limits,
         concrete,
-        InitialMode::Vector,
+        match profile {
+            ExecutionProfile::Trace => InitialMode::Vector,
+            ExecutionProfile::Upstream | ExecutionProfile::PacketDelivery => {
+                InitialMode::UpstreamVector
+            }
+        },
         |shared, inputs, isa, pc, state| {
-            let packet = if capture {
+            let packet = if matches!(profile, ExecutionProfile::PacketDelivery) {
                 Some(local::PacketRegisters::new(shared, limits.packet_capacity)?)
             } else {
                 None
@@ -380,6 +400,7 @@ type Pins = (BTreeMap<String, String>, String, String);
 #[derive(Clone, Copy)]
 enum InitialMode {
     Vector,
+    UpstreamVector,
     VectorJit,
     Ranked,
     RankedJit,
@@ -436,6 +457,9 @@ fn with_initial<T>(
             name(shared, name_str).is_ok_and(|id| shared.functions.contains_key(&id))
         });
     let initializer = initializers.next();
+    if matches!(mode, InitialMode::UpstreamVector) && initializer.is_none() {
+        return Err("this analysis requires an upstream XDP model initializer".into());
+    }
     if initializers.next().is_some() {
         return Err("model exports more than one XDP initializer".into());
     }

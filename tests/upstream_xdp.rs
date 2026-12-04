@@ -262,7 +262,7 @@ fn upstream_ranked_cut_requires_the_actual_counter_to_decrease_the_rank() {
     let part = ebpf("upstream_xdp/bpf.o", "rank_loop");
     let manifest = json!({
         "left":part, "right":part, "contract":{"max_packet_length":0},
-        "ranked_certificate":certificate, "max_steps":3
+        "ranked_certificate":certificate, "max_steps":3, "observation":"packet_delivery"
     });
     let mut cuts = json!({
         "rank_bounds":[4],

@@ -519,6 +519,12 @@ fn arbitrary_cut<'a>(
     Ok((state, rank))
 }
 
+pub(crate) fn is_upstream_ebpf(ir: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    const UPSTREAM_EBPF: &str = "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe";
+    format!("{:x}", Sha256::digest(ir.as_bytes())) == UPSTREAM_EBPF
+}
+
 /// Check all feasible paths over the original input domain and all inductive
 /// cut segments using the reviewed model and the linked machine bytes.
 pub fn prove_ranked_ebpf(
@@ -556,9 +562,7 @@ fn prove_ranked(
     jit: Option<&JitValidation>,
 ) -> Result<RankedProof, String> {
     use super::super::{image::Image, validate_binding};
-    use sha2::{Digest, Sha256};
-    const UPSTREAM_EBPF: &str = "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe";
-    let upstream_model = format!("{:x}", Sha256::digest(ir.as_bytes())) == UPSTREAM_EBPF;
+    let upstream_model = is_upstream_ebpf(ir);
     let eligible_model = if upstream_model {
         jit.is_none()
     } else {

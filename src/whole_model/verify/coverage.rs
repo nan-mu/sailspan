@@ -1,6 +1,9 @@
 //! Manifest entry for representative packet length coverage.
 use super::{Domain, Loaded, Side, add_fixed_bytes, add_fixed_inputs, contract_with_offsets};
-use crate::equivalence::{Contract, coverage};
+use crate::{
+    equivalence::{Contract, coverage},
+    whole_model::ExecutionProfile,
+};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::json;
@@ -65,7 +68,7 @@ pub fn run(path: &Path) -> Result<()> {
     // Execute once. Each sample is a restriction of the same actual path
     // relations, including constraints from data_end and successful accesses.
     let mut report = serde_json::to_value(coverage::check(&contract, &samples, || {
-        loaded.execute(&limits, None)
+        loaded.execute_for(&limits, None, ExecutionProfile::Upstream)
     }))?;
     report["object"] = loaded.evidence();
     report["contract"] = json!(manifest.contract);

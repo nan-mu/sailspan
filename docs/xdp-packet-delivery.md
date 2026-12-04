@@ -43,6 +43,21 @@ different projected outputs, followed by a fresh execution. The raw ordered
 observations are stored separately for that witness and checked again by
 `replay` and `check-certificate`.
 
+### Identical upstream eBPF executions
+
+An exact identity proof can compare the full behavior before any projection.
+It requires the reviewed upstream eBPF IR, identical linked instruction
+operands, entry and read-only data, and identical physical bindings for the
+shared logical inputs. The verifier runs each supplied ranked certificate
+against the corresponding real machine code and checks termination and
+packet-only operation coverage on both sides. The same initial state and
+step relation then yield the same set of complete state and observation
+histories for each input, even at returns whose packet visibility still
+requires an external contract. Equal histories agree under any common
+observation function. This rule is recorded as
+`observation_proof: "identical_terminating_steps"`. The packet profile
+uses this rule only for exact eBPF identity.
+
 ## Packet memory rules
 
 The following are consequences of the projection of the **actual** final

@@ -97,12 +97,6 @@ pub(super) struct PacketRegisters {
 
 impl PacketRegisters {
     pub(super) fn new(shared: &State<'_>, capacity: usize) -> Result<Self, String> {
-        let upstream = ["xdp_initialize", "xdp_initialize_ebpf"]
-            .into_iter()
-            .any(|entry| name(shared, entry).is_ok_and(|id| shared.functions.contains_key(&id)));
-        if !upstream {
-            return Err("packet delivery requires the upstream XDP model".into());
-        }
         Ok(Self {
             length: name(shared, "xdp_len")?,
             bytes: name(shared, "xdp_packet")?,
