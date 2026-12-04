@@ -1,6 +1,6 @@
 # PR5 文献方法符合性
 
-**基线判定：正式接受链未闭合。** 核查对象为 Sailspan `355dc8248874e0aad8ac7db488124da9b9e8e7e2`。任务书导入提交 `84156c22fee3b6c2d65918c19c8cfc3c1c1a5bf8` 仅改动八个文档，两个提交的 Rust、Sail 和 Rocq 源码相同。下表固定这一比较点，后续开发以具体增量及其检查结果更新判定。[任务书](../../../../taskbook.md) · [方法和状态定义](../../../../references/literature-methods.md) · [R1–R6](../../../../references/register-loop-design.md)
+**基线判定：正式接受链未闭合。** 核查对象为 Sailspan `355dc8248874e0aad8ac7db488124da9b9e8e7e2`。任务书导入提交 `84156c22fee3b6c2d65918c19c8cfc3c1c1a5bf8` 仅改动八个文档，两个提交的 Rust、Sail 和 Rocq 源码相同。下表固定这一比较点，后续开发以具体增量及其检查结果更新判定。[任务书](https://gitea.nas.nan-mu.cc/mcp/sailspan/src/commit/deb9aaece48fbc10b18a5eb0c852b9f8f1ed1a39/taskbook.md) · [方法和状态定义](https://gitea.nas.nan-mu.cc/mcp/sailspan/src/commit/deb9aaece48fbc10b18a5eb0c852b9f8f1ed1a39/references/literature-methods.md) · [R1–R6](https://gitea.nas.nan-mu.cc/mcp/sailspan/src/commit/deb9aaece48fbc10b18a5eb0c852b9f8f1ed1a39/references/register-loop-design.md)
 
 ### 原文取证
 
@@ -56,8 +56,17 @@
 | L7、R6 | `summarize` 从现有 ELF/便携加载器读取指令、偏移和身份。`verify --check-summary` 重新核对受信规则和源哈希，从新目录编译支持源、固定 eBPF 生成源及每侧命题，随后运行 `rocq check`。 | ELF 文件偏移 64/72 与便携镜像偏移 0/8 给出相同的两字程序。返回 1/1 时的两侧投影证明通过；右侧立即数改为 2 后得到 1/2。篡改候选动作、固定模型或支持源码分别失败。原摘要可在包长 0…1518 和 0…64 复用，各次检查独立绑定契约。Rust/ELF 加载、实例化命题构造、受信编译器和标准库仍是信任边界。 |
 | L8–L9 | 新入口使用源级逐结果检查，通用回溯可达性和自建符号执行器的健全性仍沿用上表的基线判定。 | 本轮没有以 BSELF 剪枝结果或 μSail 执行器结论接受发布行。 |
 
-`proof/check.sh SUPPORT EBPF_SOURCES RV_ENV_SOURCES` 从新目录编译并递归检查生产库。Rocq 9.2、OCaml 5.2.1；46 次 `Print Assumptions` 报告闭合。递归库上下文列有五项 Stdlib 公理，未报告 unsafe fixpoint、assumed positivity 或 type-in-type。错误动作和错误跳转目标的 Rocq 类型检查均被拒绝。支持库及模型构建和工具链固定方式见[生产语义记录](../../../../docs/sail-rocq-bridge.md)。`cargo fmt --all -- --check`、Clippy `--all-targets -- -D warnings`、122 项 Rust 测试和 34 项 Python 发布检查通过。
+`proof/check.sh SUPPORT EBPF_SOURCES RV_ENV_SOURCES` 从新目录编译并递归检查生产库。Rocq 9.2、OCaml 5.2.1；47 次 `Print Assumptions` 报告闭合。递归库上下文列有五项 Stdlib 公理，未报告 unsafe fixpoint、assumed positivity 或 type-in-type。错误动作和错误跳转目标的 Rocq 类型检查均被拒绝。支持库及模型构建和工具链固定方式见[生产语义记录](../../../../docs/sail-rocq-bridge.md)。`cargo fmt --all -- --check`、Clippy `--all-targets -- -D warnings`、122 项 Rust 测试和 35 项 Python 发布检查通过。
 
-原始 13 个发行档案按固定大小和 SHA-256 重建，63 个清单都经过新候选入口。只有 `just_drop-ebpf` 的两侧命中局部证明。**新链的正式接受仍是 0/39，短包 0/24，代表长度 0/13。** 代表长度原入口的 5/13 沿用上轮已存证据。普通 `verify` 此轮采用每行 60 秒运行预算与五个并行任务。原域得到 13 个等价、4 个明确未决、22 个超时；短包 24 个等价。严格检查器退出 1，首先报告 `bsort-jit` 超时并缺少完整报告。此前不同预算下记录的 17/39 单列保留。该时间预算仅用于本轮复跑，不影响输入域、退出判据或证明。RV32 全模型尚缺平台效果 `plat_term_write` 等的受信实现或原域不可达性证明；跨 ISA 的相关状态、helper 和故障前缀也是独立缺口。
+原始 13 个发行档案按固定大小和 SHA-256 重建，63 个清单都经过新候选入口。只有 `just_drop-ebpf` 的两侧命中局部证明。**新链的正式接受仍是 0/39，短包 0/24，代表长度 0/13。** 代表长度原入口的 5/13 沿用上轮已存证据。普通 `verify` 此轮采用每行 60 秒运行预算与五个并行任务。原域得到 13 个等价、4 个明确未决、22 个超时；短包 24 个等价、0 个超时。严格检查器退出 1，首先报告 `bsort-jit` 超时并缺少完整报告。此前不同预算下记录的 17/39 单列保留。该时间预算仅用于本轮复跑，不影响输入域、退出判据或证明。RV32 全模型尚缺平台效果 `plat_term_write` 等的受信实现或原域不可达性证明；跨 ISA 的相关状态、helper 和故障前缀也是独立缺口。
 
-复跑发布清单使用 `scripts/release_matrix.py ARCHIVES NEW_OUTPUT --binary target/release/sailspan --packet-delivery --jobs 5 --timeout 60`，随后运行 `scripts/check_release_matrix.py ARCHIVES NEW_OUTPUT --binary NEW_OUTPUT/sailspan --packet-delivery --jobs 5 --timeout 60`。复跑局部正例可直接用 `NEW_OUTPUT/just_drop-ebpf.pair.json` 和已存摘要，依 README 的 `verify --check-summary` 命令操作。正式结果与局部投影结论分别列在[本轮机器记录](pr5/checked-summaries/evidence.json)。
+复跑发布清单使用 `scripts/release_matrix.py ARCHIVES NEW_OUTPUT --binary target/release/sailspan --packet-delivery --jobs 5 --timeout 60`，随后运行 `scripts/check_release_matrix.py ARCHIVES NEW_OUTPUT --binary target/release/sailspan --packet-delivery --jobs 5 --timeout 60`。复跑局部正例可直接用 `NEW_OUTPUT/just_drop-ebpf.pair.json` 和已存摘要，依 README 的 `verify --check-summary` 命令操作。正式结果与局部投影结论分别列在[本轮机器记录](pr5/checked-summaries/evidence.json)。
+
+
+### 独立审查与修复
+
+GPT-6.2 Astra 规格审查在 `31f6a9c` 核对固定任务书的六项问题。文献方法及反例覆盖部分通过，原域与证明先行顺序通过，整程序正式接受失败，完整 RV32 和两侧循环仍未闭合。标准审查在同一提交独立复现未知输入字段被误列为实例化、绝对路径阻断复用，发现循环数值未进入命题、成功时未持久化具体命题/假设、标准库身份和严格复跑的可信 CLI 不够明确。两轴均指出三条固定附件链接在清理后失效。
+
+`bcb0daf` 先证明每个序列化循环参数对应的算术及实际源级运算。随后的 `c54fb18` 修复上述实现问题，将普通 `verify` 的旧判定明确标记为 `isla_smt`。上游 packet-delivery 严格检查要求整个程序的 Rocq 裁决。单独重跑正式 `just_drop-ebpf` 时，普通结果为等价，严格检查以“missing whole-program Rocq certification”拒绝。固定附件链接指向任务书仓库对应 SHA。重新生成的每份机器报告保留实例源码及 SHA-256、验证器二进制 SHA-256、具体实例的假设、递归库上下文、真实输入契约及其可满足性查询。
+
+复核检查覆盖真实的未知字段、空契约、只改文件路径、修改候选动作、模型、支持源以及循环模数。把 Rocq 参数中的增量或回边偏置改错也被内核拒绝。使用独立源码构建的 `target/release/sailspan` 再对全部固定发行清单运行，源码与归档的二进制 SHA-256 分别计算并核对。47 次模块级假设审计通过。每个通过的 CLI 实例有两项闭合声明，等动作双侧实例另有一项闭合投影声明。

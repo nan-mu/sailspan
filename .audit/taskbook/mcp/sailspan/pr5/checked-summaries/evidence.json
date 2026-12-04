@@ -1,7 +1,7 @@
 {
-  "implementation": "90b047a4dbb288fdf0582b5072e8f7e2f0f37c80",
+  "implementation": "c54fb18059bdd1bfce1d17c69cb642750b502dc4",
   "legacy_matrix_runtime": {
-    "binary_sha256": "b221394575a0f1c83ad39604af8ea1278c7b76bc28846537e08529542c45d945",
+    "binary_sha256": "76b010a094c907c65929f12208837ca2d30fbb72b21782317b9f0a2e95c943dc",
     "models": {
       "ebpf-xdp.ir": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
       "rv32-xdp.ir": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
@@ -51,14 +51,58 @@
           "min_packet_length": 0,
           "parameters": {}
         },
+        "contract_queries": [
+          {
+            "purpose": "contract satisfiability",
+            "result": "sat",
+            "smtlib": "(set-option :timeout 10000)\n(declare-const packet_length (_ BitVec 64))\n(assert (and (bvule packet_length (_ bv1518 64)) (bvuge packet_length (_ bv0 64))))\n(check-sat)\n"
+          }
+        ],
         "manifest_sha256": "91fba8aff39c45a0960e9e0cba51495618487f52288df1e2db1d4339b3463f67",
-        "observation": "packet_delivery"
+        "observation": "packet_delivery",
+        "sources": [
+          {
+            "binding": {
+              "code_base": 0,
+              "ctx_base": 8192,
+              "entry": "xdp",
+              "isa": "ebpf",
+              "packet_base": 4096,
+              "stack_top": 16384
+            },
+            "checker": null,
+            "layout": null,
+            "model": "ebpf-xdp.ir",
+            "program": "artifacts/just_drop/objects/just_drop_bpf.o"
+          },
+          {
+            "binding": {
+              "code_base": 0,
+              "ctx_base": 8192,
+              "entry": "0",
+              "isa": "ebpf",
+              "packet_base": 4096,
+              "stack_top": 16384
+            },
+            "checker": null,
+            "layout": "artifacts/just_drop/images/ebpf.json",
+            "model": "ebpf-xdp.ir",
+            "program": "artifacts/just_drop/images/ebpf.bin"
+          }
+        ]
       },
       "result": {
         "reason": "whole-program certification pending",
         "verdict": "undecided"
       },
-      "summary_sha256": "0b5f10d5eac95c49d787291387724b584d471402ad39e54775bddaac17bc0159"
+      "rocq": {
+        "checker_binary_sha256": "76b010a094c907c65929f12208837ca2d30fbb72b21782317b9f0a2e95c943dc",
+        "instance_assumptions": "Closed under the global context\nClosed under the global context\nClosed under the global context\n",
+        "instance_sha256": "c0b3e186c10b1ff91dc43030e11228f18099476821d181068601c9a04d92f05c",
+        "instance_source": "From SailStdpp Require Import Base.\nRequire Import ebpf_xdp_types.\nFrom Sailspan.production Require DropImage LoopIteration.\nImport ListNotations.\nLemma side0 : DropImage.returns_constant [Ox\"00000001000000b4\"; Ox\"0000000000000095\"] 1%Z.\nProof. intros regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\nPrint Assumptions side0.\nLemma side1 : DropImage.returns_constant [Ox\"00000001000000b4\"; Ox\"0000000000000095\"] 1%Z.\nProof. intros regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\nPrint Assumptions side1.\nDefinition pair_objects := DropImage.same_return_projection _ _ _ side0 side1.\nPrint Assumptions pair_objects.\n",
+        "recursive_context": "\nCONTEXT SUMMARY\n===============\n\n* Theory: Set is predicative\n  \n* Theory: Rewrite rules are not allowed\n  \n* Axioms:\n    Stdlib.Logic.FunctionalExtensionality.functional_extensionality_dep\n    Stdlib.Reals.ClassicalDedekindReals.sig_not_dec\n    Stdlib.Reals.ClassicalDedekindReals.sig_forall_dec\n    Stdlib.Logic.Eqdep.Eq_rect_eq.eq_rect_eq\n    Stdlib.Logic.Classical_Prop.classic\n  \n* Constants/Inductives relying on type-in-type: <none>\n  \n* Constants/Inductives relying on unsafe (co)fixpoints: <none>\n  \n* Inductives whose positivity is assumed: <none>\n  \n"
+      },
+      "summary_sha256": "3d66ded31ee5a523cdaf1eedbe594d157f32ef0eb115893f417b9b395ac8729a"
     },
     "reuse": {
       "checked_components": [
@@ -101,14 +145,58 @@
           "min_packet_length": 0,
           "parameters": {}
         },
+        "contract_queries": [
+          {
+            "purpose": "contract satisfiability",
+            "result": "sat",
+            "smtlib": "(set-option :timeout 10000)\n(declare-const packet_length (_ BitVec 64))\n(assert (and (bvule packet_length (_ bv64 64)) (bvuge packet_length (_ bv0 64))))\n(check-sat)\n"
+          }
+        ],
         "manifest_sha256": "972262fb48cfebe1d1ab3eea870293c17c722b9fec4b902711da85e7f6303216",
-        "observation": "packet_delivery"
+        "observation": "packet_delivery",
+        "sources": [
+          {
+            "binding": {
+              "code_base": 0,
+              "ctx_base": 8192,
+              "entry": "xdp",
+              "isa": "ebpf",
+              "packet_base": 4096,
+              "stack_top": 16384
+            },
+            "checker": null,
+            "layout": null,
+            "model": "ebpf-xdp.ir",
+            "program": "artifacts/just_drop/objects/just_drop_bpf.o"
+          },
+          {
+            "binding": {
+              "code_base": 0,
+              "ctx_base": 8192,
+              "entry": "0",
+              "isa": "ebpf",
+              "packet_base": 4096,
+              "stack_top": 16384
+            },
+            "checker": null,
+            "layout": "artifacts/just_drop/images/ebpf.json",
+            "model": "ebpf-xdp.ir",
+            "program": "artifacts/just_drop/images/ebpf.bin"
+          }
+        ]
       },
       "result": {
         "reason": "whole-program certification pending",
         "verdict": "undecided"
       },
-      "summary_sha256": "0b5f10d5eac95c49d787291387724b584d471402ad39e54775bddaac17bc0159"
+      "rocq": {
+        "checker_binary_sha256": "76b010a094c907c65929f12208837ca2d30fbb72b21782317b9f0a2e95c943dc",
+        "instance_assumptions": "Closed under the global context\nClosed under the global context\nClosed under the global context\n",
+        "instance_sha256": "c0b3e186c10b1ff91dc43030e11228f18099476821d181068601c9a04d92f05c",
+        "instance_source": "From SailStdpp Require Import Base.\nRequire Import ebpf_xdp_types.\nFrom Sailspan.production Require DropImage LoopIteration.\nImport ListNotations.\nLemma side0 : DropImage.returns_constant [Ox\"00000001000000b4\"; Ox\"0000000000000095\"] 1%Z.\nProof. intros regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\nPrint Assumptions side0.\nLemma side1 : DropImage.returns_constant [Ox\"00000001000000b4\"; Ox\"0000000000000095\"] 1%Z.\nProof. intros regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\nPrint Assumptions side1.\nDefinition pair_objects := DropImage.same_return_projection _ _ _ side0 side1.\nPrint Assumptions pair_objects.\n",
+        "recursive_context": "\nCONTEXT SUMMARY\n===============\n\n* Theory: Set is predicative\n  \n* Theory: Rewrite rules are not allowed\n  \n* Axioms:\n    Stdlib.Logic.FunctionalExtensionality.functional_extensionality_dep\n    Stdlib.Reals.ClassicalDedekindReals.sig_not_dec\n    Stdlib.Reals.ClassicalDedekindReals.sig_forall_dec\n    Stdlib.Logic.Eqdep.Eq_rect_eq.eq_rect_eq\n    Stdlib.Logic.Classical_Prop.classic\n  \n* Constants/Inductives relying on type-in-type: <none>\n  \n* Constants/Inductives relying on unsafe (co)fixpoints: <none>\n  \n* Inductives whose positivity is assumed: <none>\n  \n"
+      },
+      "summary_sha256": "3d66ded31ee5a523cdaf1eedbe594d157f32ef0eb115893f417b9b395ac8729a"
     },
     "cycle": {
       "checked_components": [
@@ -128,7 +216,10 @@
         },
         {
           "claim": {
-            "backedges": "(4 - entry_r0) mod 2^64",
+            "backedges": {
+              "modulus_bits": 64,
+              "subtract_r0_from": 4
+            },
             "increment": 1,
             "rule": "first_fallthrough",
             "stop_value": 5
@@ -154,14 +245,58 @@
           "min_packet_length": 0,
           "parameters": {}
         },
+        "contract_queries": [
+          {
+            "purpose": "contract satisfiability",
+            "result": "sat",
+            "smtlib": "(set-option :timeout 10000)\n(declare-const packet_length (_ BitVec 64))\n(assert (and (bvule packet_length (_ bv1518 64)) (bvuge packet_length (_ bv0 64))))\n(check-sat)\n"
+          }
+        ],
         "manifest_sha256": "5211d1c1e28549407a6a3217f543aa5a175f28a23ec11d36863e1f54c316f735",
-        "observation": "packet_delivery"
+        "observation": "packet_delivery",
+        "sources": [
+          {
+            "binding": {
+              "code_base": 0,
+              "ctx_base": 8192,
+              "entry": "xdp",
+              "isa": "ebpf",
+              "packet_base": 4096,
+              "stack_top": 16384
+            },
+            "checker": null,
+            "layout": null,
+            "model": "ebpf-xdp.ir",
+            "program": "drop.o"
+          },
+          {
+            "binding": {
+              "code_base": 0,
+              "ctx_base": 8192,
+              "entry": "xdp",
+              "isa": "ebpf",
+              "packet_base": 4096,
+              "stack_top": 16384
+            },
+            "checker": null,
+            "layout": null,
+            "model": "ebpf-xdp.ir",
+            "program": "loop.o"
+          }
+        ]
       },
       "result": {
         "reason": "whole-program certification pending",
         "verdict": "undecided"
       },
-      "summary_sha256": "c7f0acfdd4bc64b9ccbec973c0be2c988291a1d6722b9f2a00cccff57b5efe38"
+      "rocq": {
+        "checker_binary_sha256": "76b010a094c907c65929f12208837ca2d30fbb72b21782317b9f0a2e95c943dc",
+        "instance_assumptions": "Closed under the global context\nClosed under the global context\n",
+        "instance_sha256": "064bc40253f84070cfb40e22b68d17febda2e986e56165860b6bbe7ab0a7630b",
+        "instance_source": "From SailStdpp Require Import Base.\nRequire Import ebpf_xdp_types.\nFrom Sailspan.production Require DropImage LoopIteration.\nImport ListNotations.\nLemma side0 : DropImage.returns_constant [Ox\"00000001000000b4\"; Ox\"0000000000000095\"] 1%Z.\nProof. intros regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\nPrint Assumptions side0.\nDefinition side1 : LoopIteration.parameters (Ox\"0000000100000007\") (Ox\"00000005fffe0055\") 1%Z 5%Z 4%Z (2^64)%Z := LoopIteration.checked_parameters.\nPrint Assumptions side1.\n",
+        "recursive_context": "\nCONTEXT SUMMARY\n===============\n\n* Theory: Set is predicative\n  \n* Theory: Rewrite rules are not allowed\n  \n* Axioms:\n    Stdlib.Logic.FunctionalExtensionality.functional_extensionality_dep\n    Stdlib.Reals.ClassicalDedekindReals.sig_not_dec\n    Stdlib.Reals.ClassicalDedekindReals.sig_forall_dec\n    Stdlib.Logic.Eqdep.Eq_rect_eq.eq_rect_eq\n    Stdlib.Logic.Classical_Prop.classic\n  \n* Constants/Inductives relying on type-in-type: <none>\n  \n* Constants/Inductives relying on unsafe (co)fixpoints: <none>\n  \n* Inductives whose positivity is assumed: <none>\n  \n"
+      },
+      "summary_sha256": "ccdd5da0b2c35517440dac99d84edd09cdd5b09fcc1e1f9d4c813936141dd87f"
     },
     "different-actions": {
       "checked_components": [
@@ -204,18 +339,63 @@
           "min_packet_length": 0,
           "parameters": {}
         },
+        "contract_queries": [
+          {
+            "purpose": "contract satisfiability",
+            "result": "sat",
+            "smtlib": "(set-option :timeout 10000)\n(declare-const packet_length (_ BitVec 64))\n(assert (and (bvule packet_length (_ bv1518 64)) (bvuge packet_length (_ bv0 64))))\n(check-sat)\n"
+          }
+        ],
         "manifest_sha256": "fb4367a886ef4bb845d6c974fc0e2df6380318056840166f1864478cc820bce6",
-        "observation": "packet_delivery"
+        "observation": "packet_delivery",
+        "sources": [
+          {
+            "binding": {
+              "code_base": 0,
+              "ctx_base": 8192,
+              "entry": "xdp",
+              "isa": "ebpf",
+              "packet_base": 4096,
+              "stack_top": 16384
+            },
+            "checker": null,
+            "layout": null,
+            "model": "ebpf-xdp.ir",
+            "program": "drop.o"
+          },
+          {
+            "binding": {
+              "code_base": 0,
+              "ctx_base": 8192,
+              "entry": "xdp",
+              "isa": "ebpf",
+              "packet_base": 4096,
+              "stack_top": 16384
+            },
+            "checker": null,
+            "layout": null,
+            "model": "ebpf-xdp.ir",
+            "program": "pass.o"
+          }
+        ]
       },
       "result": {
         "reason": "whole-program certification pending",
         "verdict": "undecided"
       },
-      "summary_sha256": "420daba51cf92c0c3f99feda100c39f5c6b1252b3933624e862a736e83c3d2fa"
+      "rocq": {
+        "checker_binary_sha256": "76b010a094c907c65929f12208837ca2d30fbb72b21782317b9f0a2e95c943dc",
+        "instance_assumptions": "Closed under the global context\nClosed under the global context\n",
+        "instance_sha256": "f9b21837c81201377b26b17b585104d4db4f330cbc7fe44bafb54c6aad3fe5b2",
+        "instance_source": "From SailStdpp Require Import Base.\nRequire Import ebpf_xdp_types.\nFrom Sailspan.production Require DropImage LoopIteration.\nImport ListNotations.\nLemma side0 : DropImage.returns_constant [Ox\"00000001000000b4\"; Ox\"0000000000000095\"] 1%Z.\nProof. intros regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\nPrint Assumptions side0.\nLemma side1 : DropImage.returns_constant [Ox\"00000002000000b4\"; Ox\"0000000000000095\"] 2%Z.\nProof. intros regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\nPrint Assumptions side1.\n",
+        "recursive_context": "\nCONTEXT SUMMARY\n===============\n\n* Theory: Set is predicative\n  \n* Theory: Rewrite rules are not allowed\n  \n* Axioms:\n    Stdlib.Logic.FunctionalExtensionality.functional_extensionality_dep\n    Stdlib.Reals.ClassicalDedekindReals.sig_not_dec\n    Stdlib.Reals.ClassicalDedekindReals.sig_forall_dec\n    Stdlib.Logic.Eqdep.Eq_rect_eq.eq_rect_eq\n    Stdlib.Logic.Classical_Prop.classic\n  \n* Constants/Inductives relying on type-in-type: <none>\n  \n* Constants/Inductives relying on unsafe (co)fixpoints: <none>\n  \n* Inductives whose positivity is assumed: <none>\n  \n"
+      },
+      "summary_sha256": "45b477ddbd7ee5f3e8cf33c8ddc3a77d870f6b015ff7bae0252fae259cbcf519"
     }
   },
   "strict_exit": 1,
   "strict_error": "bsort-jit: verify timed out after 60s; missing proof report",
+  "strict_just_drop": "missing whole-program Rocq certification for the fresh verdict",
   "rows": [
     {
       "row": "bsort-ebpf-short",
