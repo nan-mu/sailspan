@@ -1,0 +1,797 @@
+{
+  "implementation": "90b047a4dbb288fdf0582b5072e8f7e2f0f37c80",
+  "legacy_matrix_runtime": {
+    "binary_sha256": "b221394575a0f1c83ad39604af8ea1278c7b76bc28846537e08529542c45d945",
+    "models": {
+      "ebpf-xdp.ir": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+      "rv32-xdp.ir": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+    }
+  },
+  "legacy_verify_budget_seconds": 60,
+  "release_archives": "tests/fixtures/xdp/v0.1.3/assets.tsv",
+  "component_checks": {
+    "release": {
+      "checked_components": [
+        {
+          "claim": {
+            "action": 1,
+            "rule": "constant_return"
+          },
+          "preconditions": {
+            "byte_pc": 0,
+            "dirty_gprs": 0,
+            "entry_point": "xdp_initialize_ebpf",
+            "gprs": "arbitrary",
+            "observe_gprs": false,
+            "packet": "arbitrary"
+          }
+        },
+        {
+          "claim": {
+            "action": 1,
+            "rule": "constant_return"
+          },
+          "preconditions": {
+            "byte_pc": 0,
+            "dirty_gprs": 0,
+            "entry_point": "xdp_initialize_ebpf",
+            "gprs": "arbitrary",
+            "observe_gprs": false,
+            "packet": "arbitrary"
+          }
+        }
+      ],
+      "equal_projection_if_entry_objects_agree": true,
+      "instantiation": {
+        "contract": {
+          "fixed_bytes": {},
+          "fixed_inputs": {},
+          "map": null,
+          "max_packet_length": 1518,
+          "min_packet_length": 0,
+          "parameters": {}
+        },
+        "manifest_sha256": "91fba8aff39c45a0960e9e0cba51495618487f52288df1e2db1d4339b3463f67",
+        "observation": "packet_delivery"
+      },
+      "result": {
+        "reason": "whole-program certification pending",
+        "verdict": "undecided"
+      },
+      "summary_sha256": "0b5f10d5eac95c49d787291387724b584d471402ad39e54775bddaac17bc0159"
+    },
+    "reuse": {
+      "checked_components": [
+        {
+          "claim": {
+            "action": 1,
+            "rule": "constant_return"
+          },
+          "preconditions": {
+            "byte_pc": 0,
+            "dirty_gprs": 0,
+            "entry_point": "xdp_initialize_ebpf",
+            "gprs": "arbitrary",
+            "observe_gprs": false,
+            "packet": "arbitrary"
+          }
+        },
+        {
+          "claim": {
+            "action": 1,
+            "rule": "constant_return"
+          },
+          "preconditions": {
+            "byte_pc": 0,
+            "dirty_gprs": 0,
+            "entry_point": "xdp_initialize_ebpf",
+            "gprs": "arbitrary",
+            "observe_gprs": false,
+            "packet": "arbitrary"
+          }
+        }
+      ],
+      "equal_projection_if_entry_objects_agree": true,
+      "instantiation": {
+        "contract": {
+          "fixed_bytes": {},
+          "fixed_inputs": {},
+          "map": null,
+          "max_packet_length": 64,
+          "min_packet_length": 0,
+          "parameters": {}
+        },
+        "manifest_sha256": "972262fb48cfebe1d1ab3eea870293c17c722b9fec4b902711da85e7f6303216",
+        "observation": "packet_delivery"
+      },
+      "result": {
+        "reason": "whole-program certification pending",
+        "verdict": "undecided"
+      },
+      "summary_sha256": "0b5f10d5eac95c49d787291387724b584d471402ad39e54775bddaac17bc0159"
+    },
+    "cycle": {
+      "checked_components": [
+        {
+          "claim": {
+            "action": 1,
+            "rule": "constant_return"
+          },
+          "preconditions": {
+            "byte_pc": 0,
+            "dirty_gprs": 0,
+            "entry_point": "xdp_initialize_ebpf",
+            "gprs": "arbitrary",
+            "observe_gprs": false,
+            "packet": "arbitrary"
+          }
+        },
+        {
+          "claim": {
+            "backedges": "(4 - entry_r0) mod 2^64",
+            "increment": 1,
+            "rule": "first_fallthrough",
+            "stop_value": 5
+          },
+          "preconditions": {
+            "dirty_gprs": 0,
+            "entry_point": "execute_ebpf_word",
+            "host_endian": "little",
+            "observe_gprs": true,
+            "packet": "arbitrary",
+            "r0": "arbitrary",
+            "slot_pc": 0
+          }
+        }
+      ],
+      "equal_projection_if_entry_objects_agree": false,
+      "instantiation": {
+        "contract": {
+          "fixed_bytes": {},
+          "fixed_inputs": {},
+          "map": null,
+          "max_packet_length": 1518,
+          "min_packet_length": 0,
+          "parameters": {}
+        },
+        "manifest_sha256": "5211d1c1e28549407a6a3217f543aa5a175f28a23ec11d36863e1f54c316f735",
+        "observation": "packet_delivery"
+      },
+      "result": {
+        "reason": "whole-program certification pending",
+        "verdict": "undecided"
+      },
+      "summary_sha256": "c7f0acfdd4bc64b9ccbec973c0be2c988291a1d6722b9f2a00cccff57b5efe38"
+    },
+    "different-actions": {
+      "checked_components": [
+        {
+          "claim": {
+            "action": 1,
+            "rule": "constant_return"
+          },
+          "preconditions": {
+            "byte_pc": 0,
+            "dirty_gprs": 0,
+            "entry_point": "xdp_initialize_ebpf",
+            "gprs": "arbitrary",
+            "observe_gprs": false,
+            "packet": "arbitrary"
+          }
+        },
+        {
+          "claim": {
+            "action": 2,
+            "rule": "constant_return"
+          },
+          "preconditions": {
+            "byte_pc": 0,
+            "dirty_gprs": 0,
+            "entry_point": "xdp_initialize_ebpf",
+            "gprs": "arbitrary",
+            "observe_gprs": false,
+            "packet": "arbitrary"
+          }
+        }
+      ],
+      "equal_projection_if_entry_objects_agree": false,
+      "instantiation": {
+        "contract": {
+          "fixed_bytes": {},
+          "fixed_inputs": {},
+          "map": null,
+          "max_packet_length": 1518,
+          "min_packet_length": 0,
+          "parameters": {}
+        },
+        "manifest_sha256": "fb4367a886ef4bb845d6c974fc0e2df6380318056840166f1864478cc820bce6",
+        "observation": "packet_delivery"
+      },
+      "result": {
+        "reason": "whole-program certification pending",
+        "verdict": "undecided"
+      },
+      "summary_sha256": "420daba51cf92c0c3f99feda100c39f5c6b1252b3933624e862a736e83c3d2fa"
+    }
+  },
+  "strict_exit": 1,
+  "strict_error": "bsort-jit: verify timed out after 60s; missing proof report",
+  "rows": [
+    {
+      "row": "bsort-ebpf-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "bsort-ebpf",
+      "original_domain": true,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "bsort-jit-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "bsort-jit",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "bsort-llvm-aot-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "bsort-llvm-aot",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "case_mark-ebpf",
+      "original_domain": true,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "case_mark-jit",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "case_mark-llvm-aot",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "case_swap-ebpf",
+      "original_domain": true,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "case_swap-jit",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "case_swap-llvm-aot",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "copy-ebpf-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "copy-ebpf",
+      "original_domain": true,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "copy-jit-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "copy-jit",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "copy-llvm-aot-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "copy-llvm-aot",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "firewall-ebpf",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "firewall-jit",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "firewall-llvm-aot",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "fletcher32-ebpf-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "fletcher32-ebpf",
+      "original_domain": true,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "fletcher32-jit-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "fletcher32-jit",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "fletcher32-llvm-aot-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "fletcher32-llvm-aot",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "just_drop-ebpf",
+      "original_domain": true,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": [
+        {
+          "action": 1,
+          "rule": "constant_return"
+        },
+        {
+          "action": 1,
+          "rule": "constant_return"
+        }
+      ],
+      "unsupported_reason": null,
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "just_drop-jit",
+      "original_domain": true,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "checked summary requires eBPF",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "just_drop-llvm-aot",
+      "original_domain": true,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "checked summary requires eBPF",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "just_tx-ebpf",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "just_tx-jit",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "just_tx-llvm-aot",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "log2-ebpf-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "log2-ebpf",
+      "original_domain": true,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "log2-jit-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "log2-jit",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "log2-llvm-aot-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "log2-llvm-aot",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "matmul-ebpf-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "matmul-ebpf",
+      "original_domain": true,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "matmul-jit-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "matmul-jit",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "matmul-llvm-aot-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "matmul-llvm-aot",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "noop-ebpf-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "noop-ebpf",
+      "original_domain": true,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "noop-jit-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "noop-jit",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "noop-llvm-aot-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "noop-llvm-aot",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "prime-ebpf-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "prime-ebpf",
+      "original_domain": true,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "prime-jit-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "prime-jit",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "prime-llvm-aot-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "prime-llvm-aot",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "strcmp-ebpf-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "strcmp-ebpf",
+      "original_domain": true,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "strcmp-jit-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "strcmp-jit",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "strcmp-llvm-aot-short",
+      "original_domain": false,
+      "legacy_verify": "equivalent",
+      "timeout_seconds": null,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    },
+    {
+      "row": "strcmp-llvm-aot",
+      "original_domain": true,
+      "legacy_verify": "undecided",
+      "timeout_seconds": 60,
+      "component_candidate": null,
+      "unsupported_reason": "entry instructions have no checked summary",
+      "formal_verdict": "undecided"
+    }
+  ]
+}
