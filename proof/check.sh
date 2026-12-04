@@ -17,7 +17,7 @@ mkdir -p "$work"/{model,theory/production}
 cp "$ebpf"/{ebpf_xdp_types,ebpf_xdp}.v "$rv"/{rv32_env_types,rv32_env,riscv_extras}.v "$work/model/"
 cp "$root"/production/BridgePrimitives.v "$work/model/"
 cp "$root"/*.v "$work/theory/"
-cp "$root"/production/{Ebpf,Packet,RvEnvironment}.v "$work/theory/production/"
+cp "$root"/production/{Ebpf,BlockRules,Packet,GuardedMemory,DropImage,LoopIteration,RvEnvironment}.v "$work/theory/production/"
 cd "$work/model"
 shasum -a 256 -c <<'HASHES'
 fa18ff67676764d974a1cff53c9c55c7eb1cdc03295e0040ca34dea708ec7b0e  ebpf_xdp.v
@@ -36,9 +36,9 @@ for module in ebpf_xdp_types ebpf_xdp riscv_extras rv32_env_types BridgePrimitiv
   compile "model/$module.v"
 done
 compile -require-import BridgePrimitives model/rv32_env.v
-for module in BlockSummary Dependencies FirstWrite Examples CheckBlock XdpOrder production/Ebpf production/Packet production/RvEnvironment; do
+for module in BlockSummary AddChain Dependencies FirstWrite CompactLoop CutpointProduct WeakestPre MethodControls Examples CheckBlock XdpOrder production/Ebpf production/BlockRules production/Packet production/GuardedMemory production/DropImage production/LoopIteration production/RvEnvironment; do
   echo "Checking $module"
   compile "theory/$module.v"
 done
 rocq check "${q[@]}" -silent -o Sailspan.CheckBlock Sailspan.XdpOrder Sailspan.Examples Sailspan.production.Ebpf \
-  Sailspan.production.Packet Sailspan.production.RvEnvironment
+  Sailspan.production.BlockRules Sailspan.production.Packet Sailspan.production.GuardedMemory Sailspan.production.DropImage Sailspan.production.LoopIteration Sailspan.MethodControls Sailspan.AddChain Sailspan.CutpointProduct Sailspan.CompactLoop Sailspan.WeakestPre Sailspan.production.RvEnvironment
