@@ -232,13 +232,6 @@ fn fixed_and_symbolic_accesses_continue_from_one_current_image() {
     let input_cell = Term::Select(Box::new(image), Box::new(bv(5, 64)));
     let input_byte = Term::Extract(7, 0, Box::new(input_cell));
     equal(&mut solver, first_input.value.clone(), input_byte.clone());
-    assert_eq!(
-        solver.check_sat_with(
-            &eq(first_input.value.clone(), bv(0xc7, 8)),
-            SourceLoc::unknown()
-        ),
-        SmtResult::Sat
-    );
     let same_input = memory
         .load(&mut solver, access(packet, bv(5, 64), 1, 0))
         .unwrap();
@@ -286,7 +279,11 @@ fn fixed_and_symbolic_accesses_continue_from_one_current_image() {
     let still_original = memory
         .load(&mut solver, access(packet, bv(5, 64), 1, 0))
         .unwrap();
-    equal(&mut solver, still_original.value, input_byte);
+    equal(&mut solver, still_original.value.clone(), input_byte);
+    assert_eq!(
+        solver.check_sat_with(&eq(still_original.value, bv(0xc7, 8)), SourceLoc::unknown()),
+        SmtResult::Sat
+    );
 }
 
 fn cell(byte: u64, initialized: bool, tag: u64) -> Cell {
