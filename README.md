@@ -93,6 +93,50 @@ cargo test --locked
 
 The three arguments are the object, compiled model and destination JSON. The command replaces the destination atomically after evaluation. Object or model setup errors produce a diagnostic and a nonzero exit. When an individual item cannot be analyzed, inspect the item error or path error in the report. A modeled failure such as a rejected store is itself an execution outcome. That path ends at the failing instruction.
 
+## Symbolic memory and virtual registers
+
+```sh
+cargo run --locked --example virtual_memory
+cargo test --locked --test virtual_memory
+```
+
+The example consumes a supplied stack, map entry, context and packet. It
+prints the accessed cell versions and evaluates two reads from the same
+converted packet after alternating fixed and symbolic writes. The standalone
+entry uses Isla's SMT expressions and needs the Z3 library. The verifier and
+Sail execution adapters are supplied by the separate environment work.
+
+For a logical object instance `o` and byte offset `p`, let `M(o,p)` be its
+current cell (byte, initialization bit, and input-model metadata). The converted
+state `V` assigns each `(o,p)` either a current virtual register or an entry in
+that object's backing array. The relation `R(M,V)` requires the same object
+instances and liveness, and `M(o,p) = V(o,p)` at every offset. References retain
+their input bindings and conditions. Numeric addresses may be reused across
+object lifetimes.
+
+An access carries a guarded binding to an object and an object-relative byte
+offset. The input model supplies the eligible bindings, byte order, ordered
+access checks, fault labels, write commit condition, and cell metadata effects.
+For a conditional binding, each alternative is represented under its own
+condition. Disjoint alternatives can update the same state under their guards.
+For overlapping nondeterministic alternatives, continue from separate copies
+of the predecessor state. Access checks can use the object's current liveness
+and the initialization of the addressed cells. Failure-specific effects, if
+any, are applied under the returned failure condition.
+
+For a successful read, the result assembles the current bytes in the supplied
+byte order. A committed write replaces only the addressed cells. A fixed write
+updates virtual registers. A symbolic read sees those overrides in the current
+array image, and a symbolic write extends that image before discarding the old
+overrides. Both routes preserve the same byte-level last-writer relation under
+the original guards. This is the per-byte aliasing and ordered update scheme of
+[K2 §4.2](https://k2.cs.rutgers.edu/wp-content/uploads/sites/85/2021/09/k2.pdf)
+expressed with array selects and stores. As in K2 Appendix C.1, known locations
+get a specialized route with an exact general case. Map bindings keep the
+lookup's key value from the time of lookup, following K2 Appendix B.1. Object
+identity is independent of value updates and is renewed by allocation, as in
+the [CompCert memory model](https://compcert.org/doc/html/compcert.common.Memory.html).
+
 ## Read the report
 
 The instruction table records section, slot, original file offset, bytes, disassembly and relocations. Each node and boundary owns Instruction IDs from this table. A dual-slot LDDW owns a single ID. Slots and the model PC are relative to their section. Boundary target and next fields use Instruction IDs. The next field describes the adjacent instruction in the file.
