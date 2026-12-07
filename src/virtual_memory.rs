@@ -30,13 +30,15 @@ pub enum ObjectKind {
 
 #[derive(Clone, Debug)]
 pub struct ByteMetadata {
+    /// Boolean term from the input model.
     pub initialized: Term,
-    /// Opaque input-model bits, such as a pointer provenance or type tag.
+    /// Bitvector of the configured tag width, such as pointer provenance or type.
     pub tag: Term,
 }
 
 #[derive(Clone, Debug)]
 pub struct Cell {
+    /// Eight-bit value.
     pub byte: Term,
     pub metadata: ByteMetadata,
 }
@@ -72,7 +74,8 @@ pub struct ObjectSpec {
     pub id: ObjectId,
     pub kind: ObjectKind,
     pub live: Term,
-    /// Input array of packed cells, indexed by 64-bit object-relative bytes.
+    /// Input array indexed by 64-bit object-relative bytes. A packed cell has
+    /// the tag in the high bits, then one initialization bit, then the byte.
     pub image: Term,
     pub cells: Vec<(u64, Cell)>,
 }
@@ -205,6 +208,8 @@ impl Memory {
         );
         let mut image = solver.define_const(spec.image, SourceLoc::unknown());
         for (offset, cell) in spec.cells {
+            require_width(solver, &cell.byte, 8, "initial byte")?;
+            require_width(solver, &cell.metadata.tag, self.tag_bits, "initial tag")?;
             image = solver.define_const(
                 store(image, bits64(offset, 64), cell.pack()),
                 SourceLoc::unknown(),
@@ -263,6 +268,7 @@ impl Memory {
 
     pub fn load(&mut self, solver: &mut Solver<B129>, access: Access) -> Result<Load> {
         bit_width(access.bytes)?;
+        require_width(solver, &access.binding.offset, 64, "access offset")?;
         let object = self
             .objects
             .get_mut(&access.binding.object)
@@ -325,6 +331,10 @@ impl Memory {
             metadata.len() == access.bytes as usize,
             "store metadata must cover every byte"
         );
+        require_width(solver, &access.binding.offset, 64, "access offset")?;
+        for lane in metadata {
+            require_width(solver, &lane.tag, self.tag_bits, "store tag")?;
+        }
         let object = self
             .objects
             .get_mut(&access.binding.object)
@@ -461,6 +471,23 @@ fn bit_width(bytes: u32) -> Result<u32> {
         .checked_mul(8)
         .filter(|&n| n > 0)
         .ok_or_else(|| anyhow::anyhow!("invalid access width"))
+}
+
+fn require_width(solver: &mut Solver<B129>, value: &Term, width: u32, field: &str) -> Result<()> {
+    let actual = match value {
+        Term::Bits64(bits) => Some(bits.len()),
+        Term::Bits(bits) => bits.len().try_into().ok(),
+        Term::Var(symbol) => solver.length(*symbol),
+        _ => {
+            let symbol = solver.define_const(value.clone(), SourceLoc::unknown());
+            solver.length(symbol)
+        }
+    };
+    ensure!(
+        actual == Some(width),
+        "{field} must be a {width}-bit bitvector"
+    );
+    Ok(())
 }
 
 fn fixed_offset(offset: &Term) -> Option<u64> {

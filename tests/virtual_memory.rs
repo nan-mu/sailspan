@@ -43,19 +43,7 @@ fn access(id: ObjectId, offset: Term, bytes: u32, instruction: u64) -> Access {
 }
 
 fn object(memory: &mut Memory, solver: &mut Solver<B129>, id: ObjectId, kind: ObjectKind) {
-    let image = Term::Var(solver.declare_const(memory.image_type(), SourceLoc::unknown()));
-    memory
-        .create(
-            solver,
-            ObjectSpec {
-                id,
-                kind,
-                live: yes(),
-                image,
-                cells: vec![],
-            },
-        )
-        .unwrap();
+    initialized_object(memory, solver, id, kind, vec![]);
 }
 
 fn equal(solver: &mut Solver<B129>, actual: Term, expected: Term) {
@@ -97,6 +85,48 @@ fn overlapping_accesses_share_bytes_and_metadata() {
             yes(),
         )
         .unwrap();
+    // A wider byte and narrower tag can have the right packed width but
+    // would corrupt the boundary between the value and initialization bit.
+    let invalid = ObjectId(3);
+    let image = Term::Var(solver.declare_const(memory.image_type(), SourceLoc::unknown()));
+    let malformed = Cell {
+        byte: bv(1, 9),
+        metadata: ByteMetadata {
+            initialized: yes(),
+            tag: bv(0, 15),
+        },
+    };
+    assert!(
+        memory
+            .create(
+                &mut solver,
+                ObjectSpec {
+                    id: invalid,
+                    kind: ObjectKind::Packet,
+                    live: yes(),
+                    image,
+                    cells: vec![(0, malformed)],
+                }
+            )
+            .is_err()
+    );
+    assert!(memory.kind(invalid).is_none());
+    let wrong_tag = ByteMetadata {
+        initialized: yes(),
+        tag: bv(0, 15),
+    };
+    assert!(
+        memory
+            .store(
+                &mut solver,
+                access(packet, bv(0, 64), 2, 1),
+                bv(0, 16),
+                &[metadata(true, 0), wrong_tag],
+                yes(),
+            )
+            .is_err()
+    );
+
     let read = memory
         .load(&mut solver, access(packet, bv(0, 64), 4, 2))
         .unwrap();
@@ -187,7 +217,7 @@ fn fixed_and_symbolic_accesses_continue_from_one_current_image() {
     let mut solver = Solver::new(&context);
     let mut memory = Memory::new(16).unwrap();
     let packet = ObjectId(1);
-    object(&mut memory, &mut solver, packet, ObjectKind::Packet);
+    let image = initialized_object(&mut memory, &mut solver, packet, ObjectKind::Packet, vec![]);
 
     let i = Term::Var(
         solver.declare_const(isla_lib::smt::smtlib::Ty::BitVec(64), SourceLoc::unknown()),
@@ -198,6 +228,17 @@ fn fixed_and_symbolic_accesses_continue_from_one_current_image() {
     let first_input = memory
         .load(&mut solver, access(packet, bv(5, 64), 1, 0))
         .unwrap();
+    // Keep the exact caller-supplied byte, including its nonzero possibilities.
+    let input_cell = Term::Select(Box::new(image), Box::new(bv(5, 64)));
+    let input_byte = Term::Extract(7, 0, Box::new(input_cell));
+    equal(&mut solver, first_input.value.clone(), input_byte.clone());
+    assert_eq!(
+        solver.check_sat_with(
+            &eq(first_input.value.clone(), bv(0xc7, 8)),
+            SourceLoc::unknown()
+        ),
+        SmtResult::Sat
+    );
     let same_input = memory
         .load(&mut solver, access(packet, bv(5, 64), 1, 0))
         .unwrap();
@@ -245,7 +286,7 @@ fn fixed_and_symbolic_accesses_continue_from_one_current_image() {
     let still_original = memory
         .load(&mut solver, access(packet, bv(5, 64), 1, 0))
         .unwrap();
-    equal(&mut solver, still_original.value, first_input.value);
+    equal(&mut solver, still_original.value, input_byte);
 }
 
 fn cell(byte: u64, initialized: bool, tag: u64) -> Cell {
@@ -261,7 +302,7 @@ fn initialized_object(
     id: ObjectId,
     kind: ObjectKind,
     cells: Vec<(u64, Cell)>,
-) {
+) -> Term {
     let image = Term::Var(solver.declare_const(memory.image_type(), SourceLoc::unknown()));
     memory
         .create(
@@ -270,11 +311,12 @@ fn initialized_object(
                 id,
                 kind,
                 live: yes(),
-                image,
+                image: image.clone(),
                 cells,
             },
         )
         .unwrap();
+    image
 }
 
 fn is_register_read(load: &sailspan::virtual_memory::Load) {
