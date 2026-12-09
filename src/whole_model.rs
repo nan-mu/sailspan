@@ -352,7 +352,7 @@ fn execute_inner(
         limits,
         concrete,
         match profile {
-            ExecutionProfile::Trace => InitialMode::StorageVector,
+            ExecutionProfile::Trace => InitialMode::Vector,
             ExecutionProfile::LengthCoverage | ExecutionProfile::PacketDelivery => {
                 InitialMode::UpstreamVector
             }
@@ -409,7 +409,6 @@ type Pins = (BTreeMap<String, String>, String, String);
 #[derive(Clone, Copy)]
 enum InitialMode {
     Vector,
-    StorageVector,
     UpstreamVector,
     VectorJit,
     Ranked,
@@ -439,14 +438,7 @@ fn with_initial<T>(
     let mut defs = IrParser::new()
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
-    let storage = if matches!(
-        mode,
-        InitialMode::StorageVector | InitialMode::UpstreamVector
-    ) {
-        storage::consumers(&symbols)
-    } else {
-        Vec::new()
-    };
+    let storage = storage::consumers(&symbols);
     vector::install(&mut defs, array_packet, &storage);
     pmp::install(&mut defs, &symbols);
     if matches!(mode, InitialMode::VectorJit | InitialMode::RankedJit) {

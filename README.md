@@ -112,7 +112,9 @@ context bytes, and map value entries. A fixed load reads the current slot
 and a fixed store replaces that slot. An unresolved store updates slots
 under index equality and a later unresolved load selects from their current
 values. A proven local upper bound can limit the number of slots involved.
-The full-width index and its guards stay in the current path's checkpoint.
+Ranked entry and cutpoints keep the free packet array and use the same
+location check for successful reads and writes to that array. The full-width
+index and its guards stay in the current path's checkpoint.
 Sail continues to supply context pointer fields, access checks, faults,
 helper-call snapshots and byte masks for partial map-value writes.
 
