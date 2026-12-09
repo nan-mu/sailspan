@@ -274,7 +274,19 @@ fn upstream_ranked_cut_requires_the_actual_counter_to_decrease_the_rank() {
     fs::write(&certificate, cuts.to_string()).unwrap();
     let established = verify_manifest(&manifest);
     assert_eq!(established["result"]["verdict"], "equivalent");
-    assert!(established["termination"]["left"]["established"].is_object());
+    for side in ["left", "right"] {
+        let proof = &established["termination"][side]["established"]["determinacy"];
+        assert!(
+            proof["total_initializer"]["extension_events"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert_eq!(proof["segments"]["112"]["112"], 1);
+        for pc in ["120", "128", "136"] {
+            assert!(proof["segments"]["120"][pc].as_u64().unwrap() > 0);
+        }
+    }
 
     cuts["cuts"]["120"]["rank"] = json!([{"constant":4}]);
     fs::write(&certificate, cuts.to_string()).unwrap();
