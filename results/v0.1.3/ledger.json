@@ -1,0 +1,3725 @@
+{
+  "assets_sha256": "ee382a2c563a4a90818d8d72dc589860bd286c2decd80e53eb9a38d08e016bed",
+  "original": {
+    "bsort-ebpf": {
+      "attempt": {
+        "files": {
+          "bsort-ebpf.json.gz": "0f43bb4c3b19f3f2500aa7486755424f5f152b7089dfed596fa7dfdbdeec017d"
+        },
+        "summary": {
+          "independently_rechecked_queries": 1,
+          "obligations": [],
+          "standalone_replay": false,
+          "termination_queries": 22,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "bsort.7z",
+        "archive_sha256": "74fc4eb40c07df96159b3667d29eb397db9b8d17c7afe0497100fd3f955a9ed3",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/bsort/images/ebpf.json",
+          "sha256": "d7e823f003cd550eb253c397fc09e17c6563f34a50ca027a6adf50b9b8793328"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/bsort/objects/bsort_bpf.o",
+          "sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449"
+        },
+        "left_xdp_sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
+        "manifest_sha256": "55db733aed97196204477fd39e973e7e3da01d119bdff6634dadad1c6cf43248",
+        "proof_inputs": {
+          "bsort-ranked.json": "3ce9f1909b88f09f9a4d0e71d641136795f31431c8dd4f7b27bd135b7a90d4f6"
+        },
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/bsort/images/ebpf.bin",
+          "sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "bsort-jit": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "bsort.7z",
+        "archive_sha256": "74fc4eb40c07df96159b3667d29eb397db9b8d17c7afe0497100fd3f955a9ed3",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/bsort/images/jit.json",
+          "sha256": "b240a1e8c1cfa27115f036a64e66a86a5a44172d1685a35ada56b1de96be4c5c"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/bsort/objects/bsort_bpf.o",
+          "sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449"
+        },
+        "left_xdp_sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
+        "manifest_sha256": "6e1d00b6747503f1c3d6dbcd8f45fc35b48494063f77309eb6ead9af5288e955",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/bsort/images/jit.bin",
+          "sha256": "f2907e050496c3013d2f6cb91cb944343257ad9746248a939835ca727030f236"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "bsort-llvm-aot": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "bsort.7z",
+        "archive_sha256": "74fc4eb40c07df96159b3667d29eb397db9b8d17c7afe0497100fd3f955a9ed3",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/bsort/images/llvm-aot.json",
+          "sha256": "c64d6f30a33c699b711bba49752ff50947ad1a7ed1d58c195b07ffe4d16c3f6c"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/bsort/objects/bsort_bpf.o",
+          "sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449"
+        },
+        "left_xdp_sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
+        "manifest_sha256": "2c3d8d0b6d4159235fad5fad536fb0a89064441e58c2b4c6593632e05f8b69e2",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/bsort/images/llvm-aot.bin",
+          "sha256": "3aaa630ca23b4ed4b8a45f17f7c9318fd030d2ac7d4668b57f2b3c73ed1b50bb"
+        },
+        "right_object": {
+          "path": "artifacts/bsort/objects/bsort_rv32.o",
+          "sha256": "82d5cf09d2adcb2d5ad3c7472139bf21a4cedc3589b413c8385b940e2a169a4f"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "case_mark-ebpf": {
+      "attempt": {
+        "files": {
+          "case_mark-ebpf.json.gz": "df4103f3c4cf61d05078fe3088ace3a7a6bc3bc5e0e1d4df457e45b0065c3621"
+        },
+        "summary": {
+          "independently_rechecked_queries": 56,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "case_mark.7z",
+        "archive_sha256": "e1bb6523b9dd15bc414a5e0b8ad1fbe9c800a19e31f8c98154920d6862d93a7c",
+        "contract": {
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/case_mark/images/ebpf.json",
+          "sha256": "edf4ad32ee2e30b43578bc2b89add8ab1402808a6a14bb96e886c6fde58da42d"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf"
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/case_mark/objects/case_mark_bpf.o",
+          "sha256": "c5221fd76485efd93fe716b764f47c06d10bb3ef2225bbce8a27be40c73c2089"
+        },
+        "left_xdp_sha256": "c28116cc0955e5cd627fc084dbc313bcc918b9012c0e8ae8e51ad36c89954b52",
+        "manifest_sha256": "3228e8799b2dd93781436c369c766ba81b2e0a53be62b6b1d34f8cd04e542f73",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf"
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/case_mark/images/ebpf.bin",
+          "sha256": "c28116cc0955e5cd627fc084dbc313bcc918b9012c0e8ae8e51ad36c89954b52"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "case_mark-jit": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "case_mark.7z",
+        "archive_sha256": "e1bb6523b9dd15bc414a5e0b8ad1fbe9c800a19e31f8c98154920d6862d93a7c",
+        "contract": {
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/case_mark/images/jit.json",
+          "sha256": "070b1600c52b9bcb1a788900be77a0b32366b1d9d0c574f4059a9b10c3b56220"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf"
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/case_mark/objects/case_mark_bpf.o",
+          "sha256": "c5221fd76485efd93fe716b764f47c06d10bb3ef2225bbce8a27be40c73c2089"
+        },
+        "left_xdp_sha256": "c28116cc0955e5cd627fc084dbc313bcc918b9012c0e8ae8e51ad36c89954b52",
+        "manifest_sha256": "d322f3dd4849c4920e092ea5fda115d78061de8e03f8dee303f63b7f451d74fc",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/case_mark/images/jit.bin",
+          "sha256": "dd45c395ddeca1c48063c31dede7e5e24834ee51f09481670b1d90ea4579c3b8"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "case_mark-llvm-aot": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "case_mark.7z",
+        "archive_sha256": "e1bb6523b9dd15bc414a5e0b8ad1fbe9c800a19e31f8c98154920d6862d93a7c",
+        "contract": {
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/case_mark/images/llvm-aot.json",
+          "sha256": "55f404aef6ce322cf4ad2402f4a3660259946abba2ff8d086aa9be0313e92ed1"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf"
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/case_mark/objects/case_mark_bpf.o",
+          "sha256": "c5221fd76485efd93fe716b764f47c06d10bb3ef2225bbce8a27be40c73c2089"
+        },
+        "left_xdp_sha256": "c28116cc0955e5cd627fc084dbc313bcc918b9012c0e8ae8e51ad36c89954b52",
+        "manifest_sha256": "d217f50dd86440d5556538e916fdeebef374dd720c3deac354c8f90166dffa5c",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/case_mark/images/llvm-aot.bin",
+          "sha256": "7d74289e391827fedef4a6d56f62412323de79ab34dd87037721c2fb7a7464f5"
+        },
+        "right_object": {
+          "path": "artifacts/case_mark/objects/case_mark_rv32.o",
+          "sha256": "94677bcd4ba64435c9339e143546deb65eb9616bf8edf6f7d54dbd86b2d8e7f4"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "case_swap-ebpf": {
+      "attempt": {
+        "files": {
+          "case_swap-ebpf.json.gz": "b60034e219d446d3000b0de9442736c6e1e2b75b1bef068939440c180dba99fa"
+        },
+        "summary": {
+          "independently_rechecked_queries": 56,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "case_swap.7z",
+        "archive_sha256": "aef8d8b6b4d1496170520364de9250690c9a15ef2bb0c91d0e33671ac40434b0",
+        "contract": {
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/case_swap/images/ebpf.json",
+          "sha256": "83e1893dfca57447d3c3f43e693d8c661d65024abb13716819b3256354e2cb62"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf"
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/case_swap/objects/case_swap_bpf.o",
+          "sha256": "767ac03cf52895999c771e58d3a0e481f48cbaaba0d687da1e9df809f44a6544"
+        },
+        "left_xdp_sha256": "548d7905123915447f7db99c5d6fd603a624b5172e793b4c0f9d24796dd79b3c",
+        "manifest_sha256": "476808f186e81b26404c8c3d6f623cb77bf9a2dc2530ee0064d7d9eaf4a0154f",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf"
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/case_swap/images/ebpf.bin",
+          "sha256": "548d7905123915447f7db99c5d6fd603a624b5172e793b4c0f9d24796dd79b3c"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "case_swap-jit": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "case_swap.7z",
+        "archive_sha256": "aef8d8b6b4d1496170520364de9250690c9a15ef2bb0c91d0e33671ac40434b0",
+        "contract": {
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/case_swap/images/jit.json",
+          "sha256": "8f3a19a3389ad8aef12c64f8de55fb5059cacdd471cd02ff1f9c4daa1a4aba43"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf"
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/case_swap/objects/case_swap_bpf.o",
+          "sha256": "767ac03cf52895999c771e58d3a0e481f48cbaaba0d687da1e9df809f44a6544"
+        },
+        "left_xdp_sha256": "548d7905123915447f7db99c5d6fd603a624b5172e793b4c0f9d24796dd79b3c",
+        "manifest_sha256": "44c57fba4e9c64851b7fd443b989b6bb56f3fed5572eccfaf715e39d939b1314",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/case_swap/images/jit.bin",
+          "sha256": "aabcc8ac02e7063cb3af147aba2e8fc0fbfce6ecb599f8ada40a665c3de583b3"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "case_swap-llvm-aot": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "case_swap.7z",
+        "archive_sha256": "aef8d8b6b4d1496170520364de9250690c9a15ef2bb0c91d0e33671ac40434b0",
+        "contract": {
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/case_swap/images/llvm-aot.json",
+          "sha256": "f3f7f52c6eddfb4cbb4c694d16eb082d302a4ce6aeda4dcdb4cef4d088776ed1"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf"
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/case_swap/objects/case_swap_bpf.o",
+          "sha256": "767ac03cf52895999c771e58d3a0e481f48cbaaba0d687da1e9df809f44a6544"
+        },
+        "left_xdp_sha256": "548d7905123915447f7db99c5d6fd603a624b5172e793b4c0f9d24796dd79b3c",
+        "manifest_sha256": "c8dfaeffb5477e21e53b1f4520c06ce7d2bed27ba7405326e0cf198a00957fdc",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/case_swap/images/llvm-aot.bin",
+          "sha256": "91a6278c06dca003a1a5c5029de84814d01f3a913fdde7d4a278b98083d536fd"
+        },
+        "right_object": {
+          "path": "artifacts/case_swap/objects/case_swap_rv32.o",
+          "sha256": "2bd4ab2ad4ec930601988ab4eda01813759b3b5c77a19de8e14d36bf3e9a7124"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "copy-ebpf": {
+      "attempt": {
+        "files": {
+          "copy-ebpf.json.gz": "1230848c729cc175397aed8683aed12743ec2b8588cd0b2c931ef003601f610c"
+        },
+        "summary": {
+          "independently_rechecked_queries": 1,
+          "obligations": [],
+          "standalone_replay": false,
+          "termination_queries": 10,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "copy.7z",
+        "archive_sha256": "8559fefa77a6687b953849874de796fc01b7009edd36c3f2189cc85f49686f58",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/copy/images/ebpf.json",
+          "sha256": "fee51bb4d3679f320c43f66e8deb9ad15e4025eeabf12c6b23ca0a0f9d97a54c"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/copy/objects/copy_bpf.o",
+          "sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
+        },
+        "left_xdp_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
+        "manifest_sha256": "f619fafd282646fdd1d795927c6399af52d96a2eceef96c3ecf76d40ba24b11d",
+        "proof_inputs": {
+          "copy-ranked.json": "1ed4170f262fc74273fc8694902d442391d9f9fef49ad1cfd0fc2e590ffc37a9"
+        },
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/copy/images/ebpf.bin",
+          "sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "copy-jit": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "copy.7z",
+        "archive_sha256": "8559fefa77a6687b953849874de796fc01b7009edd36c3f2189cc85f49686f58",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/copy/images/jit.json",
+          "sha256": "9736c9c7a451a6ab56eab3fe44ca2749950a56bedbd9df74a62ba4d208dbc906"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/copy/objects/copy_bpf.o",
+          "sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
+        },
+        "left_xdp_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
+        "manifest_sha256": "f0f290087537199439429541ca43b6728078e35ad3c2970182361b322165528b",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/copy/images/jit.bin",
+          "sha256": "749f4db5282f16a414198c2db7e3dd2f5fd556a28c3edb7b46d12f58a09b2aaf"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "copy-llvm-aot": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "copy.7z",
+        "archive_sha256": "8559fefa77a6687b953849874de796fc01b7009edd36c3f2189cc85f49686f58",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/copy/images/llvm-aot.json",
+          "sha256": "49ffbc42fc703b3e93cce9f0e42f29b216e2163b607213efab725587db6f2fa2"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/copy/objects/copy_bpf.o",
+          "sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
+        },
+        "left_xdp_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
+        "manifest_sha256": "2c8c4d3ba13b03186334826b05c04acff2af760b69c5f1ede529f724b676eeb8",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/copy/images/llvm-aot.bin",
+          "sha256": "e7b3c73c88408c321eaf46d1a1f3463abcb660172decbf13d62b98a3cd9b2c34"
+        },
+        "right_object": {
+          "path": "artifacts/copy/objects/copy_rv32.o",
+          "sha256": "88874ce94c99209d4ae6b620cb4233bc6425d938337b15cb1fdebf673993efcb"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "firewall-ebpf": {
+      "attempt": {
+        "files": {
+          "firewall-ebpf.json.gz": "968866a505c8aa93a94c9f76f5ebb0524c8a31f50f689711df59563e4b1442da"
+        },
+        "summary": {
+          "independently_rechecked_queries": 16,
+          "obligations": [
+            "left: packet delivery has no observation rule for helper_call",
+            "left: packet delivery has no observation rule for helper_call",
+            "right: packet delivery has no observation rule for helper_call",
+            "right: packet delivery has no observation rule for helper_call",
+            "left completed paths do not cover the contract",
+            "right completed paths do not cover the contract"
+          ],
+          "standalone_replay": false,
+          "verdict": "undecided"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "firewall.7z",
+        "archive_sha256": "6fad1d8d2373c66b94df606ab17f330dbc4be5a964a56d83573318dc41957069",
+        "contract": {
+          "map": {
+            "entries": 256,
+            "id": 1,
+            "kind": "hash",
+            "value_bytes": 4
+          },
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/firewall/images/ebpf.json",
+          "sha256": "ad3bc7c3c2ec86d76b765f7da3f1396808d29a3cebc9d695b769ec0994efb128"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "map": {
+              "handle": 20480,
+              "symbol": "blacklist",
+              "values_base": 24576
+            }
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/firewall/objects/firewall_bpf.o",
+          "sha256": "4174b6d8c3f13d9848a2c0cdd7c40718cd66ef9c5e56e12fe986d2ceca7022f8"
+        },
+        "left_xdp_sha256": "0858937fdd6cadc0b88104410c5aea8fad4678bd92c68d0000a23aa27a589928",
+        "manifest_sha256": "9d0e368cb3dbe0dbc5d13ff7b94bb08ac20ed249e87cd022ed6a03da3b3e5cbf",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "map": {
+              "handle": 20480,
+              "symbol": "blacklist",
+              "values_base": 24576
+            }
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/firewall/images/ebpf.bin",
+          "sha256": "38771094f7a0095b9b7d155234d90388a4234aec24ec8cf269326e965e2d7a88"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "firewall-jit": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "firewall.7z",
+        "archive_sha256": "6fad1d8d2373c66b94df606ab17f330dbc4be5a964a56d83573318dc41957069",
+        "contract": {
+          "map": {
+            "entries": 256,
+            "id": 1,
+            "kind": "hash",
+            "value_bytes": 4
+          },
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/firewall/images/jit.json",
+          "sha256": "79009421aabba7abc496a976c444e5fa174a7b48bc407a5ee02f8b415ca24009"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "map": {
+              "handle": 20480,
+              "symbol": "blacklist",
+              "values_base": 24576
+            }
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/firewall/objects/firewall_bpf.o",
+          "sha256": "4174b6d8c3f13d9848a2c0cdd7c40718cd66ef9c5e56e12fe986d2ceca7022f8"
+        },
+        "left_xdp_sha256": "0858937fdd6cadc0b88104410c5aea8fad4678bd92c68d0000a23aa27a589928",
+        "manifest_sha256": "964c8cd05f7330b077527bf13fa54362792be70bb3c43891cdbf93e8bc23fd84",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "lookup_target": 0,
+            "map": {
+              "handle": 668,
+              "symbol": "blacklist",
+              "values_base": 24576
+            },
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/firewall/images/jit.bin",
+          "sha256": "3b79b49bd8e0dea39ca34560616970cb2292d706b8c81ed87379d85d4d4fb070"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "firewall-llvm-aot": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "firewall.7z",
+        "archive_sha256": "6fad1d8d2373c66b94df606ab17f330dbc4be5a964a56d83573318dc41957069",
+        "contract": {
+          "map": {
+            "entries": 256,
+            "id": 1,
+            "kind": "hash",
+            "value_bytes": 4
+          },
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/firewall/images/llvm-aot.json",
+          "sha256": "185fae07dfb4b41b1d05cf8b63863cc5dbc4096dc739b0bf11d085c63b216d1a"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "map": {
+              "handle": 20480,
+              "symbol": "blacklist",
+              "values_base": 24576
+            }
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/firewall/objects/firewall_bpf.o",
+          "sha256": "4174b6d8c3f13d9848a2c0cdd7c40718cd66ef9c5e56e12fe986d2ceca7022f8"
+        },
+        "left_xdp_sha256": "0858937fdd6cadc0b88104410c5aea8fad4678bd92c68d0000a23aa27a589928",
+        "manifest_sha256": "82a8068a9ec6cd7c664a19a45d5759c4a47c384805e77b606d6f023d076a10ac",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "lookup_target": 0,
+            "map": {
+              "handle": 92,
+              "symbol": "blacklist",
+              "values_base": 24576
+            },
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/firewall/images/llvm-aot.bin",
+          "sha256": "8a7adcb5222f6c82d986e264f71eba2e721ec16a3e640f731f51e54eb8c0df99"
+        },
+        "right_object": {
+          "path": "artifacts/firewall/objects/firewall_rv32.o",
+          "sha256": "2774e0c5d2253790748d9cbbec19f988f46cb487142d8854bd28b840e5826abf"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "fletcher32-ebpf": {
+      "attempt": {
+        "files": {
+          "fletcher32-ebpf.json.gz": "568f3918fe5a6ea5d874d2cc170ccb8291a0c4d77b42123337b2c99e6734efe4"
+        },
+        "summary": {
+          "independently_rechecked_queries": 1,
+          "obligations": [],
+          "standalone_replay": false,
+          "termination_queries": 20,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "fletcher32.7z",
+        "archive_sha256": "bf9e1b18c060bcf8024b30a059499b1943a14df52deaf31df40a85bdce5d0ebb",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/fletcher32/images/ebpf.json",
+          "sha256": "2c3ac2a8ccfdeffc5db905058db6457d3dc1b02f37d17945771dede675c15524"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/fletcher32/objects/fletcher32_bpf.o",
+          "sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd"
+        },
+        "left_xdp_sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
+        "manifest_sha256": "47a03bd6b6bc0011e5373ba080347d42a46da33d1a2208406ba29b88946ad7af",
+        "proof_inputs": {
+          "fletcher32-ranked.json": "55aa2cfd34b3b841a89bbc9d5fc6ca7c70482db081bee0f33101505c35f79221"
+        },
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/fletcher32/images/ebpf.bin",
+          "sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "fletcher32-jit": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "fletcher32.7z",
+        "archive_sha256": "bf9e1b18c060bcf8024b30a059499b1943a14df52deaf31df40a85bdce5d0ebb",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/fletcher32/images/jit.json",
+          "sha256": "9c7d628729025dbf61077ac8a32fee25fe61c92dfa2789f5f0615547cf93f029"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/fletcher32/objects/fletcher32_bpf.o",
+          "sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd"
+        },
+        "left_xdp_sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
+        "manifest_sha256": "78c864f7bf8b5eb8656703dd62fa13c2d8fc8c7d8224a64077a329635ae740ff",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/fletcher32/images/jit.bin",
+          "sha256": "7b5a8b6d9c42430f92c747953116669aef0cabfa12f9bc9fe6635958962e64be"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "fletcher32-llvm-aot": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "fletcher32.7z",
+        "archive_sha256": "bf9e1b18c060bcf8024b30a059499b1943a14df52deaf31df40a85bdce5d0ebb",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/fletcher32/images/llvm-aot.json",
+          "sha256": "5151df1f831403399f8b723e64d05c31cb05b2c1a20d7031e646760558831e04"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/fletcher32/objects/fletcher32_bpf.o",
+          "sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd"
+        },
+        "left_xdp_sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
+        "manifest_sha256": "df119fffaab2b20a0268259a33991efc8ccb41897a5fb11f80567b8517ba474c",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/fletcher32/images/llvm-aot.bin",
+          "sha256": "e360752b545ef879a4dd75a6bc0d0d063355719fbbfafddd9faa772ac8a958c4"
+        },
+        "right_object": {
+          "path": "artifacts/fletcher32/objects/fletcher32_rv32.o",
+          "sha256": "014bb4a06deea2645bac6c6c0b2c376b468db5433c47b38b86f0265787d77bf4"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "just_drop-ebpf": {
+      "attempt": {
+        "files": {
+          "just_drop-ebpf.json.gz": "28c0bb0a2a319fd3c9fa8426c8fce42434630a9533390d408250c84b23a393f7"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "just_drop.7z",
+        "archive_sha256": "16e3ddb4b85a19b96c42341a463d632caefac6b93a3c28ff971c623a75244e99",
+        "contract": {
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/just_drop/images/ebpf.json",
+          "sha256": "8c9036bca9fa625759be4dce92c38ca6781ec8f55e2d13793a81686d0fb47100"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf"
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/just_drop/objects/just_drop_bpf.o",
+          "sha256": "74996f5a3c1b09ae65d269f9429f1091aba4a80dc7bf72463cfd8458a76d229e"
+        },
+        "left_xdp_sha256": "b30cf65b7e0fa9c76814028c8d2f39f93b3e66144a9ed2a7c6c74fd005ca41d6",
+        "manifest_sha256": "91fba8aff39c45a0960e9e0cba51495618487f52288df1e2db1d4339b3463f67",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf"
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/just_drop/images/ebpf.bin",
+          "sha256": "b30cf65b7e0fa9c76814028c8d2f39f93b3e66144a9ed2a7c6c74fd005ca41d6"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "source_proof": {
+        "candidate": {
+          "generated": [
+            [
+              "ebpf_xdp_types",
+              "8b1bcd1197d837ee075c52a50f1d16a9e1b2a3325d1b986462d1360d9cf57990"
+            ],
+            [
+              "ebpf_xdp",
+              "fa18ff67676764d974a1cff53c9c55c7eb1cdc03295e0040ca34dea708ec7b0e"
+            ]
+          ],
+          "input_contract": "all typed states satisfying the recorded per-side preconditions",
+          "rocq": "9.2 5.2.1",
+          "rules": {
+            "BlockSummary.v": "15cf2a23983a094ef777655b51b7c6091748b7ac2ef2c01533b559e6cce37c98",
+            "CompactLoop.v": "7f90f8f613e87374e683541f0f4981037bf7f34138ff5a9feddcd5a19a5de0b7",
+            "FirstWrite.v": "8789cfa3922212a708e3d8dffd643c5a71440f2fee2194ae58105f8d9409e18b",
+            "production/DropImage.v": "e651cbaa4b6df84f324c95a5719c7cfb67cb28c3403b5deb72e2abfc04228646",
+            "production/Ebpf.v": "0a6b45bf61697d6a9082f05be3f15b9914deeb71225585557829bd9f841982ed",
+            "production/LoopIteration.v": "058c6a129ce476fdb0caaede3c6bb61ee0e132008c335dff2ce3cda96e160ba5",
+            "production/WholeImage.v": "3a7996df0b115f113229946a1d324bd4b67f3769d86d6b3ac057d715ea0fff17"
+          },
+          "sail": "0.20.3",
+          "schema": "sailspan.sail-summary.v1",
+          "sides": [
+            {
+              "binding": {
+                "checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
+                "layout_sha256": null,
+                "model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+                "program_sha256": "74996f5a3c1b09ae65d269f9429f1091aba4a80dc7bf72463cfd8458a76d229e",
+                "source": {
+                  "code_base": 0,
+                  "ctx_base": 8192,
+                  "entry": "xdp",
+                  "isa": "ebpf",
+                  "packet_base": 4096,
+                  "stack_top": 16384
+                }
+              },
+              "claim": {
+                "action": 1,
+                "rule": "constant_return"
+              },
+              "file_offsets": [
+                64,
+                72
+              ],
+              "preconditions": {
+                "byte_pc": 0,
+                "dirty_gprs": 0,
+                "entry_point": "xdp_initialize_ebpf",
+                "gprs": "arbitrary",
+                "observe_gprs": false,
+                "packet": "arbitrary"
+              },
+              "words": [
+                4294967476,
+                149
+              ]
+            },
+            {
+              "binding": {
+                "checker_sha256": null,
+                "layout_sha256": "8c9036bca9fa625759be4dce92c38ca6781ec8f55e2d13793a81686d0fb47100",
+                "model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+                "program_sha256": "b30cf65b7e0fa9c76814028c8d2f39f93b3e66144a9ed2a7c6c74fd005ca41d6",
+                "source": {
+                  "code_base": 0,
+                  "ctx_base": 8192,
+                  "entry": "0",
+                  "isa": "ebpf",
+                  "packet_base": 4096,
+                  "stack_top": 16384
+                }
+              },
+              "claim": {
+                "action": 1,
+                "rule": "constant_return"
+              },
+              "file_offsets": [
+                0,
+                8
+              ],
+              "preconditions": {
+                "byte_pc": 0,
+                "dirty_gprs": 0,
+                "entry_point": "xdp_initialize_ebpf",
+                "gprs": "arbitrary",
+                "observe_gprs": false,
+                "packet": "arbitrary"
+              },
+              "words": [
+                4294967476,
+                149
+              ]
+            }
+          ],
+          "stdlib": {
+            "source_sha256": "2b76ea46179eb2475ccd9f73f48cb49ec9cd18c693f81b9df2046c0e39c739c9",
+            "version": "9.1.0"
+          },
+          "support_sources_sha256": "35184bdd5159e6dfc4697b13ed51eca47687ec7f558eab1a8ffc005612c0a246",
+          "upstream_ebpf": "767a79b954aeec91464303220a65f92008cbdb8f"
+        },
+        "receipt": {
+          "certification": {
+            "kind": "whole_program_rocq",
+            "theorems": [
+              "side0",
+              "side1",
+              "pair_trace",
+              "pair_packet"
+            ]
+          },
+          "checked_components": [
+            {
+              "claim": {
+                "action": 1,
+                "rule": "constant_return"
+              },
+              "preconditions": {
+                "byte_pc": 0,
+                "dirty_gprs": 0,
+                "entry_point": "xdp_initialize_ebpf",
+                "gprs": "arbitrary",
+                "observe_gprs": false,
+                "packet": "arbitrary"
+              }
+            },
+            {
+              "claim": {
+                "action": 1,
+                "rule": "constant_return"
+              },
+              "preconditions": {
+                "byte_pc": 0,
+                "dirty_gprs": 0,
+                "entry_point": "xdp_initialize_ebpf",
+                "gprs": "arbitrary",
+                "observe_gprs": false,
+                "packet": "arbitrary"
+              }
+            }
+          ],
+          "equal_projection_if_entry_objects_agree": true,
+          "instantiation": {
+            "contract": {
+              "fixed_bytes": {},
+              "fixed_inputs": {},
+              "map": null,
+              "max_packet_length": 1518,
+              "min_packet_length": 0,
+              "parameters": {}
+            },
+            "contract_queries": [
+              {
+                "purpose": "contract satisfiability",
+                "result": "sat",
+                "smtlib": "(set-option :timeout 10000)\n(declare-const packet_length (_ BitVec 64))\n(assert (and (bvule packet_length (_ bv1518 64)) (bvuge packet_length (_ bv0 64))))\n(check-sat)\n"
+              }
+            ],
+            "manifest_sha256": "91fba8aff39c45a0960e9e0cba51495618487f52288df1e2db1d4339b3463f67",
+            "observation": "packet_delivery",
+            "sources": [
+              {
+                "binding": {
+                  "code_base": 0,
+                  "ctx_base": 8192,
+                  "entry": "xdp",
+                  "isa": "ebpf",
+                  "packet_base": 4096,
+                  "stack_top": 16384
+                },
+                "checker": null,
+                "layout": null,
+                "model": "ebpf-xdp.ir",
+                "program": "artifacts/just_drop/objects/just_drop_bpf.o"
+              },
+              {
+                "binding": {
+                  "code_base": 0,
+                  "ctx_base": 8192,
+                  "entry": "0",
+                  "isa": "ebpf",
+                  "packet_base": 4096,
+                  "stack_top": 16384
+                },
+                "checker": null,
+                "layout": "artifacts/just_drop/images/ebpf.json",
+                "model": "ebpf-xdp.ir",
+                "program": "artifacts/just_drop/images/ebpf.bin"
+              }
+            ]
+          },
+          "result": {
+            "obligations": [],
+            "verdict": "equivalent"
+          },
+          "rocq": {
+            "checker_binary_sha256": "4cb18ff72ecacfaeb781fa41a2ac771356939c5c0f0c134da9b945f779063ea3",
+            "instance_assumptions": "Closed under the global context\nClosed under the global context\nClosed under the global context\nClosed under the global context\n",
+            "instance_sha256": "bc5be89d9f5b10ec754a64df56abc2e0ad3e42250620c7b18fb147c25d00fb1a",
+            "instance_source": "From SailStdpp Require Import Base.\nRequire Import ebpf_xdp_types.\nFrom Sailspan.production Require WholeImage LoopIteration.\nImport ListNotations.\nLemma side0 : WholeImage.finishes_unchanged [Ox\"00000001000000b4\"; Ox\"0000000000000095\"] 2%nat 1%Z.\nProof. intros extra regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\nPrint Assumptions side0.\nLemma side1 : WholeImage.finishes_unchanged [Ox\"00000001000000b4\"; Ox\"0000000000000095\"] 2%nat 1%Z.\nProof. intros extra regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\nPrint Assumptions side1.\nDefinition pair_trace := WholeImage.same_complete_trace _ _ _ _ _ side0 side1.\nPrint Assumptions pair_trace.\nDefinition pair_packet := WholeImage.same_delivered_packet _ _ _ _ _ side0 side1.\nPrint Assumptions pair_packet.\n",
+            "recursive_context": "\nCONTEXT SUMMARY\n===============\n\n* Theory: Set is predicative\n  \n* Theory: Rewrite rules are not allowed\n  \n* Axioms:\n    Stdlib.Logic.FunctionalExtensionality.functional_extensionality_dep\n    Stdlib.Reals.ClassicalDedekindReals.sig_not_dec\n    Stdlib.Reals.ClassicalDedekindReals.sig_forall_dec\n    Stdlib.Logic.Eqdep.Eq_rect_eq.eq_rect_eq\n    Stdlib.Logic.Classical_Prop.classic\n  \n* Constants/Inductives relying on type-in-type: <none>\n  \n* Constants/Inductives relying on unsafe (co)fixpoints: <none>\n  \n* Inductives whose positivity is assumed: <none>\n  \n"
+          },
+          "summary_sha256": "173dc316389208a88d7f3d880be9f1a76cefcaa42d94024e0aafeb7ec771d818"
+        }
+      },
+      "status": "equivalent"
+    },
+    "just_drop-jit": {
+      "attempt": {
+        "files": {
+          "just_drop-jit.json.gz": "fda2c04aaab2e29a00c38d33fa439c2d4768298b566aa882a348dd572a7eb7c1"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "just_drop.7z",
+        "archive_sha256": "16e3ddb4b85a19b96c42341a463d632caefac6b93a3c28ff971c623a75244e99",
+        "contract": {
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/just_drop/images/jit.json",
+          "sha256": "d015f459305b1ee106f1840216dcf1fba1aaf2b69967c7bd4f1a860afdb51df1"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf"
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/just_drop/objects/just_drop_bpf.o",
+          "sha256": "74996f5a3c1b09ae65d269f9429f1091aba4a80dc7bf72463cfd8458a76d229e"
+        },
+        "left_xdp_sha256": "b30cf65b7e0fa9c76814028c8d2f39f93b3e66144a9ed2a7c6c74fd005ca41d6",
+        "manifest_sha256": "2054beb9938c3de107b8bff0005550e2e449157b84bf24df5bae49fed29ae5f6",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/just_drop/images/jit.bin",
+          "sha256": "e0098cb46d53dbcf7b36f967aab9eb299078ff78a8abace10e0b3ab0e48bd560"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "just_drop-llvm-aot": {
+      "attempt": {
+        "files": {
+          "just_drop-llvm-aot.json.gz": "2025e515be342fa66b75b535047c3cbe356b829e0fbf3243529714ab991bf911"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "just_drop.7z",
+        "archive_sha256": "16e3ddb4b85a19b96c42341a463d632caefac6b93a3c28ff971c623a75244e99",
+        "contract": {
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/just_drop/images/llvm-aot.json",
+          "sha256": "dda8f233321ffe3f227927b4d585c6623ff2999be1e125a9e044c7c29b3948cb"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf"
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/just_drop/objects/just_drop_bpf.o",
+          "sha256": "74996f5a3c1b09ae65d269f9429f1091aba4a80dc7bf72463cfd8458a76d229e"
+        },
+        "left_xdp_sha256": "b30cf65b7e0fa9c76814028c8d2f39f93b3e66144a9ed2a7c6c74fd005ca41d6",
+        "manifest_sha256": "2a0ae41cd2c74268d8422f2575be94da6e952f11f49925d2bb4b745c62040542",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/just_drop/images/llvm-aot.bin",
+          "sha256": "2115dc5e92108d9c43e1a1008ffac0ae448ac4f00758effbef073b6b25848ee8"
+        },
+        "right_object": {
+          "path": "artifacts/just_drop/objects/just_drop_rv32.o",
+          "sha256": "703f222db6562150c2f01bdda9bc98b5f4cfe544f486d7630726b7d522b7f092"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "just_tx-ebpf": {
+      "attempt": {
+        "files": {
+          "just_tx-ebpf.json.gz": "bd9575fa8c7ce16526331a44c35260f77089053debf113fca5d8be362303967c"
+        },
+        "summary": {
+          "independently_rechecked_queries": 46,
+          "obligations": [
+            "left: packet delivery has no observation rule for helper_call",
+            "right: packet delivery has no observation rule for helper_call",
+            "left completed paths do not cover the contract",
+            "right completed paths do not cover the contract"
+          ],
+          "standalone_replay": false,
+          "verdict": "undecided"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "just_tx.7z",
+        "archive_sha256": "d15d08295b90a9ffe0d17102121c250408f65976f561237c7b2a683332e25348",
+        "contract": {
+          "map": {
+            "entries": 256,
+            "id": 1,
+            "kind": "array",
+            "value_bytes": 4
+          },
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/just_tx/images/ebpf.json",
+          "sha256": "088d44978af89a5764c2e399cf2f10fb2398271877783ee5778363a903b748fa"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "map": {
+              "handle": 20480,
+              "symbol": "rxcnt",
+              "values_base": 24576
+            }
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/just_tx/objects/just_tx_bpf.o",
+          "sha256": "4215e30526d39f83595c7d2a93c661cd759017fd79d3c0278e23f28396a1b678"
+        },
+        "left_xdp_sha256": "a668bb6457edca8c037d4dd695f77b60ed19c2df608e557fe255804788b82704",
+        "manifest_sha256": "e5044c4138fdf3dea4143b89b5cd83ec1466edd3af5b5b93113d637c601008ed",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "map": {
+              "handle": 20480,
+              "symbol": "rxcnt",
+              "values_base": 24576
+            }
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/just_tx/images/ebpf.bin",
+          "sha256": "ab9659d31da96867f742010f9556735b20c8fb09aaba8e20ec6a0943f099e43a"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "just_tx-jit": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "just_tx.7z",
+        "archive_sha256": "d15d08295b90a9ffe0d17102121c250408f65976f561237c7b2a683332e25348",
+        "contract": {
+          "map": {
+            "entries": 256,
+            "id": 1,
+            "kind": "array",
+            "value_bytes": 4
+          },
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/just_tx/images/jit.json",
+          "sha256": "269c77b51ab974f32396473009bb5defd43003e9bc3a6df6599a3bcc74faf284"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "map": {
+              "handle": 20480,
+              "symbol": "rxcnt",
+              "values_base": 24576
+            }
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/just_tx/objects/just_tx_bpf.o",
+          "sha256": "4215e30526d39f83595c7d2a93c661cd759017fd79d3c0278e23f28396a1b678"
+        },
+        "left_xdp_sha256": "a668bb6457edca8c037d4dd695f77b60ed19c2df608e557fe255804788b82704",
+        "manifest_sha256": "8dc9697e1850ab7594731860ab5ce0c63af8579e462550dde47b00b7951eaf98",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "lookup_target": 0,
+            "map": {
+              "handle": 2124,
+              "symbol": "rxcnt",
+              "values_base": 24576
+            },
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/just_tx/images/jit.bin",
+          "sha256": "4184f3b94fa9a2760929eb4a5556ee2937a033f5ae42b012e82839cdb061c367"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "just_tx-llvm-aot": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "just_tx.7z",
+        "archive_sha256": "d15d08295b90a9ffe0d17102121c250408f65976f561237c7b2a683332e25348",
+        "contract": {
+          "map": {
+            "entries": 256,
+            "id": 1,
+            "kind": "array",
+            "value_bytes": 4
+          },
+          "max_packet_length": 1518
+        },
+        "layout": {
+          "path": "artifacts/just_tx/images/llvm-aot.json",
+          "sha256": "d624fb9b72a763820d1f0a472e22ec4444fffe213fccaae4d46e760bca5cd42d"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "map": {
+              "handle": 20480,
+              "symbol": "rxcnt",
+              "values_base": 24576
+            }
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/just_tx/objects/just_tx_bpf.o",
+          "sha256": "4215e30526d39f83595c7d2a93c661cd759017fd79d3c0278e23f28396a1b678"
+        },
+        "left_xdp_sha256": "a668bb6457edca8c037d4dd695f77b60ed19c2df608e557fe255804788b82704",
+        "manifest_sha256": "654fbd9785b1563d957cd1f4ac896a71d7fc60727633e417a6f21e93df29ef06",
+        "proof_inputs": {},
+        "required_observation": "packet_delivery",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "lookup_target": 0,
+            "map": {
+              "handle": 408,
+              "symbol": "rxcnt",
+              "values_base": 24576
+            },
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/just_tx/images/llvm-aot.bin",
+          "sha256": "3ba0d01648febaeb9a8b1e4e304cb064c56d1d87e3248683b3e7b669096b8a6e"
+        },
+        "right_object": {
+          "path": "artifacts/just_tx/objects/just_tx_rv32.o",
+          "sha256": "bfa50dc0f67692e44f1d4a4226b73096b48bc431f1131403af8001395aa05c73"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "log2-ebpf": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "log2.7z",
+        "archive_sha256": "8c04776220f0d97019adb64c174a2409e1917dbe7b414eb99f15b7df2da24b24",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/log2/images/ebpf.json",
+          "sha256": "259352da8eaf7a19a999346db0165ff657f785d57d7782ec6cb7ee10ddacf118"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/log2/objects/log2_bpf.o",
+          "sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc"
+        },
+        "left_xdp_sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
+        "manifest_sha256": "f8ea601a99c8b97c9041d176ab37b155408b7e90227b304dc916368217559e6b",
+        "proof_inputs": {
+          "log2-ranked.json": "c86532d62760d5cefdfb682d6beaa7950b64190c6b943f66fddbef7c21f6f56c"
+        },
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/log2/images/ebpf.bin",
+          "sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "log2-jit": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "log2.7z",
+        "archive_sha256": "8c04776220f0d97019adb64c174a2409e1917dbe7b414eb99f15b7df2da24b24",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/log2/images/jit.json",
+          "sha256": "10305dd82a104c4d6d651a756e43a8cc3f88e3eb978472e213b556e2dfd49ebd"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/log2/objects/log2_bpf.o",
+          "sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc"
+        },
+        "left_xdp_sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
+        "manifest_sha256": "3be2b50798df9fdba0c075524de4ec3c3df2bd27258e6139d8c24bac9f93a0d0",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/log2/images/jit.bin",
+          "sha256": "285026633f92b946de162aa4c62afb3ebb7d6cf1cab7e6c28017a65a7c02fe7e"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "log2-llvm-aot": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "log2.7z",
+        "archive_sha256": "8c04776220f0d97019adb64c174a2409e1917dbe7b414eb99f15b7df2da24b24",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/log2/images/llvm-aot.json",
+          "sha256": "0cc2297c17d5dcafb934933ef8adce6c68aff624727fde0de0f78d2a639c14f7"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/log2/objects/log2_bpf.o",
+          "sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc"
+        },
+        "left_xdp_sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
+        "manifest_sha256": "b6397ce826695dff92621bad356c390650fcbff03d10f5434b71ae500cce21f3",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/log2/images/llvm-aot.bin",
+          "sha256": "9e9434c45afe5d0bf96d3d4857fb9c3750bd8fe93de6b931550eaf43ae31e90d"
+        },
+        "right_object": {
+          "path": "artifacts/log2/objects/log2_rv32.o",
+          "sha256": "bdd44c0ec9e19d11319706ed277cbae9817ff215871d42c17049eadaa792476b"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "matmul-ebpf": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "matmul.7z",
+        "archive_sha256": "8704613b8e28dcd5a6884d6e69df4a55b2e44441f8b02c982d9ba7ecb12b563e",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/matmul/images/ebpf.json",
+          "sha256": "66cf30b15890b0929dc5cb40a8b5677e2a6f5f8f7aff817642196b43facfdd09"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/matmul/objects/matmul_bpf.o",
+          "sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867"
+        },
+        "left_xdp_sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
+        "manifest_sha256": "0223952e4dcfa55f8d36d643859a726c44908ed772d1784e540a94a441a5c12c",
+        "proof_inputs": {
+          "matmul-ranked.json": "ac8f3f8e398c7fd38e06b3e35bc0bcaf926d1a3753300a1b3e227565552a43ce"
+        },
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/matmul/images/ebpf.bin",
+          "sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "matmul-jit": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "matmul.7z",
+        "archive_sha256": "8704613b8e28dcd5a6884d6e69df4a55b2e44441f8b02c982d9ba7ecb12b563e",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/matmul/images/jit.json",
+          "sha256": "b50ff812001182d063555afdb4bf8d1df7334c8bd620935e7aa6808d1aca6da2"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/matmul/objects/matmul_bpf.o",
+          "sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867"
+        },
+        "left_xdp_sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
+        "manifest_sha256": "70aaee49c08b20435b5fd1e6ba92a7d269c43abdc266cdeb8e36bd27b9f6390c",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/matmul/images/jit.bin",
+          "sha256": "b03f8a25c0faa538ab7aa07a6b81244607ddc71d26b8ef7d5aa45c46d2541866"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "matmul-llvm-aot": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "matmul.7z",
+        "archive_sha256": "8704613b8e28dcd5a6884d6e69df4a55b2e44441f8b02c982d9ba7ecb12b563e",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/matmul/images/llvm-aot.json",
+          "sha256": "a09a74d85164d9110864b8fb2a68202b47eef70949eca82fbbd525379849335f"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/matmul/objects/matmul_bpf.o",
+          "sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867"
+        },
+        "left_xdp_sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
+        "manifest_sha256": "047daf818408c5a1bc6394508338e8c94cf3eb470647c0b02e08c14a0b69d91f",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/matmul/images/llvm-aot.bin",
+          "sha256": "e13ff56dcc297ae6f4f134080faf9b1f53b810d09ee08754879f72882a391098"
+        },
+        "right_object": {
+          "path": "artifacts/matmul/objects/matmul_rv32.o",
+          "sha256": "dbbbf8b1407bf81c7cdc54ec7e2e16ffede5089c1dbd3290b3b9e2b4ea4047ba"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "noop-ebpf": {
+      "attempt": {
+        "files": {
+          "noop-ebpf.json.gz": "57a6addee61b3273318c371b22d735de541212fe6d84da4d8d36c1e45bdeebbb"
+        },
+        "summary": {
+          "independently_rechecked_queries": 1,
+          "obligations": [],
+          "standalone_replay": false,
+          "termination_queries": 4,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "noop.7z",
+        "archive_sha256": "ad01864f33920b21d9070a036a48cd7061bf784a91011b4f291e1482068e8380",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/noop/images/ebpf.json",
+          "sha256": "2f94efd78f3d8e324ee2ee6627c3e7531798161f93c0f46563367bdb82a327fa"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/noop/objects/noop_bpf.o",
+          "sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce"
+        },
+        "left_xdp_sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
+        "manifest_sha256": "d757c10747ddbf300ca1ef3493d9eff24a731ce59b1d9708e5f067f3550c9baf",
+        "proof_inputs": {
+          "noop-upstream-ranked.json": "aebe757b6802aa6078130ed3a9460e7472bb654810ed84994de174bc9b09777f"
+        },
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/noop/images/ebpf.bin",
+          "sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "noop-jit": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "noop.7z",
+        "archive_sha256": "ad01864f33920b21d9070a036a48cd7061bf784a91011b4f291e1482068e8380",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/noop/images/jit.json",
+          "sha256": "7e6be720be994b40e2c84410e10536cc9b14d1cb76a606a35b880d3cf0b8cc11"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/noop/objects/noop_bpf.o",
+          "sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce"
+        },
+        "left_xdp_sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
+        "manifest_sha256": "466924735972d1de7c1a85df7f44134e9cefcd357528050a7f24d2d6ebbe8240",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/noop/images/jit.bin",
+          "sha256": "14055df4d7c2371ce74e7c0d15b388f4fd1f2c3d01e1ae004aee706c6a1fa518"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "noop-llvm-aot": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "noop.7z",
+        "archive_sha256": "ad01864f33920b21d9070a036a48cd7061bf784a91011b4f291e1482068e8380",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/noop/images/llvm-aot.json",
+          "sha256": "69860234734f2f52c0e94a7023b10dff8cf0cd756d451e37b3f92ec48ffad0b8"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/noop/objects/noop_bpf.o",
+          "sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce"
+        },
+        "left_xdp_sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
+        "manifest_sha256": "01046f258a45e82685817db422a459bacd432ba348e05bb8950e60bc1cfffc55",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/noop/images/llvm-aot.bin",
+          "sha256": "b23b10ed3c6201de7bd1c848871a1b692caf1f6b66945b76f256ffcf85857fe0"
+        },
+        "right_object": {
+          "path": "artifacts/noop/objects/noop_rv32.o",
+          "sha256": "af608866158bfb0303e94516cd0982b08429b8b56722208c5d58b00d7a24c4d8"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "prime-ebpf": {
+      "attempt": {
+        "files": {
+          "prime-ebpf.json.gz": "d171dfb6ad9e426420237196cbf86f83394203036f6ff6bf8e0595c6b0d98447"
+        },
+        "summary": {
+          "independently_rechecked_queries": 1,
+          "obligations": [],
+          "standalone_replay": false,
+          "termination_queries": 26,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "prime.7z",
+        "archive_sha256": "a27fc3335e856700323de10887438f8a4a134dd5c2ab67f67e455acf714fe4a7",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/prime/images/ebpf.json",
+          "sha256": "96168234147f55f707cfa7c55bed468d08d6a72fc26e0dd2ce1fcc326a929afb"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/prime/objects/prime_bpf.o",
+          "sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3"
+        },
+        "left_xdp_sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
+        "manifest_sha256": "d1ba1ab997a54428afa3092ba51a2b84d5ba506435942b28496072b832674711",
+        "proof_inputs": {
+          "prime-ranked.json": "f6e7016ece2b31a1d5497dba0f0d9957aca31a5d79eb4473cbb8accee0a034cf"
+        },
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/prime/images/ebpf.bin",
+          "sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "prime-jit": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "prime.7z",
+        "archive_sha256": "a27fc3335e856700323de10887438f8a4a134dd5c2ab67f67e455acf714fe4a7",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/prime/images/jit.json",
+          "sha256": "2350b8b84a1fb231ca9c42499d9bf4cfa4685cce53258b24b07e7234339b5ff8"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/prime/objects/prime_bpf.o",
+          "sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3"
+        },
+        "left_xdp_sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
+        "manifest_sha256": "70e5d1a4fbbaf729e075dc4add2f9ae6f7ed7acf5d3e7c2db4191b78c6fb9629",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/prime/images/jit.bin",
+          "sha256": "a4fdd95248b839e0ee3e7f79967b7b7810af8cf0a2dd212176c6b863418defca"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "prime-llvm-aot": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "prime.7z",
+        "archive_sha256": "a27fc3335e856700323de10887438f8a4a134dd5c2ab67f67e455acf714fe4a7",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/prime/images/llvm-aot.json",
+          "sha256": "ccb91b04a83bdbcc2b54a4fe8e6840a0dc1a958d2a7fdbeb3f89c38748ceb2be"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/prime/objects/prime_bpf.o",
+          "sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3"
+        },
+        "left_xdp_sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
+        "manifest_sha256": "ef0324164a0566fd02dced0c5cea185357881be354983e5a7c79941a261c935b",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/prime/images/llvm-aot.bin",
+          "sha256": "dd5249397364e2af9e00fe9edac3d135eaf01fd974838801b540bf7e2ab57aba"
+        },
+        "right_object": {
+          "path": "artifacts/prime/objects/prime_rv32.o",
+          "sha256": "e8c5f39468fab0403baf8b65af2ee1bff8fbd67ed31c22c64cbfe84598d7bd7b"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "strcmp-ebpf": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "strcmp.7z",
+        "archive_sha256": "140f9728182e54577470f4f32c7ea41dfbf40e19a6c39aaba6db88cfbcd5d50f",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/strcmp/images/ebpf.json",
+          "sha256": "328e82a695a1a6c770ea22007f6cf831192beb43a30e29b6fed7780337890e87"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/strcmp/objects/strcmp_bpf.o",
+          "sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b"
+        },
+        "left_xdp_sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
+        "manifest_sha256": "3603c9f4fcfa30510b3d21ef4b8cfbc8bd439622c781470c6cbdae26c2bd2bf6",
+        "proof_inputs": {
+          "strcmp-ranked.json": "462e2874bf194d6752162637270fc1f9b0e7b06f3e703e2564069aa9bf2a4dfb"
+        },
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/strcmp/images/ebpf.bin",
+          "sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "strcmp-jit": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "strcmp.7z",
+        "archive_sha256": "140f9728182e54577470f4f32c7ea41dfbf40e19a6c39aaba6db88cfbcd5d50f",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/strcmp/images/jit.json",
+          "sha256": "0f3458fbea24c1bb1580bb793b2920bc29e2efc4349e1687d8ef86a6c7429fac"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/strcmp/objects/strcmp_bpf.o",
+          "sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b"
+        },
+        "left_xdp_sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
+        "manifest_sha256": "cc648636d200fd13e4b621feea46c04324eb9d45f7a45ccb65df32961d7fa049",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/strcmp/images/jit.bin",
+          "sha256": "c88172b314b33207fa54a5cfcea283a5c238833641f050be6beade623ed71b12"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "strcmp-llvm-aot": {
+      "attempt": {
+        "files": {},
+        "summary": {
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "strcmp.7z",
+        "archive_sha256": "140f9728182e54577470f4f32c7ea41dfbf40e19a6c39aaba6db88cfbcd5d50f",
+        "contract": {
+          "max_packet_length": 8258
+        },
+        "layout": {
+          "path": "artifacts/strcmp/images/llvm-aot.json",
+          "sha256": "af20a44240ba6150b6897af82ffd671cf79778fe7becf7e543a398fea3f41191"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/strcmp/objects/strcmp_bpf.o",
+          "sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b"
+        },
+        "left_xdp_sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
+        "manifest_sha256": "32270cc28620358916f253b1e6648afa165c304e2b3801efae9084d4fe7c075b",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/strcmp/images/llvm-aot.bin",
+          "sha256": "260030ce1ed2428b10c263aac92b53ca3a8073a56843098d432836f1e87aebf0"
+        },
+        "right_object": {
+          "path": "artifacts/strcmp/objects/strcmp_rv32.o",
+          "sha256": "6b52c2788b89dc28bed0525837d8ef9a95f2d235cb72de29e4ae047e76abc1e3"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    }
+  },
+  "runtime": {
+    "binary_sha256": "73d974d7420d04f90a4213d3ccb7caabcfa57d9d4a0e2b00fc13c860550708a3",
+    "elf_checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
+    "models": {
+      "ebpf-xdp.ir": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+      "rv32-xdp.ir": "4e6adde56e7ee90594cba3009841b7e9928861fd7e13f02e62de035ed15840b7"
+    }
+  },
+  "schema": "sailspan.release-ledger.v1",
+  "short_controls": {
+    "bsort-ebpf-short": {
+      "attempt": {
+        "files": {
+          "bsort-ebpf-short.json.gz": "bd57d345edcafb5cbe9db96c2b7b6719ca9fdcfc052947fdac3aac45532af8f7"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "bsort.7z",
+        "archive_sha256": "74fc4eb40c07df96159b3667d29eb397db9b8d17c7afe0497100fd3f955a9ed3",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/bsort/images/ebpf.json",
+          "sha256": "d7e823f003cd550eb253c397fc09e17c6563f34a50ca027a6adf50b9b8793328"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/bsort/objects/bsort_bpf.o",
+          "sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449"
+        },
+        "left_xdp_sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
+        "manifest_sha256": "dabbb9cf1fe58b31f9704531e471a156ae03a022465b4b8d47ad6590a1ce1269",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/bsort/images/ebpf.bin",
+          "sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "bsort-jit-short": {
+      "attempt": {
+        "files": {
+          "bsort-jit-short.json.gz": "28b5396d7e31f0d7ebd2a91330a570365be92bed2cf310d09e6db002741eec47"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "bsort.7z",
+        "archive_sha256": "74fc4eb40c07df96159b3667d29eb397db9b8d17c7afe0497100fd3f955a9ed3",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/bsort/images/jit.json",
+          "sha256": "b240a1e8c1cfa27115f036a64e66a86a5a44172d1685a35ada56b1de96be4c5c"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/bsort/objects/bsort_bpf.o",
+          "sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449"
+        },
+        "left_xdp_sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
+        "manifest_sha256": "b642cce6ff1550dfcc581c1042a5a373dbe2bbea09db56506cf7a99937e11bc8",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/bsort/images/jit.bin",
+          "sha256": "f2907e050496c3013d2f6cb91cb944343257ad9746248a939835ca727030f236"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "bsort-llvm-aot-short": {
+      "attempt": {
+        "files": {
+          "bsort-llvm-aot-short.json.gz": "6b1cf4f7ca82ee66495effd5ce3d67e7bc8dc8bdd7037b1aaaf790609ef943f1"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "bsort.7z",
+        "archive_sha256": "74fc4eb40c07df96159b3667d29eb397db9b8d17c7afe0497100fd3f955a9ed3",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/bsort/images/llvm-aot.json",
+          "sha256": "c64d6f30a33c699b711bba49752ff50947ad1a7ed1d58c195b07ffe4d16c3f6c"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/bsort/objects/bsort_bpf.o",
+          "sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449"
+        },
+        "left_xdp_sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
+        "manifest_sha256": "5c8ff447e3aa12cc03897af0c82d480272b7f54fbaa05f561bda8e4954b2adf7",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/bsort/images/llvm-aot.bin",
+          "sha256": "3aaa630ca23b4ed4b8a45f17f7c9318fd030d2ac7d4668b57f2b3c73ed1b50bb"
+        },
+        "right_object": {
+          "path": "artifacts/bsort/objects/bsort_rv32.o",
+          "sha256": "82d5cf09d2adcb2d5ad3c7472139bf21a4cedc3589b413c8385b940e2a169a4f"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "copy-ebpf-short": {
+      "attempt": {
+        "files": {
+          "copy-ebpf-short.json.gz": "2cfdfcb8971ee7182b1c4c9bae27779b1c57fe9f4238f084b858f40eb0ab7a52"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "copy.7z",
+        "archive_sha256": "8559fefa77a6687b953849874de796fc01b7009edd36c3f2189cc85f49686f58",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/copy/images/ebpf.json",
+          "sha256": "fee51bb4d3679f320c43f66e8deb9ad15e4025eeabf12c6b23ca0a0f9d97a54c"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/copy/objects/copy_bpf.o",
+          "sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
+        },
+        "left_xdp_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
+        "manifest_sha256": "312595a82ea234f7600b22f9723fc9dc968abd97af3ea52213810e9a280904f3",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/copy/images/ebpf.bin",
+          "sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "copy-jit-short": {
+      "attempt": {
+        "files": {
+          "copy-jit-short.json.gz": "b583591a144a03659e9d7962e525baea11a8f6b6ccf2d15f4d1c2ca11cea6de7"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "copy.7z",
+        "archive_sha256": "8559fefa77a6687b953849874de796fc01b7009edd36c3f2189cc85f49686f58",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/copy/images/jit.json",
+          "sha256": "9736c9c7a451a6ab56eab3fe44ca2749950a56bedbd9df74a62ba4d208dbc906"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/copy/objects/copy_bpf.o",
+          "sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
+        },
+        "left_xdp_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
+        "manifest_sha256": "82b787d3824504fe2ec20c65b5cfe824f1c654362647e82dae7d9752e51486aa",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/copy/images/jit.bin",
+          "sha256": "749f4db5282f16a414198c2db7e3dd2f5fd556a28c3edb7b46d12f58a09b2aaf"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "copy-llvm-aot-short": {
+      "attempt": {
+        "files": {
+          "copy-llvm-aot-short.json.gz": "ee754298bb9fe5c5004fe10e6d43df7b97631e7e1b78745142d1a5f1b1164775"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "copy.7z",
+        "archive_sha256": "8559fefa77a6687b953849874de796fc01b7009edd36c3f2189cc85f49686f58",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/copy/images/llvm-aot.json",
+          "sha256": "49ffbc42fc703b3e93cce9f0e42f29b216e2163b607213efab725587db6f2fa2"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/copy/objects/copy_bpf.o",
+          "sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
+        },
+        "left_xdp_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
+        "manifest_sha256": "4723a6a5a53d6ce1a2d55e91ffb7cf3de192aa20dcbc3560c11d350ac6ea3713",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/copy/images/llvm-aot.bin",
+          "sha256": "e7b3c73c88408c321eaf46d1a1f3463abcb660172decbf13d62b98a3cd9b2c34"
+        },
+        "right_object": {
+          "path": "artifacts/copy/objects/copy_rv32.o",
+          "sha256": "88874ce94c99209d4ae6b620cb4233bc6425d938337b15cb1fdebf673993efcb"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "fletcher32-ebpf-short": {
+      "attempt": {
+        "files": {
+          "fletcher32-ebpf-short.json.gz": "e7c98b90a12048c3f4b07a69428bc69e4e46ca2149d764a9e2c783b590e49699"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "fletcher32.7z",
+        "archive_sha256": "bf9e1b18c060bcf8024b30a059499b1943a14df52deaf31df40a85bdce5d0ebb",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/fletcher32/images/ebpf.json",
+          "sha256": "2c3ac2a8ccfdeffc5db905058db6457d3dc1b02f37d17945771dede675c15524"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/fletcher32/objects/fletcher32_bpf.o",
+          "sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd"
+        },
+        "left_xdp_sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
+        "manifest_sha256": "a41ee5ae5bd7cb9637660425171af14155ac733e503906b6141d33e8ace6b6b0",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/fletcher32/images/ebpf.bin",
+          "sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "fletcher32-jit-short": {
+      "attempt": {
+        "files": {
+          "fletcher32-jit-short.json.gz": "64d54138dfc50b188eaaa25411faff728343f6914b7551180d802ddb2cecf245"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "fletcher32.7z",
+        "archive_sha256": "bf9e1b18c060bcf8024b30a059499b1943a14df52deaf31df40a85bdce5d0ebb",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/fletcher32/images/jit.json",
+          "sha256": "9c7d628729025dbf61077ac8a32fee25fe61c92dfa2789f5f0615547cf93f029"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/fletcher32/objects/fletcher32_bpf.o",
+          "sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd"
+        },
+        "left_xdp_sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
+        "manifest_sha256": "a9e1b25ebc2e533be4b71a53e69e82d8a516acd54e2a7113c092a9c8bc984218",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/fletcher32/images/jit.bin",
+          "sha256": "7b5a8b6d9c42430f92c747953116669aef0cabfa12f9bc9fe6635958962e64be"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "fletcher32-llvm-aot-short": {
+      "attempt": {
+        "files": {
+          "fletcher32-llvm-aot-short.json.gz": "4ee17e334631cda9c3c03dd3518243452f3330dee228d2bfea7515bf5badfd56"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "fletcher32.7z",
+        "archive_sha256": "bf9e1b18c060bcf8024b30a059499b1943a14df52deaf31df40a85bdce5d0ebb",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/fletcher32/images/llvm-aot.json",
+          "sha256": "5151df1f831403399f8b723e64d05c31cb05b2c1a20d7031e646760558831e04"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/fletcher32/objects/fletcher32_bpf.o",
+          "sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd"
+        },
+        "left_xdp_sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
+        "manifest_sha256": "e396f187f5458f7a2c1003e6ac029491a7d6acf30c3eea76603f56968873b6f8",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/fletcher32/images/llvm-aot.bin",
+          "sha256": "e360752b545ef879a4dd75a6bc0d0d063355719fbbfafddd9faa772ac8a958c4"
+        },
+        "right_object": {
+          "path": "artifacts/fletcher32/objects/fletcher32_rv32.o",
+          "sha256": "014bb4a06deea2645bac6c6c0b2c376b468db5433c47b38b86f0265787d77bf4"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "log2-ebpf-short": {
+      "attempt": {
+        "files": {
+          "log2-ebpf-short.json.gz": "4d78602d53e2fdb33663c58c8f2e0e29485ea52f47ea077333772b94bf446519"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "log2.7z",
+        "archive_sha256": "8c04776220f0d97019adb64c174a2409e1917dbe7b414eb99f15b7df2da24b24",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/log2/images/ebpf.json",
+          "sha256": "259352da8eaf7a19a999346db0165ff657f785d57d7782ec6cb7ee10ddacf118"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/log2/objects/log2_bpf.o",
+          "sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc"
+        },
+        "left_xdp_sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
+        "manifest_sha256": "adefb952cea3c5bb33eea5f19f311d97a991b4978af1d695962f0d4b8448ff79",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/log2/images/ebpf.bin",
+          "sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "log2-jit-short": {
+      "attempt": {
+        "files": {
+          "log2-jit-short.json.gz": "6249700847a8f714ade406b6f075d6c123e4108ad9adcee6b0e907df1b1a5069"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "log2.7z",
+        "archive_sha256": "8c04776220f0d97019adb64c174a2409e1917dbe7b414eb99f15b7df2da24b24",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/log2/images/jit.json",
+          "sha256": "10305dd82a104c4d6d651a756e43a8cc3f88e3eb978472e213b556e2dfd49ebd"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/log2/objects/log2_bpf.o",
+          "sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc"
+        },
+        "left_xdp_sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
+        "manifest_sha256": "92177c18e73442f8058f49d0ceb7b563b418cb037786649c47da6969c11a7a57",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/log2/images/jit.bin",
+          "sha256": "285026633f92b946de162aa4c62afb3ebb7d6cf1cab7e6c28017a65a7c02fe7e"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "log2-llvm-aot-short": {
+      "attempt": {
+        "files": {
+          "log2-llvm-aot-short.json.gz": "f4326ac15810ba0155ca67cd4858c6e6f74cf55f4fd66945f634b934b2517211"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "log2.7z",
+        "archive_sha256": "8c04776220f0d97019adb64c174a2409e1917dbe7b414eb99f15b7df2da24b24",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/log2/images/llvm-aot.json",
+          "sha256": "0cc2297c17d5dcafb934933ef8adce6c68aff624727fde0de0f78d2a639c14f7"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/log2/objects/log2_bpf.o",
+          "sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc"
+        },
+        "left_xdp_sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
+        "manifest_sha256": "f97a11dc08f95aeba3fa437d62ba0b2d92daf9ae27db4acde7f2677e350ec9e2",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/log2/images/llvm-aot.bin",
+          "sha256": "9e9434c45afe5d0bf96d3d4857fb9c3750bd8fe93de6b931550eaf43ae31e90d"
+        },
+        "right_object": {
+          "path": "artifacts/log2/objects/log2_rv32.o",
+          "sha256": "bdd44c0ec9e19d11319706ed277cbae9817ff215871d42c17049eadaa792476b"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "matmul-ebpf-short": {
+      "attempt": {
+        "files": {
+          "matmul-ebpf-short.json.gz": "6f7230627b3ee8134d8db15cbd98156b834e03639fc5588732ff234fab8f77b6"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "matmul.7z",
+        "archive_sha256": "8704613b8e28dcd5a6884d6e69df4a55b2e44441f8b02c982d9ba7ecb12b563e",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/matmul/images/ebpf.json",
+          "sha256": "66cf30b15890b0929dc5cb40a8b5677e2a6f5f8f7aff817642196b43facfdd09"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/matmul/objects/matmul_bpf.o",
+          "sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867"
+        },
+        "left_xdp_sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
+        "manifest_sha256": "db2232ea8e7b01fa71a70dc64e401a76e2d3f5953838d03dcff3ba7988ba8f8c",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/matmul/images/ebpf.bin",
+          "sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "matmul-jit-short": {
+      "attempt": {
+        "files": {
+          "matmul-jit-short.json.gz": "7ff8008f6f3263b89d5ab8aa0d3f913760af86fd6f1c7f5df3eaad8159522edb"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "matmul.7z",
+        "archive_sha256": "8704613b8e28dcd5a6884d6e69df4a55b2e44441f8b02c982d9ba7ecb12b563e",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/matmul/images/jit.json",
+          "sha256": "b50ff812001182d063555afdb4bf8d1df7334c8bd620935e7aa6808d1aca6da2"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/matmul/objects/matmul_bpf.o",
+          "sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867"
+        },
+        "left_xdp_sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
+        "manifest_sha256": "08aff59df44ffcc91e63bc0b40cb9f8c3c3d4dcb178202909ffb1ac7a9fc76ef",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/matmul/images/jit.bin",
+          "sha256": "b03f8a25c0faa538ab7aa07a6b81244607ddc71d26b8ef7d5aa45c46d2541866"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "matmul-llvm-aot-short": {
+      "attempt": {
+        "files": {
+          "matmul-llvm-aot-short.json.gz": "24ce694e4dbdc196eee1ec5b5a883a29d1b216476da6b5b20e4c59d1940ceab4"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "matmul.7z",
+        "archive_sha256": "8704613b8e28dcd5a6884d6e69df4a55b2e44441f8b02c982d9ba7ecb12b563e",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/matmul/images/llvm-aot.json",
+          "sha256": "a09a74d85164d9110864b8fb2a68202b47eef70949eca82fbbd525379849335f"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/matmul/objects/matmul_bpf.o",
+          "sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867"
+        },
+        "left_xdp_sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
+        "manifest_sha256": "b6f7e291001e2db238a70f0109c21400a8359624c71c94e251e94baf538ecdec",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/matmul/images/llvm-aot.bin",
+          "sha256": "e13ff56dcc297ae6f4f134080faf9b1f53b810d09ee08754879f72882a391098"
+        },
+        "right_object": {
+          "path": "artifacts/matmul/objects/matmul_rv32.o",
+          "sha256": "dbbbf8b1407bf81c7cdc54ec7e2e16ffede5089c1dbd3290b3b9e2b4ea4047ba"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "noop-ebpf-short": {
+      "attempt": {
+        "files": {
+          "noop-ebpf-short.json.gz": "44590c1413432038cd33ffbb3d5c268ddcbe9ca36b6a3d678c76500d7ec6792f"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "noop.7z",
+        "archive_sha256": "ad01864f33920b21d9070a036a48cd7061bf784a91011b4f291e1482068e8380",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/noop/images/ebpf.json",
+          "sha256": "2f94efd78f3d8e324ee2ee6627c3e7531798161f93c0f46563367bdb82a327fa"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/noop/objects/noop_bpf.o",
+          "sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce"
+        },
+        "left_xdp_sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
+        "manifest_sha256": "be77c753088f7bc5b84a252597faa6be85b0db14cf5a82ad33dcfb64d40e9468",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/noop/images/ebpf.bin",
+          "sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "noop-jit-short": {
+      "attempt": {
+        "files": {
+          "noop-jit-short.json.gz": "00f464ff750745752eb7d7ebccef1d6d9d6558fa0c6a230cc7f7a81e82dc7caf"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "noop.7z",
+        "archive_sha256": "ad01864f33920b21d9070a036a48cd7061bf784a91011b4f291e1482068e8380",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/noop/images/jit.json",
+          "sha256": "7e6be720be994b40e2c84410e10536cc9b14d1cb76a606a35b880d3cf0b8cc11"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/noop/objects/noop_bpf.o",
+          "sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce"
+        },
+        "left_xdp_sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
+        "manifest_sha256": "36dd01b2d99ca47931a39b73feb0fbd904aa8656043689ddf337d0cf9af2d26b",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/noop/images/jit.bin",
+          "sha256": "14055df4d7c2371ce74e7c0d15b388f4fd1f2c3d01e1ae004aee706c6a1fa518"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "noop-llvm-aot-short": {
+      "attempt": {
+        "files": {
+          "noop-llvm-aot-short.json.gz": "e0b9460453c648cb2f28461bb7d1e07379cccd6f74eac7e49d37c125775b0263"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "noop.7z",
+        "archive_sha256": "ad01864f33920b21d9070a036a48cd7061bf784a91011b4f291e1482068e8380",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/noop/images/llvm-aot.json",
+          "sha256": "69860234734f2f52c0e94a7023b10dff8cf0cd756d451e37b3f92ec48ffad0b8"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/noop/objects/noop_bpf.o",
+          "sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce"
+        },
+        "left_xdp_sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
+        "manifest_sha256": "e8927286c6ee5a6084f728e837383cd9d1154fd032910452b6aa3d89c6f60d4f",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/noop/images/llvm-aot.bin",
+          "sha256": "b23b10ed3c6201de7bd1c848871a1b692caf1f6b66945b76f256ffcf85857fe0"
+        },
+        "right_object": {
+          "path": "artifacts/noop/objects/noop_rv32.o",
+          "sha256": "af608866158bfb0303e94516cd0982b08429b8b56722208c5d58b00d7a24c4d8"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "prime-ebpf-short": {
+      "attempt": {
+        "files": {
+          "prime-ebpf-short.json.gz": "27674882bce19de557a1475d41c56c16e5e4bc91b031aabee356f80a08c624d3"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "prime.7z",
+        "archive_sha256": "a27fc3335e856700323de10887438f8a4a134dd5c2ab67f67e455acf714fe4a7",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/prime/images/ebpf.json",
+          "sha256": "96168234147f55f707cfa7c55bed468d08d6a72fc26e0dd2ce1fcc326a929afb"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/prime/objects/prime_bpf.o",
+          "sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3"
+        },
+        "left_xdp_sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
+        "manifest_sha256": "31f378ef5592538da0f1e54b551b01fbdc64ff9c2ae12b8457bd25cbad0ac806",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/prime/images/ebpf.bin",
+          "sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "prime-jit-short": {
+      "attempt": {
+        "files": {
+          "prime-jit-short.json.gz": "2504b9f305d3a6456b67de971a969fc032e3478887054e11d668e25ab8684098"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "prime.7z",
+        "archive_sha256": "a27fc3335e856700323de10887438f8a4a134dd5c2ab67f67e455acf714fe4a7",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/prime/images/jit.json",
+          "sha256": "2350b8b84a1fb231ca9c42499d9bf4cfa4685cce53258b24b07e7234339b5ff8"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/prime/objects/prime_bpf.o",
+          "sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3"
+        },
+        "left_xdp_sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
+        "manifest_sha256": "4c0ade897b63cb8541fa99d9bc85df0f613c4c040add2ac0ef8412e7fe15f665",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/prime/images/jit.bin",
+          "sha256": "a4fdd95248b839e0ee3e7f79967b7b7810af8cf0a2dd212176c6b863418defca"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "prime-llvm-aot-short": {
+      "attempt": {
+        "files": {
+          "prime-llvm-aot-short.json.gz": "0e35ad28e88aef368b9cad0aeaac5ceb028c178e3490a8c19f387e9c6f632f4b"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "prime.7z",
+        "archive_sha256": "a27fc3335e856700323de10887438f8a4a134dd5c2ab67f67e455acf714fe4a7",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/prime/images/llvm-aot.json",
+          "sha256": "ccb91b04a83bdbcc2b54a4fe8e6840a0dc1a958d2a7fdbeb3f89c38748ceb2be"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/prime/objects/prime_bpf.o",
+          "sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3"
+        },
+        "left_xdp_sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
+        "manifest_sha256": "90af8f3576041f4122a5fd8a3a286884ef49707d8429fffd8e038726c75b5975",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/prime/images/llvm-aot.bin",
+          "sha256": "dd5249397364e2af9e00fe9edac3d135eaf01fd974838801b540bf7e2ab57aba"
+        },
+        "right_object": {
+          "path": "artifacts/prime/objects/prime_rv32.o",
+          "sha256": "e8c5f39468fab0403baf8b65af2ee1bff8fbd67ed31c22c64cbfe84598d7bd7b"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "strcmp-ebpf-short": {
+      "attempt": {
+        "files": {
+          "strcmp-ebpf-short.json.gz": "18ed3ec060245296922e4925491d3d4bfbb5877b753be3d3911c166bee9a5772"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "strcmp.7z",
+        "archive_sha256": "140f9728182e54577470f4f32c7ea41dfbf40e19a6c39aaba6db88cfbcd5d50f",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/strcmp/images/ebpf.json",
+          "sha256": "328e82a695a1a6c770ea22007f6cf831192beb43a30e29b6fed7780337890e87"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/strcmp/objects/strcmp_bpf.o",
+          "sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b"
+        },
+        "left_xdp_sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
+        "manifest_sha256": "53785e238a401c685b6cb4ce72d803967c8bc0cd814df306adf35017865c0367",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "entry": "0",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/strcmp/images/ebpf.bin",
+          "sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "strcmp-jit-short": {
+      "attempt": {
+        "files": {
+          "strcmp-jit-short.json.gz": "58514665fdf1d1895f2f94e6f480d76700bd419fe010e3083325b838da294422"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "strcmp.7z",
+        "archive_sha256": "140f9728182e54577470f4f32c7ea41dfbf40e19a6c39aaba6db88cfbcd5d50f",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/strcmp/images/jit.json",
+          "sha256": "0f3458fbea24c1bb1580bb793b2920bc29e2efc4349e1687d8ef86a6c7429fac"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/strcmp/objects/strcmp_bpf.o",
+          "sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b"
+        },
+        "left_xdp_sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
+        "manifest_sha256": "e03b6a66aeca84ffb43110e9e51f4c43f2fe1830b2201ec320c5f845d1a729d8",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/strcmp/images/jit.bin",
+          "sha256": "c88172b314b33207fa54a5cfcea283a5c238833641f050be6beade623ed71b12"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    },
+    "strcmp-llvm-aot-short": {
+      "attempt": {
+        "files": {
+          "strcmp-llvm-aot-short.json.gz": "390954f4b611529a48932ac3d972ada312a9076b8f195be9a9f2ee5152dd09f4"
+        },
+        "summary": {
+          "independently_rechecked_queries": 8,
+          "obligations": [],
+          "standalone_replay": false,
+          "verdict": "equivalent"
+        },
+        "verify_timeout_seconds": 60
+      },
+      "input": {
+        "archive": "strcmp.7z",
+        "archive_sha256": "140f9728182e54577470f4f32c7ea41dfbf40e19a6c39aaba6db88cfbcd5d50f",
+        "contract": {
+          "max_packet_length": 0
+        },
+        "layout": {
+          "path": "artifacts/strcmp/images/llvm-aot.json",
+          "sha256": "af20a44240ba6150b6897af82ffd671cf79778fe7becf7e543a398fea3f41191"
+        },
+        "left": {
+          "binding": {
+            "entry": "xdp",
+            "isa": "ebpf",
+            "packet_base": 131072
+          },
+          "model": "ebpf-xdp.ir",
+          "path": "artifacts/strcmp/objects/strcmp_bpf.o",
+          "sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b"
+        },
+        "left_xdp_sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
+        "manifest_sha256": "7f04722820759b0bffcfcff10b072d2ffb93fb9ae1eeeda7df71255e48c27784",
+        "proof_inputs": {},
+        "required_observation": "in_place_response",
+        "right": {
+          "binding": {
+            "code_base": 0,
+            "ctx_base": 196608,
+            "entry": "0",
+            "isa": "rv32",
+            "packet_base": 131072,
+            "stack_top": 262144
+          },
+          "model": "rv32-xdp.ir",
+          "path": "artifacts/strcmp/images/llvm-aot.bin",
+          "sha256": "260030ce1ed2428b10c263aac92b53ca3a8073a56843098d432836f1e87aebf0"
+        },
+        "right_object": {
+          "path": "artifacts/strcmp/objects/strcmp_rv32.o",
+          "sha256": "6b52c2788b89dc28bed0525837d8ef9a95f2d235cb72de29e4ae047e76abc1e3"
+        },
+        "verifier_observation": "packet_delivery"
+      },
+      "status": "pending"
+    }
+  }
+}

@@ -18,9 +18,9 @@ python3 scripts/release_ledger.py prove ARCHIVES OUTPUT --row just_drop-ebpf --s
 python3 scripts/release_ledger.py check ARCHIVES OUTPUT --support SUPPORT --generated GENERATED
 ```
 
-`--binary` 指定调用者信任的普通验证器，默认是 `target/release/sailspan`。逐组的源级检查通常使用同一二进制。可用 `--source-binary PATH` 指定单独构建且已核对来源的证明检查器。回执包含实际执行的证明检查器哈希；最终检查重跑双方，比较重建的完整回执。模型、输入绑定或普通验证器版本变化时从新目录初始化。
+`--binary` 指定调用者信任的普通验证器，默认是 `target/release/sailspan`。逐组的源级检查通常使用同一二进制。可用 `--source-binary PATH` 指定单独构建且已核对来源的证明检查器。其生成的 Sail、Rocq 理论与支持库、符号模型与适配器必须匹配已审查的版本集合；扩展方法时须复核变更的命题与依赖，再更新 [模型和理论哈希](../scripts/release_checks/whole_image_v1.json)。回执包含实际执行的证明检查器哈希；最终检查重跑双方，比较重建的完整回执。模型、输入绑定或普通验证器版本变化时从新目录初始化。
 
-`run` 完成一行即原子替换账本，证据先写入 `evidence/<sha256>.json.gz`。重复运行默认续做未尝试的行。超时或错误保留原行，使用 `--row` 和 `--retry` 可用新预算重试；重试会撤下该行旧的正式结论。进程锁避免并发写入互相覆盖。`inspect` 重建固定行集、核对文件内容与报告中的机器、ABI 和原域，返回成功表示账本完整。`prove` 只在证明及符号报告均通过复验后保存正式结论。`check` 从头检查提交的终态证据，任一原域行或短包缺证即返回非零。输出中的 accepted 是本次实际复验的数量。
+`run` 完成一行即原子替换账本，证据先写入 `evidence/<sha256>.json.gz`。重复运行默认续做未尝试的行。超时或错误保留原行，使用 `--row` 和 `--retry` 可用新预算重试；重试会撤下该行旧的正式结论。单次 verify、replay 和 check-certificate 的时限为 `--timeout`，每次 Z3 为 `--solver-timeout`，同一行的子进程共用 `--row-timeout` 总预算。超时会清理该调用并保存阶段。进程锁避免并发写入互相覆盖。`inspect` 重建固定行集、核对文件内容与报告中的机器、ABI 和原域，返回成功表示账本完整。`prove` 只在证明及符号报告均通过复验后保存正式结论。`check` 从头检查提交的终态证据，任一原域行或短包缺证即返回非零。输出中的 accepted 是本次实际复验的数量。
 
 ## 旧门槛及证据承接
 

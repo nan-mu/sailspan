@@ -1,0 +1,44 @@
+{
+  "adapter_sources": {
+    "model/upstream/ebpf-adapter.sail": "4a601428482a08c437ff3c987d797e1f55177850130b0248eed6d86920dec299",
+    "model/upstream/ebpf-memory.sail": "eb97709cc91551cd80cf58d7d0064b1d11d0d9bd6a72afda715d7f1b1b8fd58d",
+    "model/upstream/ebpf-project.patch": "75d3f3d3557cfa4a9599b242b4d2896675f55f2f53a7c5a5459fd5683c664118",
+    "model/upstream/xdp-environment.sail": "83a6684539846f5bd76f8739edbfcc52abebc4927c2064bc79f406e736f6d2ea",
+    "proof/production/support-sources.sha256": "35184bdd5159e6dfc4697b13ed51eca47687ec7f558eab1a8ffc005612c0a246"
+  },
+  "candidate": {
+    "generated": [
+      [
+        "ebpf_xdp_types",
+        "8b1bcd1197d837ee075c52a50f1d16a9e1b2a3325d1b986462d1360d9cf57990"
+      ],
+      [
+        "ebpf_xdp",
+        "fa18ff67676764d974a1cff53c9c55c7eb1cdc03295e0040ca34dea708ec7b0e"
+      ]
+    ],
+    "input_contract": "all typed states satisfying the recorded per-side preconditions",
+    "rocq": "9.2 5.2.1",
+    "rules": {
+      "BlockSummary.v": "15cf2a23983a094ef777655b51b7c6091748b7ac2ef2c01533b559e6cce37c98",
+      "CompactLoop.v": "7f90f8f613e87374e683541f0f4981037bf7f34138ff5a9feddcd5a19a5de0b7",
+      "FirstWrite.v": "8789cfa3922212a708e3d8dffd643c5a71440f2fee2194ae58105f8d9409e18b",
+      "production/DropImage.v": "e651cbaa4b6df84f324c95a5719c7cfb67cb28c3403b5deb72e2abfc04228646",
+      "production/Ebpf.v": "0a6b45bf61697d6a9082f05be3f15b9914deeb71225585557829bd9f841982ed",
+      "production/LoopIteration.v": "058c6a129ce476fdb0caaede3c6bb61ee0e132008c335dff2ce3cda96e160ba5",
+      "production/WholeImage.v": "3a7996df0b115f113229946a1d324bd4b67f3769d86d6b3ac057d715ea0fff17"
+    },
+    "sail": "0.20.3",
+    "schema": "sailspan.sail-summary.v1",
+    "stdlib": {
+      "source_sha256": "2b76ea46179eb2475ccd9f73f48cb49ec9cd18c693f81b9df2046c0e39c739c9",
+      "version": "9.1.0"
+    },
+    "support_sources_sha256": "35184bdd5159e6dfc4697b13ed51eca47687ec7f558eab1a8ffc005612c0a246",
+    "upstream_ebpf": "767a79b954aeec91464303220a65f92008cbdb8f"
+  },
+  "elf_checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
+  "instance_generator_sha256": "bc262cae2d5c704d1dc8477aeae67581e7061ddc50890c2a35167af07451749a",
+  "source_revision": "42975da04d1a9a222d70f94f2a1be6f300f2e962",
+  "symbolic_ebpf_model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
+}

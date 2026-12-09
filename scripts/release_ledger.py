@@ -12,7 +12,8 @@ import tomllib
 
 import check_release_matrix as strict
 import release_matrix as matrix
-from release_checks.ledger_proof import source_proof
+from release_checks import ledger_run
+from release_checks.ledger_proof import check_saved_proof, source_proof
 from release_matrix import ASSETS, ROOT, digest, require
 
 
@@ -98,17 +99,13 @@ def new_ledger(bindings):
 
 
 def check_bindings(saved, bindings):
-    expected = new_ledger(bindings)
-    # Attempt data is checked separately against its row's content-addressed files.
+    # Immutable pins are mandatory even for repair. A damaged attempt or
+    # certificate is local to its row and must not block other rows' recovery.
+    fixed = dict(saved)
+    strict.compare(fixed.pop("schema"), SCHEMA, "ledger.schema")
     for group in GROUPS:
-        for name, row in expected[group].items():
-            if name in saved[group]:
-                stored = saved[group][name]
-                row["attempt"] = stored["attempt"]
-                if "source_proof" in stored:
-                    require(stored["status"] == "equivalent", f"{name}: inconsistent proof status")
-                    row.update(source_proof=stored["source_proof"], status="equivalent")
-    strict.compare(saved, expected, "ledger")
+        fixed[group] = {name: row["input"] for name, row in saved[group].items()}
+    strict.compare(fixed, bindings, "ledger")
 
 
 def save(path, data):
@@ -140,9 +137,10 @@ def evidence_file(directory, sha):
     return directory / "evidence" / (sha + ".json.gz")
 
 
-def run_row(binary, pair, timeout, directory):
-    name, summary = matrix.verify(binary, pair, timeout)
-    attempt = {"verify_timeout_seconds": timeout, "summary": summary, "files": {}}
+def run_row(binary, pair, timeout, directory, solver_timeout, row_timeout):
+    name, summary = ledger_run.verify(binary, pair, timeout, solver_timeout, row_timeout)
+    attempt = {"verify_timeout_seconds": timeout, "solver_timeout_seconds": solver_timeout,
+               "row_timeout_seconds": row_timeout, "summary": summary, "files": {}}
     if summary.get("verify_timeout_seconds") is None:
         for suffix in ([".json.gz", ".certificate.json.gz"]
                        if summary["verdict"] == "different" else [".json.gz"]):
@@ -177,12 +175,28 @@ def check_report_input(report, inputs, runtime, name):
         strict.compare(report[side], expected, f"{name}.{side}")
 
 
-def check_attempt(directory, name, row, runtime):
+def check_attempt(directory, name, row, runtime, *, validate_stored_proof=True):
+    require(not (row.keys() - {"input", "attempt", "status", "source_proof", "proof_error"}),
+            f"{name}: unexpected row fields")
+    status = row["status"]
+    require(status in ("pending", "equivalent") and ("source_proof" in row) == (status == "equivalent"),
+            f"{name}: inconsistent proof status")
+    if "proof_error" in row:
+        require(status == "pending" and isinstance(row["proof_error"], str) and row["proof_error"],
+                f"{name}: inconsistent failed proof")
     attempt = row["attempt"]
+    terminal = row["status"] == "equivalent" and validate_stored_proof
+    if terminal:
+        require(isinstance(row.get("source_proof"), dict) and isinstance(attempt, dict)
+                and attempt.get("summary", {}).get("verdict") == "equivalent",
+                f"{name}: incomplete recorded equivalence")
     if attempt is None:
         return
-    require(set(attempt) == {"verify_timeout_seconds", "summary", "files"},
-            f"{name}: malformed attempt")
+    fields = {"verify_timeout_seconds", "summary", "files"}
+    budgets = {"solver_timeout_seconds", "row_timeout_seconds"}
+    require(set(attempt) in (fields, fields | budgets), f"{name}: malformed attempt")
+    for key in budgets & attempt.keys():
+        require(type(attempt[key]) is int and attempt[key] > 0, f"{name}: invalid {key}")
     timeout = attempt["verify_timeout_seconds"]
     require(type(timeout) is int and timeout > 0, f"{name}: invalid time budget")
     summary = attempt["summary"]
@@ -207,6 +221,8 @@ def check_attempt(directory, name, row, runtime):
     if expected:
         report = strict.load(evidence_file(directory, attempt["files"][name + ".json.gz"]))
         check_report_input(report, row["input"], runtime, name)
+        if terminal:
+            check_saved_proof(row["source_proof"], report, row["input"])
         sha = attempt["files"].get(name + ".certificate.json.gz")
         cert = strict.load(evidence_file(directory, sha)) if sha else None
         strict.compare(summary, matrix.verification_summary(report, cert), name + ".summary")
@@ -246,13 +262,14 @@ def main():
     parser.add_argument("--retry", action="store_true", help="rerun previously attempted rows")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument("--row-timeout", type=int, default=900, help="combined external command budget per run row")
     parser.add_argument("--solver-timeout", type=int, default=30)
     parser.add_argument("--source-binary", type=Path, help="independently trusted Rocq consumer (default: --binary)")
     parser.add_argument("--support", type=Path, help="pinned Rocq support source tree")
     parser.add_argument("--generated", type=Path, help="generated Sail Rocq source tree")
     parser.add_argument("--proof-timeout", type=int, default=900)
     args = parser.parse_args()
-    require(min(args.jobs, args.timeout, args.solver_timeout, args.proof_timeout) > 0, "expected positive budgets")
+    require(min(args.jobs, args.timeout, args.solver_timeout, args.proof_timeout, args.row_timeout) > 0, "expected positive budgets")
     require(args.command in ("run", "prove") or not args.row, "row selection requires run or prove")
     require(args.command == "run" or not args.retry, "--retry requires run")
     binary = args.binary.resolve()
@@ -272,27 +289,35 @@ def main():
             ledger = strict.load(ledger_file)
             check_bindings(ledger, bindings)
             rows = {name: row for group in GROUPS for name, row in ledger[group].items()}
-            for name, row in rows.items():
-                check_attempt(directory, name, row, ledger["runtime"])
             selected = set(args.row) if args.row else rows.keys()
             require(not selected - rows.keys(), "unknown row selection")
+            if args.command == "inspect" or (args.command == "run" and not args.retry):
+                for name in selected:
+                    check_attempt(directory, name, rows[name], ledger["runtime"])
             if args.command == "run":
                 with ThreadPoolExecutor(max_workers=args.jobs) as pool:
                     futures = {pool.submit(run_row, binary, rebuilt / f"{name}.pair.json",
-                                           args.timeout, directory): name for name in sorted(selected)
+                                           args.timeout, directory, args.solver_timeout, args.row_timeout): name
+                               for name in sorted(selected)
                                if args.retry or rows[name]["attempt"] is None}
                     for future in as_completed(futures):
                         name = futures[future]
                         try:
-                            rows[name]["attempt"] = future.result()
+                            row = rows[name]
+                            row.pop("source_proof", None)
+                            row.pop("proof_error", None)
+                            row.update(attempt=future.result(), status="pending")
                             check_attempt(directory, name, rows[name], ledger["runtime"])
                         except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
-                            rows[name]["attempt"] = {"verify_timeout_seconds": args.timeout, "files": {},
+                            rows[name]["attempt"] = {"verify_timeout_seconds": args.timeout,
+                                                     "row_timeout_seconds": args.row_timeout,
+                                                     "solver_timeout_seconds": args.solver_timeout, "files": {},
                                                      "summary": {"verdict": "undecided",
                                                                  "run_error": str(error)}}
                             print(f"{name}: failed: {error}", flush=True)
                         rows[name]["status"] = "pending"
                         rows[name].pop("source_proof", None)
+                        rows[name].pop("proof_error", None)
                         save(ledger_file, ledger)
             counts = {}
             for group in GROUPS:
@@ -302,6 +327,8 @@ def main():
                     if args.command not in ("prove", "check") or name not in selected:
                         continue
                     try:
+                        check_attempt(directory, name, row, ledger["runtime"],
+                                      validate_stored_proof=args.command == "check")
                         if args.command == "check":
                             require("source_proof" in row, "no independently checkable terminal proof")
                         proof = check_program(binary, rebuilt / f"{name}.pair.json", row,
@@ -310,9 +337,14 @@ def main():
                             strict.compare(row["source_proof"], proof, name + ".source_proof")
                         else:
                             row.update(status="equivalent", source_proof=proof)
+                            row.pop("proof_error", None)
                             save(ledger_file, ledger)
                         counts[group]["accepted"] += 1
                     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                        if args.command == "prove":
+                            row.update(status="pending", proof_error=str(error))
+                            row.pop("source_proof", None)
+                            save(ledger_file, ledger)
                         print(f"{name}: pending: {error}", flush=True)
             print(json.dumps(counts, sort_keys=True))
             return int(args.command in ("prove", "check") and
