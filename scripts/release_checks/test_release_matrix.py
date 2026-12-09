@@ -250,6 +250,22 @@ class ReportTests(unittest.TestCase):
 
 
 class SummaryTests(unittest.TestCase):
+    def test_ranked_input_can_have_a_bounded_in_place_proof(self):
+        # A ranked candidate in the manifest does not establish induction. The
+        # recorded proof used bounded paths, so its gap/determinism queries matter.
+        report = {"observation": "in_place_response",
+                  "result": {"verdict": "equivalent", "obligations": [],
+                             "counterexample": None, "queries": []}}
+        with tempfile.TemporaryDirectory() as tmp:
+            matrix = Path(tmp)
+            pair = matrix / "copy-jit.pair.json"
+            pair.write_text(json.dumps({"observation": "in_place_response", "ranked_certificate": "ranked.json"}))
+            (matrix / "copy-jit.json.gz").write_bytes(gzip.compress(json.dumps(report).encode()))
+            with patch.object(strict, "run_command", return_value=json.dumps(report)), patch.object(strict, "recheck") as solve:
+                summary = runner.verification_summary(report, None)
+                self.assertEqual(strict.check_row("trusted", pair, matrix, summary, 1, 1), "equivalent")
+                self.assertEqual(solve.call_args.args[-1]["left path coverage gap"], "unsat")
+
     def test_difference_summary_matches_checked_report_and_certificate(self):
         reports = REPORTS.parent.parent / "hardening" / "reports"
         name = "case_mark-llvm-aot"
@@ -287,6 +303,13 @@ class SummaryTests(unittest.TestCase):
             ):
                 with self.subTest(field=field), self.assertRaisesRegex(ValueError, f"summary.{field}"):
                     check({**summary, field: value})
+
+            # A fresh replay on the fixed common input has no obligations.
+            # Other inputs still have a gap in the original verifier report.
+            replay["result"] = dict(report["result"])
+            report["result"]["obligations"] = [{"detail": "other inputs remain uncovered"}]
+            (matrix / f"{name}.json.gz").write_bytes(gzip.compress(json.dumps(report).encode()))
+            self.assertEqual(check({**summary, "obligations": ["other inputs remain uncovered"]}), "different")
 
 
 class SolverTests(unittest.TestCase):

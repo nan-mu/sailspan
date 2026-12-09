@@ -26,7 +26,7 @@
       "production/DropImage.v": "e651cbaa4b6df84f324c95a5719c7cfb67cb28c3403b5deb72e2abfc04228646",
       "production/Ebpf.v": "0a6b45bf61697d6a9082f05be3f15b9914deeb71225585557829bd9f841982ed",
       "production/LoopIteration.v": "058c6a129ce476fdb0caaede3c6bb61ee0e132008c335dff2ce3cda96e160ba5",
-      "production/WholeImage.v": "3a7996df0b115f113229946a1d324bd4b67f3769d86d6b3ac057d715ea0fff17"
+      "production/WholeImage.v": "38f0ec463b82db5885df1310dd405d02bc9374cd9fab66aa7a66faa019e075af"
     },
     "sail": "0.20.3",
     "schema": "sailspan.sail-summary.v1",
@@ -38,7 +38,7 @@
     "upstream_ebpf": "767a79b954aeec91464303220a65f92008cbdb8f"
   },
   "elf_checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
-  "instance_generator_sha256": "bc262cae2d5c704d1dc8477aeae67581e7061ddc50890c2a35167af07451749a",
-  "source_revision": "42975da04d1a9a222d70f94f2a1be6f300f2e962",
+  "instance_generator_sha256": "697a6a8b32d713487c3048c7bc02c76169751a855af3ce2798c433e881de9b15",
+  "source_revision": "8c866df7413f84f28b8043276a5cd92904bc5572",
   "symbolic_ebpf_model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe"
 }

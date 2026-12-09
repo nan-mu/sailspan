@@ -1,9 +1,17 @@
 """Recovery and acceptance controls for the original release ledger."""
 import copy
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 import release_ledger as ledger
-from release_checks.ledger_proof import check_source_kind
+from release_checks import ledger_run
+from release_checks.ledger_proof import check_image_theorems, check_saved_proof, check_source_kind
 
 
 class LedgerTests(unittest.TestCase):
@@ -30,7 +38,6 @@ class LedgerTests(unittest.TestCase):
                 ledger.check_bindings(saved, bindings)
 
     def test_exb2_cannot_discard_the_response_on_an_aborted_return(self):
-        from pathlib import Path
         row = {"input": {"verifier_observation": "packet_delivery",
                          "required_observation": "in_place_response"}, "attempt": None}
         with self.assertRaisesRegex(ValueError, "in-place readback"):
@@ -61,7 +68,6 @@ class SourceProofTests(unittest.TestCase):
         cls.inputs = row["input"]
 
     def test_real_kernel_instance_binds_all_model_and_theory_dependencies(self):
-        from release_checks.ledger_proof import check_saved_proof
         check_saved_proof(self.proof, self.report, self.inputs)
         for field in ("generated", "rules"):
             forged = copy.deepcopy(self.proof)
@@ -77,21 +83,29 @@ class SourceProofTests(unittest.TestCase):
             check_saved_proof(self.proof, changed, self.inputs)
 
     def test_rocq_claim_types_are_bound_independently_of_spacing(self):
-        from release_checks.ledger_proof import check_image_theorems
         receipt = copy.deepcopy(self.proof["receipt"])
         instance = receipt["rocq"]["instance_source"]
         receipt["rocq"]["instance_source"] = instance.replace(" : ", "\n:\n")
         check_image_theorems(self.proof["candidate"], receipt, self.report, self.inputs)
-        receipt["rocq"]["instance_source"] = instance.replace("finishes_unchanged", "returns_constant")
-        with self.assertRaisesRegex(ValueError, "Rocq instance declaration"):
+        receipt["certification"]["sides"][0]["predicate"] = "WholeImage.returns_constant"
+        with self.assertRaisesRegex(ValueError, "certified proposition"):
             check_image_theorems(self.proof["candidate"], receipt, self.report, self.inputs)
+
+    def test_structure_cannot_hide_a_later_first_finish_or_wrong_loader_offset(self):
+        for field, value in (("first_terminal_step", 3), ("file_offsets", [0, 8]),
+                             ("postcondition", "packet_only"), ("terminal_trace", [])):
+            proof = copy.deepcopy(self.proof)
+            proof["receipt"]["certification"]["sides"][0][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "certified proposition"):
+                check_saved_proof(proof, self.report, self.inputs)
+        proof = copy.deepcopy(self.proof)
+        proof["receipt"]["certification"]["dependencies"]["support_sources"].pop()
+        with self.assertRaisesRegex(ValueError, "certified dependencies"):
+            check_saved_proof(proof, self.report, self.inputs)
 
 
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
-        from pathlib import Path
-        import tempfile
-        import shutil
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.directory = Path(self.tmp.name)
@@ -108,14 +122,11 @@ class RecoveryTests(unittest.TestCase):
         shutil.copytree(source / "evidence", self.directory / "evidence")
 
     def invoke(self, operation, *options):
-        import sys
-        from unittest.mock import patch
         args = ["release_ledger", operation, "archives", str(self.directory), *options]
         with patch.object(ledger, "release_bindings", return_value=self.bindings), patch.object(sys, "argv", args):
             return ledger.main()
 
     def test_failed_reproof_withdraws_previous_equivalence_and_records_reason(self):
-        from unittest.mock import patch
         with patch.object(ledger, "check_program", side_effect=ValueError("changed source proof")):
             self.assertEqual(self.invoke("prove", "--row", "just_drop-ebpf"), 1)
         row = ledger.strict.load(self.path)["original"]["just_drop-ebpf"]
@@ -130,7 +141,6 @@ class RecoveryTests(unittest.TestCase):
             self.invoke("inspect")
 
     def test_corrupt_report_does_not_block_another_row_or_its_own_retry(self):
-        from unittest.mock import patch
         data = ledger.strict.load(self.path)
         broken = data["original"]["just_drop-ebpf"]
         sha = broken["attempt"]["files"]["just_drop-ebpf.json.gz"]
@@ -148,21 +158,13 @@ class RecoveryTests(unittest.TestCase):
 
 class TimeoutTests(unittest.TestCase):
     def test_process_is_terminated_by_the_earlier_command_or_row_budget(self):
-        import sys
-        import time
-        from release_checks.ledger_run import command
         for op, remaining in ((0.1, 2), (2, 0.1)):
             start = time.monotonic()
             with self.subTest(op=op, remaining=remaining), self.assertRaisesRegex(TimeoutError, "Z3"):
-                command([sys.executable, "-c", "import time; time.sleep(10)"], "Z3", op, start + remaining)
+                ledger_run.command([sys.executable, "-c", "import time; time.sleep(10)"], "Z3", op, start + remaining)
             self.assertLess(time.monotonic() - start, 2)
 
     def test_z3_replay_and_certificate_share_the_deadline_and_have_operation_budgets(self):
-        import json
-        from pathlib import Path
-        import tempfile
-        from unittest.mock import patch
-        from release_checks import ledger_run
         query = {"purpose": "test", "result": "sat", "smtlib": "(check-sat)"}
         result = {"result": {"queries": [query], "verdict": "different", "counterexample": {}}}
         for target in ("Z3", "replay", "check-certificate"):

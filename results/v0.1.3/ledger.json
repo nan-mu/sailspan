@@ -4,8 +4,10 @@
     "bsort-ebpf": {
       "attempt": {
         "files": {
-          "bsort-ebpf.json.gz": "0f43bb4c3b19f3f2500aa7486755424f5f152b7089dfed596fa7dfdbdeec017d"
+          "bsort-ebpf.json.gz": "36e3a1f2a3554350c96855e51c2540c2e08edbe96d96229b27599463c45bc15b"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 1,
           "obligations": [],
@@ -35,8 +37,9 @@
           "path": "artifacts/bsort/objects/bsort_bpf.o",
           "sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
-        "manifest_sha256": "55db733aed97196204477fd39e973e7e3da01d119bdff6634dadad1c6cf43248",
+        "manifest_sha256": "e03367b4ec92307d81e6133e4226749a955415c6378e63b968c65096e638c230",
         "proof_inputs": {
           "bsort-ranked.json": "3ce9f1909b88f09f9a4d0e71d641136795f31431c8dd4f7b27bd135b7a90d4f6"
         },
@@ -51,13 +54,15 @@
           "path": "artifacts/bsort/images/ebpf.bin",
           "sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "bsort-jit": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -87,9 +92,13 @@
           "path": "artifacts/bsort/objects/bsort_bpf.o",
           "sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
-        "manifest_sha256": "6e1d00b6747503f1c3d6dbcd8f45fc35b48494063f77309eb6ead9af5288e955",
-        "proof_inputs": {},
+        "manifest_sha256": "cab1f92316fc2e87bf8757e8484fd1acfb73031f4a6160b15d060648d91ddbbb",
+        "proof_inputs": {
+          "bsort-jit.boundaries.json": "2e5d32b9d0ea22e417bc70ccb591c9b2970124d752334d1bbfc3e4387820b5f8",
+          "bsort-ranked.json": "3ce9f1909b88f09f9a4d0e71d641136795f31431c8dd4f7b27bd135b7a90d4f6"
+        },
         "required_observation": "in_place_response",
         "right": {
           "binding": {
@@ -104,13 +113,15 @@
           "path": "artifacts/bsort/images/jit.bin",
           "sha256": "f2907e050496c3013d2f6cb91cb944343257ad9746248a939835ca727030f236"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "bsort-llvm-aot": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -140,8 +151,9 @@
           "path": "artifacts/bsort/objects/bsort_bpf.o",
           "sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
-        "manifest_sha256": "2c3d8d0b6d4159235fad5fad536fb0a89064441e58c2b4c6593632e05f8b69e2",
+        "manifest_sha256": "dcad02f71d585dbe99add1aef4c1a60e101b3c097420615dcd61a7676a0715a3",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -161,15 +173,17 @@
           "path": "artifacts/bsort/objects/bsort_rv32.o",
           "sha256": "82d5cf09d2adcb2d5ad3c7472139bf21a4cedc3589b413c8385b940e2a169a4f"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "case_mark-ebpf": {
       "attempt": {
         "files": {
-          "case_mark-ebpf.json.gz": "df4103f3c4cf61d05078fe3088ace3a7a6bc3bc5e0e1d4df457e45b0065c3621"
+          "case_mark-ebpf.json.gz": "e7dc2523d601ecf74e9d10bcd4a8ac544230817e6a8772c463f64abf1bf72bac"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 56,
           "obligations": [],
@@ -197,6 +211,7 @@
           "path": "artifacts/case_mark/objects/case_mark_bpf.o",
           "sha256": "c5221fd76485efd93fe716b764f47c06d10bb3ef2225bbce8a27be40c73c2089"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "c28116cc0955e5cd627fc084dbc313bcc918b9012c0e8ae8e51ad36c89954b52",
         "manifest_sha256": "3228e8799b2dd93781436c369c766ba81b2e0a53be62b6b1d34f8cd04e542f73",
         "proof_inputs": {},
@@ -217,6 +232,8 @@
     "case_mark-jit": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -245,6 +262,7 @@
           "path": "artifacts/case_mark/objects/case_mark_bpf.o",
           "sha256": "c5221fd76485efd93fe716b764f47c06d10bb3ef2225bbce8a27be40c73c2089"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "c28116cc0955e5cd627fc084dbc313bcc918b9012c0e8ae8e51ad36c89954b52",
         "manifest_sha256": "d322f3dd4849c4920e092ea5fda115d78061de8e03f8dee303f63b7f451d74fc",
         "proof_inputs": {},
@@ -268,6 +286,8 @@
     "case_mark-llvm-aot": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -296,6 +316,7 @@
           "path": "artifacts/case_mark/objects/case_mark_bpf.o",
           "sha256": "c5221fd76485efd93fe716b764f47c06d10bb3ef2225bbce8a27be40c73c2089"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "c28116cc0955e5cd627fc084dbc313bcc918b9012c0e8ae8e51ad36c89954b52",
         "manifest_sha256": "d217f50dd86440d5556538e916fdeebef374dd720c3deac354c8f90166dffa5c",
         "proof_inputs": {},
@@ -323,8 +344,10 @@
     "case_swap-ebpf": {
       "attempt": {
         "files": {
-          "case_swap-ebpf.json.gz": "b60034e219d446d3000b0de9442736c6e1e2b75b1bef068939440c180dba99fa"
+          "case_swap-ebpf.json.gz": "b1f42ca0c83e4a54c6f329247160577901873c17b4ffb160785913ad534b687e"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 56,
           "obligations": [],
@@ -352,6 +375,7 @@
           "path": "artifacts/case_swap/objects/case_swap_bpf.o",
           "sha256": "767ac03cf52895999c771e58d3a0e481f48cbaaba0d687da1e9df809f44a6544"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "548d7905123915447f7db99c5d6fd603a624b5172e793b4c0f9d24796dd79b3c",
         "manifest_sha256": "476808f186e81b26404c8c3d6f623cb77bf9a2dc2530ee0064d7d9eaf4a0154f",
         "proof_inputs": {},
@@ -372,6 +396,8 @@
     "case_swap-jit": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -400,6 +426,7 @@
           "path": "artifacts/case_swap/objects/case_swap_bpf.o",
           "sha256": "767ac03cf52895999c771e58d3a0e481f48cbaaba0d687da1e9df809f44a6544"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "548d7905123915447f7db99c5d6fd603a624b5172e793b4c0f9d24796dd79b3c",
         "manifest_sha256": "44c57fba4e9c64851b7fd443b989b6bb56f3fed5572eccfaf715e39d939b1314",
         "proof_inputs": {},
@@ -423,6 +450,8 @@
     "case_swap-llvm-aot": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -451,6 +480,7 @@
           "path": "artifacts/case_swap/objects/case_swap_bpf.o",
           "sha256": "767ac03cf52895999c771e58d3a0e481f48cbaaba0d687da1e9df809f44a6544"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "548d7905123915447f7db99c5d6fd603a624b5172e793b4c0f9d24796dd79b3c",
         "manifest_sha256": "c8dfaeffb5477e21e53b1f4520c06ce7d2bed27ba7405326e0cf198a00957fdc",
         "proof_inputs": {},
@@ -478,8 +508,10 @@
     "copy-ebpf": {
       "attempt": {
         "files": {
-          "copy-ebpf.json.gz": "1230848c729cc175397aed8683aed12743ec2b8588cd0b2c931ef003601f610c"
+          "copy-ebpf.json.gz": "d08ef04b2dcb39932b6da90dc4dccdb159e11ebe9e75df47dd597c95068a5871"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 1,
           "obligations": [],
@@ -509,8 +541,9 @@
           "path": "artifacts/copy/objects/copy_bpf.o",
           "sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
-        "manifest_sha256": "f619fafd282646fdd1d795927c6399af52d96a2eceef96c3ecf76d40ba24b11d",
+        "manifest_sha256": "61681f64befefba0ee42a65a0fdbed475e49058b67592756ac0f95eb98d0af9e",
         "proof_inputs": {
           "copy-ranked.json": "1ed4170f262fc74273fc8694902d442391d9f9fef49ad1cfd0fc2e590ffc37a9"
         },
@@ -525,13 +558,15 @@
           "path": "artifacts/copy/images/ebpf.bin",
           "sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "copy-jit": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -561,9 +596,13 @@
           "path": "artifacts/copy/objects/copy_bpf.o",
           "sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
-        "manifest_sha256": "f0f290087537199439429541ca43b6728078e35ad3c2970182361b322165528b",
-        "proof_inputs": {},
+        "manifest_sha256": "56aad693344a6366240e8062a4bd7148c3a3c279d4973de49adb102acc2bf2d8",
+        "proof_inputs": {
+          "copy-jit.boundaries.json": "5c55ebca9cb2f59df63ece3d6d611e8e0714f1b9af696947cb2bd879eea0d5c7",
+          "copy-ranked.json": "1ed4170f262fc74273fc8694902d442391d9f9fef49ad1cfd0fc2e590ffc37a9"
+        },
         "required_observation": "in_place_response",
         "right": {
           "binding": {
@@ -578,13 +617,15 @@
           "path": "artifacts/copy/images/jit.bin",
           "sha256": "749f4db5282f16a414198c2db7e3dd2f5fd556a28c3edb7b46d12f58a09b2aaf"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "copy-llvm-aot": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -614,8 +655,9 @@
           "path": "artifacts/copy/objects/copy_bpf.o",
           "sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
-        "manifest_sha256": "2c8c4d3ba13b03186334826b05c04acff2af760b69c5f1ede529f724b676eeb8",
+        "manifest_sha256": "8f97dd6fb949754ede49c809c703a2eacfb5a6e196aa91d74f843ea9b0e3d75d",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -635,27 +677,21 @@
           "path": "artifacts/copy/objects/copy_rv32.o",
           "sha256": "88874ce94c99209d4ae6b620cb4233bc6425d938337b15cb1fdebf673993efcb"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "firewall-ebpf": {
       "attempt": {
-        "files": {
-          "firewall-ebpf.json.gz": "968866a505c8aa93a94c9f76f5ebb0524c8a31f50f689711df59563e4b1442da"
-        },
+        "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
-          "independently_rechecked_queries": 16,
           "obligations": [
-            "left: packet delivery has no observation rule for helper_call",
-            "left: packet delivery has no observation rule for helper_call",
-            "right: packet delivery has no observation rule for helper_call",
-            "right: packet delivery has no observation rule for helper_call",
-            "left completed paths do not cover the contract",
-            "right completed paths do not cover the contract"
+            "verify did not produce a complete report"
           ],
-          "standalone_replay": false,
-          "verdict": "undecided"
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
         },
         "verify_timeout_seconds": 60
       },
@@ -689,8 +725,25 @@
           "path": "artifacts/firewall/objects/firewall_bpf.o",
           "sha256": "4174b6d8c3f13d9848a2c0cdd7c40718cd66ef9c5e56e12fe986d2ceca7022f8"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "0858937fdd6cadc0b88104410c5aea8fad4678bd92c68d0000a23aa27a589928",
         "manifest_sha256": "9d0e368cb3dbe0dbc5d13ff7b94bb08ac20ed249e87cd022ed6a03da3b3e5cbf",
+        "map_observation": {
+          "control_plane_reads": "after_release",
+          "host": "nan-mu/xpost",
+          "preserve": [
+            "map_identity",
+            "boundary_order",
+            "committed_contents"
+          ],
+          "profile": "exclusive_ingress_lease",
+          "revision": "9cb03b795c8d45c5d107cf8e63b90dca6f1dcb56",
+          "state_at": [
+            "visible_helper",
+            "termination",
+            "fault"
+          ]
+        },
         "proof_inputs": {},
         "required_observation": "packet_delivery",
         "right": {
@@ -714,6 +767,8 @@
     "firewall-jit": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -753,8 +808,25 @@
           "path": "artifacts/firewall/objects/firewall_bpf.o",
           "sha256": "4174b6d8c3f13d9848a2c0cdd7c40718cd66ef9c5e56e12fe986d2ceca7022f8"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "0858937fdd6cadc0b88104410c5aea8fad4678bd92c68d0000a23aa27a589928",
         "manifest_sha256": "964c8cd05f7330b077527bf13fa54362792be70bb3c43891cdbf93e8bc23fd84",
+        "map_observation": {
+          "control_plane_reads": "after_release",
+          "host": "nan-mu/xpost",
+          "preserve": [
+            "map_identity",
+            "boundary_order",
+            "committed_contents"
+          ],
+          "profile": "exclusive_ingress_lease",
+          "revision": "9cb03b795c8d45c5d107cf8e63b90dca6f1dcb56",
+          "state_at": [
+            "visible_helper",
+            "termination",
+            "fault"
+          ]
+        },
         "proof_inputs": {},
         "required_observation": "packet_delivery",
         "right": {
@@ -782,6 +854,8 @@
     "firewall-llvm-aot": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -821,8 +895,25 @@
           "path": "artifacts/firewall/objects/firewall_bpf.o",
           "sha256": "4174b6d8c3f13d9848a2c0cdd7c40718cd66ef9c5e56e12fe986d2ceca7022f8"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "0858937fdd6cadc0b88104410c5aea8fad4678bd92c68d0000a23aa27a589928",
         "manifest_sha256": "82a8068a9ec6cd7c664a19a45d5759c4a47c384805e77b606d6f023d076a10ac",
+        "map_observation": {
+          "control_plane_reads": "after_release",
+          "host": "nan-mu/xpost",
+          "preserve": [
+            "map_identity",
+            "boundary_order",
+            "committed_contents"
+          ],
+          "profile": "exclusive_ingress_lease",
+          "revision": "9cb03b795c8d45c5d107cf8e63b90dca6f1dcb56",
+          "state_at": [
+            "visible_helper",
+            "termination",
+            "fault"
+          ]
+        },
         "proof_inputs": {},
         "required_observation": "packet_delivery",
         "right": {
@@ -854,8 +945,10 @@
     "fletcher32-ebpf": {
       "attempt": {
         "files": {
-          "fletcher32-ebpf.json.gz": "568f3918fe5a6ea5d874d2cc170ccb8291a0c4d77b42123337b2c99e6734efe4"
+          "fletcher32-ebpf.json.gz": "8377be0b60cb72b231ca108e081c059a81df6977bd64537b2d1d44ef8fc4dc37"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 1,
           "obligations": [],
@@ -885,8 +978,9 @@
           "path": "artifacts/fletcher32/objects/fletcher32_bpf.o",
           "sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
-        "manifest_sha256": "47a03bd6b6bc0011e5373ba080347d42a46da33d1a2208406ba29b88946ad7af",
+        "manifest_sha256": "ad326e746f99a852739f38aa2cc3a9c34b2f414240d1f66086ed9f7b9d3f5021",
         "proof_inputs": {
           "fletcher32-ranked.json": "55aa2cfd34b3b841a89bbc9d5fc6ca7c70482db081bee0f33101505c35f79221"
         },
@@ -901,13 +995,15 @@
           "path": "artifacts/fletcher32/images/ebpf.bin",
           "sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "fletcher32-jit": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -937,9 +1033,13 @@
           "path": "artifacts/fletcher32/objects/fletcher32_bpf.o",
           "sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
-        "manifest_sha256": "78c864f7bf8b5eb8656703dd62fa13c2d8fc8c7d8224a64077a329635ae740ff",
-        "proof_inputs": {},
+        "manifest_sha256": "b12694bf52b401ca226d5fdb7d95ef02ce11867da29bef5747fd553e537f2787",
+        "proof_inputs": {
+          "fletcher32-jit.boundaries.json": "23e05597b0028ab66f9294091ab45be997599a13d1b3cad3fdd1ca668b941fd0",
+          "fletcher32-ranked.json": "55aa2cfd34b3b841a89bbc9d5fc6ca7c70482db081bee0f33101505c35f79221"
+        },
         "required_observation": "in_place_response",
         "right": {
           "binding": {
@@ -954,13 +1054,15 @@
           "path": "artifacts/fletcher32/images/jit.bin",
           "sha256": "7b5a8b6d9c42430f92c747953116669aef0cabfa12f9bc9fe6635958962e64be"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "fletcher32-llvm-aot": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -990,8 +1092,9 @@
           "path": "artifacts/fletcher32/objects/fletcher32_bpf.o",
           "sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
-        "manifest_sha256": "df119fffaab2b20a0268259a33991efc8ccb41897a5fb11f80567b8517ba474c",
+        "manifest_sha256": "fe4db5035d17fa1b99170037ebe5f0a84f0d7baa19d4189e099b15c2309e78d3",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -1011,15 +1114,17 @@
           "path": "artifacts/fletcher32/objects/fletcher32_rv32.o",
           "sha256": "014bb4a06deea2645bac6c6c0b2c376b468db5433c47b38b86f0265787d77bf4"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "just_drop-ebpf": {
       "attempt": {
         "files": {
-          "just_drop-ebpf.json.gz": "28c0bb0a2a319fd3c9fa8426c8fce42434630a9533390d408250c84b23a393f7"
+          "just_drop-ebpf.json.gz": "215d33bf38574ba6f3c22fa94968059741abd2512a3c79f8516c69ca1b03eaf2"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -1047,6 +1152,7 @@
           "path": "artifacts/just_drop/objects/just_drop_bpf.o",
           "sha256": "74996f5a3c1b09ae65d269f9429f1091aba4a80dc7bf72463cfd8458a76d229e"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "b30cf65b7e0fa9c76814028c8d2f39f93b3e66144a9ed2a7c6c74fd005ca41d6",
         "manifest_sha256": "91fba8aff39c45a0960e9e0cba51495618487f52288df1e2db1d4339b3463f67",
         "proof_inputs": {},
@@ -1083,7 +1189,7 @@
             "production/DropImage.v": "e651cbaa4b6df84f324c95a5719c7cfb67cb28c3403b5deb72e2abfc04228646",
             "production/Ebpf.v": "0a6b45bf61697d6a9082f05be3f15b9914deeb71225585557829bd9f841982ed",
             "production/LoopIteration.v": "058c6a129ce476fdb0caaede3c6bb61ee0e132008c335dff2ce3cda96e160ba5",
-            "production/WholeImage.v": "3a7996df0b115f113229946a1d324bd4b67f3769d86d6b3ac057d715ea0fff17"
+            "production/WholeImage.v": "38f0ec463b82db5885df1310dd405d02bc9374cd9fab66aa7a66faa019e075af"
           },
           "sail": "0.20.3",
           "schema": "sailspan.sail-summary.v1",
@@ -1170,7 +1276,185 @@
         },
         "receipt": {
           "certification": {
+            "dependencies": {
+              "environment_sources": {
+                "ebpf-adapter.sail": "4a601428482a08c437ff3c987d797e1f55177850130b0248eed6d86920dec299",
+                "ebpf-memory.sail": "eb97709cc91551cd80cf58d7d0064b1d11d0d9bd6a72afda715d7f1b1b8fd58d",
+                "ebpf-project.patch": "75d3f3d3557cfa4a9599b242b4d2896675f55f2f53a7c5a5459fd5683c664118",
+                "xdp-environment.sail": "83a6684539846f5bd76f8739edbfcc52abebc4927c2064bc79f406e736f6d2ea"
+              },
+              "generated": [
+                [
+                  "ebpf_xdp_types",
+                  "8b1bcd1197d837ee075c52a50f1d16a9e1b2a3325d1b986462d1360d9cf57990"
+                ],
+                [
+                  "ebpf_xdp",
+                  "fa18ff67676764d974a1cff53c9c55c7eb1cdc03295e0040ca34dea708ec7b0e"
+                ]
+              ],
+              "sail_commit": "3df54034910b31a1e00d948ee965b2e9603d68e0",
+              "sail_version": "0.20.3",
+              "stdlib_sources_sha256": "2b76ea46179eb2475ccd9f73f48cb49ec9cd18c693f81b9df2046c0e39c739c9",
+              "support_sources": [
+                "1ac74caf2ec9fa595b0e132b1bcfc8fadcff2c3c38fa0bf7cff96fc4f2691d33  stdpp-stdpp-1.13.0/stdpp/options.v",
+                "ae83fe1b4afea452277b786e71d311d4c7e2e9dfa4d499c23831c82dc0722041  stdpp-stdpp-1.13.0/stdpp/base.v",
+                "fa1856ef49e8d59d033b191fc265ee19be2136b4e51ad7e98ae109daafa43530  stdpp-stdpp-1.13.0/stdpp/proof_irrel.v",
+                "0c98fe5650b9f5d0459088a17cc1896b96fd1f5b0020bb9211af4d3ce31619d0  stdpp-stdpp-1.13.0/stdpp/decidable.v",
+                "01624373a2eb8ec8cef86965c0341beff065cf4d4708a04489e735fe18520650  stdpp-stdpp-1.13.0/stdpp/tactics.v",
+                "264a919a227543c989e37e3004e3d14e60236f3e66b616d4c1934b5add72b4a4  stdpp-stdpp-1.13.0/stdpp/option.v",
+                "5d4b3d0463a0a9527a624914c365d2111718ca46b710afbc8c8efdd6fbee87db  stdpp-stdpp-1.13.0/stdpp/well_founded.v",
+                "babf58c900695bd7ee5c2379a63cecc7f071eb1db9d540303743e12ef28d8223  stdpp-stdpp-1.13.0/stdpp/numbers.v",
+                "354629707f9b6e1ff095e391265f86056e2b13675c3e9bff169ee79ac967fefc  stdpp-stdpp-1.13.0/stdpp/list_basics.v",
+                "7e6c850cd5cbaf22a5fc63a52b2065b31724dadeb8aae71997d8b7cb24c2f3ef  stdpp-stdpp-1.13.0/stdpp/list_relations.v",
+                "74b7b39a47bbff19b2b5724e42688c61addfb769926e4ff17f40de0c1aae810c  stdpp-stdpp-1.13.0/stdpp/list_monad.v",
+                "8d3876287a4a30a1a643cad30211c8495ec5a0920c42761c8756362c87e2b891  stdpp-stdpp-1.13.0/stdpp/list_misc.v",
+                "edd208ae1f67cbb22c569ba775abbbcaf6ddf5d104be448c0c44108f78d7be79  stdpp-stdpp-1.13.0/stdpp/list_tactics.v",
+                "ccb5790f8d2a7196c8ff1da1439cd60f9a6ac69637a4172ad9b03bceb5f04494  stdpp-stdpp-1.13.0/stdpp/list_numbers.v",
+                "0dd16299ba4865bee602153a66711281c7347dd5fd951ad082809ce6dc011f9a  stdpp-stdpp-1.13.0/stdpp/list.v",
+                "a4a514b92bb5a9018c98ed523f5f20d71ef39971b77116771b967da36cf09459  stdpp-stdpp-1.13.0/stdpp/fin.v",
+                "cba1fd2040205035a243d986f4906769633d04d163d58b5e20578536d967602e  stdpp-stdpp-1.13.0/stdpp/countable.v",
+                "14bec6e9e2e47d986edd31556d1e3a5fc184dfbbd973ed178bf03755aa6c30c3  stdpp-stdpp-1.13.0/stdpp/strings.v",
+                "31e24cea21763c0e373bfbbfb8ce37b0c32e7a7a8ce4a786350c47391beda74a  coq-sail-0.20.3/src-stdpp/Inhabited.v",
+                "46a81e309964850ba2389d8a898ab3febd6242a22649b02716ce31763bdaa6e9  coq-sail-0.20.3/src-stdpp/TypeCasts.v",
+                "015598c55c5609446bf9e71ebbd70a918d4118a056092a1098ea998b6813e614  coq-sail-0.20.3/src-stdpp/Instr_kinds.v",
+                "e9cf76bc0e4caf728e15341c64c8c6b7b5168f26868888b54a279a57a1c5e6d1  coq-sail-0.20.3/src-stdpp/MachineWordInterface.v",
+                "25bf574ac6f33f5aed13a453288c500cd278ba5182cdc1cc8595a3c19edb14e8  stdpp-stdpp-1.13.0/stdpp/vector.v",
+                "b66861c8d0b40ae990662d8759bd202819f1d01a6da5a1e588754f879822915f  stdpp-stdpp-1.13.0/stdpp/finite.v",
+                "2fb3e429545c82fc342b258fa8158ef22d2c6dea1db60bab98d608f9b5b7a76e  stdpp-stdpp-1.13.0/stdpp_bitvector/definitions.v",
+                "3b85180d38707e09ce0da0ed7bc849a70eb686db0bc6127f37d93d235ce9e922  coq-sail-0.20.3/src-stdpp/MachineWord.v",
+                "e13236ee643d3a1fc048113f6773ff316033d26d0d13aa068a3290dd878cc310  coq-sail-0.20.3/src-stdpp/Values.v",
+                "d18d69331e1f567eab2662d85b4d9d1f4bb178b8a243c8f0eb335847e458384f  coq-sail-0.20.3/src-stdpp/Instances.v",
+                "483372be1a6b014c0359237dcf1316c2af9a8f42ae7d96928acea0feed987130  coq-sail-0.20.3/src-stdpp/String.v",
+                "46cdc76edee7689f1f3948d596cff0e1ec942bd66aa4cb4249fc5ab91136c65b  coq-sail-0.20.3/src-stdpp/Prompt_monad.v",
+                "1c7e86405aec871055e9d0925cd064456e4aec12c20c39107ef5a5cc609d3d96  coq-sail-0.20.3/src-stdpp/Prompt.v",
+                "800f148d143704698c74fb1c7a95d086bf342560dcd4a544ada66e929e3d2d4d  coq-sail-0.20.3/src-stdpp/Operators_mwords.v",
+                "cb1ea519a71ae13a4294c4343672bed7fd79c4c0eeb68ca19f3e186f436bdca9  coq-sail-0.20.3/src-stdpp/State_monad.v",
+                "414f6bcb07b6d105b7a69164763af97227fdbf70756a8e3245b042112e0f130f  coq-sail-0.20.3/src-stdpp/State.v",
+                "5665a2ec3a347c95ceff4232d7da87f3f8fdb17dc836cef37e2253201bc3aedb  coq-sail-0.20.3/src-stdpp/Undefined.v",
+                "24adf50003085eec9df60175646ac7e5de8517e329541d27973ba61830e3b970  coq-sail-0.20.3/src-stdpp/Base.v",
+                "0941d8c0dc1da7a3a63331645a363239a27f6842d46ed947903b409bb4cc1d80  coq-sail-0.20.3/src-stdpp/Real.v",
+                "deed5d1de855eb620b57e673f11515f12024b127fc8a21ec6d4dc6e773ad6150  coq-sail-0.20.3/src-stdpp/GenericValue.v",
+                "47a09359c2687568a31de1aea71a83eba05dc3a87d8e430a230eb85072be9c51  coq-sail-0.20.3/src-stdpp/ConcurrencyInterfaceTypes.v",
+                "a4c62a54d28c2f04f0d7a4a5d8f196d0314c09413eb067fe1ce2b5e69c0ad2dd  coq-sail-0.20.3/src-stdpp/ConcurrencyInterface.v",
+                "86b823e71fd1e420f53ecd8e7890418e0286c0ff5904bfeeb3763e2a2240bd9a  coq-sail-0.20.3/src-stdpp/ConcurrencyInterfaceTypesV2.v",
+                "8080bff5d18c305aef857400940dcf1afd335f98237c4cedf03ec03496a42695  stdpp-stdpp-1.13.0/stdpp_bitvector/tactics.v",
+                "df681f1cd64119623b99f489cb931d1ee08d53275c9583c178c02e7af331f0ba  stdpp-stdpp-1.13.0/stdpp/orders.v",
+                "320ae625ff96c2370f448bcdcd2da089dce380281939f487af42203bb2b6f8e9  stdpp-stdpp-1.13.0/stdpp/sets.v",
+                "f97ff28950549b2a22121751266dadee66ad71da7b81faab1aa327f8dc8ac39d  stdpp-stdpp-1.13.0/stdpp/relations.v",
+                "bd3049072f398a7b6d9b3d698df4034783c8e2489ca97c94b3f5b6d6f589fa7b  stdpp-stdpp-1.13.0/stdpp/pretty.v",
+                "92d3e9e43b7acdc34b180602aeab67ec3dcf13111952c25e1a06ce6008460963  coq-sail-0.20.3/src-stdpp/ConcurrencyInterfaceV2.v",
+                "6cce7573ac04e7b9c3a6529541f4a9d3036ebf29b4dacd0bb8ec75eb51878c98  coq-sail-0.20.3/src-stdpp/ConcurrencyInterfaceBuiltinsV2.v",
+                "c8e4409e1899ba05ee98376fb5d6c81905845cef37ffb3fcc646adc42efb9562  coq-sail-0.20.3/src-stdpp/State_lifting.v"
+              ],
+              "theories": {
+                "BlockSummary.v": "15cf2a23983a094ef777655b51b7c6091748b7ac2ef2c01533b559e6cce37c98",
+                "CompactLoop.v": "7f90f8f613e87374e683541f0f4981037bf7f34138ff5a9feddcd5a19a5de0b7",
+                "FirstWrite.v": "8789cfa3922212a708e3d8dffd643c5a71440f2fee2194ae58105f8d9409e18b",
+                "production/DropImage.v": "e651cbaa4b6df84f324c95a5719c7cfb67cb28c3403b5deb72e2abfc04228646",
+                "production/Ebpf.v": "0a6b45bf61697d6a9082f05be3f15b9914deeb71225585557829bd9f841982ed",
+                "production/LoopIteration.v": "058c6a129ce476fdb0caaede3c6bb61ee0e132008c335dff2ce3cda96e160ba5",
+                "production/WholeImage.v": "38f0ec463b82db5885df1310dd405d02bc9374cd9fab66aa7a66faa019e075af"
+              },
+              "upstream_ebpf": "767a79b954aeec91464303220a65f92008cbdb8f"
+            },
+            "input_contract": {
+              "fixed_bytes": {},
+              "fixed_inputs": {},
+              "map": null,
+              "max_packet_length": 1518,
+              "min_packet_length": 0,
+              "parameters": {}
+            },
             "kind": "whole_program_rocq",
+            "observation": "packet_delivery",
+            "paired_claims": [
+              "WholeImage.same_complete_trace",
+              "WholeImage.same_delivered_packet"
+            ],
+            "schema": "sailspan.first-finish.v1",
+            "sides": [
+              {
+                "action": 1,
+                "binding": {
+                  "checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
+                  "layout_sha256": null,
+                  "model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+                  "program_sha256": "74996f5a3c1b09ae65d269f9429f1091aba4a80dc7bf72463cfd8458a76d229e",
+                  "source": {
+                    "code_base": 0,
+                    "ctx_base": 8192,
+                    "entry": "xdp",
+                    "isa": "ebpf",
+                    "packet_base": 4096,
+                    "stack_top": 16384
+                  }
+                },
+                "entry_pc": 0,
+                "file_offsets": [
+                  64,
+                  72
+                ],
+                "first_terminal_step": 2,
+                "postcondition": "entry_objects_preserved",
+                "predicate": "WholeImage.first_finish",
+                "silent_steps": 1,
+                "terminal_trace": [
+                  [
+                    1,
+                    0,
+                    0,
+                    1,
+                    0,
+                    0
+                  ]
+                ],
+                "words": [
+                  4294967476,
+                  149
+                ]
+              },
+              {
+                "action": 1,
+                "binding": {
+                  "checker_sha256": null,
+                  "layout_sha256": "8c9036bca9fa625759be4dce92c38ca6781ec8f55e2d13793a81686d0fb47100",
+                  "model_sha256": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
+                  "program_sha256": "b30cf65b7e0fa9c76814028c8d2f39f93b3e66144a9ed2a7c6c74fd005ca41d6",
+                  "source": {
+                    "code_base": 0,
+                    "ctx_base": 8192,
+                    "entry": "0",
+                    "isa": "ebpf",
+                    "packet_base": 4096,
+                    "stack_top": 16384
+                  }
+                },
+                "entry_pc": 0,
+                "file_offsets": [
+                  0,
+                  8
+                ],
+                "first_terminal_step": 2,
+                "postcondition": "entry_objects_preserved",
+                "predicate": "WholeImage.first_finish",
+                "silent_steps": 1,
+                "terminal_trace": [
+                  [
+                    1,
+                    0,
+                    0,
+                    1,
+                    0,
+                    0
+                  ]
+                ],
+                "words": [
+                  4294967476,
+                  149
+                ]
+              }
+            ],
             "theorems": [
               "side0",
               "side1",
@@ -1263,13 +1547,13 @@
             "verdict": "equivalent"
           },
           "rocq": {
-            "checker_binary_sha256": "4cb18ff72ecacfaeb781fa41a2ac771356939c5c0f0c134da9b945f779063ea3",
+            "checker_binary_sha256": "c4df687227b54cb85ac2a4ca67eb79b4d269941b1a9c10c527fd6e6cd0aa1bac",
             "instance_assumptions": "Closed under the global context\nClosed under the global context\nClosed under the global context\nClosed under the global context\n",
-            "instance_sha256": "bc5be89d9f5b10ec754a64df56abc2e0ad3e42250620c7b18fb147c25d00fb1a",
-            "instance_source": "From SailStdpp Require Import Base.\nRequire Import ebpf_xdp_types.\nFrom Sailspan.production Require WholeImage LoopIteration.\nImport ListNotations.\nLemma side0 : WholeImage.finishes_unchanged [Ox\"00000001000000b4\"; Ox\"0000000000000095\"] 2%nat 1%Z.\nProof. intros extra regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\nPrint Assumptions side0.\nLemma side1 : WholeImage.finishes_unchanged [Ox\"00000001000000b4\"; Ox\"0000000000000095\"] 2%nat 1%Z.\nProof. intros extra regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\nPrint Assumptions side1.\nDefinition pair_trace := WholeImage.same_complete_trace _ _ _ _ _ side0 side1.\nPrint Assumptions pair_trace.\nDefinition pair_packet := WholeImage.same_delivered_packet _ _ _ _ _ side0 side1.\nPrint Assumptions pair_packet.\n",
+            "instance_sha256": "eac758d54ee2d7dae664947acb49c78fe19d02309592692552d0861bd3cbae62",
+            "instance_source": "From SailStdpp Require Import Base.\nRequire Import ebpf_xdp_types.\nFrom Sailspan.production Require WholeImage LoopIteration.\nImport ListNotations.\nLemma side0 : WholeImage.first_finish [Ox\"00000001000000b4\"; Ox\"0000000000000095\"] 1%nat 1%Z.\nProof. split; [ intros regs gprs mem tags output cs | intros extra regs gprs mem tags output cs ]; destruct regs; vm_compute; reflexivity. Qed.\nPrint Assumptions side0.\nLemma side1 : WholeImage.first_finish [Ox\"00000001000000b4\"; Ox\"0000000000000095\"] 1%nat 1%Z.\nProof. split; [ intros regs gprs mem tags output cs | intros extra regs gprs mem tags output cs ]; destruct regs; vm_compute; reflexivity. Qed.\nPrint Assumptions side1.\nDefinition pair_trace := WholeImage.same_complete_trace _ _ _ _ _ (proj2 side0) (proj2 side1).\nPrint Assumptions pair_trace.\nDefinition pair_packet := WholeImage.same_delivered_packet _ _ _ _ _ (proj2 side0) (proj2 side1).\nPrint Assumptions pair_packet.\n",
             "recursive_context": "\nCONTEXT SUMMARY\n===============\n\n* Theory: Set is predicative\n  \n* Theory: Rewrite rules are not allowed\n  \n* Axioms:\n    Stdlib.Logic.FunctionalExtensionality.functional_extensionality_dep\n    Stdlib.Reals.ClassicalDedekindReals.sig_not_dec\n    Stdlib.Reals.ClassicalDedekindReals.sig_forall_dec\n    Stdlib.Logic.Eqdep.Eq_rect_eq.eq_rect_eq\n    Stdlib.Logic.Classical_Prop.classic\n  \n* Constants/Inductives relying on type-in-type: <none>\n  \n* Constants/Inductives relying on unsafe (co)fixpoints: <none>\n  \n* Inductives whose positivity is assumed: <none>\n  \n"
           },
-          "summary_sha256": "173dc316389208a88d7f3d880be9f1a76cefcaa42d94024e0aafeb7ec771d818"
+          "summary_sha256": "d35d4138a6fec0179f7cdd5ac50b813aa3d2704d5a4fd6dd721ffc2c408af398"
         }
       },
       "status": "equivalent"
@@ -1277,8 +1561,10 @@
     "just_drop-jit": {
       "attempt": {
         "files": {
-          "just_drop-jit.json.gz": "fda2c04aaab2e29a00c38d33fa439c2d4768298b566aa882a348dd572a7eb7c1"
+          "just_drop-jit.json.gz": "acc37661ab910cfc656d9a78c50bd3fb5b0a2b3d576f06d533785f71aa8ff652"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -1306,6 +1592,7 @@
           "path": "artifacts/just_drop/objects/just_drop_bpf.o",
           "sha256": "74996f5a3c1b09ae65d269f9429f1091aba4a80dc7bf72463cfd8458a76d229e"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "b30cf65b7e0fa9c76814028c8d2f39f93b3e66144a9ed2a7c6c74fd005ca41d6",
         "manifest_sha256": "2054beb9938c3de107b8bff0005550e2e449157b84bf24df5bae49fed29ae5f6",
         "proof_inputs": {},
@@ -1329,8 +1616,10 @@
     "just_drop-llvm-aot": {
       "attempt": {
         "files": {
-          "just_drop-llvm-aot.json.gz": "2025e515be342fa66b75b535047c3cbe356b829e0fbf3243529714ab991bf911"
+          "just_drop-llvm-aot.json.gz": "123a38cb2b4bba9fb08ffb22297b0748bd6aa57c9c0f36f8709baf0c40bf8bd1"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -1358,6 +1647,7 @@
           "path": "artifacts/just_drop/objects/just_drop_bpf.o",
           "sha256": "74996f5a3c1b09ae65d269f9429f1091aba4a80dc7bf72463cfd8458a76d229e"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "b30cf65b7e0fa9c76814028c8d2f39f93b3e66144a9ed2a7c6c74fd005ca41d6",
         "manifest_sha256": "2a0ae41cd2c74268d8422f2575be94da6e952f11f49925d2bb4b745c62040542",
         "proof_inputs": {},
@@ -1385,18 +1675,15 @@
     "just_tx-ebpf": {
       "attempt": {
         "files": {
-          "just_tx-ebpf.json.gz": "bd9575fa8c7ce16526331a44c35260f77089053debf113fca5d8be362303967c"
+          "just_tx-ebpf.json.gz": "a7b2b4f21b6a2f12b8f191c812c6b7464fd2bb281e98436b8830283f86c96dc4"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 46,
-          "obligations": [
-            "left: packet delivery has no observation rule for helper_call",
-            "right: packet delivery has no observation rule for helper_call",
-            "left completed paths do not cover the contract",
-            "right completed paths do not cover the contract"
-          ],
+          "obligations": [],
           "standalone_replay": false,
-          "verdict": "undecided"
+          "verdict": "equivalent"
         },
         "verify_timeout_seconds": 60
       },
@@ -1430,8 +1717,25 @@
           "path": "artifacts/just_tx/objects/just_tx_bpf.o",
           "sha256": "4215e30526d39f83595c7d2a93c661cd759017fd79d3c0278e23f28396a1b678"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "a668bb6457edca8c037d4dd695f77b60ed19c2df608e557fe255804788b82704",
         "manifest_sha256": "e5044c4138fdf3dea4143b89b5cd83ec1466edd3af5b5b93113d637c601008ed",
+        "map_observation": {
+          "control_plane_reads": "after_release",
+          "host": "nan-mu/xpost",
+          "preserve": [
+            "map_identity",
+            "boundary_order",
+            "committed_contents"
+          ],
+          "profile": "exclusive_ingress_lease",
+          "revision": "9cb03b795c8d45c5d107cf8e63b90dca6f1dcb56",
+          "state_at": [
+            "visible_helper",
+            "termination",
+            "fault"
+          ]
+        },
         "proof_inputs": {},
         "required_observation": "packet_delivery",
         "right": {
@@ -1455,6 +1759,8 @@
     "just_tx-jit": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -1494,8 +1800,25 @@
           "path": "artifacts/just_tx/objects/just_tx_bpf.o",
           "sha256": "4215e30526d39f83595c7d2a93c661cd759017fd79d3c0278e23f28396a1b678"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "a668bb6457edca8c037d4dd695f77b60ed19c2df608e557fe255804788b82704",
         "manifest_sha256": "8dc9697e1850ab7594731860ab5ce0c63af8579e462550dde47b00b7951eaf98",
+        "map_observation": {
+          "control_plane_reads": "after_release",
+          "host": "nan-mu/xpost",
+          "preserve": [
+            "map_identity",
+            "boundary_order",
+            "committed_contents"
+          ],
+          "profile": "exclusive_ingress_lease",
+          "revision": "9cb03b795c8d45c5d107cf8e63b90dca6f1dcb56",
+          "state_at": [
+            "visible_helper",
+            "termination",
+            "fault"
+          ]
+        },
         "proof_inputs": {},
         "required_observation": "packet_delivery",
         "right": {
@@ -1523,6 +1846,8 @@
     "just_tx-llvm-aot": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -1562,8 +1887,25 @@
           "path": "artifacts/just_tx/objects/just_tx_bpf.o",
           "sha256": "4215e30526d39f83595c7d2a93c661cd759017fd79d3c0278e23f28396a1b678"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "a668bb6457edca8c037d4dd695f77b60ed19c2df608e557fe255804788b82704",
         "manifest_sha256": "654fbd9785b1563d957cd1f4ac896a71d7fc60727633e417a6f21e93df29ef06",
+        "map_observation": {
+          "control_plane_reads": "after_release",
+          "host": "nan-mu/xpost",
+          "preserve": [
+            "map_identity",
+            "boundary_order",
+            "committed_contents"
+          ],
+          "profile": "exclusive_ingress_lease",
+          "revision": "9cb03b795c8d45c5d107cf8e63b90dca6f1dcb56",
+          "state_at": [
+            "visible_helper",
+            "termination",
+            "fault"
+          ]
+        },
         "proof_inputs": {},
         "required_observation": "packet_delivery",
         "right": {
@@ -1595,6 +1937,8 @@
     "log2-ebpf": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -1624,8 +1968,9 @@
           "path": "artifacts/log2/objects/log2_bpf.o",
           "sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
-        "manifest_sha256": "f8ea601a99c8b97c9041d176ab37b155408b7e90227b304dc916368217559e6b",
+        "manifest_sha256": "8981afa8118da3e57d21fa936cf95f23144222663e2d87f7da7338cb0c89c2e2",
         "proof_inputs": {
           "log2-ranked.json": "c86532d62760d5cefdfb682d6beaa7950b64190c6b943f66fddbef7c21f6f56c"
         },
@@ -1640,13 +1985,15 @@
           "path": "artifacts/log2/images/ebpf.bin",
           "sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "log2-jit": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -1676,9 +2023,13 @@
           "path": "artifacts/log2/objects/log2_bpf.o",
           "sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
-        "manifest_sha256": "3be2b50798df9fdba0c075524de4ec3c3df2bd27258e6139d8c24bac9f93a0d0",
-        "proof_inputs": {},
+        "manifest_sha256": "235bac7c5efc20f2bf40a668dcbe70ff0269e0f6ea896b1f448321906557a80f",
+        "proof_inputs": {
+          "log2-jit.boundaries.json": "acb0522b299df759fdb58caa17c094af7350dea7037365134b2035c1299953b6",
+          "log2-ranked.json": "c86532d62760d5cefdfb682d6beaa7950b64190c6b943f66fddbef7c21f6f56c"
+        },
         "required_observation": "in_place_response",
         "right": {
           "binding": {
@@ -1693,13 +2044,15 @@
           "path": "artifacts/log2/images/jit.bin",
           "sha256": "285026633f92b946de162aa4c62afb3ebb7d6cf1cab7e6c28017a65a7c02fe7e"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "log2-llvm-aot": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -1729,8 +2082,9 @@
           "path": "artifacts/log2/objects/log2_bpf.o",
           "sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
-        "manifest_sha256": "b6397ce826695dff92621bad356c390650fcbff03d10f5434b71ae500cce21f3",
+        "manifest_sha256": "733d2e9af764ac5235c6c9946b94419c8ef32e3b533bffda9f559b29d763068f",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -1750,13 +2104,15 @@
           "path": "artifacts/log2/objects/log2_rv32.o",
           "sha256": "bdd44c0ec9e19d11319706ed277cbae9817ff215871d42c17049eadaa792476b"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "matmul-ebpf": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -1786,8 +2142,9 @@
           "path": "artifacts/matmul/objects/matmul_bpf.o",
           "sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
-        "manifest_sha256": "0223952e4dcfa55f8d36d643859a726c44908ed772d1784e540a94a441a5c12c",
+        "manifest_sha256": "7f18b437c588681584e35b4bf0f525b4c5f1df319e4280284eeb0d80ed5add17",
         "proof_inputs": {
           "matmul-ranked.json": "ac8f3f8e398c7fd38e06b3e35bc0bcaf926d1a3753300a1b3e227565552a43ce"
         },
@@ -1802,13 +2159,15 @@
           "path": "artifacts/matmul/images/ebpf.bin",
           "sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "matmul-jit": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -1838,9 +2197,13 @@
           "path": "artifacts/matmul/objects/matmul_bpf.o",
           "sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
-        "manifest_sha256": "70aaee49c08b20435b5fd1e6ba92a7d269c43abdc266cdeb8e36bd27b9f6390c",
-        "proof_inputs": {},
+        "manifest_sha256": "65bcf22e38e3e55fb0dad5ac33fa6f5a7d8f3c2ab4bad275b0c3b8ca33e410a2",
+        "proof_inputs": {
+          "matmul-jit.boundaries.json": "b9bb72f30fa5a1b7e7506d3f9ce84bffcc41bcc6e4fbedae575d75aad5ba493f",
+          "matmul-ranked.json": "ac8f3f8e398c7fd38e06b3e35bc0bcaf926d1a3753300a1b3e227565552a43ce"
+        },
         "required_observation": "in_place_response",
         "right": {
           "binding": {
@@ -1855,13 +2218,15 @@
           "path": "artifacts/matmul/images/jit.bin",
           "sha256": "b03f8a25c0faa538ab7aa07a6b81244607ddc71d26b8ef7d5aa45c46d2541866"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "matmul-llvm-aot": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -1891,8 +2256,9 @@
           "path": "artifacts/matmul/objects/matmul_bpf.o",
           "sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
-        "manifest_sha256": "047daf818408c5a1bc6394508338e8c94cf3eb470647c0b02e08c14a0b69d91f",
+        "manifest_sha256": "120fb9e567e4817e905e81b4c17cf5084e4b39fb58b43ef8152b83af871e4ac2",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -1912,15 +2278,17 @@
           "path": "artifacts/matmul/objects/matmul_rv32.o",
           "sha256": "dbbbf8b1407bf81c7cdc54ec7e2e16ffede5089c1dbd3290b3b9e2b4ea4047ba"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "noop-ebpf": {
       "attempt": {
         "files": {
-          "noop-ebpf.json.gz": "57a6addee61b3273318c371b22d735de541212fe6d84da4d8d36c1e45bdeebbb"
+          "noop-ebpf.json.gz": "a781901756fd7c9176b382145ef6f8d0f21a21b99657198a60e923e39281bc23"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 1,
           "obligations": [],
@@ -1950,8 +2318,9 @@
           "path": "artifacts/noop/objects/noop_bpf.o",
           "sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
-        "manifest_sha256": "d757c10747ddbf300ca1ef3493d9eff24a731ce59b1d9708e5f067f3550c9baf",
+        "manifest_sha256": "663efec7c3297206703876c6a4e27994bc64bf95e30d79d24448f6597f344c06",
         "proof_inputs": {
           "noop-upstream-ranked.json": "aebe757b6802aa6078130ed3a9460e7472bb654810ed84994de174bc9b09777f"
         },
@@ -1966,13 +2335,15 @@
           "path": "artifacts/noop/images/ebpf.bin",
           "sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "noop-jit": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -2002,9 +2373,13 @@
           "path": "artifacts/noop/objects/noop_bpf.o",
           "sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
-        "manifest_sha256": "466924735972d1de7c1a85df7f44134e9cefcd357528050a7f24d2d6ebbe8240",
-        "proof_inputs": {},
+        "manifest_sha256": "1f338e2fdfdc688c61ab441ac3d1341c34e7dc2696b42851ac960ee7aadca052",
+        "proof_inputs": {
+          "noop-jit.boundaries.json": "3c478b9d8e14c2c07baac3e9f56ea1c98e199c96e01180196a9a34d4b58fe160",
+          "noop-upstream-ranked.json": "aebe757b6802aa6078130ed3a9460e7472bb654810ed84994de174bc9b09777f"
+        },
         "required_observation": "in_place_response",
         "right": {
           "binding": {
@@ -2019,13 +2394,15 @@
           "path": "artifacts/noop/images/jit.bin",
           "sha256": "14055df4d7c2371ce74e7c0d15b388f4fd1f2c3d01e1ae004aee706c6a1fa518"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "noop-llvm-aot": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -2055,8 +2432,9 @@
           "path": "artifacts/noop/objects/noop_bpf.o",
           "sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
-        "manifest_sha256": "01046f258a45e82685817db422a459bacd432ba348e05bb8950e60bc1cfffc55",
+        "manifest_sha256": "0e2cbd9122dfa2ba0803387f26f981ae9301b9af4d6108c59178d12fadcee1aa",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -2076,21 +2454,21 @@
           "path": "artifacts/noop/objects/noop_rv32.o",
           "sha256": "af608866158bfb0303e94516cd0982b08429b8b56722208c5d58b00d7a24c4d8"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "prime-ebpf": {
       "attempt": {
-        "files": {
-          "prime-ebpf.json.gz": "d171dfb6ad9e426420237196cbf86f83394203036f6ff6bf8e0595c6b0d98447"
-        },
+        "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
-          "independently_rechecked_queries": 1,
-          "obligations": [],
-          "standalone_replay": false,
-          "termination_queries": 26,
-          "verdict": "equivalent"
+          "obligations": [
+            "verify did not produce a complete report"
+          ],
+          "verdict": "undecided",
+          "verify_timeout_seconds": 60
         },
         "verify_timeout_seconds": 60
       },
@@ -2114,8 +2492,9 @@
           "path": "artifacts/prime/objects/prime_bpf.o",
           "sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
-        "manifest_sha256": "d1ba1ab997a54428afa3092ba51a2b84d5ba506435942b28496072b832674711",
+        "manifest_sha256": "4468929910911138726311478161aa5875bb7bb394d8d8f12eba8e11699cc6a8",
         "proof_inputs": {
           "prime-ranked.json": "f6e7016ece2b31a1d5497dba0f0d9957aca31a5d79eb4473cbb8accee0a034cf"
         },
@@ -2130,13 +2509,15 @@
           "path": "artifacts/prime/images/ebpf.bin",
           "sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "prime-jit": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -2166,9 +2547,13 @@
           "path": "artifacts/prime/objects/prime_bpf.o",
           "sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
-        "manifest_sha256": "70e5d1a4fbbaf729e075dc4add2f9ae6f7ed7acf5d3e7c2db4191b78c6fb9629",
-        "proof_inputs": {},
+        "manifest_sha256": "e3b9a6aeb4ad685f13928b4ddb2c76c364190ae5fa5b0a33ac8c90f468de0d36",
+        "proof_inputs": {
+          "prime-jit.boundaries.json": "d99fa38e80e22a24e6f6bcdee132fc48f9015a4428f772946b62b97d2808d51b",
+          "prime-ranked.json": "f6e7016ece2b31a1d5497dba0f0d9957aca31a5d79eb4473cbb8accee0a034cf"
+        },
         "required_observation": "in_place_response",
         "right": {
           "binding": {
@@ -2183,13 +2568,15 @@
           "path": "artifacts/prime/images/jit.bin",
           "sha256": "a4fdd95248b839e0ee3e7f79967b7b7810af8cf0a2dd212176c6b863418defca"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "prime-llvm-aot": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -2219,8 +2606,9 @@
           "path": "artifacts/prime/objects/prime_bpf.o",
           "sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
-        "manifest_sha256": "ef0324164a0566fd02dced0c5cea185357881be354983e5a7c79941a261c935b",
+        "manifest_sha256": "934dc92bc7e24d9089d4c297e647f70b4a416882a18b3ebf24b9bd59820cd047",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -2240,19 +2628,23 @@
           "path": "artifacts/prime/objects/prime_rv32.o",
           "sha256": "e8c5f39468fab0403baf8b65af2ee1bff8fbd67ed31c22c64cbfe84598d7bd7b"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "strcmp-ebpf": {
       "attempt": {
-        "files": {},
+        "files": {
+          "strcmp-ebpf.json.gz": "3712bc3e94cc4a96b94df4860ff49534c36c817f3e820aa57212f24c4471ded3"
+        },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
-          "obligations": [
-            "verify did not produce a complete report"
-          ],
-          "verdict": "undecided",
-          "verify_timeout_seconds": 60
+          "independently_rechecked_queries": 1,
+          "obligations": [],
+          "standalone_replay": false,
+          "termination_queries": 14,
+          "verdict": "equivalent"
         },
         "verify_timeout_seconds": 60
       },
@@ -2276,8 +2668,9 @@
           "path": "artifacts/strcmp/objects/strcmp_bpf.o",
           "sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
-        "manifest_sha256": "3603c9f4fcfa30510b3d21ef4b8cfbc8bd439622c781470c6cbdae26c2bd2bf6",
+        "manifest_sha256": "5de3897c916f99ab63e1d002655f2b2e6fa3f0e1746ad7924a84dbccd521321b",
         "proof_inputs": {
           "strcmp-ranked.json": "462e2874bf194d6752162637270fc1f9b0e7b06f3e703e2564069aa9bf2a4dfb"
         },
@@ -2292,13 +2685,15 @@
           "path": "artifacts/strcmp/images/ebpf.bin",
           "sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "strcmp-jit": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -2328,9 +2723,13 @@
           "path": "artifacts/strcmp/objects/strcmp_bpf.o",
           "sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
-        "manifest_sha256": "cc648636d200fd13e4b621feea46c04324eb9d45f7a45ccb65df32961d7fa049",
-        "proof_inputs": {},
+        "manifest_sha256": "20b984ce4bd5fa905b86afd5a056fa777b01242224e1b868842ae7248a6d0c91",
+        "proof_inputs": {
+          "strcmp-jit.boundaries.json": "83a463db3d525a89c67b33c6495c49f7d1b8e419cb26e57d2406c5b81151c62e",
+          "strcmp-ranked.json": "462e2874bf194d6752162637270fc1f9b0e7b06f3e703e2564069aa9bf2a4dfb"
+        },
         "required_observation": "in_place_response",
         "right": {
           "binding": {
@@ -2345,13 +2744,15 @@
           "path": "artifacts/strcmp/images/jit.bin",
           "sha256": "c88172b314b33207fa54a5cfcea283a5c238833641f050be6beade623ed71b12"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "strcmp-llvm-aot": {
       "attempt": {
         "files": {},
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "obligations": [
             "verify did not produce a complete report"
@@ -2381,8 +2782,9 @@
           "path": "artifacts/strcmp/objects/strcmp_bpf.o",
           "sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
-        "manifest_sha256": "32270cc28620358916f253b1e6648afa165c304e2b3801efae9084d4fe7c075b",
+        "manifest_sha256": "c3dfe7d4914bcce7031f596e1d435cd82b5062e1ea95ca4ca16f54cd54afad71",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -2402,13 +2804,13 @@
           "path": "artifacts/strcmp/objects/strcmp_rv32.o",
           "sha256": "6b52c2788b89dc28bed0525837d8ef9a95f2d235cb72de29e4ae047e76abc1e3"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     }
   },
   "runtime": {
-    "binary_sha256": "73d974d7420d04f90a4213d3ccb7caabcfa57d9d4a0e2b00fc13c860550708a3",
+    "binary_sha256": "c4df687227b54cb85ac2a4ca67eb79b4d269941b1a9c10c527fd6e6cd0aa1bac",
     "elf_checker_sha256": "244ef6f53380592cbf21ea261f1f0e7f93c8d6a2fe9ab2a1854e7138d6f9dede",
     "models": {
       "ebpf-xdp.ir": "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe",
@@ -2420,8 +2822,10 @@
     "bsort-ebpf-short": {
       "attempt": {
         "files": {
-          "bsort-ebpf-short.json.gz": "bd57d345edcafb5cbe9db96c2b7b6719ca9fdcfc052947fdac3aac45532af8f7"
+          "bsort-ebpf-short.json.gz": "b5496df8dd950871f9a3f3e370e2f6afbc4cc581776bcabb59f1aa51cbe9956c"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -2450,8 +2854,9 @@
           "path": "artifacts/bsort/objects/bsort_bpf.o",
           "sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
-        "manifest_sha256": "dabbb9cf1fe58b31f9704531e471a156ae03a022465b4b8d47ad6590a1ce1269",
+        "manifest_sha256": "d11ca9ca6124d30855d6517fcd59fbcddab5522768fb735fde210df942296e25",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -2464,15 +2869,17 @@
           "path": "artifacts/bsort/images/ebpf.bin",
           "sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "bsort-jit-short": {
       "attempt": {
         "files": {
-          "bsort-jit-short.json.gz": "28b5396d7e31f0d7ebd2a91330a570365be92bed2cf310d09e6db002741eec47"
+          "bsort-jit-short.json.gz": "900fb3673de53ea0450bca6a04e39d8d23f7ead21ce35ab301cbd13dbd9649a8"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -2501,8 +2908,9 @@
           "path": "artifacts/bsort/objects/bsort_bpf.o",
           "sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
-        "manifest_sha256": "b642cce6ff1550dfcc581c1042a5a373dbe2bbea09db56506cf7a99937e11bc8",
+        "manifest_sha256": "ea9da6a5e2c72c3b1fe97ed1011e17b74329c82c0a56fa0c38fb7964cbbbf5dc",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -2518,15 +2926,17 @@
           "path": "artifacts/bsort/images/jit.bin",
           "sha256": "f2907e050496c3013d2f6cb91cb944343257ad9746248a939835ca727030f236"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "bsort-llvm-aot-short": {
       "attempt": {
         "files": {
-          "bsort-llvm-aot-short.json.gz": "6b1cf4f7ca82ee66495effd5ce3d67e7bc8dc8bdd7037b1aaaf790609ef943f1"
+          "bsort-llvm-aot-short.json.gz": "98ed14bb5455ff340a01378a9293bc3f67b34e42b02246c73923c59b8056f276"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -2555,8 +2965,9 @@
           "path": "artifacts/bsort/objects/bsort_bpf.o",
           "sha256": "cffefb3a4a3019fb47f1c7522d2867aa6f1459638abc94752f81ab49e9bef449"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
-        "manifest_sha256": "5c8ff447e3aa12cc03897af0c82d480272b7f54fbaa05f561bda8e4954b2adf7",
+        "manifest_sha256": "2ddf3f86ab11539264400e54494220646ab9470fafbe7346924fa92d5f7943d5",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -2576,15 +2987,17 @@
           "path": "artifacts/bsort/objects/bsort_rv32.o",
           "sha256": "82d5cf09d2adcb2d5ad3c7472139bf21a4cedc3589b413c8385b940e2a169a4f"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "copy-ebpf-short": {
       "attempt": {
         "files": {
-          "copy-ebpf-short.json.gz": "2cfdfcb8971ee7182b1c4c9bae27779b1c57fe9f4238f084b858f40eb0ab7a52"
+          "copy-ebpf-short.json.gz": "6bc1094b9721e6f31f49d3ad90f65ae4c8b4d515c90e8bfd931d4b305a397fb9"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -2613,8 +3026,9 @@
           "path": "artifacts/copy/objects/copy_bpf.o",
           "sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
-        "manifest_sha256": "312595a82ea234f7600b22f9723fc9dc968abd97af3ea52213810e9a280904f3",
+        "manifest_sha256": "988ce23eadddb5fdae557194dd2c3036552f1ec9b6504f61b3ae214091cdcd5c",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -2627,15 +3041,17 @@
           "path": "artifacts/copy/images/ebpf.bin",
           "sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "copy-jit-short": {
       "attempt": {
         "files": {
-          "copy-jit-short.json.gz": "b583591a144a03659e9d7962e525baea11a8f6b6ccf2d15f4d1c2ca11cea6de7"
+          "copy-jit-short.json.gz": "2c0607340c6c4e244575ad0f54e9c27ff5d651fc78c233baa819ff3bc3cf1006"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -2664,8 +3080,9 @@
           "path": "artifacts/copy/objects/copy_bpf.o",
           "sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
-        "manifest_sha256": "82b787d3824504fe2ec20c65b5cfe824f1c654362647e82dae7d9752e51486aa",
+        "manifest_sha256": "8b93d658c766f7da5218a6fe2d3055fd56685fc820c79552c0662abc79fd7a2a",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -2681,15 +3098,17 @@
           "path": "artifacts/copy/images/jit.bin",
           "sha256": "749f4db5282f16a414198c2db7e3dd2f5fd556a28c3edb7b46d12f58a09b2aaf"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "copy-llvm-aot-short": {
       "attempt": {
         "files": {
-          "copy-llvm-aot-short.json.gz": "ee754298bb9fe5c5004fe10e6d43df7b97631e7e1b78745142d1a5f1b1164775"
+          "copy-llvm-aot-short.json.gz": "fb3d5a0c0e462057248eea56c830d23cd839813474d12322e8f4211b5d41fae3"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -2718,8 +3137,9 @@
           "path": "artifacts/copy/objects/copy_bpf.o",
           "sha256": "b2ba5762cf665081f76ffd32af99a9f06cc7dcb4b775e1308cf39eede569c070"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
-        "manifest_sha256": "4723a6a5a53d6ce1a2d55e91ffb7cf3de192aa20dcbc3560c11d350ac6ea3713",
+        "manifest_sha256": "c6b33e011c5bb08eebdeeedb2ae2a3b266af07e7ae2e56d0519fca1aa8cbae45",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -2739,15 +3159,17 @@
           "path": "artifacts/copy/objects/copy_rv32.o",
           "sha256": "88874ce94c99209d4ae6b620cb4233bc6425d938337b15cb1fdebf673993efcb"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "fletcher32-ebpf-short": {
       "attempt": {
         "files": {
-          "fletcher32-ebpf-short.json.gz": "e7c98b90a12048c3f4b07a69428bc69e4e46ca2149d764a9e2c783b590e49699"
+          "fletcher32-ebpf-short.json.gz": "d514e61ded39fd23eccbcd75f9ee89afbd1657227aeaa20578bb1860731bba12"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -2776,8 +3198,9 @@
           "path": "artifacts/fletcher32/objects/fletcher32_bpf.o",
           "sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
-        "manifest_sha256": "a41ee5ae5bd7cb9637660425171af14155ac733e503906b6141d33e8ace6b6b0",
+        "manifest_sha256": "39ce62a91ce85a0c273e5485b034c3ac00161271a0f3a21957f6a0444906cfd7",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -2790,15 +3213,17 @@
           "path": "artifacts/fletcher32/images/ebpf.bin",
           "sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "fletcher32-jit-short": {
       "attempt": {
         "files": {
-          "fletcher32-jit-short.json.gz": "64d54138dfc50b188eaaa25411faff728343f6914b7551180d802ddb2cecf245"
+          "fletcher32-jit-short.json.gz": "7023656c888488de8f91acd5ae135c494fd0d193d68895aa2b21f87b8a5d0f9c"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -2827,8 +3252,9 @@
           "path": "artifacts/fletcher32/objects/fletcher32_bpf.o",
           "sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
-        "manifest_sha256": "a9e1b25ebc2e533be4b71a53e69e82d8a516acd54e2a7113c092a9c8bc984218",
+        "manifest_sha256": "0c0400948ab3917069774e65cbcd4134c2995af2e197cb31b26d4e7af4df4543",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -2844,15 +3270,17 @@
           "path": "artifacts/fletcher32/images/jit.bin",
           "sha256": "7b5a8b6d9c42430f92c747953116669aef0cabfa12f9bc9fe6635958962e64be"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "fletcher32-llvm-aot-short": {
       "attempt": {
         "files": {
-          "fletcher32-llvm-aot-short.json.gz": "4ee17e334631cda9c3c03dd3518243452f3330dee228d2bfea7515bf5badfd56"
+          "fletcher32-llvm-aot-short.json.gz": "74d7d4a0626df8bd3afc3029ad149c3552c7b6e3b7d24111b96323bbd3248e89"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -2881,8 +3309,9 @@
           "path": "artifacts/fletcher32/objects/fletcher32_bpf.o",
           "sha256": "8e66072b67e0159185e38b9305dccc0ccb1662c6a65d51218929cd9d319b0dbd"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
-        "manifest_sha256": "e396f187f5458f7a2c1003e6ac029491a7d6acf30c3eea76603f56968873b6f8",
+        "manifest_sha256": "3d43cb0d85db209cb22fc3a9e0012826f6e0291790fb1c17a7aba80eaac7d884",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -2902,15 +3331,17 @@
           "path": "artifacts/fletcher32/objects/fletcher32_rv32.o",
           "sha256": "014bb4a06deea2645bac6c6c0b2c376b468db5433c47b38b86f0265787d77bf4"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "log2-ebpf-short": {
       "attempt": {
         "files": {
-          "log2-ebpf-short.json.gz": "4d78602d53e2fdb33663c58c8f2e0e29485ea52f47ea077333772b94bf446519"
+          "log2-ebpf-short.json.gz": "4b0b5421163b59e80d240e33d58dc6e4a95b924c3d4d0d5ae0027cc67487ca1c"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -2939,8 +3370,9 @@
           "path": "artifacts/log2/objects/log2_bpf.o",
           "sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
-        "manifest_sha256": "adefb952cea3c5bb33eea5f19f311d97a991b4978af1d695962f0d4b8448ff79",
+        "manifest_sha256": "b70ad060bd3c97e1d4463927539c705bff0f5fd96c7a9ede22dc42e334214105",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -2953,15 +3385,17 @@
           "path": "artifacts/log2/images/ebpf.bin",
           "sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "log2-jit-short": {
       "attempt": {
         "files": {
-          "log2-jit-short.json.gz": "6249700847a8f714ade406b6f075d6c123e4108ad9adcee6b0e907df1b1a5069"
+          "log2-jit-short.json.gz": "5d500539469519fdd6fab305e2ccee1f2dd43672224aa5d09a075c54fc1b6a78"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -2990,8 +3424,9 @@
           "path": "artifacts/log2/objects/log2_bpf.o",
           "sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
-        "manifest_sha256": "92177c18e73442f8058f49d0ceb7b563b418cb037786649c47da6969c11a7a57",
+        "manifest_sha256": "12c383bf76757da3066bcad71cc26161c950ce0b2dcf6f03ff3a86af3607d93a",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3007,15 +3442,17 @@
           "path": "artifacts/log2/images/jit.bin",
           "sha256": "285026633f92b946de162aa4c62afb3ebb7d6cf1cab7e6c28017a65a7c02fe7e"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "log2-llvm-aot-short": {
       "attempt": {
         "files": {
-          "log2-llvm-aot-short.json.gz": "f4326ac15810ba0155ca67cd4858c6e6f74cf55f4fd66945f634b934b2517211"
+          "log2-llvm-aot-short.json.gz": "969713f41a7e566d8b1b957fd18ad51efbbcdf48b13d84b8081c4c0b66c22d88"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -3044,8 +3481,9 @@
           "path": "artifacts/log2/objects/log2_bpf.o",
           "sha256": "f3085508064cee00afe63b932be56496b0ac78e0d2dd11702178c78bca336ebc"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
-        "manifest_sha256": "f97a11dc08f95aeba3fa437d62ba0b2d92daf9ae27db4acde7f2677e350ec9e2",
+        "manifest_sha256": "56063f103ef7e1cec8b3a50f65ae77179a9530ac70668bc84244c0639b676cc9",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3065,15 +3503,17 @@
           "path": "artifacts/log2/objects/log2_rv32.o",
           "sha256": "bdd44c0ec9e19d11319706ed277cbae9817ff215871d42c17049eadaa792476b"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "matmul-ebpf-short": {
       "attempt": {
         "files": {
-          "matmul-ebpf-short.json.gz": "6f7230627b3ee8134d8db15cbd98156b834e03639fc5588732ff234fab8f77b6"
+          "matmul-ebpf-short.json.gz": "98cc8bcfd9e538a9ccd07386f18a132f4b9b8ec3772409dc7d7bd37743eab35d"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -3102,8 +3542,9 @@
           "path": "artifacts/matmul/objects/matmul_bpf.o",
           "sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
-        "manifest_sha256": "db2232ea8e7b01fa71a70dc64e401a76e2d3f5953838d03dcff3ba7988ba8f8c",
+        "manifest_sha256": "70e787856d8f2b0c2a6222213b27fb3421e3abec8287767e4fd71e8329626051",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3116,15 +3557,17 @@
           "path": "artifacts/matmul/images/ebpf.bin",
           "sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "matmul-jit-short": {
       "attempt": {
         "files": {
-          "matmul-jit-short.json.gz": "7ff8008f6f3263b89d5ab8aa0d3f913760af86fd6f1c7f5df3eaad8159522edb"
+          "matmul-jit-short.json.gz": "3568892e65d20a35993d105fdde65e2b27db6dcf431146a6d1890ad2d756345d"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -3153,8 +3596,9 @@
           "path": "artifacts/matmul/objects/matmul_bpf.o",
           "sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
-        "manifest_sha256": "08aff59df44ffcc91e63bc0b40cb9f8c3c3d4dcb178202909ffb1ac7a9fc76ef",
+        "manifest_sha256": "4321d584b9b34a7a05b2d4c76dbed15d52a092d4480ab1c26bc3440566937f9e",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3170,15 +3614,17 @@
           "path": "artifacts/matmul/images/jit.bin",
           "sha256": "b03f8a25c0faa538ab7aa07a6b81244607ddc71d26b8ef7d5aa45c46d2541866"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "matmul-llvm-aot-short": {
       "attempt": {
         "files": {
-          "matmul-llvm-aot-short.json.gz": "24ce694e4dbdc196eee1ec5b5a883a29d1b216476da6b5b20e4c59d1940ceab4"
+          "matmul-llvm-aot-short.json.gz": "3ef6caf4d2b162f6e50680516bd40495e35fd5d5ae1c185a4a620cd2a0ae90e1"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -3207,8 +3653,9 @@
           "path": "artifacts/matmul/objects/matmul_bpf.o",
           "sha256": "0718963b2091758594b72af3e2d78f018f6473410df4732d9ba3b62d37461867"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
-        "manifest_sha256": "b6f7e291001e2db238a70f0109c21400a8359624c71c94e251e94baf538ecdec",
+        "manifest_sha256": "bee313652fdbe1b34d9b8edadf793bf5376200825cc9fc35fd8c0d97f82b852d",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3228,15 +3675,17 @@
           "path": "artifacts/matmul/objects/matmul_rv32.o",
           "sha256": "dbbbf8b1407bf81c7cdc54ec7e2e16ffede5089c1dbd3290b3b9e2b4ea4047ba"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "noop-ebpf-short": {
       "attempt": {
         "files": {
-          "noop-ebpf-short.json.gz": "44590c1413432038cd33ffbb3d5c268ddcbe9ca36b6a3d678c76500d7ec6792f"
+          "noop-ebpf-short.json.gz": "280318530c348d31815c48eb455048b6f7b939ef0a92f02505de2f590f4d0d5e"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -3265,8 +3714,9 @@
           "path": "artifacts/noop/objects/noop_bpf.o",
           "sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
-        "manifest_sha256": "be77c753088f7bc5b84a252597faa6be85b0db14cf5a82ad33dcfb64d40e9468",
+        "manifest_sha256": "5d4b0882d6a23d58a6e4fb8086acea368b53e49e992809f0b6cfdfac08df1df3",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3279,15 +3729,17 @@
           "path": "artifacts/noop/images/ebpf.bin",
           "sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "noop-jit-short": {
       "attempt": {
         "files": {
-          "noop-jit-short.json.gz": "00f464ff750745752eb7d7ebccef1d6d9d6558fa0c6a230cc7f7a81e82dc7caf"
+          "noop-jit-short.json.gz": "062c9f676fcb735729e9c4f9ec458a893faca6538b11f0423598a7810726748b"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -3316,8 +3768,9 @@
           "path": "artifacts/noop/objects/noop_bpf.o",
           "sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
-        "manifest_sha256": "36dd01b2d99ca47931a39b73feb0fbd904aa8656043689ddf337d0cf9af2d26b",
+        "manifest_sha256": "eafc2941e35de6d6482a67ecbad9809123b2cd359cc9b780da73257710d5cd44",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3333,15 +3786,17 @@
           "path": "artifacts/noop/images/jit.bin",
           "sha256": "14055df4d7c2371ce74e7c0d15b388f4fd1f2c3d01e1ae004aee706c6a1fa518"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "noop-llvm-aot-short": {
       "attempt": {
         "files": {
-          "noop-llvm-aot-short.json.gz": "e0b9460453c648cb2f28461bb7d1e07379cccd6f74eac7e49d37c125775b0263"
+          "noop-llvm-aot-short.json.gz": "6e45bbb0292126b59cd71a678432bd8d8b16b9384ee57ff3b05316ef9c1807e3"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -3370,8 +3825,9 @@
           "path": "artifacts/noop/objects/noop_bpf.o",
           "sha256": "308446680d0d81a3f1f5f81e96e14eeb6824569260f9d01c4d1126d5811d0cce"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
-        "manifest_sha256": "e8927286c6ee5a6084f728e837383cd9d1154fd032910452b6aa3d89c6f60d4f",
+        "manifest_sha256": "21f67fdd2afe5715ede8993a5cf638b2540b3cb9b5a8b71fc7af0634efaa5863",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3391,15 +3847,17 @@
           "path": "artifacts/noop/objects/noop_rv32.o",
           "sha256": "af608866158bfb0303e94516cd0982b08429b8b56722208c5d58b00d7a24c4d8"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "prime-ebpf-short": {
       "attempt": {
         "files": {
-          "prime-ebpf-short.json.gz": "27674882bce19de557a1475d41c56c16e5e4bc91b031aabee356f80a08c624d3"
+          "prime-ebpf-short.json.gz": "3e13b3dc917b5e120dd49667c87b7365e79c932f311a18822559266b7b846c44"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -3428,8 +3886,9 @@
           "path": "artifacts/prime/objects/prime_bpf.o",
           "sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
-        "manifest_sha256": "31f378ef5592538da0f1e54b551b01fbdc64ff9c2ae12b8457bd25cbad0ac806",
+        "manifest_sha256": "ec63e681dca3a2d7fa0fec26c899b97add3ab97528a7d035580707fa4aa30c59",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3442,15 +3901,17 @@
           "path": "artifacts/prime/images/ebpf.bin",
           "sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "prime-jit-short": {
       "attempt": {
         "files": {
-          "prime-jit-short.json.gz": "2504b9f305d3a6456b67de971a969fc032e3478887054e11d668e25ab8684098"
+          "prime-jit-short.json.gz": "c361d64b14ea38efe0c526e9fa1454deec218c1e34e2cfdd4b183e95411ef8c5"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -3479,8 +3940,9 @@
           "path": "artifacts/prime/objects/prime_bpf.o",
           "sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
-        "manifest_sha256": "4c0ade897b63cb8541fa99d9bc85df0f613c4c040add2ac0ef8412e7fe15f665",
+        "manifest_sha256": "63f97702d608804789e395b2e7e28a27cd67ce4f1d54dc879bb587550902a916",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3496,15 +3958,17 @@
           "path": "artifacts/prime/images/jit.bin",
           "sha256": "a4fdd95248b839e0ee3e7f79967b7b7810af8cf0a2dd212176c6b863418defca"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "prime-llvm-aot-short": {
       "attempt": {
         "files": {
-          "prime-llvm-aot-short.json.gz": "0e35ad28e88aef368b9cad0aeaac5ceb028c178e3490a8c19f387e9c6f632f4b"
+          "prime-llvm-aot-short.json.gz": "6fc03d5eaee605fea64e1ad5ace08fbd576b5f98e6c0feefe99d27d100c533f7"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -3533,8 +3997,9 @@
           "path": "artifacts/prime/objects/prime_bpf.o",
           "sha256": "b957d7fc03678b826c175deecd72c4d7854581e2b6e430fd0022be4ba4454ac3"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
-        "manifest_sha256": "90af8f3576041f4122a5fd8a3a286884ef49707d8429fffd8e038726c75b5975",
+        "manifest_sha256": "c0147f43c664a687093ea29ccff7802b9b64f3c2bdf26590197a3bb4b2c57ccf",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3554,15 +4019,17 @@
           "path": "artifacts/prime/objects/prime_rv32.o",
           "sha256": "e8c5f39468fab0403baf8b65af2ee1bff8fbd67ed31c22c64cbfe84598d7bd7b"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "strcmp-ebpf-short": {
       "attempt": {
         "files": {
-          "strcmp-ebpf-short.json.gz": "18ed3ec060245296922e4925491d3d4bfbb5877b753be3d3911c166bee9a5772"
+          "strcmp-ebpf-short.json.gz": "1d8b046f1ff336da5670927c54dc8a4d115c0e1187330a23556e1286ad96a720"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -3591,8 +4058,9 @@
           "path": "artifacts/strcmp/objects/strcmp_bpf.o",
           "sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
-        "manifest_sha256": "53785e238a401c685b6cb4ce72d803967c8bc0cd814df306adf35017865c0367",
+        "manifest_sha256": "cdf695115bc08367e54ac62323646505c999dd29b10075256502461d67fd370f",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3605,15 +4073,17 @@
           "path": "artifacts/strcmp/images/ebpf.bin",
           "sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "strcmp-jit-short": {
       "attempt": {
         "files": {
-          "strcmp-jit-short.json.gz": "58514665fdf1d1895f2f94e6f480d76700bd419fe010e3083325b838da294422"
+          "strcmp-jit-short.json.gz": "de93c3526a9b191c41b83642fb4e94aa122ab2d054f7e510eca00719f5069392"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -3642,8 +4112,9 @@
           "path": "artifacts/strcmp/objects/strcmp_bpf.o",
           "sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
-        "manifest_sha256": "e03b6a66aeca84ffb43110e9e51f4c43f2fe1830b2201ec320c5f845d1a729d8",
+        "manifest_sha256": "2dfcf13a0a38a111febc8cf7509fc029bf5a83ef104a2641f73ba6761e8fc68b",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3659,15 +4130,17 @@
           "path": "artifacts/strcmp/images/jit.bin",
           "sha256": "c88172b314b33207fa54a5cfcea283a5c238833641f050be6beade623ed71b12"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     },
     "strcmp-llvm-aot-short": {
       "attempt": {
         "files": {
-          "strcmp-llvm-aot-short.json.gz": "390954f4b611529a48932ac3d972ada312a9076b8f195be9a9f2ee5152dd09f4"
+          "strcmp-llvm-aot-short.json.gz": "bbcd620d344f6a4d8f58f529ab46e4680a5abfff548765c5cfc6c19619d3dce9"
         },
+        "row_timeout_seconds": 300,
+        "solver_timeout_seconds": 30,
         "summary": {
           "independently_rechecked_queries": 8,
           "obligations": [],
@@ -3696,8 +4169,9 @@
           "path": "artifacts/strcmp/objects/strcmp_bpf.o",
           "sha256": "6b8803526b2ebb626c83701a4aef9b50630cde7b06bf45c45e20c1a3c2cb999b"
         },
+        "left_xdp_file_offset": 64,
         "left_xdp_sha256": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
-        "manifest_sha256": "7f04722820759b0bffcfcff10b072d2ffb93fb9ae1eeeda7df71255e48c27784",
+        "manifest_sha256": "656aa9b8304b4b1a0f2e226f575304240e92b41b131bd730ffd888822c411e40",
         "proof_inputs": {},
         "required_observation": "in_place_response",
         "right": {
@@ -3717,7 +4191,7 @@
           "path": "artifacts/strcmp/objects/strcmp_rv32.o",
           "sha256": "6b52c2788b89dc28bed0525837d8ef9a95f2d235cb72de29e4ae047e76abc1e3"
         },
-        "verifier_observation": "packet_delivery"
+        "verifier_observation": "in_place_response"
       },
       "status": "pending"
     }

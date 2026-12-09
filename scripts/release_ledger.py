@@ -1,5 +1,6 @@
 """Checkpoint and independently audit the pinned packet-delivery release matrix (Python 3.11+)."""
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
 import json
@@ -49,11 +50,14 @@ def release_bindings(archives, rebuilt, binary):
         index = tomllib.loads((package / "index.toml").read_text())
         # The complete ELF binds map and CO-RE relocations, metadata and symbols.
         # Record its raw xdp bytes separately from the map-indexed interpreter image.
-        with tempfile.TemporaryDirectory() as tmp:
-            code = Path(tmp) / "xdp"
-            subprocess.run(["llvm-objcopy", "--dump-section", f"xdp={code}",
-                            package / index["bpf"]["path"], Path(tmp) / "object"], check=True)
-            section_hash = digest(code)
+        elf = package / index["bpf"]["path"]
+        sections, = json.loads(subprocess.check_output(
+            ["llvm-readelf", "--elf-output-style=JSON", "--sections", elf]))
+        section, = [s["Section"] for s in sections["Sections"] if s["Section"]["Name"]["Name"] == "xdp"]
+        offset, size = section["Offset"], section["Size"]
+        data = elf.read_bytes()
+        require(0 <= offset < offset + size <= len(data), f"{workload}: invalid xdp section")
+        section_hash = hashlib.sha256(data[offset:offset + size]).hexdigest()
         for mode in index["mode"]:
             name = mode["name"]
             for short in ([False, True] if workload in EXB2 else [False]):
@@ -66,9 +70,17 @@ def release_bindings(archives, rebuilt, binary):
                         and "witness_inputs" not in manifest, f"{key}: narrowed input or observation")
                 row = {"archive": archive, "archive_sha256": inventory[archive]["archive_sha256"],
                        "manifest_sha256": digest(pair), "contract": manifest["contract"],
-                       "left_xdp_sha256": section_hash,
+                       "left_xdp_sha256": section_hash, "left_xdp_file_offset": offset,
                        "required_observation": required_observation,
                        "verifier_observation": manifest["observation"]}
+                if "map" in row["contract"]:
+                    row["map_observation"] = {
+                        "host": "nan-mu/xpost", "revision": "9cb03b795c8d45c5d107cf8e63b90dca6f1dcb56",
+                        "profile": "exclusive_ingress_lease",
+                        "state_at": ["visible_helper", "termination", "fault"],
+                        "control_plane_reads": "after_release",
+                        "preserve": ["map_identity", "boundary_order", "committed_contents"],
+                    }
                 for side in ("left", "right"):
                     source = manifest[side]
                     program = source["program"]
@@ -223,6 +235,8 @@ def check_attempt(directory, name, row, runtime, *, validate_stored_proof=True):
         check_report_input(report, row["input"], runtime, name)
         if terminal:
             check_saved_proof(row["source_proof"], report, row["input"])
+            require(row["source_proof"]["receipt"]["rocq"]["checker_binary_sha256"]
+                    == runtime["binary_sha256"], f"{name}: source checker differs from verifier")
         sha = attempt["files"].get(name + ".certificate.json.gz")
         cert = strict.load(evidence_file(directory, sha)) if sha else None
         strict.compare(summary, matrix.verification_summary(report, cert), name + ".summary")
@@ -240,7 +254,7 @@ def check_program(binary, pair, row, directory, args):
     # The kernel consumer authenticates all its sources and builds a fresh
     # instance over the reconstructed manifest. A component receipt fails here
     # before the ordinary SMT verifier is allowed to contribute to a verdict.
-    proof = source_proof(args.source_binary or binary, pair, report, inputs, args.support, args.generated,
+    proof = source_proof(binary, pair, report, inputs, args.support, args.generated,
                          args.proof_timeout, args.solver_timeout)
     with tempfile.TemporaryDirectory() as tmp:
         reports = Path(tmp)
@@ -264,7 +278,6 @@ def main():
     parser.add_argument("--timeout", type=int, default=60)
     parser.add_argument("--row-timeout", type=int, default=900, help="combined external command budget per run row")
     parser.add_argument("--solver-timeout", type=int, default=30)
-    parser.add_argument("--source-binary", type=Path, help="independently trusted Rocq consumer (default: --binary)")
     parser.add_argument("--support", type=Path, help="pinned Rocq support source tree")
     parser.add_argument("--generated", type=Path, help="generated Sail Rocq source tree")
     parser.add_argument("--proof-timeout", type=int, default=900)
@@ -302,22 +315,19 @@ def main():
                                if args.retry or rows[name]["attempt"] is None}
                     for future in as_completed(futures):
                         name = futures[future]
+                        row = rows[name]
+                        row.pop("source_proof", None)
+                        row.pop("proof_error", None)
+                        row["status"] = "pending"
                         try:
-                            row = rows[name]
-                            row.pop("source_proof", None)
-                            row.pop("proof_error", None)
-                            row.update(attempt=future.result(), status="pending")
-                            check_attempt(directory, name, rows[name], ledger["runtime"])
+                            row["attempt"] = future.result()
+                            check_attempt(directory, name, row, ledger["runtime"])
                         except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
-                            rows[name]["attempt"] = {"verify_timeout_seconds": args.timeout,
-                                                     "row_timeout_seconds": args.row_timeout,
-                                                     "solver_timeout_seconds": args.solver_timeout, "files": {},
-                                                     "summary": {"verdict": "undecided",
-                                                                 "run_error": str(error)}}
+                            row["attempt"] = {"verify_timeout_seconds": args.timeout,
+                                              "row_timeout_seconds": args.row_timeout,
+                                              "solver_timeout_seconds": args.solver_timeout, "files": {},
+                                              "summary": {"verdict": "undecided", "run_error": str(error)}}
                             print(f"{name}: failed: {error}", flush=True)
-                        rows[name]["status"] = "pending"
-                        rows[name].pop("source_proof", None)
-                        rows[name].pop("proof_error", None)
                         save(ledger_file, ledger)
             counts = {}
             for group in GROUPS:

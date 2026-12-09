@@ -35,10 +35,22 @@ def check_image_theorems(candidate, receipt, symbolic, inputs):
         require(digest(ROOT / path) == sha, f"unreviewed adapter source: {path}")
     sides = candidate["sides"]
     require(len(sides) == 2, "missing theorem side")
-    # This is the grammar of the reviewed instance generator, including proof
-    # bodies. Match the complete token stream; comments cannot supply a claim.
-    statements = ["From SailStdpp Require Import Base.", "Require Import ebpf_xdp_types.",
-                  "From Sailspan.production Require WholeImage LoopIteration.", "Import ListNotations."]
+    metadata = lock["candidate"]
+    environment = {Path(path).name: sha for path, sha in lock["adapter_sources"].items()
+                   if path.startswith("model/upstream/")}
+    dependencies = {"theories": metadata["rules"], "generated": metadata["generated"],
+                    "upstream_ebpf": metadata["upstream_ebpf"], "sail_version": metadata["sail"],
+                    "sail_commit": "3df54034910b31a1e00d948ee965b2e9603d68e0",
+                    "stdlib_sources_sha256": metadata["stdlib"]["source_sha256"],
+                    "environment_sources": environment,
+                    "support_sources": (ROOT / "proof/production/support-sources.sha256").read_text().splitlines()}
+    strict.compare(cert["dependencies"], dependencies, "certified dependencies")
+    strict.compare(cert["input_contract"], symbolic["contract"], "certified domain")
+    require(cert["schema"] == "sailspan.first-finish.v1" and
+            cert["observation"] == symbolic["observation"], "unexpected theorem schema or observation")
+    strict.compare(cert["paired_claims"], ["WholeImage.same_complete_trace",
+                                           "WholeImage.same_delivered_packet"], "paired claims")
+    require(len(cert["sides"]) == 2, "missing certified side")
     for i, side in enumerate(("left", "right")):
         source = symbolic[side]
         require(source["model_sha256"] == lock["symbolic_ebpf_model_sha256"] and
@@ -47,24 +59,30 @@ def check_image_theorems(candidate, receipt, symbolic, inputs):
         expected = {**source, "source": source["source"]["binding"]}
         strict.compare(sides[i]["binding"], expected, f"side{i} source binding")
         words = sides[i]["words"]
+        require(isinstance(words, list) and len(words) == 2
+                and all(type(word) is int and 0 <= word < 2**64 for word in words),
+                f"side{i}: invalid eBPF words")
         code = b"".join(word.to_bytes(8, "little") for word in words)
         code_sha = inputs["left_xdp_sha256"] if side == "left" else inputs["right"]["sha256"]
         require(expected["source"]["isa"] == "ebpf" and hashlib.sha256(code).hexdigest() == code_sha,
                 f"side{i} theorem image differs from complete machine bytes")
-        image = "; ".join(f'Ox"{word:016x}"' for word in words)
-        action = sides[i]["claim"]["action"]
-        statements.extend([
-            f"Lemma side{i} : WholeImage.finishes_unchanged [{image}] {len(words)}%nat {action}%Z.",
-            "Proof. intros extra regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.",
-            f"Print Assumptions side{i}.",
-        ])
-    for name, theorem in (("pair_trace", "same_complete_trace"),
-                          ("pair_packet", "same_delivered_packet")):
-        statements.extend([f"Definition {name} := WholeImage.{theorem} _ _ _ _ _ side0 side1.",
-                           f"Print Assumptions {name}."])
-    tokens = re.compile(r'"[^"]*"|[A-Za-z0-9_]+|:=|[^\s]')
-    require(tokens.findall(kernel["instance_source"]) == tokens.findall(" ".join(statements)),
-            "unexpected Rocq instance declaration or proof")
+        # Read the image and its base independently of the candidate. The
+        # currently reviewed first-finish rule covers MOV32-immediate; EXIT.
+        require(words[0] & 0xffffffff == 0xb4 and words[1] == 0x95,
+                f"side{i}: unsupported complete-image rule")
+        action = words[0] >> 32
+        offset = inputs["left_xdp_file_offset"] if side == "left" else 0
+        offsets = [offset, offset + 8]
+        strict.compare(sides[i]["file_offsets"], offsets, f"side{i} ELF/image offsets")
+        strict.compare(sides[i]["claim"], {"rule": "constant_return", "action": action},
+                       f"side{i} machine action")
+        strict.compare(cert["sides"][i],
+                       {"predicate": "WholeImage.first_finish", "words": words, "file_offsets": offsets,
+                        "entry_pc": 0, "first_terminal_step": 2, "silent_steps": 1, "action": action,
+                        "binding": expected, "terminal_trace": [[1, 0, 0, action, 0, 0]],
+                        "postcondition": "entry_objects_preserved"}, f"side{i} certified proposition")
+    require(cert["sides"][0]["action"] == cert["sides"][1]["action"],
+            "source theorems do not establish the same action")
 
 
 def check_saved_proof(proof, symbolic, inputs):

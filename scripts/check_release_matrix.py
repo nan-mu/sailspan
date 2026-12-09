@@ -1,4 +1,4 @@
-"""Independently check a generated v0.1.3 matrix against the pinned release inputs."""
+"""Audit historical symbolic v0.1.3 matrices. Use release_ledger.py check for formal release acceptance."""
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -192,26 +192,30 @@ def check_row(binary, pair, matrix, summary, timeout, solver_timeout, require_ro
         require(report.get("result_basis") == "rocq_whole_program",
                 "missing whole-program Rocq certification for the fresh verdict")
     require(verdict in {"equivalent", "different"}, f"unaccepted verdict: {verdict}")
-    require(result["obligations"] == [], "unresolved proof obligations")
-    if manifest.get("observation") == "packet_delivery":
-        require(report.get("observation") == "packet_delivery", "missing packet-delivery identity")
+    if verdict == "equivalent":
+        require(result["obligations"] == [], "unresolved proof obligations")
+    observation = manifest.get("observation")
+    if observation in {"packet_delivery", "in_place_response"}:
+        require(report.get("observation") == observation, f"missing {observation} identity")
         induced = report.get("observation_proof") == "identical_terminating_steps"
         require(not induced or "ranked_certificate" in manifest, "missing ranked proof input")
     else:
-        induced = "loop_invariant" in manifest or "ranked_certificate" in manifest
+        induced = "termination" in report
     required = {"contract satisfiability": "sat"}
     if verdict == "equivalent":
         require(result["counterexample"] is None and "witness_inputs" not in manifest,
                 "equivalence requires evidence over the original domain")
     if verdict == "equivalent" and induced:
         recheck(inductive_queries(manifest, report), name, solver_timeout, negated=True)
-    else:
+    elif verdict == "equivalent":
         for side in ("left", "right"):
             required[f"{side} observation determinism"] = "unsat"
             required[f"{side} path coverage gap"] = "unsat"
-        required["cross-program difference"] = "sat" if verdict == "different" else "unsat"
+        required["cross-program difference"] = "unsat"
     if verdict == "different":
-        required.update({"fixed input satisfies contract": "sat",
+        # The witness certificate checks all reachable outcomes at the concrete
+        # shared input. Unrelated inputs need not terminate or be fully covered.
+        required.update({"cross-program difference": "sat", "fixed input satisfies contract": "sat",
                          "fixed input dual reachability": "sat",
                          "fixed input opposite first difference": "unsat"})
     recheck(result["queries"], name, solver_timeout, required)
@@ -232,6 +236,9 @@ def check_row(binary, pair, matrix, summary, timeout, solver_timeout, require_ro
         compare(load(matrix / f"{name}.certificate.json.gz"), certificate, f"{name} certificate")
         recheck_certificate(certificate, f"{name} certificate", solver_timeout)
     compare(summary, verification_summary(report, certificate), f"{name} summary")
+    if require_rocq:
+        raise ValueError("historical matrix lacks a replayable whole-program source receipt; "
+                         "use release_ledger.py check for release acceptance")
     return verdict
 
 
