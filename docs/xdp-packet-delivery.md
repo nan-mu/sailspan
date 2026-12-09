@@ -4,36 +4,21 @@ For an ingress program with exclusive access to an input packet, the packet
 handed off by `XDP_PASS` is built from the terminating buffer.
 `XDP_TX` likewise hands off the terminating frame for transmission on the
 receiving interface. Use this observation only where the caller uses these
-actions this way. The profile covers ingress XDP with an exclusive buffer
-and no helper, map or context-write effects. It also covers ordinary ABORTED
-and DROP returns on paths with no writes. The Linux live-frame description
-documents the handoff semantics. [Linux BPF run documentation](https://docs.kernel.org/bpf/bpf_prog_run.html)
+actions this way. Select `packet_delivery` for ingress or `in_place_response`
+for callers that read the buffer after return. The released EXB2 caller reads
+its response in place, including on an error return. Both modes are recorded
+in verification, replay and certificate reports. [EXB2 host contract](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/docs/benchmarks.md#L20) · [Linux BPF run documentation](https://docs.kernel.org/bpf/bpf_prog_run.html)
 
-Select this profile with `"observation": "packet_delivery"` in a paired
-manifest. Existing ordered-trace manifests remain valid for historical
-comparisons. For replay and certificate checking the profile is part of the
-report identity.
+## 可观察状态
 
-## Observation and equivalence
+两侧接收相同的逻辑输入。到达终态时，令 `L` 为模型中的实际包长，且有 `L ≤ capacity`。比较器从该状态直接读取包、可写上下文字节和 map。逻辑 map 的存在位决定各槽的键和值是否可读。该模型的 lookup 和已存在值的更新保留槽位身份，两侧按共同输入中的同一槽比较。
 
-Let Φ be the original input domain and let Σ be the actual final state of
-each completed upstream-Sail execution. Let `PΣ[i]` denote byte `i` of the
-final packet vector and `LΣ` the final packet length.
+- ingress 的 PASS/TX 交付实际 `packet[0:L]`。DROP/ABORTED 交付动作及外部副作用，包的可见长度为零。其他动作保留显式义务。
+- EXB2 的可见长度在每次正常返回时均为 `L`。两个相同的 ABORTED 返回仍可能产生不同响应。
+- 运行时包越界以故障类型及当时实际已提交的包、上下文、map 和先前外部事件比较。尝试访问的偏移与宽度留在原始轨迹中。未实现的 Sail 操作继续产生分析义务。
+- 两侧按顺序比较实际 helper 调用及其逻辑参数、lookup 结果、map 写和上下文写。完整物理调用现场留在路径关系中。内部包写和 map 读对最终包、后继控制、key、map 更新或故障的影响由真实指令继续推演。
 
-- For PASS and TX, `O(Σ) = (action, LΣ, PΣ[0:LΣ])`.
-- For a matched ABORTED or DROP profile path without packet writes, `O(Σ)`
-  consists of the action.
-- Other paths carry a proof obligation. The profile excludes observable
-  helper invocations, map accesses, writable context changes and abnormal
-  termination. It also leaves open a discard after writes, or an action
-  whose visibility or value the profile cannot establish.
-
-The projection checks that actual length and all eight writable context
-bytes equal the original ones on each classified path. A fixed capacity and an
-unchanged length bound the valid slice through Φ. Masking bytes outside the
-slice gives equality of two fixed-width SMT tuples exactly when the actions,
-lengths and live packet bytes agree. Physical base addresses and PCs serve
-binding and diagnostics.
+对每条完成路径逐字节核对终态值与该侧入口的类型化输入。两个值是同一符号，或等于同一钉定字节时，该路径在该偏移保留了输入。求两侧所有完成路径上其余偏移的并集 `S`。对 `i ∉ S`，若交付长度相同，则双方该字节均等于共同输入字节或均不可见。因此比较动作、长度、外部副作用及 `S` 上所有可见字节，即可比较整包。原始包长、分支相关性和其他未决路径仍参与覆盖检查。具体反例恢复全部字节，独立的 `check-certificate` 用完整终态逐字段核验。
 
 The path comparison checks nonemptiness of Φ, coverage by complete paths,
 absence of reachable proof obligations and determinism of the projection.
@@ -104,10 +89,3 @@ stack and other live state must also correspond where the continuation can
 use them. The whole-program comparator traverses the real continuation on
 each side, including reads, address arithmetic, branches and their
 failures, before projecting the final outcome.
-
-The procedure classifies packet-only successful paths. Registers, temporary
-stack operations and immutable reads are internal to those executions.
-Context writes, maps, helpers, and fault prefixes need individual rules
-before this profile can cover them. In particular, neither a reported
-map-read width nor a packet prefix at a failure has an automatic verdict
-under this profile.

@@ -150,3 +150,56 @@ fn loop_summary_binds_the_real_backedge_target() {
     fs::write(image, make_elf(0xff)).unwrap(); // -1 branches to jne itself.
     assert!(!run().status.success());
 }
+
+#[test]
+#[ignore = "requires the reconstructed release, pinned Rocq support and generated Sail sources"]
+fn release_drop_has_a_complete_kernel_checked_verdict() {
+    let required = |key| std::env::var_os(key).unwrap_or_else(|| panic!("set {key}"));
+    let pair = Path::new(&required("SAILSPAN_RELEASE_DIR")).join("just_drop-ebpf.pair.json");
+    let cli = env!("CARGO_BIN_EXE_sailspan");
+    let summary = Command::new(cli)
+        .arg("summarize")
+        .arg(&pair)
+        .output()
+        .unwrap();
+    assert!(
+        summary.status.success(),
+        "{}",
+        String::from_utf8_lossy(&summary.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&summary.stdout).unwrap();
+    for (side, expected) in receipt["sides"].as_array().unwrap().iter().zip([
+        "74996f5a3c1b09ae65d269f9429f1091aba4a80dc7bf72463cfd8458a76d229e",
+        "b30cf65b7e0fa9c76814028c8d2f39f93b3e66144a9ed2a7c6c74fd005ca41d6",
+    ]) {
+        assert_eq!(side["binding"]["program_sha256"], expected);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let saved = dir.path().join("summary.json");
+    fs::write(&saved, summary.stdout).unwrap();
+    let output = Command::new(cli)
+        .arg("verify")
+        .arg(pair)
+        .arg("--check-summary")
+        .arg(saved)
+        .arg(required("SAILSPAN_ROCQ_SUPPORT"))
+        .arg(required("SAILSPAN_ROCQ_GENERATED"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let checked: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        checked["instantiation"]["contract"]["max_packet_length"],
+        1518
+    );
+    assert_eq!(checked["instantiation"]["contract"]["min_packet_length"], 0);
+    assert_eq!(checked["certification"]["kind"], "whole_program_rocq");
+    assert_eq!(
+        checked["result"],
+        json!({"verdict":"equivalent", "obligations":[]})
+    );
+}

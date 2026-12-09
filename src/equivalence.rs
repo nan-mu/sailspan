@@ -63,8 +63,10 @@ pub(crate) struct CompletedPath {
 #[derive(Debug, Clone)]
 pub(crate) struct PacketExit {
     pub length: String,
-    pub bytes: Vec<String>,
+    pub capacity: usize,
+    pub changed_bytes: BTreeMap<usize, String>,
     pub context: BTreeMap<usize, String>,
+    pub map: BTreeMap<String, String>,
 }
 
 /// Diagnostic argument and stack values captured by Sail at a helper call.

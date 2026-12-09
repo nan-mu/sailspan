@@ -94,16 +94,47 @@ pub(super) struct PacketRegisters {
     length: Name,
     bytes: Name,
     context: Name,
-    capacity: usize,
+    initial_bytes: Vec<Value>,
+    map: Option<([Name; 3], usize)>,
 }
 
 impl PacketRegisters {
-    pub(super) fn new(shared: &State<'_>, capacity: usize) -> Result<Self, String> {
+    pub(super) fn new(
+        shared: &State<'_>,
+        limits: &Limits,
+        inputs: &Inputs,
+        pins: Option<&BTreeMap<String, u64>>,
+    ) -> Result<Self, String> {
+        let initial_bytes = (0..limits.packet_capacity)
+            .map(|offset| {
+                let key = format!("packet_{offset}");
+                if let Some(value) = pins.and_then(|pins| pins.get(&key)) {
+                    return Ok(bv(*value, 8));
+                }
+                inputs
+                    .get(&key)
+                    .copied()
+                    .map(Value::Symbolic)
+                    .ok_or_else(|| format!("missing original {key}"))
+            })
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             length: name(shared, "xdp_len")?,
             bytes: name(shared, "xdp_packet")?,
             context: name(shared, "xdp_ctx_extra")?,
-            capacity,
+            initial_bytes,
+            map: if let Some(contract) = &limits.map {
+                Some((
+                    [
+                        name(shared, "xdp_map_present")?,
+                        name(shared, "xdp_map_keys")?,
+                        name(shared, "xdp_map_values")?,
+                    ],
+                    contract.entries,
+                ))
+            } else {
+                None
+            },
         })
     }
 
@@ -112,12 +143,15 @@ impl PacketRegisters {
         let Some(Value::Vector(bytes)) = reg(frame, self.bytes) else {
             return Err("missing final Sail packet vector".into());
         };
-        let bytes = bytes
-            .get(..self.capacity)
+        let changed_bytes = bytes
+            .get(..self.initial_bytes.len())
             .ok_or("final packet shorter than its configured capacity")?
             .iter()
-            .map(relation::value_expr)
-            .collect::<Result<Vec<_>, _>>()?;
+            .zip(&self.initial_bytes)
+            .enumerate()
+            .filter(|(_, (actual, initial))| actual != initial)
+            .map(|(offset, (actual, _))| Ok((offset, relation::value_expr(actual)?)))
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
         let Some(Value::Vector(context)) = reg(frame, self.context) else {
             return Err("missing final Sail context vector".into());
         };
@@ -129,10 +163,37 @@ impl PacketRegisters {
                 Ok((offset, relation::value_expr(value)?))
             })
             .collect::<Result<BTreeMap<_, _>, String>>()?;
+        let mut map = BTreeMap::new();
+        if let Some((registers, count)) = self.map {
+            let [present, keys, values] = registers.map(|id| match reg(frame, id) {
+                Some(Value::Vector(entries)) => entries.get(..count),
+                _ => None,
+            });
+            let (Some(present), Some(keys), Some(values)) = (present, keys, values) else {
+                return Err("incomplete final Sail map".into());
+            };
+            for (i, ((p, k), v)) in present.iter().zip(keys).zip(values).enumerate() {
+                let present = relation::value_expr(p)?;
+                let key = relation::value_expr(k)?;
+                let value = relation::value_expr(v)?;
+                // Empty backing slots have no logical key or readable value.
+                map.insert(
+                    format!("map_key_{i}"),
+                    format!("(ite (= {present} #b1) {key} (_ bv0 32))"),
+                );
+                map.insert(
+                    format!("map_value_{i}"),
+                    format!("(ite (= {present} #b1) {value} (_ bv0 64))"),
+                );
+                map.insert(format!("map_present_{i}"), present);
+            }
+        }
         Ok(PacketExit {
             length: relation::value_expr(length)?,
-            bytes,
+            capacity: self.initial_bytes.len(),
+            changed_bytes,
             context,
+            map,
         })
     }
 }
@@ -379,12 +440,10 @@ impl<'a> Evaluator<'a, '_> {
                 let checkpoint = smt::checkpoint(solver);
                 let transfer = if events.iter().any(|(_, terminal)| *terminal) {
                     let packet_exit = match &self.packet {
-                        Some(packet) if events.iter().any(|(event, _)| event.kind == "finish") => {
-                            match packet.capture(&frame) {
-                                Ok(exit) => Some(exit),
-                                Err(error) => return Ok(Some(fail(error, checkpoint))),
-                            }
-                        }
+                        Some(packet) => match packet.capture(&frame) {
+                            Ok(exit) => Some(exit),
+                            Err(error) => return Ok(Some(fail(error, checkpoint))),
+                        },
                         _ => None,
                     };
                     Transfer::Terminate {
