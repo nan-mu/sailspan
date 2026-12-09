@@ -37,6 +37,7 @@ pub use identity::{EqualStep, equal_ebpf_steps};
 mod maps;
 mod pmp;
 mod portable;
+mod storage;
 mod vector;
 mod verify;
 pub use local::ranked::{RankedCertificate, RankedProof, prove_ranked_ebpf};
@@ -441,10 +442,11 @@ fn with_initial<T>(
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
     let check_entry = array_packet && local::ranked::is_upstream_ebpf(ir);
+    let storage = storage::consumers(&symbols);
     if check_entry {
-        vector::install::<true>(&mut defs, true);
+        vector::install::<true>(&mut defs, true, &storage);
     } else {
-        vector::install::<false>(&mut defs, array_packet);
+        vector::install::<false>(&mut defs, array_packet, &storage);
     }
     pmp::install(&mut defs, &symbols);
     if matches!(mode, InitialMode::VectorJit | InitialMode::RankedJit) {

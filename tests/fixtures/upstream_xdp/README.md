@@ -81,3 +81,19 @@ reachable backedge where the rank fails to decrease. This test
 establishes local behavior for the seeded state family. The whole
 program still requires establishing that family at the RV32 header
 from the published entry.
+
+## Current-storage controls
+
+```sh
+llvm-mc -triple bpfel -filetype=obj storage.bpf.s -o storage.bpf.o
+llvm-mc -triple riscv32 -mattr=+m,+c -filetype=obj storage.rv32.S -o /tmp/storage-rv32.o
+llvm-objcopy -O binary -j .text /tmp/storage-rv32.o storage-memory.bin
+llvm-objcopy -O binary -j .text.map /tmp/storage-rv32.o storage-map.bin
+cargo test --locked --test upstream_xdp upstream_storage
+```
+
+The first pair mixes fixed and symbolic packet addresses from `ctx.data`
+and sends the reads through overlapping stack stores and a context round
+trip. The second pair performs two array map lookups from the same rewritten
+stack buffer, writes both values, and reloads through the first reference
+after a narrow overwrite.
