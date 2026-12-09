@@ -10,7 +10,7 @@ use isla_lib::{
     },
 };
 
-pub(super) fn sat_prefix(checkpoint: &Checkpoint<B129>) -> Vec<&Event<B129>> {
+pub(in crate::whole_model) fn sat_prefix(checkpoint: &Checkpoint<B129>) -> Vec<&Event<B129>> {
     checkpoint
         .trace()
         .as_ref()
@@ -53,7 +53,7 @@ fn constructor_domain(mut exp: &Exp<Sym>) -> Option<Sym> {
 /// Recognize a model extension, retaining every constraint in the trace.
 /// Refuse unfamiliar assertions and require the entire checked prefix by
 /// event identity before relying on its known satisfying assignment.
-pub(super) fn extends_sat(prefix: &[&Event<B129>], outcome: &Trace<B129>) -> bool {
+pub(in crate::whole_model) fn extends_sat(prefix: &[&Event<B129>], outcome: &Trace<B129>) -> bool {
     let trace = outcome.to_vec();
     let Some(suffix_len) = trace.len().checked_sub(prefix.len()) else {
         return false;

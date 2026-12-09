@@ -176,7 +176,7 @@ fn check_cases<'a>(
         .map_err(|e| e.to_string())?;
     // Only replace the byte-vector primitives. The real Jib access, emit,
     // bounds checks, and any callees execute in this separate architecture.
-    vector::install(&mut defs, true);
+    vector::install::<false>(&mut defs, true);
     let pc = symbols.get("zxdp_pc").ok_or("missing Sail xdp_pc")?;
     let types = IRTypeInfo::new(&defs);
     let arch = initialize_architecture(

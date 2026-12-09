@@ -23,7 +23,7 @@ use crate::{
 };
 
 #[path = "fresh_domains.rs"]
-mod fresh_domains;
+pub(super) mod fresh_domains;
 #[path = "ranked.rs"]
 pub(super) mod ranked;
 #[path = "termination.rs"]
@@ -202,14 +202,14 @@ impl<'a> Evaluator<'a, '_> {
         address: u64,
         input: LocalInput<'a>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
-        self.instruction_observed(address, input, |_, _| Ok(()))
+        self.instruction_observed(address, input, |_, _, _| Ok(()))
     }
 
     fn instruction_observed(
         &mut self,
         address: u64,
         mut input: LocalInput<'a>,
-        mut observe: impl FnMut(&MachineState<'a>, &Solver<B129>) -> Result<(), String>,
+        mut observe: impl FnMut(&MachineState<'a>, &Frame<'a>, &Solver<B129>) -> Result<(), String>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
         let instruction = &self.image.instructions[&address];
         if reg(&input.state.frame, self.pc).and_then(as_u64) != Some(address) {
@@ -294,7 +294,6 @@ impl<'a> Evaluator<'a, '_> {
                     }
                     SmtResult::Sat => {}
                 }
-                observe(&input.state, solver)?;
                 let (ret, frame) = match outcome {
                     Ok(pair) => pair,
                     Err(detail) => {
@@ -310,6 +309,7 @@ impl<'a> Evaluator<'a, '_> {
                         smt::checkpoint(solver),
                     )));
                 }
+                observe(&input.state, &frame, solver)?;
                 let events = self
                     .events
                     .into_iter()
