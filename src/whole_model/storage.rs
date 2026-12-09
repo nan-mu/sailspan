@@ -17,7 +17,7 @@ use super::{Value, vector};
 use crate::virtual_memory::{Location, locate};
 
 pub(super) fn consumers(symbols: &Symtab<'_>) -> Vec<Name> {
-    ["zxdp_access", "zxdp_lookup"]
+    ["zxdp_access", "zxdp_lookup", "zaccess", "zlookup"]
         .into_iter()
         .filter_map(|name| symbols.get(name))
         .collect()
@@ -162,8 +162,13 @@ mod tests {
         };
         for (binding, ir, machine) in [
             (
-                ebpf,
+                ebpf.clone(),
                 include_str!("../../model/ebpf-xdp.ir"),
+                include_bytes!("../../tests/fixtures/upstream_xdp/storage.bpf.o").as_slice(),
+            ),
+            (
+                ebpf,
+                include_str!("../../model/xdp.ir"),
                 include_bytes!("../../tests/fixtures/upstream_xdp/storage.bpf.o").as_slice(),
             ),
             (
