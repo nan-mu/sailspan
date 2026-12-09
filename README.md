@@ -103,8 +103,18 @@ cargo test --locked --test virtual_memory
 The example consumes a supplied stack, map entry, context and packet. It
 prints the accessed cell versions and evaluates two reads from the same
 converted packet after alternating fixed and symbolic writes. The standalone
-entry uses Isla's SMT expressions and needs the Z3 library. The verifier and
-Sail execution adapters are supplied by the separate environment work.
+entry uses Isla's SMT expressions and needs the Z3 library.
+
+The upstream eBPF and RV32 `verify` paths use the same location check inside
+the shared Sail memory and map-lookup code. The current Sail vectors in each
+Isla frame hold the register slots for packet and stack bytes, writable
+context bytes, and map value entries. A fixed load reads the current slot
+and a fixed store replaces that slot. An unresolved store updates slots
+under index equality and a later unresolved load selects from their current
+values. A proven local upper bound can limit the number of slots involved.
+The full-width index and its guards stay in the current path's checkpoint.
+Sail continues to supply context pointer fields, access checks, faults,
+helper-call snapshots and byte masks for partial map-value writes.
 
 For a logical object instance `o` and byte offset `p`, let `M(o,p)` be its
 current cell (byte, initialization bit, and input-model metadata). The converted

@@ -492,18 +492,24 @@ fn require_width(solver: &mut Solver<B129>, value: &Term, width: u32, field: &st
 
 fn fixed_offset(offset: &Term) -> Option<u64> {
     match offset {
-        Exp::Bits64(bits) if bits.len() == 64 => Some(bits.lower_u64()),
+        Exp::Bits64(bits) => Some(bits.lower_u64()),
+        Exp::Bits(bits) if !bits.iter().skip(64).any(|&bit| bit) => Some(
+            bits.iter()
+                .take(64)
+                .enumerate()
+                .fold(0, |value, (n, bit)| value | (u64::from(*bit) << n)),
+        ),
         _ => None,
     }
 }
 
-enum Location {
+pub(crate) enum Location {
     Fixed(u64),
     Symbolic,
     Inactive,
 }
 
-fn locate(solver: &mut Solver<B129>, offset: &Term, when: &Term) -> Location {
+pub(crate) fn locate(solver: &mut Solver<B129>, offset: &Term, when: &Term) -> Location {
     if *when == Term::Bool(false) {
         return Location::Inactive;
     }

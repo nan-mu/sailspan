@@ -555,3 +555,81 @@ fn skipping_the_upper_relocation_leaves_a_zero_helper_obligation() {
         "{obligations:?}"
     );
 }
+
+#[test]
+fn upstream_storage_uses_current_bytes_through_both_isas() {
+    let mut bpf = ebpf("upstream_xdp/storage.bpf.o", "storage_memory");
+    bpf["binding"]["parameter_registers"] = json!({"mode": 2});
+    let mut native = rv32("storage-memory.bin");
+    native["binding"]["parameter_registers"] = json!({"mode": 11});
+    let mut contract = json!({
+        "min_packet_length":2, "max_packet_length":2, "parameters":{"mode":1}
+    });
+
+    let both = verify(bpf.clone(), native.clone(), contract.clone());
+    assert_eq!(
+        both["result"]["verdict"], "equivalent",
+        "{}",
+        both["result"]["obligations"]
+    );
+
+    // Read the first byte after the symbolic store, then write 7 at byte
+    // zero and read the same symbolic address. The stack's narrow store
+    // contributes the high byte 03 before the round trip through ctx+8.
+    for (mode, action, context) in [(0, 0x030907, 0x0309), (1, 0x030109, 0x0301)] {
+        contract["fixed_inputs"] = json!({"arg_mode":mode});
+        let mut reference = ebpf("upstream_xdp/bpf.o", "ret37");
+        reference["binding"]["parameter_registers"] = json!({"mode":2});
+        for subject in [&bpf, &native] {
+            let report = verify(reference.clone(), subject.clone(), contract.clone());
+            let result = &report["result"];
+            assert_eq!(result["verdict"], "different", "{}", result["obligations"]);
+            let trace = result["counterexample"]["right"].as_array().unwrap();
+            assert_eq!(trace[0]["fields"]["value"], "#x0000000000000201");
+            assert_eq!(trace[1]["fields"]["offset"], format!("#x{mode:016x}"));
+            assert_eq!(trace[2]["fields"]["value"], "#x0000000000000007");
+            assert_eq!(trace[3]["kind"], "context_write");
+            assert_eq!(trace[3]["fields"]["value"], format!("#x{context:016x}"));
+            assert_eq!(trace[4]["fields"]["action"], format!("#x{action:016x}"));
+        }
+    }
+}
+
+#[test]
+fn upstream_storage_keeps_old_map_reference_after_key_rewrite() {
+    let mut bpf = ebpf("upstream_xdp/storage.bpf.o", "storage_map");
+    bpf["binding"]["map"] = json!({"handle":0x6000,"values_base":0x8000});
+    let mut native = rv32("storage-map.bin");
+    native["binding"]["map"] = json!({"handle":0x8100_0000u64,"values_base":0x8100_4000u64});
+    native["binding"]["lookup_target"] = json!(0x8001_0000u64);
+    let contract = json!({
+        "max_packet_length":0, "map":{"id":7,"kind":"array","entries":2,"value_bytes":4}
+    });
+    let both = verify(bpf.clone(), native.clone(), contract.clone());
+    assert_eq!(
+        both["result"]["verdict"], "equivalent",
+        "{}",
+        both["result"]["obligations"]
+    );
+
+    let mut reference = ebpf("upstream_xdp/bpf.o", "ret37");
+    reference["binding"]["map"] = bpf["binding"]["map"].clone();
+    for subject in [bpf, native] {
+        let report = verify(reference.clone(), subject, contract.clone());
+        let result = &report["result"];
+        assert_eq!(result["verdict"], "different", "{}", result["obligations"]);
+        let trace = result["counterexample"]["right"].as_array().unwrap();
+        let lookups: Vec<_> = trace.iter().filter(|e| e["kind"] == "map_lookup").collect();
+        assert_eq!(lookups.len(), 2);
+        assert_eq!(lookups[0]["fields"]["key"], "#x00000000");
+        assert_eq!(lookups[1]["fields"]["key"], "#x00000001");
+        let last_map_read = &trace[trace.len() - 2];
+        assert_eq!(last_map_read["kind"], "map_read");
+        assert_eq!(last_map_read["fields"]["key"], "#x00000000");
+        assert_eq!(last_map_read["fields"]["value"], "#x000000001122aa44");
+        assert_eq!(
+            trace.last().unwrap()["fields"]["action"],
+            "#x000000001122aa44"
+        );
+    }
+}

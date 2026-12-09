@@ -16,13 +16,18 @@ use isla_lib::{
 };
 use std::collections::HashSet;
 
-use super::MAX_PACKET_LENGTH;
+use super::{MAX_PACKET_LENGTH, storage};
 
-pub(super) fn install(defs: &mut [Def<Name, B129>], array_packet: bool) {
+pub(super) fn install(
+    defs: &mut [Def<Name, B129>],
+    array_packet: bool,
+    storage_consumers: &[Name],
+) {
     let byte_vector =
         |ty: &Ty<Name>| matches!(ty, Ty::Vector(item) if matches!(item.as_ref(), Ty::Bits(8)));
     let mut byte_access = HashSet::new();
     let mut byte_update = HashSet::new();
+    let mut storage_update = HashSet::new();
     let access: HashSet<Name> = defs
         .iter()
         .filter_map(|def| match def {
@@ -38,20 +43,27 @@ pub(super) fn install(defs: &mut [Def<Name, B129>], array_packet: bool) {
                 }
                 Some(*id)
             }
-            Def::Extern(id, false, op, args, result)
+            Def::Extern(id, false, op, args, result) if op == "vector_update" => {
+                if matches!(args.as_slice(), [Ty::Vector(item), Ty::I128, Ty::Bits(width)]
+                    if matches!(item.as_ref(), Ty::Bits(bits) if bits == width))
+                    && matches!(result, Ty::Vector(_))
+                {
+                    storage_update.insert(*id);
+                }
                 if array_packet
-                    && op == "vector_update"
                     && matches!(args.as_slice(), [vector, Ty::I128, Ty::Bits(8)]
                         if byte_vector(vector))
-                    && byte_vector(result) =>
-            {
-                byte_update.insert(*id);
+                    && byte_vector(result)
+                {
+                    byte_update.insert(*id);
+                }
                 None
             }
             _ => None,
         })
         .collect();
     for def in defs {
+        let storage = matches!(def, Def::Fn(name, ..) if storage_consumers.contains(name));
         let (Def::Fn(_, _, instrs) | Def::Let(_, instrs) | Def::Register(_, _, instrs)) = def
         else {
             continue;
@@ -63,12 +75,16 @@ pub(super) fn install(defs: &mut [Def<Name, B129>], array_packet: bool) {
                 {
                     let op = if byte_access.contains(id) {
                         packet_lookup
+                    } else if storage {
+                        storage::read
                     } else {
                         lookup
                     };
                     *instr = Instr::PrimopBinary(dst.clone(), op, vec.clone(), index.clone(), *loc);
                 } else if byte_update.contains(id) {
                     *instr = Instr::PrimopVariadic(dst.clone(), packet_update, args.clone(), *loc);
+                } else if storage && storage_update.contains(id) {
+                    *instr = Instr::PrimopVariadic(dst.clone(), storage::write, args.clone(), *loc);
                 }
             }
         }
@@ -156,7 +172,7 @@ fn packet_update(
     )))
 }
 
-fn lookup(
+pub(super) fn lookup(
     vec: Val<B129>,
     index: Val<B129>,
     solver: &mut Solver<B129>,

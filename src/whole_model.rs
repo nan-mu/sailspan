@@ -35,6 +35,7 @@ pub use identity::{EqualStep, equal_ebpf_steps};
 mod maps;
 mod pmp;
 mod portable;
+mod storage;
 mod vector;
 mod verify;
 pub use local::ranked::{RankedCertificate, RankedProof, prove_ranked_ebpf};
@@ -351,7 +352,7 @@ fn execute_inner(
         limits,
         concrete,
         match profile {
-            ExecutionProfile::Trace => InitialMode::Vector,
+            ExecutionProfile::Trace => InitialMode::StorageVector,
             ExecutionProfile::LengthCoverage | ExecutionProfile::PacketDelivery => {
                 InitialMode::UpstreamVector
             }
@@ -408,6 +409,7 @@ type Pins = (BTreeMap<String, String>, String, String);
 #[derive(Clone, Copy)]
 enum InitialMode {
     Vector,
+    StorageVector,
     UpstreamVector,
     VectorJit,
     Ranked,
@@ -437,7 +439,15 @@ fn with_initial<T>(
     let mut defs = IrParser::new()
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
-    vector::install(&mut defs, array_packet);
+    let storage = if matches!(
+        mode,
+        InitialMode::StorageVector | InitialMode::UpstreamVector
+    ) {
+        storage::consumers(&symbols)
+    } else {
+        Vec::new()
+    };
+    vector::install(&mut defs, array_packet, &storage);
     pmp::install(&mut defs, &symbols);
     if matches!(mode, InitialMode::VectorJit | InitialMode::RankedJit) {
         jit::install_access_trace(&mut defs, &mut symbols)?;
