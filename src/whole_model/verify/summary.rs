@@ -1,7 +1,7 @@
 //! Untrusted two-instruction candidates, independently recomputed against the
-//! generated Sail adapter. A local result never decides the pair verdict.
+//! generated Sail adapter. Only a complete paired theorem decides equivalence.
 use super::{Loaded, Pair};
-use crate::whole_model::{Isa, image::Image, validate_binding};
+use crate::whole_model::{Isa, MAX_PACKET_LENGTH, checked_image};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -29,6 +29,10 @@ const THEORIES: &[(&str, &str)] = &[
     (
         "production/DropImage.v",
         include_str!("../../../proof/production/DropImage.v"),
+    ),
+    (
+        "production/WholeImage.v",
+        include_str!("../../../proof/production/WholeImage.v"),
     ),
 ];
 const SUPPORT_SOURCES: &str = include_str!("../../../proof/production/support-sources.sha256");
@@ -101,14 +105,12 @@ fn candidate(side: &Loaded<'_>, pair: &Pair) -> Result<Candidate> {
         "unrecognized generated model"
     );
     let limits = pair.contract.limits(pair.max_steps, pair.max_paths);
-    validate_binding(binding, &limits, side.code.len()).map_err(|e| anyhow!(e))?;
-    let image = Image::load_with_layout(
-        &side.code,
-        binding,
-        side.layout.as_deref(),
-        limits.map.as_ref(),
-    )
-    .map_err(|e| anyhow!(e))?;
+    ensure!(
+        limits.packet_capacity <= MAX_PACKET_LENGTH,
+        "packet exceeds model capacity"
+    );
+    let image = checked_image(&side.code, binding, &limits, side.layout.as_deref())
+        .map_err(|e| anyhow!(e))?;
     ensure!(image.entry == 0, "summary requires entry zero");
     let mut words = [0; 2];
     let mut file_offsets = [0; 2];
@@ -264,14 +266,14 @@ pub fn check(manifest: &Path, saved: &Path, support: &Path, generated: &Path) ->
         fs::write(theory.join(path), source)?;
     }
     let mut statements = String::from(
-        "From SailStdpp Require Import Base.\nRequire Import ebpf_xdp_types.\nFrom Sailspan.production Require DropImage LoopIteration.\nImport ListNotations.\n",
+        "From SailStdpp Require Import Base.\nRequire Import ebpf_xdp_types.\nFrom Sailspan.production Require WholeImage LoopIteration.\nImport ListNotations.\n",
     );
     for (index, c) in candidates.iter().enumerate() {
         let [first, second] = c.words;
         let words = format!("(Ox\"{first:016x}\") (Ox\"{second:016x}\")");
         match c.claim {
             Claim::ConstantReturn { action } => statements.push_str(&format!(
-                "Lemma side{index} : DropImage.returns_constant [Ox\"{first:016x}\"; Ox\"{second:016x}\"] {action}%Z.\nProof. intros regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\n"
+                "Lemma side{index} : WholeImage.finishes_unchanged [Ox\"{first:016x}\"; Ox\"{second:016x}\"] 2%nat {action}%Z.\nProof. intros extra regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\n"
             )),
             Claim::FirstFallthrough { increment, stop_value, ref backedges } => {
                 let bias = backedges.subtract_r0_from;
@@ -286,7 +288,7 @@ pub fn check(manifest: &Path, saved: &Path, support: &Path, generated: &Path) ->
     let paired_projection = matches!((&candidates[0].claim, &candidates[1].claim),
         (Claim::ConstantReturn { action: left }, Claim::ConstantReturn { action: right }) if left == right);
     if paired_projection {
-        statements.push_str("Definition pair_objects := DropImage.same_return_projection _ _ _ side0 side1.\nPrint Assumptions pair_objects.\n");
+        statements.push_str("Definition pair_trace := WholeImage.same_complete_trace _ _ _ _ _ side0 side1.\nPrint Assumptions pair_trace.\nDefinition pair_packet := WholeImage.same_delivered_packet _ _ _ _ _ side0 side1.\nPrint Assumptions pair_packet.\n");
     }
     fs::write(base.join("Instance.v"), &statements)?;
     let version = Command::new("rocq").arg("--print-version").output()?;
@@ -361,7 +363,7 @@ pub fn check(manifest: &Path, saved: &Path, support: &Path, generated: &Path) ->
     }
     let checked = run("compile", &["-q", "Instance.v"])?;
     let assumptions = String::from_utf8(checked.stdout)?;
-    let theorem_count = if paired_projection { 3 } else { 2 };
+    let theorem_count = if paired_projection { 4 } else { 2 };
     ensure!(
         assumptions
             .lines()
@@ -376,12 +378,27 @@ pub fn check(manifest: &Path, saved: &Path, support: &Path, generated: &Path) ->
         String::from_utf8(recursive.stdout)?,
         String::from_utf8(recursive.stderr)?
     );
+    let certified = paired_projection
+        && (instantiation["observation"] == "ordered_trace"
+            || matches!(candidates[0].claim, Claim::ConstantReturn { action: 0..=3 }));
+    let (certification, result) = if certified {
+        (
+            json!({"kind":"whole_program_rocq", "theorems":["side0","side1","pair_trace","pair_packet"]}),
+            json!({"verdict":crate::equivalence::Verdict::Equivalent, "obligations":[]}),
+        )
+    } else {
+        (
+            Value::Null,
+            json!({"verdict":crate::equivalence::Verdict::Undecided,
+            "reason":"no complete pair theorem for this observation"}),
+        )
+    };
     println!(
         "{}",
         json!({"checked_components":candidates.iter().map(|c|json!({"claim": &c.claim, "preconditions": &c.preconditions})).collect::<Vec<_>>(),
         "instantiation":instantiation, "rocq":{"instance_sha256":digest(statements.as_bytes()), "instance_source":statements,
             "checker_binary_sha256":digest(&fs::read(std::env::current_exe()?)?), "instance_assumptions":assumptions,"recursive_context":context}, "equal_projection_if_entry_objects_agree":paired_projection,
-        "summary_sha256":digest(&serde_json::to_vec(&expected)?), "result":{"verdict":crate::equivalence::Verdict::Undecided,"reason":"whole-program certification pending"}})
+        "summary_sha256":digest(&serde_json::to_vec(&expected)?), "certification":certification,"result":result})
     );
     Ok(())
 }
