@@ -202,7 +202,7 @@ fn paths<'a>(
         };
         let mut branch_forks = Vec::new();
         let steps = evaluator
-            .instruction_observed(pc, input, |prior, solver| {
+            .instruction_observed(pc, input, |prior, _, solver| {
                 if pc == body.branch {
                     let before = prior.checkpoint().trace().as_ref().unwrap().to_vec().len();
                     let trace = solver.trace().to_vec();
@@ -352,7 +352,7 @@ fn check(
         &limits,
         None,
         InitialMode::Ranked,
-        |shared, inputs, isa, pc, init| {
+        |shared, inputs, isa, pc, init, _| {
             let mut evaluator = Evaluator {
                 shared,
                 image: &image,

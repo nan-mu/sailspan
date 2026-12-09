@@ -59,7 +59,7 @@ fn active_prefix(solver: &mut Solver<B129>, index: &Value, len: usize, loc: Sour
     len
 }
 
-pub(super) fn read(
+pub(super) fn read<const CHECK_BOUNDS: bool>(
     mut vec: Value,
     index: Value,
     solver: &mut Solver<B129>,
@@ -75,10 +75,10 @@ pub(super) fn read(
         tests::record(tests::Access::SymbolicRead);
         values.truncate(active_prefix(solver, &index, values.len(), loc));
     }
-    vector::lookup(vec, index, solver, loc)
+    vector::lookup::<CHECK_BOUNDS>(vec, index, solver, loc)
 }
 
-pub(super) fn write(
+pub(super) fn write<const CHECK_BOUNDS: bool>(
     args: Vec<Value>,
     solver: &mut Solver<B129>,
     frame: &mut LocalFrame<B129>,
@@ -99,6 +99,9 @@ pub(super) fn write(
         }
         #[cfg(test)]
         tests::record(tests::Access::SymbolicWrite);
+        if CHECK_BOUNDS {
+            vector::bounded_index(values.len(), &index, solver, loc)?;
+        }
         let prefix = active_prefix(solver, &index, values.len(), loc);
         if prefix < values.len() {
             #[cfg(test)]

@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 struct Side {
+    model: Option<String>,
     binding: Binding,
     program: String,
     layout: Option<String>,
@@ -48,8 +49,12 @@ fn main() -> Result<()> {
             .map(|path| fs::read_to_string(root.join(path)))
             .transpose()?;
         let program = fs::read(root.join(side.program))?;
+        let model = side
+            .model
+            .map(|path| fs::read_to_string(root.join(path)))
+            .transpose()?;
         match prove_ranked_ebpf(
-            include_str!("../model/xdp.ir"),
+            model.as_deref().unwrap_or(include_str!("../model/xdp.ir")),
             &program,
             &side.binding,
             layout.as_deref(),

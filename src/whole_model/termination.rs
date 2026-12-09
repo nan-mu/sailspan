@@ -171,7 +171,7 @@ fn walk<'a>(
                 state,
                 remaining_steps: max_steps.saturating_sub(steps - 1),
             },
-            |state, outcome| {
+            |state, _, outcome| {
                 observe(pc, state, outcome);
                 Ok(())
             },
@@ -344,7 +344,7 @@ fn prove_termination(
             } else {
                 InitialMode::Vector
             },
-            |shared, _, isa, pc, initial| {
+            |shared, _, isa, pc, initial, _| {
                 let mut evaluator = Evaluator {
                     shared,
                     image: &image,

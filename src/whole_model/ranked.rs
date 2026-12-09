@@ -7,7 +7,7 @@ use isla_lib::{
     ir::Name,
     primop_util::smt_value,
     smt::{
-        Event, Sym,
+        Sym,
         smtlib::{Exp, Ty, bits64},
     },
 };
@@ -34,6 +34,8 @@ pub struct Segment {
 
 #[derive(Debug, Serialize)]
 pub struct RankedProof {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub determinacy: Option<super::super::Determinacy>,
     pub max_machine_steps: String,
     pub entry_segment: Segment,
     pub cut_segments: BTreeMap<u64, Segment>,
@@ -89,7 +91,12 @@ fn walk<'a>(
     initial: MachineState<'a>,
     max_steps: usize,
     coverage: &mut Coverage,
-    mut observe: impl FnMut(u64, &MachineState<'a>, &Solver<B129>) -> Result<(), String>,
+    mut observe: impl FnMut(
+        u64,
+        &MachineState<'a>,
+        &super::Frame<'a>,
+        &Solver<B129>,
+    ) -> Result<(), String>,
     mut at_cut: impl FnMut(u64, u64, &MachineState<'a>) -> Result<(), String>,
 ) -> Result<Segment, String> {
     let mut segment = Segment::default();
@@ -118,7 +125,7 @@ fn walk<'a>(
                 state,
                 remaining_steps: max_steps.saturating_sub(steps - 1),
             },
-            |state, outcome| observe(pc, state, outcome),
+            |state, frame, outcome| observe(pc, state, frame, outcome),
         )?;
         if output.is_empty() {
             return Err(format!("no modeled successor at reachable PC {pc:#x}"));
@@ -611,7 +618,7 @@ fn prove_ranked(
             } else {
                 InitialMode::Ranked
             },
-            |shared, _, isa, pc, initial| {
+            |shared, _, isa, pc, initial, entry| {
                 let mut evaluator = Evaluator {
                     shared,
                     image: &image,
@@ -632,13 +639,33 @@ fn prove_ranked(
                 let mut coverage = Coverage::default();
                 let mut queries = Vec::new();
                 let mut jit_memory = jit.map(|_| JitMemory::default());
-                let mut observe = |start, pc, state: &MachineState<'_>, outcome: &Solver<B129>| {
-                    if upstream.is_some()
-                        && outcome.trace().to_vec().iter().any(|event| {
-                            matches!(event, Event::ReadMem { .. } | Event::WriteMem { .. })
-                        })
-                    {
-                        return Err(format!("unrepresented memory event at upstream PC {pc:#x}"));
+                let mut determinacy = entry.map(|total_initializer| super::super::Determinacy {
+                    total_initializer,
+                    segments: BTreeMap::new(),
+                });
+                if upstream_model && determinacy.is_none() {
+                    return Err("missing upstream initializer coverage".into());
+                }
+                let mut observe = |start,
+                                   pc,
+                                   state: &MachineState<'_>,
+                                   frame: &super::Frame<'_>,
+                                   outcome: &Solver<B129>| {
+                    if let Some(proof) = &mut determinacy {
+                        super::super::determinacy::check(
+                            shared,
+                            super::super::determinacy::state_symbols(shared, &state.frame)?,
+                            &super::fresh_domains::sat_prefix(&state.checkpoint),
+                            &outcome.trace().to_vec(),
+                            frame,
+                        )
+                        .map_err(|err| format!("determinacy from {start:#x} at {pc:#x}: {err}"))?;
+                        *proof
+                            .segments
+                            .entry(start)
+                            .or_default()
+                            .entry(pc)
+                            .or_default() += 1;
                     }
                     if let (Some(memory), Some(jit)) = (&mut jit_memory, jit) {
                         memory.observe(shared, state, outcome, binding, pc, start, jit);
@@ -651,7 +678,7 @@ fn prove_ranked(
                     initial,
                     limits.max_steps,
                     &mut coverage,
-                    |pc, state, outcome| observe(image.entry, pc, state, outcome),
+                    |pc, state, frame, outcome| observe(image.entry, pc, state, frame, outcome),
                     |from, to, state| {
                         if let Some(upstream) = &upstream {
                             upstream.check(shared, state, to)?;
@@ -684,7 +711,7 @@ fn prove_ranked(
                         state,
                         limits.max_steps,
                         &mut coverage,
-                        |pc, state, outcome| observe(start, pc, state, outcome),
+                        |pc, state, frame, outcome| observe(start, pc, state, frame, outcome),
                         |from, to, state| {
                             if let Some(upstream) = &upstream {
                                 upstream.check(shared, state, to)?;
@@ -721,6 +748,7 @@ fn prove_ranked(
                     })
                     .ok_or("step bound exceeds u128")?;
                 Ok(RankedProof {
+                    determinacy,
                     max_machine_steps: bound.to_string(),
                     entry_segment,
                     cut_segments,
@@ -830,7 +858,7 @@ mod tests {
             &limits,
             None,
             InitialMode::Ranked,
-            |shared, _, isa, pc, mut state| {
+            |shared, _, isa, pc, mut state, _| {
                 let loc = SourceLoc::unknown();
                 let ctx = smt::Context::new(smt::Config::new());
                 let mut solver = Solver::new(&ctx);

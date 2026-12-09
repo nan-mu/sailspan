@@ -18,7 +18,7 @@ use std::collections::HashSet;
 
 use super::{MAX_PACKET_LENGTH, storage};
 
-pub(super) fn install(
+pub(super) fn install<const CHECK_BOUNDS: bool>(
     defs: &mut [Def<Name, B129>],
     array_packet: bool,
     storage_consumers: &[Name],
@@ -74,21 +74,28 @@ pub(super) fn install(
                     && let [vec, index] = args.as_slice()
                 {
                     let op = match (byte_access.contains(id), storage) {
-                        (true, true) => packet_lookup::<true>,
-                        (true, false) => packet_lookup::<false>,
-                        (false, true) => storage::read,
-                        (false, false) => lookup,
+                        (true, true) => packet_lookup::<true, CHECK_BOUNDS>,
+                        (true, false) => packet_lookup::<false, CHECK_BOUNDS>,
+                        (false, true) => storage::read::<CHECK_BOUNDS>,
+                        (false, false) => lookup::<CHECK_BOUNDS>,
                     };
                     *instr = Instr::PrimopBinary(dst.clone(), op, vec.clone(), index.clone(), *loc);
                 } else if byte_update.contains(id) {
                     let op = if storage {
-                        packet_update::<true>
+                        packet_update::<true, CHECK_BOUNDS>
                     } else {
-                        packet_update::<false>
+                        packet_update::<false, CHECK_BOUNDS>
                     };
                     *instr = Instr::PrimopVariadic(dst.clone(), op, args.clone(), *loc);
                 } else if storage && storage_update.contains(id) {
-                    *instr = Instr::PrimopVariadic(dst.clone(), storage::write, args.clone(), *loc);
+                    *instr = Instr::PrimopVariadic(
+                        dst.clone(),
+                        storage::write::<CHECK_BOUNDS>,
+                        args.clone(),
+                        *loc,
+                    );
+                } else if CHECK_BOUNDS && storage_update.contains(id) {
+                    *instr = Instr::PrimopVariadic(dst.clone(), checked_update, args.clone(), *loc);
                 }
             }
         }
@@ -106,15 +113,16 @@ pub(super) fn arbitrary_packet(solver: &mut Solver<B129>) -> Val<B129> {
     ))
 }
 
-fn packet_index(
+pub(super) fn bounded_index(
+    extent: usize,
     index: &Val<B129>,
     solver: &mut Solver<B129>,
     loc: SourceLoc,
 ) -> Result<Box<Exp<Sym>>, ExecError> {
-    let limit = MAX_PACKET_LENGTH as u64;
+    let limit = extent as u64;
     match *index {
         Val::I128(i) if (0..i128::from(limit)).contains(&i) => Ok(Box::new(bits64(i as u64, 128))),
-        Val::I128(_) => Err(ExecError::OutOfBounds("packet vector index")),
+        Val::I128(_) => Err(ExecError::OutOfBounds("Sail vector index")),
         Val::Symbolic(i) if solver.length(i) == Some(128) => {
             let index = Box::new(Exp::Var(i));
             // The original Sail guards must imply the finite vector bound.
@@ -122,18 +130,18 @@ fn packet_index(
             let invalid = Exp::Bvuge(index.clone(), Box::new(bits64(limit, 128)));
             match solver.check_sat_with(&invalid, loc) {
                 SmtResult::Unsat => Ok(index),
-                SmtResult::Sat => Err(ExecError::OutOfBounds("packet vector index")),
+                SmtResult::Sat => Err(ExecError::OutOfBounds("Sail vector index")),
                 SmtResult::Unknown => Err(ExecError::Z3Unknown),
             }
         }
         _ => Err(ExecError::Type(
-            "expected 128-bit Sail packet index".into(),
+            "expected 128-bit Sail vector index".into(),
             loc,
         )),
     }
 }
 
-fn packet_lookup<const LOCALIZE: bool>(
+fn packet_lookup<const LOCALIZE: bool, const CHECK_BOUNDS: bool>(
     vec: Val<B129>,
     index: Val<B129>,
     solver: &mut Solver<B129>,
@@ -141,9 +149,9 @@ fn packet_lookup<const LOCALIZE: bool>(
 ) -> Result<Val<B129>, ExecError> {
     let Val::Symbolic(array) = vec else {
         return if LOCALIZE {
-            storage::read(vec, index, solver, loc)
+            storage::read::<CHECK_BOUNDS>(vec, index, solver, loc)
         } else {
-            lookup(vec, index, solver, loc)
+            lookup::<CHECK_BOUNDS>(vec, index, solver, loc)
         };
     };
     let index = array_index::<LOCALIZE>(&index, solver, loc)?;
@@ -153,7 +161,7 @@ fn packet_lookup<const LOCALIZE: bool>(
     )))
 }
 
-fn packet_update<const LOCALIZE: bool>(
+fn packet_update<const LOCALIZE: bool, const CHECK_BOUNDS: bool>(
     args: Vec<Val<B129>>,
     solver: &mut Solver<B129>,
     frame: &mut LocalFrame<B129>,
@@ -161,7 +169,9 @@ fn packet_update<const LOCALIZE: bool>(
 ) -> Result<Val<B129>, ExecError> {
     let [Val::Symbolic(array), index, byte] = args.as_slice() else {
         return if LOCALIZE {
-            storage::write(args, solver, frame, loc)
+            storage::write::<CHECK_BOUNDS>(args, solver, frame, loc)
+        } else if CHECK_BOUNDS {
+            checked_update(args, solver, frame, loc)
         } else {
             vector_update(args, solver, frame, loc)
         };
@@ -189,14 +199,30 @@ fn array_index<const LOCALIZE: bool>(
     solver: &mut Solver<B129>,
     loc: SourceLoc,
 ) -> Result<Box<Exp<Sym>>, ExecError> {
-    let index = packet_index(value, solver, loc)?;
+    let index = bounded_index(MAX_PACKET_LENGTH, value, solver, loc)?;
     if LOCALIZE && let Some(offset) = storage::register(solver, value, MAX_PACKET_LENGTH) {
         return Ok(Box::new(bits64(offset as u64, 128)));
     }
     Ok(index)
 }
 
-pub(super) fn lookup(
+fn checked_update(
+    args: Vec<Val<B129>>,
+    solver: &mut Solver<B129>,
+    frame: &mut LocalFrame<B129>,
+    loc: SourceLoc,
+) -> Result<Val<B129>, ExecError> {
+    let [Val::Vector(values), index, _] = args.as_slice() else {
+        return Err(ExecError::Type(
+            "expected finite Sail vector update".into(),
+            loc,
+        ));
+    };
+    bounded_index(values.len(), index, solver, loc)?;
+    vector_update(args, solver, frame, loc)
+}
+
+pub(super) fn lookup<const CHECK_BOUNDS: bool>(
     vec: Val<B129>,
     index: Val<B129>,
     solver: &mut Solver<B129>,
@@ -212,6 +238,9 @@ pub(super) fn lookup(
             .cloned()
             .ok_or(ExecError::OutOfBounds("vector_access")),
         Val::Symbolic(index) if !values.is_empty() => {
+            if CHECK_BOUNDS {
+                bounded_index(values.len(), &Val::Symbolic(index), solver, loc)?;
+            }
             let expr = select(&values, 0, index, loc)?;
             Ok(Val::Symbolic(solver.define_const(expr, loc)))
         }
@@ -278,6 +307,34 @@ mod tests {
     }
 
     #[test]
+    fn finite_update_requires_every_feasible_index_to_fit() {
+        let loc = SourceLoc::unknown();
+        let ctx = smt::Context::new(smt::Config::new());
+        for update in [checked_update, storage::write::<true>] {
+            let mut solver = Solver::new(&ctx);
+            let index = solver.declare_const(smtlib::Ty::BitVec(128), loc);
+            let byte = Val::Bits(B129::new(42, 8));
+            let vector = Val::Vector(vec![Val::Bits(B129::new(1, 8))]);
+            let args = vec![vector, Val::Symbolic(index), byte.clone()];
+            let mut frame = LocalFrame::new(isla_lib::ir::RETURN, &[], &Ty::Unit, None, &[]);
+            assert!(matches!(
+                update(args.clone(), &mut solver, &mut frame, loc),
+                Err(ExecError::OutOfBounds(_))
+            ));
+            solver.assert(Exp::Eq(Box::new(Exp::Var(index)), Box::new(bits64(0, 128))));
+            let Val::Vector(updated) = update(args, &mut solver, &mut frame, loc).unwrap() else {
+                panic!("expected a finite vector");
+            };
+            assert_eq!(updated.len(), 1);
+            let differs = Exp::Neq(
+                Box::new(smt_value(&updated[0], loc).unwrap()),
+                Box::new(smt_value(&byte, loc).unwrap()),
+            );
+            assert_eq!(solver.check_sat_with(&differs, loc), SmtResult::Unsat);
+        }
+    }
+
+    #[test]
     fn packet_array_rejects_indices_outside_the_sail_vector() {
         let loc = SourceLoc::unknown();
         let ctx = smt::Context::new(smt::Config::new());
@@ -287,14 +344,23 @@ mod tests {
         for bad in [-1, MAX_PACKET_LENGTH as i128, (1i128 << 64) + 7] {
             let bad = Val::Symbolic(solver.define_const(smt_i128(bad), loc));
             assert!(matches!(
-                packet_lookup::<true>(packet.clone(), bad, &mut solver, loc),
+                packet_lookup::<true, true>(packet.clone(), bad, &mut solver, loc),
                 Err(ExecError::OutOfBounds(_))
             ));
         }
         assert!(matches!(
-            packet_lookup::<true>(packet, Val::Symbolic(index), &mut solver, loc),
+            packet_lookup::<true, true>(packet, Val::Symbolic(index), &mut solver, loc),
             Err(ExecError::OutOfBounds(_))
         ));
+        // A finite vector lookup has a total SMT fallback. That fallback
+        // cannot establish the behavior of an out-of-range Sail index.
+        let vector = Val::Vector(vec![Val::Bits(B129::new(42, 8))]);
+        assert!(matches!(
+            lookup::<true>(vector.clone(), Val::Symbolic(index), &mut solver, loc),
+            Err(ExecError::OutOfBounds(_))
+        ));
+        solver.assert(Exp::Eq(Box::new(Exp::Var(index)), Box::new(bits64(0, 128))));
+        assert!(lookup::<true>(vector, Val::Symbolic(index), &mut solver, loc).is_ok());
         assert_eq!(solver.check_sat(loc), SmtResult::Sat);
     }
 }

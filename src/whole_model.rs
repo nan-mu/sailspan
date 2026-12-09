@@ -25,6 +25,8 @@ use crate::{
     relation::{self, Inputs},
 };
 
+mod determinacy;
+pub use determinacy::Determinacy;
 mod helper;
 mod identity;
 pub(crate) mod image;
@@ -357,7 +359,7 @@ fn execute_inner(
                 InitialMode::UpstreamVector
             }
         },
-        |shared, inputs, isa, pc, state| {
+        |shared, inputs, isa, pc, state, _| {
             let packet = if matches!(profile, ExecutionProfile::PacketDelivery) {
                 Some(local::PacketRegisters::new(
                     shared, limits, inputs, concrete,
@@ -430,6 +432,7 @@ fn with_initial<T>(
         u64,
         Name,
         local::MachineState<'ir>,
+        Option<determinacy::TotalInitializer>,
     ) -> Result<T, String>,
 ) -> Result<(T, Pins), String> {
     let array_packet = matches!(mode, InitialMode::Ranked | InitialMode::RankedJit);
@@ -440,8 +443,13 @@ fn with_initial<T>(
     let mut defs = IrParser::new()
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
+    let check_entry = array_packet && local::ranked::is_upstream_ebpf(ir);
     let storage = storage::consumers(&symbols);
-    vector::install(&mut defs, array_packet, &storage);
+    if check_entry {
+        vector::install::<true>(&mut defs, true, &storage);
+    } else {
+        vector::install::<false>(&mut defs, array_packet, &storage);
+    }
     pmp::install(&mut defs, &symbols);
     if matches!(mode, InitialMode::VectorJit | InitialMode::RankedJit) {
         jit::install_access_trace(&mut defs, &mut symbols)?;
@@ -482,6 +490,9 @@ fn with_initial<T>(
         .ok_or("missing xdp_step body")?;
     let mut frame = Frame::new(entry, params, ty, None, body);
     frame.add_regs(&arch.regs).add_lets(&arch.lets);
+    if check_entry && !determinacy::state_symbols(shared, &frame)?.is_empty() {
+        return Err("symbolic architecture initializer outside the entry solver".into());
+    }
     let ctx = smt::Context::new(smt::Config::new());
     let mut solver = Solver::new(&ctx);
     let mut shared_inputs = Inputs::new();
@@ -669,7 +680,9 @@ fn with_initial<T>(
     }
 
     let mut checkpoint = smt::checkpoint(&mut solver);
+    let mut total_initializer = None;
     if let Some(initializer) = initializer {
+        let entry_prefix = checkpoint.clone();
         let mut initialized = call_model(
             shared,
             &frame,
@@ -709,6 +722,18 @@ fn with_initial<T>(
                 _ => return Err("eBPF initializer did not leave an empty call stack".into()),
             }
         }
+        if check_entry {
+            let mut common: std::collections::HashSet<_> =
+                shared_inputs.values().copied().collect();
+            let Some(Value::Symbolic(packet)) = reg(&frame, name(shared, "xdp_packet")?) else {
+                return Err("ranked entry lacks its free packet array".into());
+            };
+            common.insert(*packet);
+            total_initializer = Some(
+                determinacy::initializer(shared, common, &entry_prefix, &next, &state)
+                    .map_err(|err| format!("upstream initialization determinacy: {err}"))?,
+            );
+        }
         frame = state;
         checkpoint = next;
     }
@@ -718,6 +743,7 @@ fn with_initial<T>(
         isa,
         pc,
         local::MachineState::new(frame, checkpoint),
+        total_initializer,
     )?;
     Ok((
         result,
