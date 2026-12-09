@@ -22,6 +22,8 @@ Read `result.verdict`. The ordinary path comparison establishes equivalence thro
 
 The `load_time` field separately records the eBPF abstract checker's transitions and verdict for its Linux v6.12 XDP fragment. Runtime comparisons describe the supplied machine code under the bound initial state. The optional `checker` path selects a checker IR for an individual side. [Checker semantics and scope](model/checker.md)
 
+For formal v0.1.3 acceptance, run `scripts/release_ledger.py check` against the 39 original pairs and 24 short controls. The ledger distinguishes an ordinary verifier result from a source-certified conclusion. [Acceptance commands](docs/release-ledger.md) · [Release ledger and reports](results/v0.1.3/)
+
 Each side supplies `program`, `model` and `binding`. eBPF accepts a little-endian relocatable ELF and a function or section name. A published map-indexed eBPF image instead uses its interpreter layout and decimal byte entry offset. The load-time checker applies to ELF inputs. The [v0.1.3 release matrix](tests/fixtures/xdp/v0.1.3/README.md) covers all three image formats. RV32 accepts a little-endian image and a byte entry offset (a decimal or hexadecimal string). Supply `layout` for a portable release image so the loader resolves its code regions, data, map symbols and helper fixups. Each result identifies the original image, runtime model, checker and supplied layout by SHA-256. [Release manifest with map bindings](tests/fixtures/xdp/v0.1.3/just_tx/llvm-aot.pair.json)
 
 For nested loops, `ranked_certificate` names a JSON file with cutpoints keyed by linked eBPF byte PC. Each cut supplies an invariant and a tuple of bounded unsigned integers. The checker verifies the invariant at entry to each cut and strict lexicographic decrease between cuts. Any reachable cycle outside the proposed cuts leaves an obligation. Each side exports its segment coverage and SMT queries. The release audit includes a [two-cut certificate and a failing rank control](.audit/taskbook/mcp/sailspan/pr4/ranked/README.md).
@@ -54,11 +56,7 @@ from the actual Sail state. It records the raw ordered trace separately for
 a difference witness and authenticates both views during replay and certificate
 checking. The [profile and packet memory rules](docs/xdp-packet-delivery.md)
 describe the precise scope and the paths that retain proof obligations.
-The release matrix runner and strict checker both accept `--packet-delivery`
-to rebuild and check manifests for this profile over their original domains.
-The strict packet-delivery checker requires a whole-program Rocq verdict.
-Use `--legacy-verdicts` on the checker to audit the historical Isla/SMT
-verdicts, which plain `verify` identifies as `result_basis: isla_smt`.
+The historical matrix scripts accept `--packet-delivery` to reconstruct the release observation profiles. Use `--legacy-verdicts` to audit their historical Isla/SMT reports. The formal release checker rebuilds the pinned inputs and the source proof for each recorded terminal row. [Formal release acceptance](docs/release-ledger.md)
 
 ### Representative packet lengths
 
