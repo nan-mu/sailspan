@@ -1,16 +1,37 @@
-//! Observable delivery for paths within the ordinary packet-only XDP profile.
+//! Project the terminal Sail state and its ordered external effects.
 use crate::equivalence::{CapturedExecution, Execution, Obligation, Observation, PacketExit, Path};
-use std::collections::BTreeMap;
 
-pub(super) fn project(capture: &CapturedExecution) -> Execution {
+use std::collections::BTreeSet;
+
+pub(super) fn changed_offsets(
+    left: &CapturedExecution,
+    right: &CapturedExecution,
+) -> BTreeSet<usize> {
+    left.completed
+        .iter()
+        .chain(&right.completed)
+        .filter_map(|p| p.packet_exit.as_ref())
+        .flat_map(|p| p.changed_bytes.keys().copied())
+        .collect()
+}
+
+pub(super) fn project(
+    capture: &CapturedExecution,
+    in_place: bool,
+    offsets: Option<&BTreeSet<usize>>,
+) -> Execution {
     let execution = &capture.execution;
     let mut projected = Execution {
         composition: execution.composition.clone(),
         paths: Vec::new(),
         obligations: execution.obligations.clone(),
     };
-    for (path, metadata) in execution.paths.iter().zip(&capture.completed) {
-        if let Err(detail) = project_path(path, metadata.packet_exit.as_ref(), &mut projected) {
+    for (i, path) in execution.paths.iter().enumerate() {
+        let packet = capture
+            .completed
+            .get(i)
+            .and_then(|done| done.packet_exit.as_ref());
+        if let Err(detail) = project_path(path, packet, in_place, offsets, &mut projected) {
             projected.obligations.push(Obligation {
                 pc: path.observations.last().map(|event| event.pc),
                 detail,
@@ -24,101 +45,148 @@ pub(super) fn project(capture: &CapturedExecution) -> Execution {
 fn project_path(
     path: &Path,
     packet: Option<&PacketExit>,
+    in_place: bool,
+    offsets: Option<&BTreeSet<usize>>,
     projected: &mut Execution,
 ) -> Result<(), String> {
-    let Some((terminal, prefix)) = path.observations.split_last() else {
-        return Err("packet delivery has no terminating observation".into());
-    };
-    if let Some(event) = prefix.iter().find(|event| event.kind != "packet_write") {
-        return Err(format!(
-            "packet delivery has no observation rule for {}",
-            event.kind
-        ));
-    }
-    if terminal.kind != "finish" {
-        return Err(format!(
-            "packet delivery has no terminal rule for {}",
-            terminal.kind
-        ));
-    }
-    let action = terminal
-        .fields
-        .get("action")
-        .ok_or("missing final action")?;
+    let (terminal, prefix) = path
+        .observations
+        .split_last()
+        .ok_or("missing terminal observation")?;
     let packet = packet.ok_or("missing actual final packet state")?;
-    let unchanged = |name: &str, value: &str| {
-        path.relation
-            .inputs
-            .get(name)
-            .map(|input| format!("(= {value} {input})"))
-            .ok_or_else(|| format!("missing original input {name}"))
-    };
-    let mut invariant = vec![unchanged("packet_length", &packet.length)?];
-    for (offset, value) in &packet.context {
-        invariant.push(unchanged(&format!("ctx_{offset}"), value)?);
+    let mut effects = Vec::new();
+    for event in prefix {
+        match event.kind.as_str() {
+            "packet_write" | "map_read" => (),
+            "helper_call" | "map_lookup" | "map_write" | "context_write" => {
+                effects.push(event.clone())
+            }
+            other => return Err(format!("unclassified external effect {other}")),
+        }
     }
-    let invariant = format!("(and {})", invariant.join(" "));
-    let mut unresolved = path.relation.clone();
-    unresolved.predicate = format!("(and {} (not {invariant}))", unresolved.predicate);
-    projected.obligations.push(Obligation {
-        pc: Some(terminal.pc),
-        detail: "packet delivery requires unchanged length and context".into(),
-        relation: Some(unresolved),
-    });
-    let cases = match action.as_str() {
-        "#x0000000000000002" | "#x0000000000000003" => vec![(true, None)],
-        "#x0000000000000000" | "#x0000000000000001" if prefix.is_empty() => vec![(false, None)],
-        _ => {
-            // Each case uses the actual Sail expression and the same path
-            // predicate. Unresolved actions explicitly retain the complement.
-            let delivered = format!("(or (= {action} (_ bv2 64)) (= {action} (_ bv3 64)))");
-            let discarded = if prefix.is_empty() {
-                format!("(or (= {action} (_ bv0 64)) (= {action} (_ bv1 64)))")
+    let (kind, action) = match terminal.kind.as_str() {
+        "runtime_packet_bounds" => ("packet_fault", None),
+        "finish" => (
+            if in_place {
+                "in_place_response"
             } else {
-                "false".into()
-            };
-            let mut unresolved = path.relation.clone();
-            unresolved.predicate = format!(
-                "(and {} (not (or {delivered} {discarded})))",
-                unresolved.predicate
-            );
-            projected.obligations.push(Obligation {
-                pc: Some(terminal.pc),
-                detail: "packet delivery has no observation rule for this action and prefix".into(),
-                relation: Some(unresolved),
-            });
-            vec![(true, Some(delivered)), (false, Some(discarded))]
+                "packet_delivery"
+            },
+            Some(
+                terminal
+                    .fields
+                    .get("action")
+                    .ok_or("missing final action")?,
+            ),
+        ),
+        other => return Err(format!("unclassified terminal {other}")),
+    };
+    let mut fields = packet.map.clone();
+    for (i, byte) in &packet.context {
+        fields.insert(format!("ctx_{i}"), byte.clone());
+    }
+    if let Some(action) = action {
+        fields.insert("action".into(), action.clone());
+    }
+    // EXB2 callers inspect the buffer on every return. Ingress exposes it
+    // on PASS and TX. A fault exposes the committed prefix and fault type.
+    let mut guards = vec![format!(
+        "(bvule {} (_ bv{} 64))",
+        packet.length, packet.capacity
+    )];
+    let visible = match (in_place, action.map(String::as_str)) {
+        (true, _) | (_, None) | (false, Some("#x0000000000000002" | "#x0000000000000003")) => {
+            "true".into()
+        }
+        (false, Some("#x0000000000000000" | "#x0000000000000001")) => "false".into(),
+        (false, Some(action)) => {
+            guards.push(format!("(bvule {action} (_ bv3 64))"));
+            format!("(or (= {action} (_ bv2 64)) (= {action} (_ bv3 64)))")
         }
     };
-    for (delivers, guard) in cases {
-        let mut result = path.clone();
-        result.relation.predicate = match guard {
-            None => format!("(and {} {invariant})", path.relation.predicate),
-            Some(guard) => format!("(and {} {invariant} {guard})", path.relation.predicate),
+    let guard = format!("(and {})", guards.join(" "));
+    let mut pending = path.relation.clone();
+    pending.predicate = format!("(and {} (not {guard}))", pending.predicate);
+    projected.obligations.push(Obligation {
+        pc: Some(terminal.pc),
+        detail: "unclassified action or terminal length beyond the captured packet".into(),
+        relation: Some(pending),
+    });
+    // Keep the field schema uniform even between constant and symbolic actions.
+    let length = match visible.as_str() {
+        "true" => packet.length.clone(),
+        "false" => "(_ bv0 64)".into(),
+        _ => format!("(ite {visible} {} (_ bv0 64))", packet.length),
+    };
+    fields.insert("packet_length".into(), length.clone());
+    let indices: Box<dyn Iterator<Item = usize> + '_> = match offsets {
+        Some(offsets) => Box::new(offsets.iter().copied()),
+        None => Box::new(0..packet.capacity),
+    };
+    for i in indices {
+        let key = format!("packet_{i}");
+        let byte = packet
+            .changed_bytes
+            .get(&i)
+            .or_else(|| path.relation.inputs.get(&key))
+            .ok_or_else(|| format!("missing terminal {key}"))?;
+        let value = if visible == "false" {
+            "#x00".into()
+        } else {
+            format!("(ite (bvult (_ bv{i} 64) {length}) {byte} #x00)")
         };
-        result.observations = vec![delivery(terminal.pc, action, packet, delivers)];
-        projected.paths.push(result);
+        fields.insert(key, value);
     }
+    effects.push(Observation {
+        kind: kind.into(),
+        pc: terminal.pc,
+        fields,
+    });
+    projected.paths.push(Path {
+        relation: {
+            let mut relation = path.relation.clone();
+            relation.predicate = format!("(and {} {guard})", relation.predicate);
+            relation
+        },
+        observations: effects,
+        helper_calls: path.helper_calls.clone(),
+    });
     Ok(())
 }
 
-fn delivery(pc: u64, action: &str, packet: &PacketExit, delivers: bool) -> Observation {
-    let mut fields = BTreeMap::from([("action".into(), action.to_owned())]);
-    if delivers {
-        fields.insert("packet_length".into(), packet.length.clone());
-        for (index, byte) in packet.bytes.iter().enumerate() {
-            fields.insert(
-                format!("packet_{index}"),
-                format!(
-                    "(ite (bvult (_ bv{index} 64) {}) {byte} #x00)",
-                    packet.length
-                ),
-            );
+/// A stored counterexample carries the complete visible buffer for standalone
+/// replay. Every omitted byte was identical to this logical input on every
+/// completed path of both sides. Bytes outside the visible length are zero.
+pub(super) fn restore_input_bytes(
+    claim: &mut crate::equivalence::Counterexample,
+    capacity: usize,
+) -> anyhow::Result<()> {
+    for side in [&mut claim.left, &mut claim.right] {
+        let Some(last) = side.last_mut() else {
+            anyhow::bail!("missing terminal observation");
+        };
+        let len = last
+            .fields
+            .get("packet_length")
+            .and_then(|s| s.strip_prefix("#x"))
+            .ok_or_else(|| anyhow::anyhow!("missing concrete packet length"))?;
+        let live = usize::try_from(u64::from_str_radix(len, 16)?)?;
+        anyhow::ensure!(live <= capacity, "witness exceeds packet capacity");
+        for i in 0..capacity {
+            let key = format!("packet_{i}");
+            if let std::collections::btree_map::Entry::Vacant(entry) = last.fields.entry(key) {
+                let value = if i < live {
+                    claim
+                        .input
+                        .get(entry.key())
+                        .ok_or_else(|| anyhow::anyhow!("missing witness {}", entry.key()))?
+                        .clone()
+                } else {
+                    "#x00".to_owned()
+                };
+                entry.insert(value);
+            }
         }
     }
-    Observation {
-        kind: "packet_delivery".into(),
-        pc,
-        fields,
-    }
+    Ok(())
 }

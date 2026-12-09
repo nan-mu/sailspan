@@ -358,7 +358,9 @@ fn execute_inner(
         },
         |shared, inputs, isa, pc, state| {
             let packet = if matches!(profile, ExecutionProfile::PacketDelivery) {
-                Some(local::PacketRegisters::new(shared, limits.packet_capacity)?)
+                Some(local::PacketRegisters::new(
+                    shared, limits, inputs, concrete,
+                )?)
             } else {
                 None
             };

@@ -168,13 +168,13 @@ def prepare(archive, size, sha, output, models, *, packet_delivery=False):
         manifest = {"contract": contract, "left": left, "right": right,
                     "max_steps": 2048, "max_paths": 16384}
         if packet_delivery:
-            manifest["observation"] = "packet_delivery"
+            manifest["observation"] = "in_place_response" if capacity else "packet_delivery"
         proof_inputs = {}
         if capacity and mode["name"] == "llvm-aot" and not packet_delivery:
             proof_inputs["witness_inputs"] = f"{name}.input.json"
             write_json(output / proof_inputs["witness_inputs"], logical_input(CASES[name]))
         ranked_name = f"{name}-ranked.json"
-        allow_ranked = mode["name"] == "ebpf" or (mode["name"] == "jit" and not packet_delivery)
+        allow_ranked = mode["name"] in {"ebpf", "jit"}
         if name == "noop" and allow_ranked:
             if models == UPSTREAM_MODELS:
                 ranked_name = "noop-upstream-ranked.json"

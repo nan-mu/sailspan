@@ -77,24 +77,33 @@ struct Pair {
 enum ObservationMode {
     OrderedTrace,
     PacketDelivery,
+    InPlaceResponse,
 }
 
 impl ObservationMode {
     fn packet_delivery(self) -> bool {
-        matches!(self, Self::PacketDelivery)
+        matches!(self, Self::PacketDelivery | Self::InPlaceResponse)
     }
 
     fn profile(self) -> ExecutionProfile {
         match self {
             Self::OrderedTrace => ExecutionProfile::Trace,
-            Self::PacketDelivery => ExecutionProfile::PacketDelivery,
+            Self::PacketDelivery | Self::InPlaceResponse => ExecutionProfile::PacketDelivery,
         }
     }
 
-    fn project(self, capture: &CapturedExecution) -> Cow<'_, Execution> {
+    fn project<'a>(
+        self,
+        capture: &'a CapturedExecution,
+        offsets: Option<&std::collections::BTreeSet<usize>>,
+    ) -> Cow<'a, Execution> {
         match self {
             Self::OrderedTrace => Cow::Borrowed(&capture.execution),
-            Self::PacketDelivery => Cow::Owned(packet_delivery::project(capture)),
+            Self::PacketDelivery | Self::InPlaceResponse => Cow::Owned(packet_delivery::project(
+                capture,
+                matches!(self, Self::InPlaceResponse),
+                offsets,
+            )),
         }
     }
 }
@@ -510,8 +519,14 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
     } else {
         let a = left.execute_for(&limits, Some(&initial), observation.profile());
         let b = right.execute_for(&limits, Some(&initial), observation.profile());
-        let projected_a = observation.project(&a);
-        let projected_b = observation.project(&b);
+        let offsets = (replay_values.is_none() && observation.packet_delivery())
+            .then(|| packet_delivery::changed_offsets(&a, &b));
+        let projected_a = observation.project(&a, offsets.as_ref());
+        let projected_b = observation.project(&b, offsets.as_ref());
+        if let Some(offsets) = &offsets {
+            evidence["packet_projection"] = json!({"capacity":limits.packet_capacity,
+                "compared_offsets":offsets, "remaining":"same_logical_input_byte"});
+        }
         if check {
             let saved = saved.context("missing certificate")?;
             ensure!(
@@ -569,9 +584,15 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
                     model,
                 )?);
             }
+            if let Some(offsets) = &offsets {
+                let actual = packet_delivery::changed_offsets(&source, &target);
+                if !actual.is_subset(offsets) {
+                    return Err("concrete replay changed an omitted packet byte".into());
+                }
+            }
             Ok((
-                observation.project(&source).into_owned(),
-                observation.project(&target).into_owned(),
+                observation.project(&source, offsets.as_ref()).into_owned(),
+                observation.project(&target, offsets.as_ref()).into_owned(),
             ))
         };
         let mut report = match witness_scope {
@@ -584,6 +605,11 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
             ),
             None => equivalence::verify_with_replay(&contract, &projected_a, &projected_b, replay),
         };
+        if offsets.is_some()
+            && let Some(claim) = &mut report.counterexample
+        {
+            packet_delivery::restore_input_bytes(claim, limits.packet_capacity)?;
+        }
         if matches!(report.verdict, Verdict::Different)
             && let Some((events, queries)) = raw_witness_evidence
         {

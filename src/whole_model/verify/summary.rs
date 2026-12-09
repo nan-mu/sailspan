@@ -273,7 +273,7 @@ pub fn check(manifest: &Path, saved: &Path, support: &Path, generated: &Path) ->
         let words = format!("(Ox\"{first:016x}\") (Ox\"{second:016x}\")");
         match c.claim {
             Claim::ConstantReturn { action } => statements.push_str(&format!(
-                "Lemma side{index} : WholeImage.finishes_unchanged [Ox\"{first:016x}\"; Ox\"{second:016x}\"] 2%nat {action}%Z.\nProof. intros extra regs gprs mem tags output cs. destruct regs. vm_compute. reflexivity. Qed.\n"
+                "Lemma side{index} : WholeImage.first_finish [Ox\"{first:016x}\"; Ox\"{second:016x}\"] 1%nat {action}%Z.\nProof. split; [ intros regs gprs mem tags output cs | intros extra regs gprs mem tags output cs ]; destruct regs; vm_compute; reflexivity. Qed.\n"
             )),
             Claim::FirstFallthrough { increment, stop_value, ref backedges } => {
                 let bias = backedges.subtract_r0_from;
@@ -288,7 +288,7 @@ pub fn check(manifest: &Path, saved: &Path, support: &Path, generated: &Path) ->
     let paired_projection = matches!((&candidates[0].claim, &candidates[1].claim),
         (Claim::ConstantReturn { action: left }, Claim::ConstantReturn { action: right }) if left == right);
     if paired_projection {
-        statements.push_str("Definition pair_trace := WholeImage.same_complete_trace _ _ _ _ _ side0 side1.\nPrint Assumptions pair_trace.\nDefinition pair_packet := WholeImage.same_delivered_packet _ _ _ _ _ side0 side1.\nPrint Assumptions pair_packet.\n");
+        statements.push_str("Definition pair_trace := WholeImage.same_complete_trace _ _ _ _ _ (proj2 side0) (proj2 side1).\nPrint Assumptions pair_trace.\nDefinition pair_packet := WholeImage.same_delivered_packet _ _ _ _ _ (proj2 side0) (proj2 side1).\nPrint Assumptions pair_packet.\n");
     }
     fs::write(base.join("Instance.v"), &statements)?;
     let version = Command::new("rocq").arg("--print-version").output()?;
@@ -382,8 +382,31 @@ pub fn check(manifest: &Path, saved: &Path, support: &Path, generated: &Path) ->
         && (instantiation["observation"] == "ordered_trace"
             || matches!(candidates[0].claim, Claim::ConstantReturn { action: 0..=3 }));
     let (certification, result) = if certified {
+        let sides = candidates
+            .iter()
+            .map(|c| {
+                let Claim::ConstantReturn { action } = c.claim else {
+                    unreachable!()
+                };
+                json!({"predicate":"WholeImage.first_finish", "entry_pc":0,
+                "words":c.words, "file_offsets":c.file_offsets, "binding":c.binding,
+                "silent_steps":1, "first_terminal_step":2, "action":action,
+                "terminal_trace":[[1,0,0,action,0,0]], "postcondition":"entry_objects_preserved"})
+            })
+            .collect::<Vec<_>>();
+        let dependencies = json!({"generated":GENERATED, "stdlib_sources_sha256":STDLIB,
+            "support_sources":SUPPORT_SOURCES.lines().collect::<Vec<_>>(), "theories":expected["rules"],
+            "sail_version":"0.20.3", "sail_commit":"3df54034910b31a1e00d948ee965b2e9603d68e0",
+            "upstream_ebpf":expected["upstream_ebpf"], "environment_sources": {
+                "ebpf-project.patch":digest(include_bytes!("../../../model/upstream/ebpf-project.patch")),
+                "ebpf-memory.sail":digest(include_bytes!("../../../model/upstream/ebpf-memory.sail")),
+                "xdp-environment.sail":digest(include_bytes!("../../../model/upstream/xdp-environment.sail")),
+                "ebpf-adapter.sail":digest(include_bytes!("../../../model/upstream/ebpf-adapter.sail"))}});
         (
-            json!({"kind":"whole_program_rocq", "theorems":["side0","side1","pair_trace","pair_packet"]}),
+            json!({"kind":"whole_program_rocq", "schema":"sailspan.first-finish.v1", "sides":sides,
+                "paired_claims":["WholeImage.same_complete_trace","WholeImage.same_delivered_packet"],
+                "input_contract":instantiation["contract"], "observation":instantiation["observation"],
+                "dependencies":dependencies, "theorems":["side0","side1","pair_trace","pair_packet"]}),
             json!({"verdict":crate::equivalence::Verdict::Equivalent, "obligations":[]}),
         )
     } else {

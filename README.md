@@ -141,7 +141,7 @@ sailspan summarize "$pair" > summary.json
 sailspan verify "$pair" --check-summary summary.json "$support" "$ebpf_sources"
 ```
 
-Set `support` to the support Dune build directory and `ebpf_sources` to the
+Set `support` to the directory containing the two unpacked support source trees and `ebpf_sources` to the
 directory containing the generated `ebpf_xdp_types.v` and `ebpf_xdp.v`. The
 checker rebuilds the pinned support sources, model, and per-side propositions
 in a fresh directory using Rocq 9.2. It then runs the recursive compiled-library
@@ -151,9 +151,11 @@ source and toolchain versions.
 The release manifest `just_drop-ebpf.pair.json` exercises the constant-return
 rule on the ELF and portable image. For a two-instruction image consisting of
 `mov32 r0, imm; exit`, the rule checks both adapter event records after each
-step and preservation of the packet, length, context, map arrays, stack and
-read-only data. For equal actions it also checks that the two projected
-executions agree whenever the entry objects agree. For a prefix at entry zero
+step. From the actual entry it proves, for every additional execution budget,
+that the first terminal event occurs on the second fetch and that the packet,
+length, context, map arrays, stack and read-only data are unchanged. The pair
+theorems compare the complete traces and, for a shared initial packet and
+length, the final packet. For a prefix at entry zero
 consisting of `add64 r0,1; jne r0,5,-2`, the loop rule checks the upstream
 instruction executor at the two cutpoints. Starting from word `x`, after
 `k` backedges the next header contains `(x+k) mod 2^64`. The first
@@ -163,7 +165,13 @@ backedges is `(4-x) mod 2^64`. Its successor has slot PC 2 and preserves
 the entry packet. Each candidate records the applicable entry register
 conditions, linked instruction offsets, model, rule, and input identities.
 
-A successful check reports its per-side components. The pair verdict remains
-`undecided` while whole-program evidence is outstanding. A changed claim,
-unsupported instruction or model mismatch causes the checked command to exit
-with an error.
+The checker returns `equivalent` with `certification.kind = whole_program_rocq`
+when both whole-image theorems prove the same observable constant return.
+A loop-prefix result reports its checked local components with an `undecided`
+verdict. Model identity, image loading and the common-input encoding are part
+of the trusted boundary. Altering a saved claim invalidates its receipt.
+
+The CLI regression `release_drop_has_a_complete_kernel_checked_verdict` runs
+with `cargo test --test checked_summary -- --ignored`. Set `SAILSPAN_RELEASE_DIR`
+to the reconstructed packet-delivery matrix and `SAILSPAN_ROCQ_SUPPORT` and
+`SAILSPAN_ROCQ_GENERATED` to the same source directories as the CLI command.

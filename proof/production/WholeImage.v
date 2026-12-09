@@ -45,6 +45,12 @@ Definition finishes_unchanged image steps action :=
     outcomes (steps + extra)%nat image regs gprs mem tags output cs =
     [(Value (exit_trace action), objects regs, mem, tags, output, cs)].
 
+Definition first_finish image preceding action :=
+  (forall regs gprs mem tags output cs,
+     outcomes preceding image regs gprs mem tags output cs =
+       [(Value ([], OutOfFuel), objects regs, mem, tags, output, cs)]) /\
+  finishes_unchanged image (S preceding) action.
+
 (* Sides can have different stack, rodata, register, memory and choice
    states. Each singleton theorem relates the final objects to its own
    entry. For a no-write DROP the complete external observation is the
