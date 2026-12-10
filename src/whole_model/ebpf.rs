@@ -7,12 +7,18 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use object::{Object, ObjectSection, SectionIndex};
 
-use super::{Binding, Frame, Isa, MapBinding, MapContract, MapKind, State, Value, bv, name, reg};
-use crate::program;
+use super::image::Image;
+use super::{
+    Binding, Frame, Isa, Limits, MapBinding, MapContract, MapKind, State, Value, bv, name, reg,
+};
+use crate::{equivalence::Execution, program};
+
+#[cfg(test)]
+mod tests;
 
 pub(super) const IR: &str = include_str!("../../model/ebpf-typed-xdp.ir");
 
-pub(super) fn binding(machine: &[u8]) -> Result<(Binding, Option<MapContract>), String> {
+pub fn xdp_binding(machine: &[u8]) -> Result<(Binding, Option<MapContract>), String> {
     let program = program::inspect(machine).map_err(|error| format!("{error:#}"))?;
     let elf = object::File::parse(machine).map_err(|error| error.to_string())?;
     let mut entries = program
@@ -27,6 +33,7 @@ pub(super) fn binding(machine: &[u8]) -> Result<(Binding, Option<MapContract>), 
         _ => return Err("expected a single eBPF XDP entry".into()),
     };
     let mut binding = Binding::new(Isa::Ebpf, entry);
+    binding.packet_base = 0x10000;
     let mut map = None;
     for relocation in program
         .instructions
@@ -76,6 +83,30 @@ pub(super) fn binding(machine: &[u8]) -> Result<(Binding, Option<MapContract>), 
         });
     }
     Ok((binding, map))
+}
+
+/// Run the typed Sail model on an ELF XDP entry. Map identity and shape come
+/// from the ELF relocation and map declaration.
+pub fn execute_xdp(
+    machine: &[u8],
+    limits: &Limits,
+    pins: Option<&BTreeMap<String, u64>>,
+) -> Result<TypedExecution, String> {
+    let (binding, map) = xdp_binding(machine)?;
+    if limits.map.is_some() {
+        return Err("execute_xdp derives the map contract from the object".into());
+    }
+    let mut limits = limits.clone();
+    limits.map = map;
+    super::execute_typed(machine, &binding, &limits, pins)
+}
+
+/// Access operands are scoped by the Isla relation of the corresponding
+/// completed path. Stack accesses are evidence even when they emit no event.
+#[derive(Debug)]
+pub struct TypedExecution {
+    pub execution: Execution,
+    pub accesses: Vec<Vec<BoundAccess>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,7 +179,7 @@ impl AccessRule {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum PointerOrigin {
     EntryRegister(usize),
     ContextField {
@@ -162,7 +193,7 @@ pub enum PointerOrigin {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct OffsetTerm {
     pub instruction: u64,
     pub register: usize,
@@ -170,7 +201,7 @@ pub struct OffsetTerm {
     pub operand: Value,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct BoundAccess {
     pub instruction: u64,
     pub file_offset: u64,
@@ -181,6 +212,8 @@ pub struct BoundAccess {
     pub variable_offset: Vec<OffsetTerm>,
     pub base: Value,
     pub offset: Value,
+    /// Effective data in Sail's trace scope. A failed packet read has no data.
+    pub data: Option<Value>,
     pub key: Option<Value>,
 }
 
@@ -217,6 +250,7 @@ pub(super) struct Registers {
     gpr: [Register; 11],
     stack_spills: BTreeMap<i64, Register>,
     map: Option<(u64, u64)>,
+    rules: Arc<BTreeMap<u64, AccessRule>>,
 }
 
 pub(super) struct Prepared {
@@ -234,7 +268,7 @@ fn gprs<'a>(shared: &State<'_>, frame: &'a Frame<'_>) -> Result<&'a [Value], Str
 }
 
 impl Registers {
-    pub(super) fn entry(binding: &Binding, map: Option<&MapContract>) -> Self {
+    pub(super) fn entry(image: &Image, binding: &Binding, map: Option<&MapContract>) -> Self {
         let mut gpr = std::array::from_fn(|_| Register::Scalar(None));
         for (index, object) in [(1, ObjectId::Context), (10, ObjectId::Stack)] {
             gpr[index] =
@@ -243,6 +277,13 @@ impl Registers {
         Self {
             gpr,
             stack_spills: BTreeMap::new(),
+            rules: Arc::new(
+                image
+                    .instructions
+                    .iter()
+                    .filter_map(|(&pc, inst)| AccessRule::decode(inst.word).map(|rule| (pc, rule)))
+                    .collect(),
+            ),
             map: binding
                 .map
                 .as_ref()
@@ -251,15 +292,23 @@ impl Registers {
         }
     }
 
-    pub(super) fn prepare(
+    pub(super) fn prepare<'a>(
         &self,
         address: u64,
         word: u64,
         extra: u64,
-        shared: &State<'_>,
-        frame: &mut Frame<'_>,
+        shared: &State<'a>,
+        frame: &mut Frame<'a>,
     ) -> Result<Prepared, String> {
-        let access = AccessRule::decode(word)
+        if word as u8 == 0x85 && (word >> 12) & 0xf == 1 {
+            return Err(format!(
+                "internal eBPF call at {address:#x} is outside the typed model"
+            ));
+        }
+        let access = self
+            .rules
+            .get(&address)
+            .copied()
             .map(|rule| {
                 let Some(Register::Pointer(pointer)) = self.gpr.get(rule.base_register) else {
                     return Err(format!(
@@ -352,6 +401,16 @@ impl Registers {
                 variable_offset: pointer.terms.clone(),
                 base: base.clone(),
                 offset: native("xdp_object_offset")?,
+                data: if rule.direction == Direction::LookupKey {
+                    key.clone()
+                } else if let Some(Value::Struct(fields)) = reg(after, name(shared, "xdp_event")?)
+                    && fields.get(&name(shared, "kind")?).and_then(super::as_u64) == Some(4)
+                    && rule.direction == Direction::Read
+                {
+                    None
+                } else {
+                    Some(native("xdp_ebpf_access_data")?)
+                },
                 key: key.clone(),
             });
             match rule.direction {

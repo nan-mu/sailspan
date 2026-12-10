@@ -25,6 +25,7 @@ use crate::{
     relation::{self, Inputs},
 };
 
+pub mod ebpf;
 mod helper;
 mod identity;
 pub(crate) mod image;
@@ -374,9 +375,54 @@ fn execute_inner(
             local::compose(shared, &image, limits, inputs, configuration, state)
         },
     )?;
+    bind_pins(&mut capture.execution, pins);
+    Ok(capture)
+}
+
+fn execute_typed(
+    machine: &[u8],
+    binding: &Binding,
+    limits: &Limits,
+    concrete: Option<&BTreeMap<String, u64>>,
+) -> Result<ebpf::TypedExecution, String> {
+    std::panic::catch_unwind(|| {
+        if limits.packet_capacity > MAX_PACKET_LENGTH {
+            return Err(format!(
+                "model packet capacity is at most {MAX_PACKET_LENGTH} bytes"
+            ));
+        }
+        let image = checked_image(machine, binding, limits, None)?;
+        let ((mut capture, accesses), pins) = with_initial(
+            ebpf::IR,
+            &image,
+            binding,
+            limits,
+            concrete,
+            InitialMode::Vector,
+            |shared, inputs, isa, pc, mut state| {
+                state.provenance =
+                    Some(ebpf::Registers::entry(&image, binding, limits.map.as_ref()));
+                let traversal = local::Traversal {
+                    isa,
+                    pc,
+                    packet: None,
+                    record_regions: false,
+                };
+                local::compose_recording(shared, &image, limits, inputs, traversal, state)
+            },
+        )?;
+        bind_pins(&mut capture.execution, pins);
+        Ok(ebpf::TypedExecution {
+            execution: capture.execution,
+            accesses,
+        })
+    })
+    .map_err(panic_detail)?
+}
+
+fn bind_pins(execution: &mut Execution, pins: Pins) {
     let (pinned_inputs, pinned_declarations, pinned_conditions) = pins;
     if !pinned_inputs.is_empty() {
-        let execution = &mut capture.execution;
         let relations = execution
             .paths
             .iter_mut()
@@ -393,7 +439,6 @@ fn execute_inner(
             relation.inputs.extend(pinned_inputs.clone());
         }
     }
-    Ok(capture)
 }
 
 fn checked_image(
