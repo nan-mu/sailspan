@@ -23,6 +23,16 @@ Run `LIBRARY_PATH=/opt/homebrew/lib cargo test --locked --offline whole_model::e
 - A linked hash lookup at PC 72 receives a four-byte symbolic key from a fixed packet slice. The value access at PC 88 retains this key. Both hit and miss are feasible.
 - The three XPost v0.1.3 ELFs in `tests/fixtures/xdp/v0.1.3` execute under shared 82-byte packet constraints. The comparator checks the original Sail observations and committed state. The typed access records expose 12, 19 and 19 packet stores for `just_tx`, `case_mark` and `case_swap` respectively, and retain the applicable lookup, map value and packet data dependencies.
 
+`llvm-objdump -dr` numbers eBPF instructions in eight-byte slots. The linked byte PCs below follow from those slots.
+
+| Object | Linked instructions and preserved effects |
+| --- | --- |
+| `just_tx` | Context loads at 8 and 16 read data-end and data. The 32-bit stack store at 472 passes key 17 through the address formed at 480–488. The `rxcnt` relocation at 496 binds the map handle for helper 1 at 512. The null guard at 536 precedes the 32-bit map read at 544 and write at 560, both at value offset zero with the same key. Packet loads at 568 and 576 supply one byte each to the reversed-offset stores at 584 and 592. |
+| `case_mark` | The context loads are at 8 and 16. Packet stores at 576, 592 and 608 write offsets 79, 78 and 77, with literal 1 at offset 77. Packet loads at 640 and 648 supply bytes 0 and 6 to the reversed-offset stores at 656 and 664. |
+| `case_swap` | The context and packet moves have the same machine locations as `case_mark`. The load-immediate at 600 supplies literal 2 to the packet store at 608 at offset 77. |
+
+The packet swaps retain the original byte leaves in the solver relation. In `just_tx`, the four-byte stack key and relocation determine the runtime map lookup, and its null check stays in the machine path. The typed map access uses that lookup's key and offset, so it identifies the same array value as the original Sail effective address. The `case_mark` and `case_swap` stores use the reaching packet object with the same one-byte displacements as the original Sail writes.
+
 Rebuild the typed IR with `./model/rebuild-ebpf-xdp.sh` using Sail 0.20.3-r1 and upstream revision `767a79b954aeec91464303220a65f92008cbdb8f`. The resulting SHA-256 is `76cd49483685384b4298fab10f21dcfa297b7a049efd81413f37138f2bbad997`.
 
-The standalone typed execution test establishes the two live access bindings. The corresponding source and migration instance test belongs to the PR6 machine-code entry point.
+The standalone typed execution test establishes the two live access bindings. At PR6 candidate `dd0ce0eccad6777c8d842aaa6ffff975c5e6be78`, `LIBRARY_PATH=/opt/homebrew/lib cargo test --locked --offline same_store_composes_two_arrivals_from_the_typed_sail_model --lib` exercises the linked-ELF inference entry. The same source at PC 80 has two instances. Its `BoundAccess` comes from the executed Sail step, and the composing relation updates `xdp_stack` at offset −1 or `xdp_packet` at offset 0 according to the reaching pointer provenance. The test proves the two complementary predicates over original `packet_0`, checks the separate predecessor and migration relationships, and finds exactly one packet-write occurrence with two distinct return histories.
