@@ -42,7 +42,7 @@ fn ebpf_object(
     (object, section)
 }
 
-fn elf(instructions: &[(u8, u8, i16, i32)]) -> Vec<u8> {
+pub(crate) fn elf(instructions: &[(u8, u8, i16, i32)]) -> Vec<u8> {
     ebpf_object(instructions).0.write().unwrap()
 }
 
@@ -94,9 +94,8 @@ fn compare_original(
     assert!(matches!(report.verdict, Verdict::Equivalent), "{report:?}");
 }
 
-#[test]
-fn same_store_uses_the_arriving_packet_or_stack_pointer() {
-    let machine = elf(&[
+pub(crate) fn same_store_elf() -> Vec<u8> {
+    elf(&[
         (0x61, 0x16, 0, 0), // r6 = ctx->data
         (0x61, 0x17, 4, 0), // r7 = ctx->data_end
         (0xbf, 0x62, 0, 0),
@@ -110,7 +109,12 @@ fn same_store_uses_the_arriving_packet_or_stack_pointer() {
         (0x72, 0x04, 0, 7),  // *(u8 *)r4 = 7
         (0xb7, 0, 0, 2),
         (0x95, 0, 0, 0),
-    ]);
+    ])
+}
+
+#[test]
+fn same_store_uses_the_arriving_packet_or_stack_pointer() {
+    let machine = same_store_elf();
     let limits = Limits {
         packet_capacity: 1,
         ..Limits::default()
@@ -181,9 +185,8 @@ fn same_store_uses_the_arriving_packet_or_stack_pointer() {
     compare_original(&machine, &limits, &pins, &typed);
 }
 
-#[test]
-fn variable_packet_offset_keeps_the_index_and_both_possible_bytes() {
-    let machine = elf(&[
+pub(crate) fn dynamic_offset_elf() -> Vec<u8> {
+    elf(&[
         (0x61, 0x16, 0, 0),
         (0x61, 0x17, 4, 0),
         (0xbf, 0x63, 0, 0),
@@ -196,7 +199,12 @@ fn variable_packet_offset_keeps_the_index_and_both_possible_bytes() {
         (0x95, 0, 0, 0),
         (0xb7, 0, 0, 2),
         (0x95, 0, 0, 0),
-    ]);
+    ])
+}
+
+#[test]
+fn variable_packet_offset_keeps_the_index_and_both_possible_bytes() {
+    let machine = dynamic_offset_elf();
     let limits = Limits {
         packet_capacity: 16,
         ..Limits::default()
@@ -262,8 +270,7 @@ fn variable_packet_offset_keeps_the_index_and_both_possible_bytes() {
     compare_original(&machine, &limits, &pins, &typed);
 }
 
-#[test]
-fn fixed_packet_slice_supplies_a_symbolic_hash_key() {
+pub(crate) fn map_lookup_elf() -> Vec<u8> {
     use object::{
         RelocationFlags, SymbolFlags, SymbolKind, SymbolScope,
         write::{Relocation, Symbol, SymbolSection},
@@ -313,7 +320,12 @@ fn fixed_packet_slice_supplies_a_symbolic_hash_key() {
             },
         )
         .unwrap();
-    let machine = object.write().unwrap();
+    object.write().unwrap()
+}
+
+#[test]
+fn fixed_packet_slice_supplies_a_symbolic_hash_key() {
+    let machine = map_lookup_elf();
     let limits = Limits {
         packet_capacity: 4,
         ..Limits::default()

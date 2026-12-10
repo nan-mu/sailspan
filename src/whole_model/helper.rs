@@ -1,9 +1,6 @@
 //! Export the typed Sail helper snapshot separately from logical observations.
 use super::{Frame, State, Value, as_u64, name, reg};
-use crate::{
-    equivalence::{HelperCallSite, Observation},
-    relation::value_expr,
-};
+use crate::{equivalence::HelperCallSite, relation::value_expr};
 
 pub(super) fn snapshot(shared: &State, frame: &Frame, pc: u64) -> Result<HelperCallSite, String> {
     let site =
@@ -52,11 +49,10 @@ pub(super) fn snapshot(shared: &State, frame: &Frame, pc: u64) -> Result<HelperC
     })
 }
 
-pub(super) fn logical_arguments(
+pub(super) fn logical_arguments<'a>(
     shared: &State,
-    frame: &Frame,
-    observation: &mut Observation,
-) -> Result<(), String> {
+    frame: &'a Frame<'_>,
+) -> Result<&'a [Value], String> {
     let count = reg(frame, name(shared, "xdp_helper_logical_count")?)
         .and_then(as_u64)
         .ok_or("invalid Sail helper argument count")?;
@@ -64,15 +60,9 @@ pub(super) fn logical_arguments(
     else {
         return Err("missing Sail helper logical arguments".into());
     };
-    let arguments = arguments
+    arguments
         .get(..count as usize)
-        .ok_or("Sail helper argument count exceeds its logical slots")?;
-    for (index, argument) in arguments.iter().enumerate() {
-        observation
-            .fields
-            .insert(format!("arg{}", index + 1), value_expr(argument)?);
-    }
-    Ok(())
+        .ok_or_else(|| "Sail helper argument count exceeds its logical slots".into())
 }
 
 fn field<'a>(shared: &State, value: &'a Value, field: &str) -> Result<&'a Value, String> {

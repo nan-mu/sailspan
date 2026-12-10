@@ -10,7 +10,7 @@ use isla_lib::{
 };
 
 use super::{
-    Frame, Limits, State, Value, as_u64, bv,
+    Frame, Limits, NativeObservation, State, Value, as_u64, bv,
     ebpf::{BoundAccess, Registers},
     image::{Image, Region},
     name, observation, reg,
@@ -25,6 +25,8 @@ use crate::{
 
 #[path = "fresh_domains.rs"]
 mod fresh_domains;
+#[path = "inference.rs"]
+pub mod inference;
 #[path = "ranked.rs"]
 pub(super) mod ranked;
 #[path = "termination.rs"]
@@ -78,6 +80,7 @@ enum Transfer<'a> {
     },
     Terminate {
         checkpoint: Checkpoint<B129>,
+        frame: Box<Frame<'a>>,
         packet_exit: Option<PacketExit>,
     },
     Unresolved {
@@ -89,6 +92,7 @@ enum Transfer<'a> {
 struct LocalOutput<'a> {
     transfer: Transfer<'a>,
     observations: Vec<Observation>,
+    native_observations: Vec<NativeObservation>,
     helper_calls: Vec<HelperCallSite>,
     accesses: Vec<BoundAccess>,
     consumed_steps: usize,
@@ -228,14 +232,34 @@ impl<'a> Evaluator<'a, '_> {
         addresses: &[u64],
         input: LocalInput<'a>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
+        let image = self.image;
+        self.node_steps(
+            addresses.iter().map(|&address| {
+                let instruction = &image.instructions[&address];
+                (address, instruction.word, instruction.extra)
+            }),
+            input,
+        )
+    }
+
+    fn node_steps(
+        &mut self,
+        steps: impl Iterator<Item = (u64, u64, u64)>,
+        input: LocalInput<'a>,
+    ) -> Result<Vec<LocalOutput<'a>>, String> {
         let mut completed = Vec::new();
-        let mut frontier = vec![(input, Vec::new(), Vec::new(), Vec::new(), 0)];
-        for (index, &address) in addresses.iter().enumerate() {
+        let mut frontier = vec![(input, Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0)];
+        let mut steps = steps.peekable();
+        while let Some(step) = steps.next() {
+            let next_address = steps.peek().map(|&(pc, _, _)| pc);
             let mut next = Vec::new();
-            for (input, prefix, calls, accesses, steps) in frontier {
+            for (input, prefix, native, calls, accesses, steps) in frontier {
                 let remaining = input.remaining_steps;
-                for mut output in self.instruction(address, input)? {
+                for mut output in self.instruction_step(step, input, |_, _| Ok(()))? {
                     output.observations.splice(..0, prefix.iter().cloned());
+                    output
+                        .native_observations
+                        .splice(..0, native.iter().cloned());
                     output.helper_calls.splice(..0, calls.iter().cloned());
                     output.accesses.splice(..0, accesses.iter().cloned());
                     let consumed_in_instruction = output.consumed_steps;
@@ -244,13 +268,14 @@ impl<'a> Evaluator<'a, '_> {
                         Transfer::Continue {
                             state,
                             target: Some(target),
-                        } if addresses.get(index + 1) == Some(&target) => {
+                        } if next_address == Some(target) => {
                             next.push((
                                 LocalInput {
                                     state: *state,
                                     remaining_steps: remaining - consumed_in_instruction,
                                 },
                                 output.observations,
+                                output.native_observations,
                                 output.helper_calls,
                                 output.accesses,
                                 output.consumed_steps,
@@ -276,6 +301,20 @@ impl<'a> Evaluator<'a, '_> {
     fn instruction_observed(
         &mut self,
         address: u64,
+        input: LocalInput<'a>,
+        observe: impl FnMut(&MachineState<'a>, &Solver<B129>) -> Result<(), String>,
+    ) -> Result<Vec<LocalOutput<'a>>, String> {
+        let instruction = &self.image.instructions[&address];
+        self.instruction_step(
+            (address, instruction.word, instruction.extra),
+            input,
+            observe,
+        )
+    }
+
+    fn instruction_step(
+        &mut self,
+        (address, word, extra): (u64, u64, u64),
         mut input: LocalInput<'a>,
         mut observe: impl FnMut(&MachineState<'a>, &Solver<B129>) -> Result<(), String>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
@@ -289,6 +328,7 @@ impl<'a> Evaluator<'a, '_> {
         let fail = |detail, checkpoint| LocalOutput {
             transfer: Transfer::Unresolved { detail, checkpoint },
             observations: Vec::new(),
+            native_observations: Vec::new(),
             helper_calls: Vec::new(),
             accesses: Vec::new(),
             consumed_steps: 0,
@@ -336,16 +376,13 @@ impl<'a> Evaluator<'a, '_> {
             }
         }
         let prepared = match &input.state.provenance {
-            Some(provenance) => match provenance.prepare(
-                address,
-                instruction.word,
-                instruction.extra,
-                self.shared,
-                &mut input.state.frame,
-            ) {
-                Ok(prepared) => Some((provenance, prepared)),
-                Err(detail) => return Ok(vec![fail(detail, input.state.checkpoint)]),
-            },
+            Some(provenance) => {
+                match provenance.prepare(address, word, extra, self.shared, &mut input.state.frame)
+                {
+                    Ok(prepared) => Some((provenance, prepared)),
+                    Err(detail) => return Ok(vec![fail(detail, input.state.checkpoint)]),
+                }
+            }
             None => None,
         };
         let prefix = fresh_domains::sat_prefix(&input.state.checkpoint);
@@ -355,11 +392,7 @@ impl<'a> Evaluator<'a, '_> {
             &self.task,
             input.state.checkpoint.clone(),
             "xdp_step",
-            &[
-                bv(self.isa, 8),
-                bv(instruction.word, 64),
-                bv(instruction.extra, 64),
-            ],
+            &[bv(self.isa, 8), bv(word, 64), bv(extra, 64)],
             |outcome, solver| -> Result<Option<LocalOutput<'a>>, String> {
                 let status = if fresh_domains::extends_sat(&prefix, solver.trace()) {
                     SmtResult::Sat
@@ -398,29 +431,27 @@ impl<'a> Evaluator<'a, '_> {
                     .map(|event| observation(self.shared, reg(&frame, event), location))
                     .filter_map(Result::transpose)
                     .collect::<Result<Vec<_>, _>>();
-                let mut events = match events {
+                let mut native = match events {
                     Ok(events) => events,
                     Err(detail) => {
                         return Ok(Some(fail(detail, smt::checkpoint(solver))));
                     }
                 };
-                let valid = match events.as_mut_slice() {
+                let valid = match native.as_mut_slice() {
                     [] => true,
                     [(event, false)] if event.kind == "helper_call" => event
                         .fields
                         .get("helper_id")
-                        .is_some_and(|id| id != "#x0000000000000001"),
-                    [(event, _)] => !matches!(event.kind.as_str(), "helper_call" | "map_lookup"),
+                        .and_then(as_u64)
+                        .is_some_and(|id| id != 1),
+                    [(event, _)] => !matches!(event.kind, "helper_call" | "map_lookup"),
                     [(call, false), (result, false)] => {
                         // Preserve the public logical-argument projection. Sail's
                         // map helper resolves object identity and dereferences the
                         // key. The generic invocation carries the helper ID only.
                         if call.kind == "helper_call"
                             && result.kind == "map_lookup"
-                            && call
-                                .fields
-                                .get("helper_id")
-                                .is_some_and(|id| id == "#x0000000000000001")
+                            && call.fields.get("helper_id").and_then(as_u64) == Some(1)
                         {
                             for field in ["map_id", "key"] {
                                 call.fields
@@ -440,14 +471,21 @@ impl<'a> Evaluator<'a, '_> {
                     )));
                 }
                 let mut helper_calls = Vec::new();
-                if let Some((event, _)) = events.first_mut()
+                if let Some((event, _)) = native.first_mut()
                     && event.kind == "helper_call"
                 {
                     let snapshot = (|| {
-                        super::helper::logical_arguments(self.shared, &frame, event)?;
                         let site = super::helper::snapshot(self.shared, &frame, location)?;
-                        if event.fields["helper_id"] != format!("#x{:016x}", site.id) {
+                        if as_u64(&event.fields["helper_id"]) != Some(site.id) {
                             return Err("Sail helper snapshot disagrees with observation".into());
+                        }
+                        for (index, value) in super::helper::logical_arguments(self.shared, &frame)?
+                            .iter()
+                            .enumerate()
+                        {
+                            event
+                                .fields
+                                .insert(format!("arg{}", index + 1), value.clone());
                         }
                         Ok(site)
                     })();
@@ -472,7 +510,11 @@ impl<'a> Evaluator<'a, '_> {
                     },
                     None => (None, None),
                 };
-                let transfer = if events.iter().any(|(_, terminal)| *terminal) {
+                let observations = native
+                    .iter()
+                    .map(|(event, _)| event.render())
+                    .collect::<Result<_, _>>()?;
+                let transfer = if native.iter().any(|(_, terminal)| *terminal) {
                     let packet_exit = match &self.packet {
                         Some(packet) => match packet.capture(&frame) {
                             Ok(exit) => Some(exit),
@@ -482,6 +524,7 @@ impl<'a> Evaluator<'a, '_> {
                     };
                     Transfer::Terminate {
                         checkpoint,
+                        frame: Box::new(frame),
                         packet_exit,
                     }
                 } else {
@@ -495,7 +538,8 @@ impl<'a> Evaluator<'a, '_> {
                 };
                 Ok(Some(LocalOutput {
                     transfer,
-                    observations: events.into_iter().map(|(event, _)| event).collect(),
+                    observations,
+                    native_observations: native.into_iter().map(|(event, _)| event).collect(),
                     helper_calls,
                     accesses: access.into_iter().collect(),
                     consumed_steps: 1,
@@ -648,6 +692,7 @@ pub(super) fn compose_recording<'a>(
                 Transfer::Terminate {
                     checkpoint,
                     packet_exit,
+                    ..
                 } => {
                     execution.paths.push(Path {
                         relation: capture_relation(checkpoint)?,
