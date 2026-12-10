@@ -131,6 +131,7 @@ impl InputRelation {
 /// Output definitions and guards are the actual Isla suffix. P expands local
 /// definitions until only input symbols remain. Constants are carried by the
 /// state update or observation value, with no artificial output variable.
+#[derive(Clone)]
 pub struct OutputRelation {
     pub o: HashSet<Sym>,
     pub p: HashMap<Sym, Expression>,

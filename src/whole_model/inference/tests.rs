@@ -335,6 +335,10 @@ fn dynamic_offset_preserves_original_byte_dependence_through_exit() {
             .all(|p| p.variables().iter().all(|v| read.input.i.contains(v)))
     );
     let global = &exit.output.global;
+    for (&output, expression) in &read.output.p {
+        assert_eq!(read.output.mapping[&output], exit.input.mapping[&output]);
+        proves(global, eq(Expression::Var(output), expression.clone()));
+    }
     let byte = |i| Box::new(predicate(&global.original[&format!("packet_{i}")]));
     let low = Expression::Extract(0, 0, byte(0));
     let action = predicate(&forest.observation(*leaf).unwrap().fields["action"]);
@@ -398,6 +402,30 @@ fn map_helper_and_read_keep_order_and_symbolic_packet_key() {
         let occurrence = forest.occurrence(lookup).unwrap();
         let event = &occurrence.event;
         let global = &occurrence.relation.global;
+        for relation in [&node.input.global, global, &node.output.global] {
+            assert_eq!(relation.state.len(), source.interface.entities.len());
+            for entity in source.interface.entities {
+                assert!(relation.state.contains_key(entity), "missing {entity}");
+            }
+        }
+        let dirty = "ebpf_dirty_gprs";
+        assert_eq!(
+            crate::whole_model::as_u64(&node.input.global.state[dirty]),
+            Some(0)
+        );
+        assert_eq!(crate::whole_model::as_u64(&global.state[dirty]), Some(0x3e));
+        assert_eq!(
+            crate::whole_model::as_u64(&node.output.updates[dirty]),
+            Some(0x3e)
+        );
+        assert!(!node.successors.is_empty());
+        for &successor in &node.successors {
+            let next = &forest.instances[successor];
+            assert!(Arc::ptr_eq(
+                &node.output.global.state[dirty],
+                &next.input.global.state[dirty]
+            ));
+        }
         let r8 = |global: &GlobalRelation| -> Option<u64> {
             let Value::Vector(registers) = global.state["xdp_regs"].as_ref() else {
                 panic!("missing Sail register vector")
@@ -484,6 +512,46 @@ fn one_observation_prefix_is_shared_before_two_helper_outcomes() {
     for leaf in finish.leaves {
         assert_eq!(forest.history(leaf).unwrap().first(), Some(write));
     }
+}
+
+#[test]
+fn step_budget_inside_a_source_keeps_the_last_completed_state() {
+    let machine = ebpf::tests::map_lookup_elf_with_observations(true, false);
+    let limits = Limits {
+        packet_capacity: 4,
+        max_steps: 7,
+        ..Limits::default()
+    };
+    let pins = BTreeMap::from([("packet_length".into(), 4)]);
+    let forest = analyze_xdp(&machine, &limits, Some(&pins)).unwrap().forest;
+    let [pending] = forest.pending.as_slice() else {
+        panic!("{:?}", problems(&forest));
+    };
+    assert!(pending.detail.contains("step budget"));
+    let instance = &forest.instances[pending.instance.unwrap()];
+    assert_eq!(instance.source, 48);
+    let [store] = instance.observations.as_slice() else {
+        panic!("expected the store before the cutoff");
+    };
+    assert_eq!(store.event.kind, "packet_write");
+    let global = &pending.condition.global;
+    assert_eq!(
+        crate::whole_model::as_u64(&global.state["xdp_pc"]),
+        Some(56)
+    );
+    let Value::Vector(packet) = global.state["xdp_packet"].as_ref() else {
+        panic!("missing Sail packet vector");
+    };
+    assert_eq!(crate::whole_model::as_u64(&packet[0]), Some(0x33));
+    assert!(Arc::ptr_eq(global, &instance.output.global));
+    assert!(Arc::ptr_eq(
+        &global.original,
+        &store.relation.global.original
+    ));
+    assert!(matches!(
+        global.check(&Expression::Bool(true)).unwrap(),
+        SmtResult::Sat
+    ));
 }
 
 #[test]

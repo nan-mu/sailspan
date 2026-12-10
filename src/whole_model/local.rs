@@ -88,6 +88,7 @@ enum Transfer<'a> {
     Unresolved {
         detail: String,
         checkpoint: Checkpoint<B129>,
+        prefix: Option<Box<RelationState>>,
     },
 }
 
@@ -109,6 +110,10 @@ struct LocalObservation {
 
 struct ObservationState {
     checkpoint: Checkpoint<B129>,
+    state: RelationState,
+}
+
+struct RelationState {
     entities: BTreeMap<&'static str, Arc<Value>>,
     provenance: Option<Registers>,
 }
@@ -340,8 +345,17 @@ impl<'a> Evaluator<'a, '_> {
             ));
         }
         let location = instruction.file_offset;
-        let fail = |detail, checkpoint| LocalOutput {
-            transfer: Transfer::Unresolved { detail, checkpoint },
+        let fail = |detail, checkpoint, state: &MachineState<'a>| LocalOutput {
+            transfer: Transfer::Unresolved {
+                detail,
+                checkpoint,
+                prefix: self.inference_interface.map(|entities| {
+                    Box::new(RelationState {
+                        entities: entities.snapshot(&state.frame),
+                        provenance: state.provenance.clone(),
+                    })
+                }),
+            },
             observations: Vec::new(),
             native_observations: Vec::new(),
             helper_calls: Vec::new(),
@@ -357,7 +371,8 @@ impl<'a> Evaluator<'a, '_> {
                 SmtResult::Unknown => {
                     return Ok(vec![fail(
                         "Isla solver returned unknown".into(),
-                        input.state.checkpoint,
+                        input.state.checkpoint.clone(),
+                        &input.state,
                     )]);
                 }
                 SmtResult::Sat => {}
@@ -371,7 +386,11 @@ impl<'a> Evaluator<'a, '_> {
             instruction.unresolved.as_deref()
         };
         if let Some(detail) = issue {
-            return Ok(vec![fail(detail.into(), input.state.checkpoint)]);
+            return Ok(vec![fail(
+                detail.into(),
+                input.state.checkpoint.clone(),
+                &input.state,
+            )]);
         }
         self.remaining_expansions -= 1;
         if !self.image.zero_helper_calls.is_empty() {
@@ -395,7 +414,13 @@ impl<'a> Evaluator<'a, '_> {
                 match provenance.prepare(address, word, extra, self.shared, &mut input.state.frame)
                 {
                     Ok(prepared) => Some((provenance, prepared)),
-                    Err(detail) => return Ok(vec![fail(detail, input.state.checkpoint)]),
+                    Err(detail) => {
+                        return Ok(vec![fail(
+                            detail,
+                            input.state.checkpoint.clone(),
+                            &input.state,
+                        )]);
+                    }
                 }
             }
             None => None,
@@ -421,6 +446,7 @@ impl<'a> Evaluator<'a, '_> {
                         return Ok(Some(fail(
                             "Isla solver returned unknown".into(),
                             smt::checkpoint(solver),
+                            &input.state,
                         )));
                     }
                     SmtResult::Sat => {}
@@ -429,7 +455,7 @@ impl<'a> Evaluator<'a, '_> {
                 let (ret, frame) = match outcome {
                     Ok(pair) => pair,
                     Err(detail) => {
-                        return Ok(Some(fail(detail, smt::checkpoint(solver))));
+                        return Ok(Some(fail(detail, smt::checkpoint(solver), &input.state)));
                     }
                 };
                 if !matches!(ret, Value::Unit) {
@@ -439,6 +465,7 @@ impl<'a> Evaluator<'a, '_> {
                     return Ok(Some(fail(
                         format!("model exception at {loc}: {}", value.to_string(self.shared)),
                         smt::checkpoint(solver),
+                        &input.state,
                     )));
                 }
                 let events = self
@@ -450,7 +477,7 @@ impl<'a> Evaluator<'a, '_> {
                 let mut native = match events {
                     Ok(events) => events,
                     Err(detail) => {
-                        return Ok(Some(fail(detail, smt::checkpoint(solver))));
+                        return Ok(Some(fail(detail, smt::checkpoint(solver), &input.state)));
                     }
                 };
                 let valid = match native.as_mut_slice() {
@@ -484,6 +511,7 @@ impl<'a> Evaluator<'a, '_> {
                     return Ok(Some(fail(
                         "invalid Sail observation sequence".into(),
                         smt::checkpoint(solver),
+                        &input.state,
                     )));
                 }
                 let mut helper_calls = Vec::new();
@@ -508,7 +536,7 @@ impl<'a> Evaluator<'a, '_> {
                     match snapshot {
                         Ok(site) => helper_calls.push(site),
                         Err(detail) => {
-                            return Ok(Some(fail(detail, smt::checkpoint(solver))));
+                            return Ok(Some(fail(detail, smt::checkpoint(solver), &input.state)));
                         }
                     }
                 }
@@ -522,7 +550,7 @@ impl<'a> Evaluator<'a, '_> {
                         location,
                     ) {
                         Ok((next, access)) => (Some(next), access),
-                        Err(detail) => return Ok(Some(fail(detail, checkpoint))),
+                        Err(detail) => return Ok(Some(fail(detail, checkpoint, &input.state))),
                     },
                     None => (None, None),
                 };
@@ -537,8 +565,10 @@ impl<'a> Evaluator<'a, '_> {
                 {
                     let snapshot = Arc::new(ObservationState {
                         checkpoint: checkpoint.clone(),
-                        entities: entities.snapshot(&frame),
-                        provenance: provenance.clone(),
+                        state: RelationState {
+                            entities: entities.snapshot(&frame),
+                            provenance: provenance.clone(),
+                        },
                     });
                     native_observations.extend(native.into_iter().map(|(event, _)| {
                         Arc::new(LocalObservation {
@@ -552,7 +582,7 @@ impl<'a> Evaluator<'a, '_> {
                     let packet_exit = match &self.packet {
                         Some(packet) => match packet.capture(&frame) {
                             Ok(exit) => Some(exit),
-                            Err(error) => return Ok(Some(fail(error, checkpoint))),
+                            Err(error) => return Ok(Some(fail(error, checkpoint, &input.state))),
                         },
                         _ => None,
                     };
@@ -589,7 +619,8 @@ impl<'a> Evaluator<'a, '_> {
         if exits.is_empty() {
             exits.push(fail(
                 "reachable Sail instruction has no feasible successor".into(),
-                input.state.checkpoint,
+                input.state.checkpoint.clone(),
+                &input.state,
             ));
         }
         Ok(exits)
@@ -743,13 +774,13 @@ pub(super) fn compose_recording<'a>(
                         completed_accesses.push(path_accesses);
                     }
                 }
-                Transfer::Unresolved { detail, checkpoint } => {
-                    execution.obligations.push(Obligation {
-                        pc: Some(output.location),
-                        detail,
-                        relation: capture_relation(checkpoint).ok(),
-                    })
-                }
+                Transfer::Unresolved {
+                    detail, checkpoint, ..
+                } => execution.obligations.push(Obligation {
+                    pc: Some(output.location),
+                    detail,
+                    relation: capture_relation(checkpoint).ok(),
+                }),
             }
         }
     }

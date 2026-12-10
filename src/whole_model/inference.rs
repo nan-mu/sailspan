@@ -273,9 +273,9 @@ fn bind_exit<'a>(
     remaining: usize,
 ) -> Result<Evaluated<'a>, String> {
     *scope += 1;
-    let (frame, checkpoint, provenance) = match &exit.transfer {
+    let (state_values, checkpoint, provenance) = match &exit.transfer {
         Transfer::Continue { state, .. } => (
-            Some(&state.frame),
+            entities.snapshot(&state.frame),
             state.checkpoint(),
             state.provenance.as_ref(),
         ),
@@ -284,8 +284,18 @@ fn bind_exit<'a>(
             checkpoint,
             provenance,
             ..
-        } => (Some(frame.as_ref()), checkpoint, provenance.as_ref()),
-        Transfer::Unresolved { checkpoint, .. } => (None, checkpoint, None),
+        } => (entities.snapshot(frame), checkpoint, provenance.as_ref()),
+        Transfer::Unresolved {
+            checkpoint, prefix, ..
+        } => (
+            prefix
+                .as_ref()
+                .map_or_else(BTreeMap::new, |prefix| prefix.entities.clone()),
+            checkpoint,
+            prefix
+                .as_ref()
+                .and_then(|prefix| prefix.provenance.as_ref()),
+        ),
     };
     let mut observations = Vec::new();
     let relation = (|| {
@@ -302,10 +312,11 @@ fn bind_exit<'a>(
                 &local.snapshot.checkpoint,
                 local
                     .snapshot
+                    .state
                     .entities
                     .iter()
                     .map(|(&key, value)| (key, Arc::clone(value))),
-                local.snapshot.provenance.as_ref(),
+                local.snapshot.state.provenance.as_ref(),
                 [&local.event],
                 &[],
             )?;
@@ -327,10 +338,7 @@ fn bind_exit<'a>(
             &mut bindings.definitions,
             input,
             checkpoint,
-            frame
-                .map(|frame| entities.snapshot(frame))
-                .into_iter()
-                .flatten(),
+            state_values,
             provenance,
             observations.iter().map(|occurrence| &occurrence.event),
             &exit.accesses,
@@ -351,7 +359,11 @@ fn bind_exit<'a>(
                 &[],
             )?;
             (
-                Transfer::Unresolved { detail, checkpoint },
+                Transfer::Unresolved {
+                    detail,
+                    checkpoint,
+                    prefix: None,
+                },
                 relation,
                 Vec::new(),
             )
@@ -472,16 +484,7 @@ fn evaluate<'a>(
                     location,
                     edge: None,
                     detail: detail.clone(),
-                    condition: OutputRelation::compose(
-                        scope,
-                        &mut bindings.definitions,
-                        &input,
-                        global.checkpoint(),
-                        [],
-                        None,
-                        [],
-                        &[],
-                    )?,
+                    condition: relation.clone(),
                 });
             }
             forest.instances.push(Instance {

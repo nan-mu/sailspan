@@ -60,6 +60,13 @@ static XDP_INTERFACE: SailInterface = SailInterface {
         "xdp_rodata_base",
         "xdp_rodata_len",
         "xdp_rodata",
+        "host_endian",
+        "rax",
+        "runtime_control",
+        "tail_call_map_max_entries",
+        "probe_load_active",
+        "ebpf_dirty_gprs",
+        "ebpf_saved_gprs",
     ],
 };
 
