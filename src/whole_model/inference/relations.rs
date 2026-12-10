@@ -14,7 +14,8 @@ use isla_lib::{
 };
 
 use super::{
-    BoundAccess, Frame, MachineState, NativeObservation, State, Value, fresh_domains, name, reg,
+    BoundAccess, Frame, MachineState, NativeObservation, SailInterface, State, Value,
+    ebpf::Registers, fresh_domains, name, reg,
 };
 
 pub type Expression = Exp<Sym>;
@@ -27,16 +28,31 @@ pub struct GlobalSymbol {
     pub native: Sym,
 }
 
+/// Intern declarations from one evaluation by native trace event identity.
+/// Checkpoints hold the trace alive while sibling results are being composed.
+#[derive(Default)]
+pub(super) struct Definitions {
+    scopes: HashMap<*const Event<B129>, usize>,
+}
+
+impl Definitions {
+    fn scope(&mut self, event: &Event<B129>, fallback: usize) -> usize {
+        *self.scopes.entry(event).or_insert(fallback)
+    }
+}
+
 #[derive(Clone)]
 pub struct GlobalRelation {
     pub original: Arc<BTreeMap<String, Value>>,
     pub symbols: HashMap<Sym, GlobalSymbol>,
     /// Latest definition of each persistent Sail ABI entity.
     pub state: BTreeMap<&'static str, Arc<Value>>,
+    provenance: Option<Arc<Registers>>,
     checkpoint: Checkpoint<B129>,
 }
 
 impl GlobalRelation {
+    /// Check a well-typed Boolean expression in this checkpoint's native IDs.
     pub fn check(&self, condition: &Expression) -> Result<SmtResult, String> {
         if !condition
             .variables()
@@ -48,6 +64,17 @@ impl GlobalRelation {
         let ctx = smt::Context::new(smt::Config::new());
         let mut solver = Solver::from_checkpoint(&ctx, self.checkpoint.clone());
         Ok(solver.check_sat_with(condition, SourceLoc::unknown()))
+    }
+
+    /// Check a well-typed Boolean expression with explicit global symbol identities.
+    pub fn check_scoped(&self, condition: &Exp<GlobalSymbol>) -> Result<SmtResult, String> {
+        let native = condition.map_var(&mut |symbol: &GlobalSymbol| {
+            if self.symbols.get(&symbol.native) != Some(symbol) {
+                return Err("query uses a symbol from a different global scope".to_owned());
+            }
+            Ok(Exp::Var(symbol.native))
+        })?;
+        self.check(&native)
     }
 
     pub fn constraints(&self) -> impl Iterator<Item = &Expression> {
@@ -75,10 +102,8 @@ impl GlobalRelation {
                 .filter_map(symbol)
                 .map(|native| (native, GlobalSymbol { scope: 0, native }))
                 .collect(),
-            state: entities
-                .read(&state.frame)
-                .map(|(key, value)| (key, Arc::new(value.clone())))
-                .collect(),
+            state: entities.snapshot(&state.frame),
+            provenance: state.provenance.clone().map(Arc::new),
             checkpoint: state.checkpoint().clone(),
         }
     }
@@ -117,13 +142,14 @@ pub struct OutputRelation {
 }
 
 impl OutputRelation {
-    pub(super) fn compose(
+    pub(super) fn compose<'obs>(
         scope: usize,
+        definitions_by_event: &mut Definitions,
         input: &InputRelation,
         checkpoint: &Checkpoint<B129>,
-        frame: Option<&Frame<'_>>,
-        entities: &Entities,
-        observations: &[NativeObservation],
+        state_values: impl IntoIterator<Item = (&'static str, Arc<Value>)>,
+        provenance: Option<&Registers>,
+        observations: impl IntoIterator<Item = &'obs NativeObservation>,
         accesses: &[BoundAccess],
     ) -> Result<Self, String> {
         let events = suffix(input.global.checkpoint(), checkpoint)?;
@@ -136,7 +162,10 @@ impl OutputRelation {
             if let Some(native) = symbol(event) {
                 match mapping.entry(native) {
                     Entry::Vacant(entry) => {
-                        entry.insert(GlobalSymbol { scope, native });
+                        entry.insert(GlobalSymbol {
+                            scope: definitions_by_event.scope(event, scope),
+                            native,
+                        });
                     }
                     Entry::Occupied(_) => return Err(format!("native symbol {native} redefined")),
                 }
@@ -153,9 +182,8 @@ impl OutputRelation {
 
         let mut state = input.global.state.clone();
         let mut updates = BTreeMap::new();
-        for (key, value) in frame.into_iter().flat_map(|frame| entities.read(frame)) {
-            if state.get(key).is_none_or(|prior| prior.as_ref() != value) {
-                let value = Arc::new(value.clone());
+        for (key, value) in state_values {
+            if state.get(key).is_none_or(|prior| prior != &value) {
                 state.insert(key, Arc::clone(&value));
                 updates.insert(key, value);
             }
@@ -165,7 +193,11 @@ impl OutputRelation {
         for value in updates
             .values()
             .map(Arc::as_ref)
-            .chain(observations.iter().flat_map(|event| event.fields.values()))
+            .chain(
+                observations
+                    .into_iter()
+                    .flat_map(|event| event.fields.values()),
+            )
             .chain(accesses.iter().flat_map(access_values))
         {
             value.collect_symbolic_variables(&mut used);
@@ -184,6 +216,9 @@ impl OutputRelation {
             original: Arc::clone(&input.global.original),
             symbols: mapping.clone(),
             state,
+            provenance: provenance
+                .map(|value| Arc::new(value.clone()))
+                .or_else(|| input.global.provenance.clone()),
             checkpoint: checkpoint.clone(),
         });
         Ok(Self {
@@ -264,50 +299,40 @@ pub(super) fn suffix<'a>(
     Ok(trace)
 }
 
-pub(super) struct Entities(Vec<(&'static str, Name)>);
+pub(in crate::whole_model::local) struct Entities {
+    pub(in crate::whole_model::local) interface: &'static SailInterface,
+    registers: Vec<(&'static str, Name)>,
+}
 
 impl Entities {
-    pub(super) fn new(shared: &State<'_>) -> Result<Self, String> {
-        // Step-persistent register, storage and helper state of the typed XDP ABI.
-        let entities = [
-            "xdp_pc",
-            "xdp_regs",
-            "xdp_len",
-            "xdp_packet",
-            "xdp_ctx_extra",
-            "xdp_stack",
-            "xdp_packet_base",
-            "xdp_packet_extent",
-            "xdp_ctx_base",
-            "xdp_stack_top",
-            "xdp_map_keys",
-            "xdp_map_values",
-            "xdp_map_present",
-            "xdp_map_base",
-            "xdp_map_values_base",
-            "xdp_map_entries",
-            "xdp_map_id",
-            "xdp_map_is_array",
-            "xdp_map_value_width",
-            "xdp_last_map_ptr",
-            "xdp_last_map_key",
-            "xdp_lookup_target",
-            "xdp_rodata_base",
-            "xdp_rodata_len",
-            "xdp_rodata",
-        ];
-        Ok(Self(
-            entities
-                .into_iter()
+    pub(super) fn new(
+        shared: &State<'_>,
+        interface: &'static SailInterface,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            interface,
+            registers: interface
+                .entities
+                .iter()
+                .copied()
                 .map(|key| Ok((key, name(shared, key)?)))
                 .collect::<Result<_, String>>()?,
-        ))
+        })
     }
 
     fn read<'f>(&self, frame: &'f Frame<'_>) -> impl Iterator<Item = (&'static str, &'f Value)> {
-        self.0
+        self.registers
             .iter()
             .filter_map(|&(key, id)| Some((key, reg(frame, id)?)))
+    }
+
+    pub(in crate::whole_model::local) fn snapshot(
+        &self,
+        frame: &Frame<'_>,
+    ) -> BTreeMap<&'static str, Arc<Value>> {
+        self.read(frame)
+            .map(|(key, value)| (key, Arc::new(value.clone())))
+            .collect()
     }
 
     /// The checkpoint and evaluated ABI frame must both be those represented
@@ -328,7 +353,7 @@ impl Entities {
         {
             return Err("machine continuation disagrees with its composed global output".into());
         }
-        for &(key, id) in &self.0 {
+        for &(key, id) in &self.registers {
             if let Some(value) = global.state.get(key) {
                 state
                     .frame
@@ -337,6 +362,7 @@ impl Entities {
             }
         }
         state.checkpoint = global.checkpoint.clone();
+        state.provenance = global.provenance.as_deref().cloned();
         Ok(())
     }
 }

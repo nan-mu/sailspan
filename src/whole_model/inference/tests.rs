@@ -1,6 +1,9 @@
 use super::*;
 use crate::whole_model::ebpf::{Direction, ObjectId, PointerOrigin, tests::same_store_elf};
-use isla_lib::{bitvector::BV, smt::smtlib::bits64};
+use isla_lib::{
+    bitvector::BV,
+    smt::smtlib::{Exp, bits64},
+};
 
 fn predicate(value: &Value) -> Expression {
     match value {
@@ -44,6 +47,7 @@ fn same_store_composes_two_arrivals_from_the_typed_sail_model() {
             .collect::<Vec<_>>()
     );
     let source = &analysis.graph.sources[&80];
+    assert!(std::ptr::eq(source.interface, analysis.graph.interface));
     assert_eq!(source.candidates[0].pc, 80);
     assert_eq!(
         source.candidates[0].access.unwrap().direction,
@@ -99,7 +103,7 @@ fn same_store_composes_two_arrivals_from_the_typed_sail_model() {
                 assert_eq!(store.constant_offset, 0);
                 assert!(node.output.updates.contains_key("xdp_packet"));
                 assert!(!node.output.updates.contains_key("xdp_stack"));
-                assert_eq!(node.observations[0].kind, "packet_write");
+                assert_eq!(node.observations[0].event.kind, "packet_write");
                 not(zero)
             }
             (ObjectId::Stack, PointerOrigin::EntryRegister(10)) => {
@@ -168,6 +172,8 @@ fn loop_instances_preserve_event_order_exit_history_and_budgets() {
             .any(|edge| edge.source == 72 && edge.arm == Arm::Jump)
     );
     assert_eq!(analysis.graph.sources[&112].ir.len(), 1);
+    assert_eq!(analysis.graph.tasks[&72].candidates, [72]);
+    assert!(analysis.graph.tasks[&72].ancestors.contains(&64));
     let forest = &analysis.forest;
     assert!(forest.pending.is_empty(), "{:?}", problems(forest));
     let a = forest.query("packet_write");
@@ -285,6 +291,12 @@ fn both_arms_to_one_target_keep_distinct_instances_with_equal_state() {
             },
         );
     }
+    assert!(
+        a.output.mapping.iter().any(|(native, symbol)| {
+            !a.input.i.contains(native) && b.output.mapping.get(native) == Some(symbol)
+        }),
+        "the condition was evaluated once before Isla split the two arms"
+    );
 }
 
 #[test]
@@ -353,7 +365,7 @@ fn dynamic_offset_preserves_original_byte_dependence_through_exit() {
 
 #[test]
 fn map_helper_and_read_keep_order_and_symbolic_packet_key() {
-    let machine = ebpf::tests::map_lookup_elf();
+    let machine = ebpf::tests::map_lookup_elf_with_observations(false, true);
     let limits = Limits {
         packet_capacity: 4,
         ..Limits::default()
@@ -365,7 +377,7 @@ fn map_helper_and_read_keep_order_and_symbolic_packet_key() {
     let source = &analysis.graph.sources[&48];
     assert_eq!(
         source.ir.iter().map(|step| step.pc).collect::<Vec<_>>(),
-        [48, 56, 72]
+        [48, 56, 72, 80]
     );
     assert!(
         source
@@ -383,8 +395,18 @@ fn map_helper_and_read_keep_order_and_symbolic_packet_key() {
         assert_eq!(call.instance, lookup.instance);
         assert_eq!(call.event + 1, lookup.event);
         let node = &forest.instances[lookup.instance];
-        let event = &node.observations[lookup.event];
-        let global = &node.output.global;
+        let occurrence = forest.occurrence(lookup).unwrap();
+        let event = &occurrence.event;
+        let global = &occurrence.relation.global;
+        let r8 = |global: &GlobalRelation| -> Option<u64> {
+            let Value::Vector(registers) = global.state["xdp_regs"].as_ref() else {
+                panic!("missing Sail register vector")
+            };
+            crate::whole_model::as_u64(&registers[8])
+        };
+        assert_eq!(r8(global), r8(&node.input.global));
+        assert_ne!(r8(global), Some(41));
+        assert_eq!(r8(&node.output.global), Some(41));
         let bytes = (0..4)
             .rev()
             .map(|i| predicate(&global.original[&format!("packet_{i}")]));
@@ -393,13 +415,129 @@ fn map_helper_and_read_keep_order_and_symbolic_packet_key() {
             .unwrap();
         proves(global, eq(predicate(&event.fields["key"]), key));
         assert_eq!(
-            node.observations[call.event].fields["key"],
+            forest.observation(call).unwrap().fields["key"],
             event.fields["key"]
         );
     }
     let history = forest.history(reads.leaves[0]).unwrap();
     assert!(history.iter().any(|event| calls.leaves.contains(event)));
     assert!(history.iter().any(|event| lookups.leaves.contains(event)));
+}
+
+#[test]
+fn one_observation_prefix_is_shared_before_two_helper_outcomes() {
+    let machine = ebpf::tests::map_lookup_elf_with_observations(true, false);
+    let limits = Limits {
+        packet_capacity: 4,
+        ..Limits::default()
+    };
+    let pins = BTreeMap::from([("packet_length".into(), 4)]);
+    let analysis = analyze_xdp(&machine, &limits, Some(&pins)).unwrap();
+    let forest = &analysis.forest;
+    assert!(forest.pending.is_empty(), "{:?}", problems(forest));
+    assert_eq!(analysis.graph.tasks[&48].candidates, [48, 80]);
+    let writes = forest.query("packet_write");
+    let [write] = writes.leaves.as_slice() else {
+        panic!("{writes:?}");
+    };
+    let lookups = forest.query("map_lookup");
+    assert_eq!(lookups.leaves.len(), 2);
+    let first = &forest.instances[lookups.leaves[0].instance];
+    let second = &forest.instances[lookups.leaves[1].instance];
+    assert!(Arc::ptr_eq(&first.input, &second.input));
+    assert!(Arc::ptr_eq(&first.observations[0], &second.observations[0]));
+    let prefix = forest.occurrence(*write).unwrap();
+    for lookup in lookups.leaves {
+        let node = &forest.instances[lookup.instance];
+        assert_eq!(forest.history(lookup).unwrap().first(), Some(write));
+        let occurrence = forest.occurrence(lookup).unwrap();
+        assert!(prefix.relation.guards.len() < occurrence.relation.guards.len());
+        for (id, symbol) in &prefix.relation.mapping {
+            assert_eq!(node.output.mapping.get(id), Some(symbol));
+            assert_eq!(occurrence.relation.mapping.get(id), Some(symbol));
+        }
+        let (native, symbol) = occurrence
+            .relation
+            .mapping
+            .iter()
+            .find(|(native, _)| !prefix.relation.mapping.contains_key(native))
+            .expect("helper introduced a native variable after the store");
+        let var = || Box::new(Exp::Var(*symbol));
+        let query = Exp::Eq(var(), var());
+        assert!(matches!(
+            occurrence.relation.global.check_scoped(&query).unwrap(),
+            SmtResult::Sat
+        ));
+        assert!(
+            prefix.relation.global.check_scoped(&query).is_err(),
+            "helper symbol {native} did not exist at the store"
+        );
+        let key = predicate(&occurrence.event.fields["key"]);
+        proves(
+            &occurrence.relation.global,
+            eq(Expression::Extract(7, 0, Box::new(key)), bits64(0x33, 8)),
+        );
+    }
+    assert_eq!(forest.history(*write), Some(vec![*write]));
+    let finish = forest.query("finish");
+    assert_eq!(finish.leaves.len(), 2);
+    for leaf in finish.leaves {
+        assert_eq!(forest.history(leaf).unwrap().first(), Some(write));
+    }
+}
+
+#[test]
+fn released_xpost_objects_feed_the_same_queryable_forest() {
+    let limits = Limits {
+        packet_capacity: 82,
+        ..Limits::default()
+    };
+    for (name, machine, expected_writes) in ebpf::tests::xpost_objects() {
+        let pins = ebpf::tests::xpost_pins(name);
+        let analysis = analyze_xdp(machine, &limits, Some(&pins)).unwrap();
+        let forest = &analysis.forest;
+        assert!(forest.pending.is_empty(), "{name}: {:?}", problems(forest));
+        let writes = forest.query("packet_write");
+        let finish = forest.query("finish");
+        assert_eq!(writes.leaves.len(), expected_writes, "{name}");
+        let [leaf] = finish.leaves.as_slice() else {
+            panic!("{name}: {finish:?}")
+        };
+        let history = forest.history(*leaf).unwrap();
+        assert_eq!(history.last(), Some(leaf));
+        assert_eq!(
+            history
+                .iter()
+                .filter(|event| writes.leaves.contains(event))
+                .count(),
+            expected_writes,
+            "{name}"
+        );
+        let occurrence = forest.occurrence(*leaf).unwrap();
+        proves(
+            &occurrence.relation.global,
+            eq(predicate(&occurrence.event.fields["action"]), bits64(3, 64)),
+        );
+        let map_events: Vec<_> = history
+            .iter()
+            .map(|&event| forest.observation(event).unwrap().kind)
+            .filter(|kind| {
+                matches!(
+                    *kind,
+                    "helper_call" | "map_lookup" | "map_read" | "map_write"
+                )
+            })
+            .collect();
+        if name == "just_tx" {
+            assert_eq!(
+                map_events,
+                ["helper_call", "map_lookup", "map_read", "map_write"],
+                "{name}"
+            );
+        } else {
+            assert!(map_events.is_empty(), "{name}: {map_events:?}");
+        }
+    }
 }
 
 fn problems(forest: &Forest) -> Vec<(&str, u64)> {

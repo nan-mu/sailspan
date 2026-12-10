@@ -359,6 +359,7 @@ fn check(
                 pc,
                 isa,
                 packet: None,
+                inference_interface: None,
                 events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
                 task: TaskState::new().with_zero_announce_exit(false),
                 remaining_expansions: 200,

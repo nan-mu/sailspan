@@ -1,5 +1,6 @@
 //! Evaluate a local relation against an incoming symbolic machine state.
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use isla_lib::{
     bitvector::b129::B129,
@@ -82,6 +83,7 @@ enum Transfer<'a> {
         checkpoint: Checkpoint<B129>,
         frame: Box<Frame<'a>>,
         packet_exit: Option<PacketExit>,
+        provenance: Option<Registers>,
     },
     Unresolved {
         detail: String,
@@ -92,11 +94,23 @@ enum Transfer<'a> {
 struct LocalOutput<'a> {
     transfer: Transfer<'a>,
     observations: Vec<Observation>,
-    native_observations: Vec<NativeObservation>,
+    native_observations: Vec<Arc<LocalObservation>>,
     helper_calls: Vec<HelperCallSite>,
     accesses: Vec<BoundAccess>,
     consumed_steps: usize,
     location: u64,
+}
+
+struct LocalObservation {
+    pc: u64,
+    event: NativeObservation,
+    snapshot: Arc<ObservationState>,
+}
+
+struct ObservationState {
+    checkpoint: Checkpoint<B129>,
+    entities: BTreeMap<&'static str, Arc<Value>>,
+    provenance: Option<Registers>,
 }
 
 pub(super) struct PacketRegisters {
@@ -214,6 +228,7 @@ struct Evaluator<'a, 'b> {
     pc: Name,
     events: [Name; 2],
     packet: Option<PacketRegisters>,
+    inference_interface: Option<&'b inference::Entities>,
     task: TaskState<B129>,
     remaining_expansions: usize,
 }
@@ -391,7 +406,8 @@ impl<'a> Evaluator<'a, '_> {
             &input.state.frame,
             &self.task,
             input.state.checkpoint.clone(),
-            "xdp_step",
+            self.inference_interface
+                .map_or("xdp_step", |io| io.interface.step),
             &[bv(self.isa, 8), bv(word, 64), bv(extra, 64)],
             |outcome, solver| -> Result<Option<LocalOutput<'a>>, String> {
                 let status = if fresh_domains::extends_sat(&prefix, solver.trace()) {
@@ -514,7 +530,25 @@ impl<'a> Evaluator<'a, '_> {
                     .iter()
                     .map(|(event, _)| event.render())
                     .collect::<Result<_, _>>()?;
-                let transfer = if native.iter().any(|(_, terminal)| *terminal) {
+                let terminal = native.iter().any(|(_, terminal)| *terminal);
+                let mut native_observations = Vec::new();
+                if let Some(entities) = self.inference_interface
+                    && !native.is_empty()
+                {
+                    let snapshot = Arc::new(ObservationState {
+                        checkpoint: checkpoint.clone(),
+                        entities: entities.snapshot(&frame),
+                        provenance: provenance.clone(),
+                    });
+                    native_observations.extend(native.into_iter().map(|(event, _)| {
+                        Arc::new(LocalObservation {
+                            pc: address,
+                            event,
+                            snapshot: Arc::clone(&snapshot),
+                        })
+                    }));
+                }
+                let transfer = if terminal {
                     let packet_exit = match &self.packet {
                         Some(packet) => match packet.capture(&frame) {
                             Ok(exit) => Some(exit),
@@ -526,6 +560,7 @@ impl<'a> Evaluator<'a, '_> {
                         checkpoint,
                         frame: Box::new(frame),
                         packet_exit,
+                        provenance,
                     }
                 } else {
                     let target = reg(&frame, self.pc).and_then(as_u64);
@@ -539,7 +574,7 @@ impl<'a> Evaluator<'a, '_> {
                 Ok(Some(LocalOutput {
                     transfer,
                     observations,
-                    native_observations: native.into_iter().map(|(event, _)| event).collect(),
+                    native_observations,
                     helper_calls,
                     accesses: access.into_iter().collect(),
                     consumed_steps: 1,
@@ -600,6 +635,7 @@ pub(super) fn compose_recording<'a>(
         isa,
         events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
         packet,
+        inference_interface: None,
         task: TaskState::new().with_zero_announce_exit(false),
         remaining_expansions: limits.max_paths,
     };

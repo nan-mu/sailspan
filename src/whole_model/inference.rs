@@ -1,13 +1,16 @@
 //! Source graph, feasible instance forest and observation history for linked eBPF.
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::Arc,
 };
 
 use isla_lib::{executor::TaskState, smt::SmtResult};
 use serde::Serialize;
 
-use super::{Evaluator, Frame, LocalInput, LocalOutput, MachineState, Transfer, fresh_domains};
+use super::{
+    Evaluator, Frame, LocalInput, LocalObservation, LocalOutput, MachineState, Transfer,
+    fresh_domains,
+};
 use crate::{
     model::comparison_taken_in,
     whole_model::{
@@ -26,8 +29,12 @@ mod relations;
 #[cfg(test)]
 #[path = "inference/tests.rs"]
 mod tests;
-pub use graph::{Address, Arm, Candidate, Edge, Migration, SailInstruction, Source, SourceGraph};
-use relations::{Entities, suffix};
+pub use graph::{
+    Address, Arm, BaseTask, Candidate, Edge, Migration, SailInstruction, SailInterface, Source,
+    SourceGraph,
+};
+pub(super) use relations::Entities;
+use relations::{Definitions, suffix};
 pub use relations::{Expression, GlobalRelation, GlobalSymbol, InputRelation, OutputRelation};
 
 pub type InstanceId = usize;
@@ -50,7 +57,7 @@ pub struct Instance {
     pub output: OutputRelation,
     pub predecessor: Option<Incoming>,
     pub accesses: Vec<BoundAccess>,
-    pub observations: Vec<NativeObservation>,
+    pub observations: Vec<Arc<Occurrence>>,
     pub successors: Vec<InstanceId>,
     pub terminated: bool,
 }
@@ -70,6 +77,13 @@ pub struct Pending {
     pub condition: OutputRelation,
 }
 
+/// The event and the relation at the end of the Sail step that emitted it.
+pub struct Occurrence {
+    pub reference: ObservationRef,
+    pub event: NativeObservation,
+    pub relation: OutputRelation,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct ObservationRef {
     pub instance: InstanceId,
@@ -86,34 +100,37 @@ pub struct ObservationTree {
 
 impl Forest {
     pub fn observation(&self, reference: ObservationRef) -> Option<&NativeObservation> {
+        Some(&self.occurrence(reference)?.event)
+    }
+
+    pub fn occurrence(&self, reference: ObservationRef) -> Option<&Occurrence> {
         self.instances
             .get(reference.instance)?
             .observations
             .get(reference.event)
+            .map(Arc::as_ref)
     }
 
     pub fn query(&self, kind: &str) -> ObservationTree {
-        self.query_where(|_, event| event.kind == kind)
+        self.query_where(|_, occurrence| occurrence.event.kind == kind)
     }
 
     pub fn query_where(
         &self,
-        mut select: impl FnMut(&Instance, &NativeObservation) -> bool,
+        mut select: impl FnMut(&Instance, &Occurrence) -> bool,
     ) -> ObservationTree {
         let mut tree = ObservationTree {
             instances: BTreeSet::new(),
             leaves: Vec::new(),
         };
-        for (id, instance) in self.instances.iter().enumerate() {
-            for (event, native) in instance.observations.iter().enumerate() {
-                if !select(instance, native) {
+        let mut selected = BTreeSet::new();
+        for instance in &self.instances {
+            for native in &instance.observations {
+                if selected.contains(&native.reference) || !select(instance, native) {
                     continue;
                 }
-                tree.leaves.push(ObservationRef {
-                    instance: id,
-                    event,
-                });
-                let mut current = Some(id);
+                selected.insert(native.reference);
+                let mut current = Some(native.reference.instance);
                 while let Some(id) = current {
                     if !tree.instances.insert(id) {
                         break;
@@ -125,11 +142,12 @@ impl Forest {
                 }
             }
         }
+        tree.leaves.extend(selected);
         tree
     }
 
     pub fn history(&self, leaf: ObservationRef) -> Option<Vec<ObservationRef>> {
-        self.observation(leaf)?;
+        let leaf = self.occurrence(leaf)?.reference;
         let mut history = Vec::new();
         let mut current = Some(leaf.instance);
         while let Some(id) = current {
@@ -139,10 +157,7 @@ impl Forest {
             } else {
                 node.observations.len()
             };
-            history.extend((0..count).rev().map(|event| ObservationRef {
-                instance: id,
-                event,
-            }));
+            history.extend(node.observations[..count].iter().rev().map(|o| o.reference));
             current = node.predecessor.as_ref().map(|inlet| inlet.predecessor);
         }
         history.reverse();
@@ -189,6 +204,7 @@ pub fn analyze_xdp(
                     &binding,
                     limits.map.as_ref(),
                 ));
+                let entities = Entities::new(shared, graph.interface)?;
                 let evaluator = Evaluator {
                     shared,
                     image: &image,
@@ -196,10 +212,11 @@ pub fn analyze_xdp(
                     pc,
                     events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
                     packet: None,
+                    inference_interface: Some(&entities),
                     task: TaskState::new().with_zero_announce_exit(false),
                     remaining_expansions: limits.max_paths,
                 };
-                evaluate(&graph, evaluator, state, original, &limits)
+                evaluate(&graph, &entities, evaluator, state, original, &limits)
             },
         )?;
         Ok(Inference { graph, forest })
@@ -234,51 +251,108 @@ struct Arrival<'a> {
 struct Evaluated<'a> {
     transfer: Transfer<'a>,
     relation: OutputRelation,
-    observations: Vec<NativeObservation>,
+    observations: Vec<Arc<Occurrence>>,
     accesses: Vec<BoundAccess>,
     remaining: usize,
     location: u64,
 }
 
+#[derive(Default)]
+struct LocalBindings {
+    definitions: Definitions,
+    observations: HashMap<*const LocalObservation, (Arc<LocalObservation>, Arc<Occurrence>)>,
+}
+
 fn bind_exit<'a>(
     scope: &mut usize,
+    bindings: &mut LocalBindings,
+    id: InstanceId,
     entities: &Entities,
     input: &InputRelation,
     exit: LocalOutput<'a>,
     remaining: usize,
 ) -> Result<Evaluated<'a>, String> {
     *scope += 1;
-    let (frame, checkpoint) = match &exit.transfer {
-        Transfer::Continue { state, .. } => (Some(&state.frame), state.checkpoint()),
-        Transfer::Terminate {
-            frame, checkpoint, ..
-        } => (Some(frame.as_ref()), checkpoint),
-        Transfer::Unresolved { checkpoint, .. } => (None, checkpoint),
-    };
-    let relation = OutputRelation::compose(
-        *scope,
-        input,
-        checkpoint,
-        frame,
-        entities,
-        &exit.native_observations,
-        &exit.accesses,
-    );
-    let (transfer, relation, observations, accesses) = match relation {
-        Ok(relation) => (
-            exit.transfer,
-            relation,
-            exit.native_observations,
-            exit.accesses,
+    let (frame, checkpoint, provenance) = match &exit.transfer {
+        Transfer::Continue { state, .. } => (
+            Some(&state.frame),
+            state.checkpoint(),
+            state.provenance.as_ref(),
         ),
+        Transfer::Terminate {
+            frame,
+            checkpoint,
+            provenance,
+            ..
+        } => (Some(frame.as_ref()), checkpoint, provenance.as_ref()),
+        Transfer::Unresolved { checkpoint, .. } => (None, checkpoint, None),
+    };
+    let mut observations = Vec::new();
+    let relation = (|| {
+        for local in exit.native_observations {
+            let key = Arc::as_ptr(&local);
+            if let Some((_, occurrence)) = bindings.observations.get(&key) {
+                observations.push(Arc::clone(occurrence));
+                continue;
+            }
+            let relation = OutputRelation::compose(
+                *scope,
+                &mut bindings.definitions,
+                input,
+                &local.snapshot.checkpoint,
+                local
+                    .snapshot
+                    .entities
+                    .iter()
+                    .map(|(&key, value)| (key, Arc::clone(value))),
+                local.snapshot.provenance.as_ref(),
+                [&local.event],
+                &[],
+            )?;
+            let occurrence = Arc::new(Occurrence {
+                reference: ObservationRef {
+                    instance: id,
+                    event: observations.len(),
+                },
+                event: local.event.clone(),
+                relation,
+            });
+            bindings
+                .observations
+                .insert(key, (local, Arc::clone(&occurrence)));
+            observations.push(occurrence);
+        }
+        OutputRelation::compose(
+            *scope,
+            &mut bindings.definitions,
+            input,
+            checkpoint,
+            frame
+                .map(|frame| entities.snapshot(frame))
+                .into_iter()
+                .flatten(),
+            provenance,
+            observations.iter().map(|occurrence| &occurrence.event),
+            &exit.accesses,
+        )
+    })();
+    let (transfer, relation, accesses) = match relation {
+        Ok(relation) => (exit.transfer, relation, exit.accesses),
         Err(detail) => {
             let checkpoint = checkpoint.clone();
-            let relation =
-                OutputRelation::compose(*scope, input, &checkpoint, None, entities, &[], &[])?;
+            let relation = OutputRelation::compose(
+                *scope,
+                &mut bindings.definitions,
+                input,
+                &checkpoint,
+                [],
+                None,
+                [],
+                &[],
+            )?;
             (
                 Transfer::Unresolved { detail, checkpoint },
                 relation,
-                Vec::new(),
                 Vec::new(),
             )
         }
@@ -295,13 +369,13 @@ fn bind_exit<'a>(
 
 fn evaluate<'a>(
     graph: &SourceGraph,
+    entities: &Entities,
     mut evaluator: Evaluator<'a, '_>,
     initial: MachineState<'a>,
     original: BTreeMap<String, Value>,
     limits: &Limits,
 ) -> Result<Forest, String> {
-    let entities = Entities::new(evaluator.shared)?;
-    let global = Arc::new(GlobalRelation::initial(original, &initial, &entities));
+    let global = Arc::new(GlobalRelation::initial(original, &initial, entities));
     let mut queue = VecDeque::from([Arrival {
         source: graph.entry,
         state: initial,
@@ -347,7 +421,31 @@ fn evaluate<'a>(
                 },
             )?
         };
+        let task = graph.tasks.get(&source.entry);
+        let mut bindings = LocalBindings::default();
         for exit in exits {
+            if let Some(first) = exit.native_observations.first() {
+                let task = task.ok_or_else(|| {
+                    format!("Sail observation at {:#x} has no base task", first.pc)
+                })?;
+                if !task.ancestors.contains(&graph.entry)
+                    || incoming.as_ref().is_some_and(|inlet| {
+                        !task
+                            .ancestors
+                            .contains(&forest.instances[inlet.predecessor].source)
+                    })
+                    || exit
+                        .native_observations
+                        .iter()
+                        .any(|o| !task.candidates.contains(&o.pc))
+                {
+                    return Err(format!(
+                        "Sail observation history disagrees with the base task at {:#x}",
+                        source.entry,
+                    ));
+                }
+            }
+            let id = forest.instances.len();
             let Evaluated {
                 transfer,
                 relation,
@@ -355,8 +453,15 @@ fn evaluate<'a>(
                 accesses,
                 remaining,
                 location,
-            } = bind_exit(&mut scope, &entities, &input, exit, remaining)?;
-            let id = forest.instances.len();
+            } = bind_exit(
+                &mut scope,
+                &mut bindings,
+                id,
+                entities,
+                &input,
+                exit,
+                remaining,
+            )?;
             if let Some(inlet) = &incoming {
                 forest.instances[inlet.predecessor].successors.push(id);
             }
@@ -369,11 +474,12 @@ fn evaluate<'a>(
                     detail: detail.clone(),
                     condition: OutputRelation::compose(
                         scope,
+                        &mut bindings.definitions,
                         &input,
                         global.checkpoint(),
+                        [],
                         None,
-                        &entities,
-                        &[],
+                        [],
                         &[],
                     )?,
                 });
@@ -425,6 +531,7 @@ fn evaluate<'a>(
                     location,
                 }]
             };
+            let mut edge_bindings = LocalBindings::default();
             for exit in edges {
                 let Evaluated {
                     transfer,
@@ -433,7 +540,15 @@ fn evaluate<'a>(
                     location,
                     observations,
                     ..
-                } = bind_exit(&mut scope, &entities, &migration_input, exit, remaining)?;
+                } = bind_exit(
+                    &mut scope,
+                    &mut edge_bindings,
+                    id,
+                    entities,
+                    &migration_input,
+                    exit,
+                    remaining,
+                )?;
                 if !observations.is_empty() {
                     return Err(format!(
                         "migration unexpectedly emitted a Sail observation at {location:#x}"
