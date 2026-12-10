@@ -42,7 +42,7 @@ fn ebpf_object(
     (object, section)
 }
 
-fn elf(instructions: &[(u8, u8, i16, i32)]) -> Vec<u8> {
+pub(crate) fn elf(instructions: &[(u8, u8, i16, i32)]) -> Vec<u8> {
     ebpf_object(instructions).0.write().unwrap()
 }
 
@@ -94,9 +94,8 @@ fn compare_original(
     assert!(matches!(report.verdict, Verdict::Equivalent), "{report:?}");
 }
 
-#[test]
-fn same_store_uses_the_arriving_packet_or_stack_pointer() {
-    let machine = elf(&[
+pub(crate) fn same_store_elf() -> Vec<u8> {
+    elf(&[
         (0x61, 0x16, 0, 0), // r6 = ctx->data
         (0x61, 0x17, 4, 0), // r7 = ctx->data_end
         (0xbf, 0x62, 0, 0),
@@ -110,7 +109,12 @@ fn same_store_uses_the_arriving_packet_or_stack_pointer() {
         (0x72, 0x04, 0, 7),  // *(u8 *)r4 = 7
         (0xb7, 0, 0, 2),
         (0x95, 0, 0, 0),
-    ]);
+    ])
+}
+
+#[test]
+fn same_store_uses_the_arriving_packet_or_stack_pointer() {
+    let machine = same_store_elf();
     let limits = Limits {
         packet_capacity: 1,
         ..Limits::default()
@@ -181,9 +185,8 @@ fn same_store_uses_the_arriving_packet_or_stack_pointer() {
     compare_original(&machine, &limits, &pins, &typed);
 }
 
-#[test]
-fn variable_packet_offset_keeps_the_index_and_both_possible_bytes() {
-    let machine = elf(&[
+pub(crate) fn dynamic_offset_elf() -> Vec<u8> {
+    elf(&[
         (0x61, 0x16, 0, 0),
         (0x61, 0x17, 4, 0),
         (0xbf, 0x63, 0, 0),
@@ -196,7 +199,12 @@ fn variable_packet_offset_keeps_the_index_and_both_possible_bytes() {
         (0x95, 0, 0, 0),
         (0xb7, 0, 0, 2),
         (0x95, 0, 0, 0),
-    ]);
+    ])
+}
+
+#[test]
+fn variable_packet_offset_keeps_the_index_and_both_possible_bytes() {
+    let machine = dynamic_offset_elf();
     let limits = Limits {
         packet_capacity: 16,
         ..Limits::default()
@@ -262,14 +270,17 @@ fn variable_packet_offset_keeps_the_index_and_both_possible_bytes() {
     compare_original(&machine, &limits, &pins, &typed);
 }
 
-#[test]
-fn fixed_packet_slice_supplies_a_symbolic_hash_key() {
+pub(crate) fn map_lookup_elf() -> Vec<u8> {
+    map_lookup_elf_with_observations(false, false)
+}
+
+pub(crate) fn map_lookup_elf_with_observations(prefix_write: bool, post_move: bool) -> Vec<u8> {
     use object::{
         RelocationFlags, SymbolFlags, SymbolKind, SymbolScope,
         write::{Relocation, Symbol, SymbolSection},
     };
 
-    let (mut object, xdp) = ebpf_object(&[
+    let mut instructions = vec![
         (0x61, 0x16, 0, 0), // r6 = ctx->data
         (0x61, 0x17, 4, 0), // r7 = ctx->data_end
         (0xbf, 0x62, 0, 0),
@@ -283,7 +294,16 @@ fn fixed_packet_slice_supplies_a_symbolic_hash_key() {
         (0x15, 0, 1, 0),
         (0x61, 0, 0, 0),
         (0x95, 0, 0, 0),
-    ]);
+    ];
+    if post_move {
+        instructions[5].2 += 1;
+        instructions.insert(10, (0xb7, 0x08, 0, 41));
+    }
+    if prefix_write {
+        instructions[5].2 += 1;
+        instructions.insert(6, (0x72, 0x06, 0, 0x33));
+    }
+    let (mut object, xdp) = ebpf_object(&instructions);
     let maps = object.add_section(Vec::new(), b"maps".to_vec(), SectionKind::Data);
     let shape: Vec<_> = [1u32, 4, 4, 2]
         .into_iter()
@@ -304,7 +324,7 @@ fn fixed_packet_slice_supplies_a_symbolic_hash_key() {
         .add_relocation(
             xdp,
             Relocation {
-                offset: 7 * 8,
+                offset: (7 + u64::from(prefix_write)) * 8,
                 symbol: map,
                 addend: 0,
                 flags: RelocationFlags::Elf {
@@ -313,7 +333,12 @@ fn fixed_packet_slice_supplies_a_symbolic_hash_key() {
             },
         )
         .unwrap();
-    let machine = object.write().unwrap();
+    object.write().unwrap()
+}
+
+#[test]
+fn fixed_packet_slice_supplies_a_symbolic_hash_key() {
+    let machine = map_lookup_elf();
     let limits = Limits {
         packet_capacity: 4,
         ..Limits::default()
@@ -370,9 +395,8 @@ fn fixed_packet_slice_supplies_a_symbolic_hash_key() {
     compare_original(&machine, &limits, &pins, &typed);
 }
 
-#[test]
-fn released_xpost_elfs_preserve_bound_object_and_data_dependencies() {
-    let objects: [(&str, &[u8], usize); 3] = [
+pub(crate) fn xpost_objects() -> [(&'static str, &'static [u8], usize); 3] {
+    [
         (
             "just_tx",
             include_bytes!("../../../tests/fixtures/xdp/v0.1.3/just_tx/objects/just_tx_bpf.o"),
@@ -388,12 +412,11 @@ fn released_xpost_elfs_preserve_bound_object_and_data_dependencies() {
             include_bytes!("../../../tests/fixtures/xdp/v0.1.3/case_swap/objects/case_swap_bpf.o"),
             19,
         ),
-    ];
-    let limits = Limits {
-        packet_capacity: 82,
-        ..Limits::default()
-    };
-    let pins: BTreeMap<_, _> = [
+    ]
+}
+
+pub(crate) fn xpost_pins(name: &str) -> BTreeMap<String, u64> {
+    let mut pins: BTreeMap<_, _> = [
         (12, 8),
         (13, 0),
         (14, 0x45),
@@ -423,12 +446,21 @@ fn released_xpost_elfs_preserve_bound_object_and_data_dependencies() {
     .map(|(i, byte)| (format!("packet_{i}"), byte))
     .chain([("packet_length".into(), 82)])
     .collect();
-    for (name, machine, expected_writes) in objects {
-        let mut pins = pins.clone();
-        if name != "just_tx" {
-            pins.insert("packet_17".into(), 68);
-            pins.insert("packet_39".into(), 48);
-        }
+    if name != "just_tx" {
+        pins.insert("packet_17".into(), 68);
+        pins.insert("packet_39".into(), 48);
+    }
+    pins
+}
+
+#[test]
+fn released_xpost_elfs_preserve_bound_object_and_data_dependencies() {
+    let limits = Limits {
+        packet_capacity: 82,
+        ..Limits::default()
+    };
+    for (name, machine, expected_writes) in xpost_objects() {
+        let pins = xpost_pins(name);
         let typed = execute_xdp(machine, &limits, Some(&pins)).unwrap();
         assert!(
             typed.execution.obligations.is_empty(),

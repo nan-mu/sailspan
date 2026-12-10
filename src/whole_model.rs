@@ -33,6 +33,7 @@ mod jit;
 pub use jit::{JitMemory, JitRule, JitValidation, validate_jit_steps};
 mod local;
 pub use identity::{EqualStep, equal_ebpf_steps};
+pub use local::inference;
 mod maps;
 mod pmp;
 mod portable;
@@ -456,6 +457,7 @@ type Pins = (BTreeMap<String, String>, String, String);
 #[derive(Clone, Copy)]
 enum InitialMode {
     Vector,
+    VectorBranches,
     UpstreamVector,
     VectorJit,
     Ranked,
@@ -499,11 +501,15 @@ fn with_initial<T>(
     let pc = symbols
         .get(&zencode::encode("xdp_pc"))
         .ok_or("model lacks xdp_pc")?;
+    let mut config = local_config(pc);
+    if matches!(mode, InitialMode::VectorBranches) {
+        crate::model::trace_comparisons(&symbols, &mut config);
+    }
     let arch = initialize_architecture(
         &mut defs,
         symbols,
         types,
-        &local_config(pc),
+        &config,
         AssertionMode::Pessimistic,
         true,
     );
@@ -781,11 +787,32 @@ fn as_u64(value: &Value) -> Option<u64> {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct NativeObservation {
+    pub kind: &'static str,
+    pub file_offset: u64,
+    pub fields: BTreeMap<String, Value>,
+}
+
+impl NativeObservation {
+    pub fn render(&self) -> Result<Observation, String> {
+        Ok(Observation {
+            kind: self.kind.into(),
+            pc: self.file_offset,
+            fields: self
+                .fields
+                .iter()
+                .map(|(key, value)| Ok((key.clone(), relation::value_expr(value)?)))
+                .collect::<Result<_, String>>()?,
+        })
+    }
+}
+
 fn observation(
     shared: &State,
     value: Option<&Value>,
     pc: u64,
-) -> Result<Option<(Observation, bool)>, String> {
+) -> Result<Option<(NativeObservation, bool)>, String> {
     let Some(Val::Struct(fields)) = value else {
         return Err("missing xdp_event record".into());
     };
@@ -840,12 +867,12 @@ fn observation(
     };
     let fields = members
         .iter()
-        .map(|&(key, ident)| Ok((key.into(), relation::value_expr(field(ident)?)?)))
+        .map(|&(key, ident)| Ok((key.into(), field(ident)?.clone())))
         .collect::<Result<_, String>>()?;
     Ok(Some((
-        Observation {
-            kind: kind.into(),
-            pc,
+        NativeObservation {
+            kind,
+            file_offset: pc,
             fields,
         },
         terminal,

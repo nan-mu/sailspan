@@ -14,7 +14,7 @@ use super::{
 use crate::{equivalence::Execution, program};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(super) const IR: &str = include_str!("../../model/ebpf-typed-xdp.ir");
 
@@ -128,14 +128,14 @@ impl ObjectId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum Direction {
     Read,
     Write,
     LookupKey,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AccessRule {
     pub base_register: usize,
     pub displacement: i16,

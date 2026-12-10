@@ -1,0 +1,369 @@
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, hash_map::Entry},
+    sync::Arc,
+};
+
+use isla_lib::{
+    bitvector::b129::B129,
+    ir::Name,
+    smt::{
+        self, Checkpoint, Event, SmtResult, Solver, Sym,
+        smtlib::{Def, Exp},
+    },
+    source_loc::SourceLoc,
+};
+
+use super::{
+    BoundAccess, Frame, MachineState, NativeObservation, SailInterface, State, Value,
+    ebpf::Registers, fresh_domains, name, reg,
+};
+
+pub type Expression = Exp<Sym>;
+
+/// Numeric Isla symbols may be reused in siblings. The allocating scope is
+/// part of a symbol's identity in the forest.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub struct GlobalSymbol {
+    pub scope: usize,
+    pub native: Sym,
+}
+
+/// Intern declarations from one evaluation by native trace event identity.
+/// Checkpoints hold the trace alive while sibling results are being composed.
+#[derive(Default)]
+pub(super) struct Definitions {
+    scopes: HashMap<*const Event<B129>, usize>,
+}
+
+impl Definitions {
+    fn scope(&mut self, event: &Event<B129>, fallback: usize) -> usize {
+        *self.scopes.entry(event).or_insert(fallback)
+    }
+}
+
+#[derive(Clone)]
+pub struct GlobalRelation {
+    pub original: Arc<BTreeMap<String, Value>>,
+    pub symbols: HashMap<Sym, GlobalSymbol>,
+    /// Latest definition of each persistent Sail ABI entity.
+    pub state: BTreeMap<&'static str, Arc<Value>>,
+    provenance: Option<Arc<Registers>>,
+    checkpoint: Checkpoint<B129>,
+}
+
+impl GlobalRelation {
+    /// Check a well-typed Boolean expression in this checkpoint's native IDs.
+    pub fn check(&self, condition: &Expression) -> Result<SmtResult, String> {
+        if !condition
+            .variables()
+            .iter()
+            .all(|v| self.symbols.contains_key(v))
+        {
+            return Err("query is not closed over the selected global scope".into());
+        }
+        let ctx = smt::Context::new(smt::Config::new());
+        let mut solver = Solver::from_checkpoint(&ctx, self.checkpoint.clone());
+        Ok(solver.check_sat_with(condition, SourceLoc::unknown()))
+    }
+
+    /// Check a well-typed Boolean expression with explicit global symbol identities.
+    pub fn check_scoped(&self, condition: &Exp<GlobalSymbol>) -> Result<SmtResult, String> {
+        let native = condition.map_var(&mut |symbol: &GlobalSymbol| {
+            if self.symbols.get(&symbol.native) != Some(symbol) {
+                return Err("query uses a symbol from a different global scope".to_owned());
+            }
+            Ok(Exp::Var(symbol.native))
+        })?;
+        self.check(&native)
+    }
+
+    pub fn constraints(&self) -> impl Iterator<Item = &Expression> {
+        let trace = fresh_domains::sat_prefix(&self.checkpoint);
+        trace.into_iter().rev().filter_map(|event| match event {
+            Event::Smt(Def::Assert(condition), ..) => Some(condition),
+            _ => None,
+        })
+    }
+
+    pub(super) fn checkpoint(&self) -> &Checkpoint<B129> {
+        &self.checkpoint
+    }
+
+    pub(super) fn initial(
+        original: BTreeMap<String, Value>,
+        state: &MachineState<'_>,
+        entities: &Entities,
+    ) -> Self {
+        let prefix = fresh_domains::sat_prefix(state.checkpoint());
+        Self {
+            original: Arc::new(original),
+            symbols: prefix
+                .into_iter()
+                .filter_map(symbol)
+                .map(|native| (native, GlobalSymbol { scope: 0, native }))
+                .collect(),
+            state: entities.snapshot(&state.frame),
+            provenance: state.provenance.clone().map(Arc::new),
+            checkpoint: state.checkpoint().clone(),
+        }
+    }
+}
+
+/// One input interface is shared by all exits from the same evaluation. In
+/// particular a source and an observation do not allocate independent inputs.
+pub struct InputRelation {
+    pub i: HashSet<Sym>,
+    pub global: Arc<GlobalRelation>,
+    pub mapping: HashMap<Sym, GlobalSymbol>,
+}
+
+impl InputRelation {
+    pub(super) fn bind(global: Arc<GlobalRelation>) -> Arc<Self> {
+        let mapping = global.symbols.clone();
+        Arc::new(Self {
+            i: mapping.keys().copied().collect(),
+            global,
+            mapping,
+        })
+    }
+}
+
+/// Output definitions and guards are the actual Isla suffix. P expands local
+/// definitions until only input symbols remain. Constants are carried by the
+/// state update or observation value, with no artificial output variable.
+#[derive(Clone)]
+pub struct OutputRelation {
+    pub o: HashSet<Sym>,
+    pub p: HashMap<Sym, Expression>,
+    pub guards: Vec<Expression>,
+    pub definitions: Vec<Def>,
+    pub updates: BTreeMap<&'static str, Arc<Value>>,
+    pub mapping: HashMap<Sym, GlobalSymbol>,
+    pub global: Arc<GlobalRelation>,
+}
+
+impl OutputRelation {
+    pub(super) fn compose<'obs>(
+        scope: usize,
+        definitions_by_event: &mut Definitions,
+        input: &InputRelation,
+        checkpoint: &Checkpoint<B129>,
+        state_values: impl IntoIterator<Item = (&'static str, Arc<Value>)>,
+        provenance: Option<&Registers>,
+        observations: impl IntoIterator<Item = &'obs NativeObservation>,
+        accesses: &[BoundAccess],
+    ) -> Result<Self, String> {
+        let events = suffix(input.global.checkpoint(), checkpoint)?;
+        let mut mapping = input.mapping.clone();
+        let mut definitions = Vec::new();
+        let mut guards = Vec::new();
+        let mut expressions = HashMap::new();
+        for event in events.into_iter().rev() {
+            let Event::Smt(def, ..) = event else { continue };
+            if let Some(native) = symbol(event) {
+                match mapping.entry(native) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(GlobalSymbol {
+                            scope: definitions_by_event.scope(event, scope),
+                            native,
+                        });
+                    }
+                    Entry::Occupied(_) => return Err(format!("native symbol {native} redefined")),
+                }
+            }
+            match def {
+                Def::Assert(guard) => guards.push(guard.clone()),
+                Def::DefineConst(output, expression) => {
+                    expressions.insert(*output, expression);
+                }
+                _ => {}
+            }
+            definitions.push(def.clone());
+        }
+
+        let mut state = input.global.state.clone();
+        let mut updates = BTreeMap::new();
+        for (key, value) in state_values {
+            if state.get(key).is_none_or(|prior| prior != &value) {
+                state.insert(key, Arc::clone(&value));
+                updates.insert(key, value);
+            }
+        }
+
+        let mut used = Default::default();
+        for value in updates
+            .values()
+            .map(Arc::as_ref)
+            .chain(
+                observations
+                    .into_iter()
+                    .flat_map(|event| event.fields.values()),
+            )
+            .chain(accesses.iter().flat_map(access_values))
+        {
+            value.collect_symbolic_variables(&mut used);
+        }
+        let mut p = HashMap::new();
+        let mut o = HashSet::new();
+        for native in used {
+            if input.i.contains(&native) {
+                continue;
+            }
+            o.insert(native);
+            expand(native, &input.i, &expressions, &mut p)?;
+        }
+        p.retain(|output, _| o.contains(output));
+        let global = Arc::new(GlobalRelation {
+            original: Arc::clone(&input.global.original),
+            symbols: mapping.clone(),
+            state,
+            provenance: provenance
+                .map(|value| Arc::new(value.clone()))
+                .or_else(|| input.global.provenance.clone()),
+            checkpoint: checkpoint.clone(),
+        });
+        Ok(Self {
+            o,
+            p,
+            guards,
+            definitions,
+            updates,
+            mapping,
+            global,
+        })
+    }
+}
+
+fn access_values(access: &BoundAccess) -> impl Iterator<Item = &Value> {
+    [&access.base, &access.offset]
+        .into_iter()
+        .chain(access.data.iter())
+        .chain(access.key.iter())
+        .chain(access.variable_offset.iter().map(|term| &term.operand))
+}
+
+fn expand(
+    id: Sym,
+    inputs: &HashSet<Sym>,
+    definitions: &HashMap<Sym, &Expression>,
+    expanded: &mut HashMap<Sym, Expression>,
+) -> Result<(), String> {
+    if inputs.contains(&id) || expanded.contains_key(&id) {
+        return Ok(());
+    }
+    let mut expression = (*definitions
+        .get(&id)
+        .ok_or_else(|| format!("Sail output {id} has no definition over the local input"))?)
+    .clone();
+    for raw in expression.variables() {
+        expand(raw, inputs, definitions, expanded)?;
+    }
+    expression.modify(&mut |exp| {
+        if let Exp::Var(symbol) = exp
+            && let Some(definition) = expanded.get(symbol)
+        {
+            *exp = definition.clone();
+        }
+    });
+    expanded.insert(id, expression);
+    Ok(())
+}
+
+fn symbol(event: &Event<B129>) -> Option<Sym> {
+    match event {
+        Event::Smt(
+            Def::DeclareConst(sym, _) | Def::DeclareFun(sym, _, _) | Def::DefineConst(sym, _),
+            ..,
+        ) => Some(*sym),
+        _ => None,
+    }
+}
+
+pub(super) fn suffix<'a>(
+    input: &Checkpoint<B129>,
+    output: &'a Checkpoint<B129>,
+) -> Result<Vec<&'a Event<B129>>, String> {
+    let prefix = fresh_domains::sat_prefix(input);
+    let mut trace = fresh_domains::sat_prefix(output);
+    let count = trace
+        .len()
+        .checked_sub(prefix.len())
+        .ok_or("short Isla exit trace")?;
+    if !trace[count..]
+        .iter()
+        .zip(prefix)
+        .all(|(&out, input)| std::ptr::eq(out, input))
+    {
+        return Err("Isla exit trace is not an extension of its bound input".into());
+    }
+    trace.truncate(count);
+    Ok(trace)
+}
+
+pub(in crate::whole_model::local) struct Entities {
+    pub(in crate::whole_model::local) interface: &'static SailInterface,
+    registers: Vec<(&'static str, Name)>,
+}
+
+impl Entities {
+    pub(super) fn new(
+        shared: &State<'_>,
+        interface: &'static SailInterface,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            interface,
+            registers: interface
+                .entities
+                .iter()
+                .copied()
+                .map(|key| Ok((key, name(shared, key)?)))
+                .collect::<Result<_, String>>()?,
+        })
+    }
+
+    fn read<'f>(&self, frame: &'f Frame<'_>) -> impl Iterator<Item = (&'static str, &'f Value)> {
+        self.registers
+            .iter()
+            .filter_map(|&(key, id)| Some((key, reg(frame, id)?)))
+    }
+
+    pub(in crate::whole_model::local) fn snapshot(
+        &self,
+        frame: &Frame<'_>,
+    ) -> BTreeMap<&'static str, Arc<Value>> {
+        self.read(frame)
+            .map(|(key, value)| (key, Arc::new(value.clone())))
+            .collect()
+    }
+
+    /// The checkpoint and evaluated ABI frame must both be those represented
+    /// by the composed global output at the next entry.
+    pub(super) fn install<'a>(
+        &self,
+        state: &mut MachineState<'a>,
+        global: &GlobalRelation,
+        shared: &State<'a>,
+    ) -> Result<(), String> {
+        if !std::ptr::eq(state.checkpoint().trace(), global.checkpoint().trace())
+            || self.read(&state.frame).any(|(key, value)| {
+                global
+                    .state
+                    .get(key)
+                    .is_none_or(|bound| bound.as_ref() != value)
+            })
+        {
+            return Err("machine continuation disagrees with its composed global output".into());
+        }
+        for &(key, id) in &self.registers {
+            if let Some(value) = global.state.get(key) {
+                state
+                    .frame
+                    .regs_mut()
+                    .assign(id, value.as_ref().clone(), shared);
+            }
+        }
+        state.checkpoint = global.checkpoint.clone();
+        state.provenance = global.provenance.as_deref().cloned();
+        Ok(())
+    }
+}

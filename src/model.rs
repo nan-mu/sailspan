@@ -85,11 +85,7 @@ fn analyze_ir(ir: &str, items: &[Item]) -> Result<Vec<ItemResult>, String> {
     let types = IRTypeInfo::new(&defs);
     let pc = symbols.get("zPC").ok_or("model lacks PC register")?;
     let mut config = local_config(pc);
-    for function in ["finish_jmp_cmp", "jump_by_off16"] {
-        if let Some(id) = symbols.get(&zencode::encode(function)) {
-            config.trace_functions.insert(id);
-        }
-    }
+    trace_comparisons(&symbols, &mut config);
     let arch = initialize_architecture(
         &mut defs,
         symbols,
@@ -105,6 +101,14 @@ fn analyze_ir(ir: &str, items: &[Item]) -> Result<Vec<ItemResult>, String> {
                 .map_err(panic_detail)?
         })
         .collect())
+}
+
+pub(crate) fn trace_comparisons(symbols: &Symtab, config: &mut ISAConfig<B129>) {
+    for function in ["finish_jmp_cmp", "jump_by_off16"] {
+        if let Some(id) = symbols.get(&zencode::encode(function)) {
+            config.trace_functions.insert(id);
+        }
+    }
 }
 
 // The library's litmus assembler, linker and thread layout do not participate in a local IR call.
@@ -314,9 +318,16 @@ fn call_label(step: &Step) -> String {
 // The pinned model calls finish_jmp_cmp for both arms and jump_by_off16
 // only for the taken arm. This trace survives even when both PCs are equal.
 fn comparison_taken(shared: &State, solver: &Solver<B129>) -> Option<bool> {
+    comparison_taken_in(shared, solver.trace().to_vec())
+}
+
+pub(crate) fn comparison_taken_in<'a>(
+    shared: &State,
+    events: impl IntoIterator<Item = &'a smt::Event<B129>>,
+) -> Option<bool> {
     let mut comparison = false;
     let mut jump = false;
-    for event in solver.trace().to_vec() {
+    for event in events {
         if let smt::Event::Function { name, call: true } = event {
             match shared.symtab.to_str(*name) {
                 "zfinish_jmp_cmp" => comparison = true,
