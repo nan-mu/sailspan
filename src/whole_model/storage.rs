@@ -17,10 +17,16 @@ use super::{Value, vector};
 use crate::virtual_memory::{Location, locate};
 
 pub(super) fn consumers(symbols: &Symtab<'_>) -> Vec<Name> {
-    ["zxdp_access", "zxdp_lookup", "zaccess", "zlookup"]
-        .into_iter()
-        .filter_map(|name| symbols.get(name))
-        .collect()
+    [
+        "zxdp_access",
+        "zxdp_access_object",
+        "zxdp_lookup",
+        "zaccess",
+        "zlookup",
+    ]
+    .into_iter()
+    .filter_map(|name| symbols.get(name))
+    .collect()
 }
 
 pub(super) fn register(solver: &mut Solver<B129>, index: &Value, len: usize) -> Option<usize> {

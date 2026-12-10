@@ -62,7 +62,15 @@ function set_reg(i : range(0,31), v : bits(64)) -> unit = xdp_regs[i] = v
 
 function xdp_unsupported(w : bits(64)) -> unit = xdp_emit(0x05, sail_zeros(64), 0, w)
 
-function xdp_access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64), word : bits(64)) -> bits(64) = {
+// Zero selects the physical-address interface used by the other ISA adapter.
+// Nonzero tags select the object carried by the eBPF operand.
+register xdp_ebpf_object : bits(8) = 0x00
+register xdp_object_offset : bits(64) = 0x0000000000000000
+register xdp_ebpf_map_pointer : bits(64) = 0x0000000000000000
+register xdp_ebpf_map_key : bits(32) = 0x00000000
+
+function xdp_access_object(addr : bits(64), n : range(1,8), writing : bool,
+                           input : bits(64), word : bits(64), obj : bits(8)) -> bits(64) = {
   let stack_base = sub_bits(xdp_stack_top,0x0000000000000400);
   let p = sub_bits(addr,xdp_packet_base);
   let c = sub_bits(addr,xdp_ctx_base);
@@ -70,7 +78,8 @@ function xdp_access(addr : bits(64), n : range(1,8), writing : bool, input : bit
   let ro = sub_bits(addr,xdp_rodata_base);
   var result : bits(64) = sail_zeros(64);
   var written : bits(64) = sail_zeros(64);
-  if unsigned(p) < unsigned(xdp_packet_extent) then {
+  if obj == 0x01 | (obj == 0x00 & unsigned(p) < unsigned(xdp_packet_extent)) then {
+    if obj != 0x00 then xdp_object_offset = p;
     if unsigned(p) + n > unsigned(xdp_len) | unsigned(p) + n > unsigned(xdp_packet_extent) then xdp_emit(0x04, p, n, sail_zeros(64))
     else foreach (j from 0 to 7) {
       if j < n then {
@@ -84,7 +93,8 @@ function xdp_access(addr : bits(64), n : range(1,8), writing : bool, input : bit
       }
     };
     if writing & xdp_event.kind == 0x00 then xdp_emit(0x02,p,n,written)
-  } else if unsigned(c) < 16 & unsigned(c) + n <= 16 then {
+  } else if (obj == 0x02 | obj == 0x00) & unsigned(c) < 16 & unsigned(c) + n <= 16 then {
+    if obj != 0x00 then xdp_object_offset = c;
     if writing == false & n == 4 then {
       if c == sail_zeros(64) then return(zero_extend(xdp_packet_base[31..0]));
       if c == 0x0000000000000004 then return(zero_extend(truncate(xdp_packet_base+xdp_len,32)))
@@ -107,7 +117,9 @@ function xdp_access(addr : bits(64), n : range(1,8), writing : bool, input : bit
       if unsigned(c) < 8 then xdp_unsupported(word)
       else xdp_emit(0x03,c,n,written)
     }
-  } else if unsigned(s) < 1024 & unsigned(s) + n <= 1024 then {
+  } else if (obj == 0x03 | obj == 0x00) & unsigned(s) < 1024 & unsigned(s) + n <= 1024
+            & (obj == 0x00 | unsigned(s) >= 512) then {
+    if obj != 0x00 then xdp_object_offset = sub_bits(addr,xdp_stack_top);
     foreach (j from 0 to 7) {
       if j < n then {
         let i = unsigned(s) + j;
@@ -117,7 +129,8 @@ function xdp_access(addr : bits(64), n : range(1,8), writing : bool, input : bit
         }
       }
     }
-  } else if unsigned(ro) < 512 & unsigned(ro)+n <= unsigned(xdp_rodata_len) then {
+  } else if (obj == 0x04 | obj == 0x00) & unsigned(ro) < 512 & unsigned(ro)+n <= unsigned(xdp_rodata_len) then {
+    if obj != 0x00 then xdp_object_offset = ro;
     if writing then xdp_unsupported(word)
     else foreach (j from 0 to 7) {
       if j < n then {
@@ -125,13 +138,18 @@ function xdp_access(addr : bits(64), n : range(1,8), writing : bool, input : bit
         if i >= 0 & i < 512 then result = result | (zero_extend(xdp_rodata[i]) << (8*j))
       }
     }
-  } else if xdp_map_base != sail_zeros(64) then {
+  } else if (obj == 0x05 | obj == 0x00) & xdp_map_base != sail_zeros(64) then {
     let m = sub_bits(addr,xdp_map_values_base);
     if unsigned(m) < 2048 then {
       let slot = unsigned(m[10..3]);
       let off = unsigned(m[2..0]);
+      if obj != 0x00 then xdp_object_offset = get_slice_int(64,off,0);
       let recent = xdp_last_map_ptr != sail_zeros(64) & unsigned(sub_bits(addr,xdp_last_map_ptr)) < 8;
-      if (recent | (slot < unsigned(xdp_map_entries) & xdp_map_present[slot] == 0b1)) & off+n <= unsigned(xdp_map_value_width) then {
+      let bound : bool = if obj == 0x00 then
+        recent | (slot < unsigned(xdp_map_entries) & xdp_map_present[slot] == 0b1)
+        else xdp_ebpf_map_pointer != sail_zeros(64) &
+             unsigned(sub_bits(addr,xdp_ebpf_map_pointer)) + n <= unsigned(xdp_map_value_width);
+      if bound & off+n <= unsigned(xdp_map_value_width) then {
         let old = xdp_map_values[slot];
         var updated = old;
         foreach (j from 0 to 7) {
@@ -147,12 +165,16 @@ function xdp_access(addr : bits(64), n : range(1,8), writing : bool, input : bit
         if writing then xdp_map_values[slot] = updated;
         xdp_event = struct {kind = if writing then 0x09 else 0x08,
           offset = get_slice_int(64,off,0), width = get_slice_int(8,n,0),
-          value = result, map_id = xdp_map_id, key = if recent then xdp_last_map_key else xdp_map_keys[slot]}
+          value = result, map_id = xdp_map_id,
+          key = if obj != 0x00 then xdp_ebpf_map_key else if recent then xdp_last_map_key else xdp_map_keys[slot]}
       } else xdp_unsupported(word)
     } else xdp_unsupported(word)
   } else xdp_unsupported(word);
   result
 }
+
+function xdp_access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64), word : bits(64)) -> bits(64) =
+  xdp_access_object(addr,n,writing,input,word,0x00)
 
 function xdp_lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
   let handle = site.args[0];
@@ -160,22 +182,24 @@ function xdp_lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
   let frame = site.frame;
   let in_frame = unsigned(key_addr) >= unsigned(frame.base) & unsigned(key_addr)+4 <= unsigned(frame.top);
   let ro_offset = unsigned(sub_bits(key_addr,xdp_rodata_base));
-  let valid_key_ptr = in_frame |
-                      (ro_offset < 512 & ro_offset+4 <= unsigned(xdp_rodata_len)) |
-                      (unsigned(sub_bits(key_addr,xdp_packet_base))+4 <= unsigned(xdp_len));
+  let obj = xdp_ebpf_object;
+  let valid_key_ptr = ((obj == 0x00 | obj == 0x03) & in_frame) |
+                      ((obj == 0x00 | obj == 0x04) & ro_offset < 512 & ro_offset+4 <= unsigned(xdp_rodata_len)) |
+                      ((obj == 0x00 | obj == 0x01) & unsigned(sub_bits(key_addr,xdp_packet_base))+4 <= unsigned(xdp_len));
   if xdp_map_base == sail_zeros(64) | handle != xdp_map_base | valid_key_ptr == false then {
     xdp_unsupported(word);
     return(sail_zeros(64))
   };
   var key : bits(32) = sail_zeros(32);
-  if in_frame then {
+  if in_frame & (obj == 0x00 | obj == 0x03) then {
+    if obj != 0x00 then xdp_object_offset = sub_bits(key_addr,frame.top);
     let offset = unsigned(sub_bits(key_addr,frame.backing_base));
     foreach (i from 0 to 3) {
       let j = offset + i;
       if j >= 0 & j < 1024 then
         key = key | (zero_extend(frame.bytes[j]) << (8*i))
     }
-  } else key = xdp_access(key_addr,4,false,sail_zeros(64),word)[31..0];
+  } else key = xdp_access_object(key_addr,4,false,sail_zeros(64),word,obj)[31..0];
   if xdp_event.kind != 0x00 then return(sail_zeros(64));
   var ptr : bits(64) = sail_zeros(64);
   if xdp_map_is_array then {
