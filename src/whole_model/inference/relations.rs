@@ -143,6 +143,18 @@ pub struct OutputRelation {
 }
 
 impl OutputRelation {
+    pub(super) fn identity(input: &InputRelation) -> Self {
+        Self {
+            o: HashSet::new(),
+            p: HashMap::new(),
+            guards: Vec::new(),
+            definitions: Vec::new(),
+            updates: BTreeMap::new(),
+            mapping: input.mapping.clone(),
+            global: Arc::clone(&input.global),
+        }
+    }
+
     pub(super) fn compose<'obs>(
         scope: usize,
         definitions_by_event: &mut Definitions,

@@ -29,6 +29,163 @@ fn proves(global: &GlobalRelation, expression: Expression) {
 }
 
 #[test]
+fn base_tasks_recover_ancestors_and_direction_from_supplied_topology() {
+    let edge = |source, arm, target| Edge {
+        source,
+        arm,
+        target: Some(target),
+    };
+    let taken = edge(8, Arm::Taken, 16);
+    let fallthrough = edge(8, Arm::Fallthrough, 16);
+    let back = edge(24, Arm::Jump, 8);
+    let source = |entry, exits| Source {
+        entry,
+        ir: Vec::new(),
+        interface: &graph::XDP_INTERFACE,
+        exits,
+        candidates: vec![Candidate {
+            pc: entry,
+            access: None,
+            helper: false,
+            finish: true,
+        }],
+    };
+    let migration = |pc, edges| Migration {
+        instruction: SailInstruction {
+            pc,
+            file_offset: 0,
+            word: 0,
+            extra: 0,
+        },
+        edges,
+    };
+    let graph = SourceGraph::from_parts(
+        0,
+        BTreeMap::from([
+            (16, source(16, vec![edge(16, Arm::Sequential, 24)])),
+            (32, source(32, Vec::new())),
+        ]),
+        BTreeMap::from([
+            (0, migration(0, vec![edge(0, Arm::Jump, 8)])),
+            (8, migration(8, vec![taken, fallthrough])),
+            (24, migration(24, vec![back])),
+            (40, migration(40, vec![edge(40, Arm::Jump, 40)])),
+        ]),
+    );
+    assert_eq!(graph.entry, 0);
+    assert_eq!(graph.predecessors[&16], [taken, fallthrough]);
+    assert_eq!(graph.predecessors[&8][1], back);
+    assert_eq!(graph.predecessors[&40], [edge(40, Arm::Jump, 40)]);
+    assert_eq!(graph.tasks[&16].ancestors, BTreeSet::from([0, 8, 16, 24]));
+    assert_eq!(graph.tasks[&16].candidates, [16]);
+    assert_eq!(graph.tasks[&32].ancestors, BTreeSet::from([32]));
+    assert_eq!(graph.tasks.len(), 2);
+}
+
+#[test]
+fn entry_migrations_are_consumed_before_the_first_source() {
+    let machine = ebpf::tests::elf(&[
+        (0x05, 0, 0, 0),
+        (0x05, 0, 0, 0),
+        (0xb7, 0, 0, 2),
+        (0x95, 0, 0, 0),
+    ]);
+    let (binding, limits, image) = load(&machine, &Limits::default()).unwrap();
+    let word = |pc, word| SailInstruction {
+        pc,
+        file_offset: image.instructions[&pc].file_offset,
+        word,
+        extra: 0,
+    };
+    let jump = |pc| Migration {
+        instruction: word(pc, 0x05),
+        edges: vec![Edge {
+            source: pc,
+            arm: Arm::Jump,
+            target: Some(pc + 8),
+        }],
+    };
+    let graph = SourceGraph {
+        entry: 0,
+        interface: &graph::XDP_INTERFACE,
+        sources: BTreeMap::from([(
+            16,
+            Source {
+                entry: 16,
+                ir: vec![word(16, (2 << 32) | 0xb7), word(24, 0x95)],
+                interface: &graph::XDP_INTERFACE,
+                exits: Vec::new(),
+                candidates: vec![Candidate {
+                    pc: 24,
+                    access: None,
+                    helper: false,
+                    finish: true,
+                }],
+            },
+        )]),
+        migrations: BTreeMap::from([(0, jump(0)), (8, jump(8))]),
+        predecessors: BTreeMap::new(),
+        tasks: BTreeMap::from([(
+            16,
+            BaseTask {
+                candidates: vec![24],
+                ancestors: BTreeSet::from([0, 8, 16]),
+            },
+        )]),
+    };
+    let forest = analyze_linked(&graph, &image, &binding, &limits, None).unwrap();
+    assert!(forest.pending.is_empty(), "{:?}", problems(&forest));
+    assert_eq!(forest.instances.len(), 1);
+    let finish = forest.query("finish");
+    let [leaf] = finish.leaves.as_slice() else {
+        panic!("{finish:?}");
+    };
+    let history = forest.migration_history(*leaf).unwrap();
+    let [first, second] = history.as_slice() else {
+        panic!("expected two entry migrations");
+    };
+    assert_eq!((first.edge.source, second.edge.source), (0, 8));
+    assert!(Arc::ptr_eq(
+        &first.input.global,
+        forest.entry.as_ref().unwrap()
+    ));
+    assert!(Arc::ptr_eq(&first.output.global, &second.input.global));
+    assert!(Arc::ptr_eq(
+        &second.output.global,
+        &forest.instances[0].input.global
+    ));
+    assert!(forest.instances[0].predecessor.is_none());
+}
+
+#[test]
+fn jump_only_ring_leaves_a_pending_prefix_without_a_source() {
+    let machine = ebpf::tests::elf(&[(0x05, 0, -1, 0)]);
+    let limits = Limits {
+        max_steps: 3,
+        ..Limits::default()
+    };
+    let analysis = analyze_xdp(&machine, &limits, None).unwrap();
+    assert!(analysis.graph.sources.is_empty());
+    assert!(analysis.graph.tasks.is_empty());
+    let forest = analysis.forest;
+    assert!(forest.instances.is_empty());
+    let [pending] = forest.pending.as_slice() else {
+        panic!("{:?}", problems(&forest));
+    };
+    assert!(pending.detail.contains("step budget"));
+    let mut step = pending.migrations.as_deref();
+    for _ in 0..3 {
+        let completed = step.unwrap();
+        assert_eq!(completed.edge, analysis.graph.migrations[&0].edges[0]);
+        step = completed.previous.as_deref();
+    }
+    assert!(step.is_none());
+    let finish = forest.query("finish");
+    assert_eq!(finish.pending, [0]);
+    assert!(finish.leaves.is_empty());
+}
+
+#[test]
 fn same_store_composes_two_arrivals_from_the_typed_sail_model() {
     let limits = Limits {
         packet_capacity: 1,
@@ -169,9 +326,9 @@ fn loop_instances_preserve_event_order_exit_history_and_budgets() {
     assert!(
         analysis.graph.predecessors[&64]
             .iter()
-            .any(|edge| edge.source == 72 && edge.arm == Arm::Jump)
+            .any(|edge| edge.source == 88 && edge.arm == Arm::Jump)
     );
-    assert_eq!(analysis.graph.sources[&112].ir.len(), 1);
+    assert_eq!(analysis.graph.sources[&104].ir.len(), 2);
     assert_eq!(analysis.graph.tasks[&72].candidates, [72]);
     assert!(analysis.graph.tasks[&72].ancestors.contains(&64));
     let forest = &analysis.forest;
@@ -187,7 +344,7 @@ fn loop_instances_preserve_event_order_exit_history_and_budgets() {
     let mut counts = Vec::new();
     for leaf in b.leaves {
         let node = &forest.instances[leaf.instance];
-        assert_eq!(node.source, 112);
+        assert_eq!(node.source, 104);
         let writes: Vec<_> = forest
             .history(leaf)
             .unwrap()
@@ -195,6 +352,18 @@ fn loop_instances_preserve_event_order_exit_history_and_budgets() {
             .filter(|event| a.leaves.contains(event))
             .collect();
         let n = writes.len();
+        let jumps: Vec<_> = forest
+            .migration_history(leaf)
+            .unwrap()
+            .into_iter()
+            .map(|step| (step.edge.source, step.edge.arm))
+            .collect();
+        let mut expected = vec![(32, Arm::Fallthrough)];
+        for _ in 0..n {
+            expected.extend([(64, Arm::Fallthrough), (88, Arm::Jump)]);
+        }
+        expected.push((64, Arm::Taken));
+        assert_eq!(jumps, expected);
         counts.push(n);
         let original = predicate(&node.output.global.original["packet_0"]);
         proves(
@@ -314,8 +483,7 @@ fn dynamic_offset_preserves_original_byte_dependence_through_exit() {
     let [leaf] = finish.leaves.as_slice() else {
         panic!("{finish:?}")
     };
-    let exit = &forest.instances[leaf.instance];
-    let read = &forest.instances[exit.predecessor.as_ref().unwrap().predecessor];
+    let read = &forest.instances[leaf.instance];
     let access = read
         .accesses
         .iter()
@@ -334,9 +502,8 @@ fn dynamic_offset_preserves_original_byte_dependence_through_exit() {
             .values()
             .all(|p| p.variables().iter().all(|v| read.input.i.contains(v)))
     );
-    let global = &exit.output.global;
+    let global = &read.output.global;
     for (&output, expression) in &read.output.p {
-        assert_eq!(read.output.mapping[&output], exit.input.mapping[&output]);
         proves(global, eq(Expression::Var(output), expression.clone()));
     }
     let byte = |i| Box::new(predicate(&global.original[&format!("packet_{i}")]));
