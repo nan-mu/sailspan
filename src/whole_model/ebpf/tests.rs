@@ -94,6 +94,55 @@ fn compare_original(
     assert!(matches!(report.verdict, Verdict::Equivalent), "{report:?}");
 }
 
+pub(crate) const INFERENCE_STAGES_ELF: &[u8] =
+    include_bytes!("../../../tests/fixtures/upstream_xdp/inference_stages.o");
+
+#[test]
+fn linked_read_only_operand_matches_the_raw_sail_execution() {
+    let machine = INFERENCE_STAGES_ELF;
+    let limits = Limits {
+        packet_capacity: 10,
+        ..Limits::default()
+    };
+    for (length, rounds) in [(9, 1), (10, 0), (10, 1), (10, 2), (10, 3)] {
+        let pins = BTreeMap::from([
+            ("packet_length".into(), length),
+            ("packet_0".into(), rounds),
+            ("packet_8".into(), 5),
+            ("packet_9".into(), 7),
+        ]);
+        let typed = execute_xdp(machine, &limits, Some(&pins)).unwrap();
+        assert!(typed.execution.obligations.is_empty());
+        let [accesses] = typed.accesses.as_slice() else {
+            panic!("expected one completed path for length {length}, rounds {rounds}");
+        };
+        let read_only: Vec<_> = accesses
+            .iter()
+            .filter(|access| access.object == ObjectId::ReadOnly)
+            .collect();
+        if length < 10 {
+            assert!(read_only.is_empty());
+        } else {
+            let [read] = read_only.as_slice() else {
+                panic!("expected one read-only access for rounds {rounds}");
+            };
+            assert_eq!(read.instruction, 72);
+            assert_eq!(read.constant_offset, 1);
+            assert_eq!(read.rule.direction, Direction::Read);
+            assert_eq!(read.rule.width, 1);
+            assert_eq!(
+                read.data.as_ref().and_then(super::super::as_u64),
+                Some(0x83)
+            );
+            assert!(matches!(
+                read.origin.as_ref(),
+                PointerOrigin::ReadOnlyRelocation { instruction: 56 }
+            ));
+        }
+        compare_original(machine, &limits, &pins, &typed);
+    }
+}
+
 pub(crate) fn same_store_elf() -> Vec<u8> {
     elf(&[
         (0x61, 0x16, 0, 0), // r6 = ctx->data

@@ -114,6 +114,7 @@ pub enum ObjectId {
     Packet,
     Context,
     Stack,
+    ReadOnly,
     MapValue(u64),
 }
 
@@ -123,6 +124,7 @@ impl ObjectId {
             Self::Packet => 1,
             Self::Context => 2,
             Self::Stack => 3,
+            Self::ReadOnly => 4,
             Self::MapValue(_) => 5,
         }
     }
@@ -185,6 +187,9 @@ pub enum PointerOrigin {
     ContextField {
         instruction: u64,
         offset: i64,
+    },
+    ReadOnlyRelocation {
+        instruction: u64,
     },
     Lookup {
         instruction: u64,
@@ -251,6 +256,7 @@ pub(super) struct Registers {
     stack_spills: BTreeMap<i64, Register>,
     map: Option<(u64, u64)>,
     rules: Arc<BTreeMap<u64, AccessRule>>,
+    read_only_loads: Arc<BTreeMap<u64, u64>>,
 }
 
 pub(super) struct Prepared {
@@ -282,6 +288,13 @@ impl Registers {
                     .instructions
                     .iter()
                     .filter_map(|(&pc, inst)| AccessRule::decode(inst.word).map(|rule| (pc, rule)))
+                    .collect(),
+            ),
+            read_only_loads: Arc::new(
+                image
+                    .instructions
+                    .iter()
+                    .filter_map(|(&pc, inst)| inst.read_only_offset.map(|offset| (pc, offset)))
                     .collect(),
             ),
             map: binding
@@ -323,7 +336,10 @@ impl Registers {
                 }
                 if rule.direction == Direction::LookupKey
                     && (!matches!(self.gpr[1], Register::Map(_))
-                        || !matches!(pointer.object, ObjectId::Stack | ObjectId::Packet))
+                        || !matches!(
+                            pointer.object,
+                            ObjectId::Stack | ObjectId::Packet | ObjectId::ReadOnly
+                        ))
                 {
                     return Err(format!("unsupported map/key pointer at {address:#x}"));
                 }
@@ -463,7 +479,16 @@ impl Registers {
             match opcode {
                 0x18 => {
                     let value = (step.word >> 32) | (step.extra & 0xffff_ffff_0000_0000);
-                    next.gpr[dst] = if let Some((handle, id)) = self.map
+                    next.gpr[dst] = if let Some(&offset) = self.read_only_loads.get(&step.address) {
+                        let mut pointer = Pointer::new(
+                            ObjectId::ReadOnly,
+                            PointerOrigin::ReadOnlyRelocation {
+                                instruction: step.address,
+                            },
+                        );
+                        pointer.constant = offset as i64;
+                        Register::Pointer(pointer)
+                    } else if let Some((handle, id)) = self.map
                         && src == 1
                         && handle == value
                     {

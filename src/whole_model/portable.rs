@@ -409,6 +409,7 @@ pub(super) fn ebpf_image(
                 extra,
                 file_offset: offset,
                 unresolved,
+                read_only_offset: None,
             },
         );
         regions.insert(offset, CodeRegion::Boundary);

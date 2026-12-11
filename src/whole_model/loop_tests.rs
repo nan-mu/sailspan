@@ -58,6 +58,7 @@ impl LoopBody {
                         extra: if matches!(self.isa, Isa::Rv32) { 4 } else { 0 },
                         file_offset: pc,
                         unresolved: None,
+                        read_only_offset: None,
                     },
                 )
             })

@@ -698,7 +698,7 @@ fn with_initial<T>(
     let mut data = vec![bv(0, 8); 512];
     let (data_base, data_len) = if let Some((base, bytes)) = &image.rodata {
         if bytes.len() > data.len() {
-            return Err("portable read-only data exceeds model capacity".into());
+            return Err("read-only data exceeds model capacity".into());
         }
         for (val, &byte) in data.iter_mut().zip(bytes) {
             *val = bv(byte.into(), 8);
