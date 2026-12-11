@@ -86,6 +86,8 @@ fn independent_forest_queries_keep_bypasses_and_cut_before_later_observations() 
                 terminated: false,
                 fault: None,
             };
+            // B can follow A in the same instance, follow A in a successor,
+            // or lie on a branch that bypasses A entirely.
             let forest = Forest {
                 instances: vec![
                     instance(None, vec![], vec![1, 3]),
@@ -309,6 +311,8 @@ fn source_projection_keeps_actual_outputs_and_native_expression_dependencies() {
         source_loc::SourceLoc,
     };
 
+    // Each first instruction writes r6, then an independent MOV reads it to
+    // write r0. JA separates the later EXIT from both writes.
     let rows = [
         ("add", (0x07, 0x06, 0, 1), Some(6), 1),
         ("copy", (0xbf, 0x76, 0, 0), Some(7), 0),
@@ -344,7 +348,26 @@ fn source_projection_keeps_actual_outputs_and_native_expression_dependencies() {
                 [0, 6],
                 "{label} O"
             );
-            let first = &projection.p[0];
+            let [first, second] = projection.p.as_slice() else {
+                panic!("{label} expects two native factors");
+            };
+            let case = &source.factors[0].relation.as_ref().unwrap().cases[&0];
+            let dirty = *first
+                .native
+                .reads
+                .keys()
+                .find(|&&slot| case.entity(slot) == Some("ebpf_dirty_gprs"))
+                .unwrap();
+            assert_eq!(dirty.width, 16, "{label} validity mask width");
+            assert!(!dirty.array);
+            assert_eq!(
+                projection.i.len(),
+                1 + usize::from(input.is_some()),
+                "{label} all source inputs"
+            );
+            assert!(projection.i.contains(&dirty));
+            assert_eq!(projection.o.len(), 3, "{label} all source outputs");
+            assert_eq!(projection.o[&dirty], choices[1]);
             let target = *first
                 .native
                 .writes
@@ -356,15 +379,13 @@ fn source_projection_keeps_actual_outputs_and_native_expression_dependencies() {
                 ReachingDefinition::Write(choices[0]),
                 "{label} timed binding"
             );
-            let expression = first.native.output_expression(target).unwrap();
-            let free = first.native.free_inputs(&expression).unwrap();
-            assert_eq!(
-                free.iter()
-                    .filter_map(|slot| slot.index)
-                    .collect::<Vec<_>>(),
-                input.into_iter().collect::<Vec<_>>(),
-                "{label} r6 dependencies"
-            );
+            let free = first
+                .native
+                .reads
+                .keys()
+                .filter(|slot| input.is_some() && slot.index == input)
+                .copied()
+                .collect();
             let expected = match input {
                 Some(index) => {
                     let symbol = first
@@ -381,27 +402,62 @@ fn source_projection_keeps_actual_outputs_and_native_expression_dependencies() {
                 }
                 None => bits64(addend, 64),
             };
-            let ctx = Context::new(Config::new());
-            let mut solver = Solver::<isla_lib::bitvector::b129::B129>::new(&ctx);
-            for (slot, &symbol) in &first.native.reads {
-                assert!(!slot.array);
-                solver.add(Def::DeclareConst(symbol, Ty::BitVec(slot.width)));
-            }
-            for definition in &first.native.definitions {
-                solver.add(definition.clone());
-            }
-            let loc = SourceLoc::unknown();
-            assert!(
-                matches!(solver.check_sat(loc), SmtResult::Sat),
-                "{label} applicability"
+            let check = |factor: &ProjectedFactor<'_>, output, expected, dependencies, role| {
+                let ctx = Context::new(Config::new());
+                let mut solver = Solver::<isla_lib::bitvector::b129::B129>::new(&ctx);
+                for (slot, &symbol) in &factor.native.reads {
+                    assert!(!slot.array);
+                    solver.add(Def::DeclareConst(symbol, Ty::BitVec(slot.width)));
+                }
+                for definition in &factor.native.definitions {
+                    solver.add(definition.clone());
+                }
+                let expression = factor.native.output_expression(output).unwrap();
+                assert_eq!(
+                    factor.native.free_inputs(&expression).unwrap(),
+                    dependencies,
+                    "{label} {role} free inputs"
+                );
+                let loc = SourceLoc::unknown();
+                assert!(
+                    matches!(solver.check_sat(loc), SmtResult::Sat),
+                    "{label} {role} applicability"
+                );
+                assert!(
+                    matches!(
+                        solver.check_sat_with(&not(eq(expression, expected)), loc),
+                        SmtResult::Unsat
+                    ),
+                    "{label} {role} expression"
+                );
+            };
+            check(first, target, expected, free, "r6");
+            let r0 = *second
+                .native
+                .writes
+                .keys()
+                .find(|slot| slot.index == Some(0))
+                .unwrap();
+            check(
+                second,
+                r0,
+                Expression::Var(second.native.reads[&target]),
+                BTreeSet::from([target]),
+                "r0",
             );
-            assert!(
-                matches!(
-                    solver.check_sat_with(&not(eq(expression, expected)), loc),
-                    SmtResult::Unsat
-                ),
-                "{label} r6 expression"
-            );
+            for (factor, written) in [(first, 6), (second, 0)] {
+                let mask = Expression::Bvand(
+                    Box::new(Expression::Var(factor.native.reads[&dirty])),
+                    Box::new(bits64(0xffff ^ (1 << written), 16)),
+                );
+                check(
+                    factor,
+                    dirty,
+                    mask,
+                    BTreeSet::from([dirty]),
+                    "validity mask",
+                );
+            }
 
             let migration = &program.migrations[&16].relation.as_ref().unwrap().cases[&0];
             assert!(
@@ -415,6 +471,8 @@ fn source_projection_keeps_actual_outputs_and_native_expression_dependencies() {
 #[test]
 fn timed_mapping_distinguishes_equal_register_values_at_a_migration() {
     for (label, compare, right) in [("r7", 0x76, 7), ("r8", 0x86, 8)] {
+        // Equal entry values make the wrong right-hand register invisible to
+        // a return-value test. Its identity still belongs to the migration.
         let machine = ebpf::tests::elf(&[
             (0xb7, 0x06, 0, 18),
             (0xb7, 0x07, 0, 19),
@@ -1116,6 +1174,35 @@ fn map_helper_and_read_keep_order_and_symbolic_packet_key() {
             &[call.reference, key_read.reference, lookup]
         );
         let event = &occurrence.event;
+        match as_u64(&event.fields["hit"]) {
+            Some(0) => assert!(matches!(
+                node.output.global.register_binding(0),
+                Some(ebpf::Register::Scalar(Some(0)))
+            )),
+            Some(1) => assert!(
+                matches!(node.output.global.register_binding(0), Some(ebpf::Register::Pointer(pointer)) if matches!(pointer.object, ObjectId::MapValue(_)))
+            ),
+            hit => panic!("invalid lookup result {hit:?}"),
+        }
+        let program = &forest.program.sources[&node.source];
+        let projection = program.project(&node.factors).unwrap();
+        let helper = projection
+            .p
+            .iter()
+            .find(|factor| factor.choice.pc == 72)
+            .unwrap();
+        let case = &program
+            .factors
+            .iter()
+            .find(|step| step.instruction.pc == 72)
+            .unwrap()
+            .relation
+            .as_ref()
+            .unwrap()
+            .cases[&helper.choice.case];
+        assert!(helper.native.reads.keys().any(|&slot| slot.array
+            && slot.width == 1
+            && case.entity(slot) == Some("xdp_stack_initialized")));
         let global = &occurrence.relation.global;
         for relation in [&node.input.global, global, &node.output.global] {
             assert_eq!(relation.state.len(), source.interface.entities.len());
@@ -1249,7 +1336,138 @@ fn stack_key_read_requires_all_bytes_and_uses_the_saved_value() {
 
 #[test]
 fn partial_stack_overwrite_and_later_reuse_keep_the_captured_business_key() {
-    let machine = ebpf::tests::stack_key_overwrite_elf();
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    // The guarded run covers both lookup outcomes. The pinned hit places
+    // lookup and dereference within one source to check the internal edge.
+    let length = BTreeMap::from([("packet_length".into(), 1)]);
+    let mut hit = length.clone();
+    hit.extend([
+        ("packet_0".into(), 0),
+        ("map_present_0".into(), 1),
+        ("map_key_0".into(), 0x1201),
+        ("map_present_1".into(), 0),
+    ]);
+    for (guarded, pins) in [(true, length), (false, hit)] {
+        let machine = ebpf::tests::stack_key_overwrite_elf(guarded);
+        let analysis = analyze_xdp(&machine, &limits, Some(&pins)).unwrap();
+        let forest = &analysis.forest;
+        assert!(forest.pending.is_empty(), "{:?}", problems(forest));
+        assert_eq!(forest.query("packet_write").leaves.len(), 1);
+        let read = forest.query("map_read");
+        let [leaf] = read.leaves.as_slice() else {
+            panic!("{read:?}")
+        };
+        let read = forest.occurrence(*leaf).unwrap();
+        let instance = &forest.instances[read.reference.instance];
+        let program = &forest.program.sources[&instance.source];
+        let projection = program.project(&instance.factors).unwrap();
+        let factor = projection
+            .p
+            .iter()
+            .find(|factor| factor.choice.pc == 136)
+            .unwrap();
+        let pointer_write = if guarded {
+            None
+        } else {
+            Some(
+                instance
+                    .factors
+                    .iter()
+                    .copied()
+                    .find(|choice| choice.pc == 112)
+                    .unwrap(),
+            )
+        };
+        for field in [LookupField::Result, LookupField::BusinessKey] {
+            let (&slot, binding) = factor.bindings.iter().find(|(_, binding)| {
+            matches!(binding, ReachingDefinition::Lookup { operand, .. } if operand.field == field)
+        }).unwrap();
+            assert_eq!(
+                *binding,
+                ReachingDefinition::Lookup {
+                    operand: LookupOperand { register: 0, field },
+                    pointer_write
+                }
+            );
+            assert!(!projection.i.contains(&slot));
+        }
+        let ebpf::LogicalObject::MapValue { business_key, .. } = &read.key.as_ref().unwrap().object
+        else {
+            panic!("the lookup's value object must retain its business key")
+        };
+        let global = &read.relation.global;
+        let original = predicate(&global.original["packet_0"]);
+        let increment = Expression::Bvadd(Box::new(original), Box::new(bits64(1, 8)));
+        let expected = Expression::Concat(Box::new(bits64(0x12, 24)), Box::new(increment));
+        proves(global, eq(predicate(business_key), expected));
+        proves(
+            global,
+            not(eq(predicate(business_key), bits64(0x00200400, 32))),
+        );
+        let Value::Vector(bytes) = global.state["xdp_stack"].as_ref() else {
+            panic!("missing stack")
+        };
+        assert_eq!(
+            bytes[1020..].iter().map(as_u64).collect::<Vec<_>>(),
+            [Some(0), Some(4), Some(0x20), Some(0)]
+        );
+    }
+}
+
+#[test]
+fn a_packet_bounds_fault_commits_no_write_and_preserves_the_prefix() {
+    let machine = ebpf::tests::elf(&[(0x61, 0x16, 0, 0), (0x72, 0x06, 0, 7), (0x95, 0, 0, 0)]);
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    let pins = BTreeMap::from([("packet_length".into(), 0)]);
+    let analysis = analyze_xdp(&machine, &limits, Some(&pins)).unwrap();
+    let forest = &analysis.forest;
+    assert!(forest.pending.is_empty());
+    assert!(forest.query("packet_write").leaves.is_empty());
+    assert!(forest.query("runtime_packet_bounds").leaves.is_empty());
+    assert!(forest.query("finish").leaves.is_empty());
+    let [instance] = forest.instances.as_slice() else {
+        panic!("expected a single faulting path")
+    };
+    assert_eq!(
+        instance.fault.as_ref().unwrap().kind,
+        "runtime_packet_bounds"
+    );
+    assert!(instance.terminated);
+    assert_eq!(instance.accesses.len(), 1);
+    assert_eq!(forest.query("context_read").leaves.len(), 1);
+    assert!(Arc::ptr_eq(
+        &instance.input.global.state["xdp_packet"],
+        &instance.output.global.state["xdp_packet"]
+    ));
+}
+
+#[test]
+fn a_disjoint_symbolic_stack_store_preserves_a_spilled_pointer() {
+    // A one-byte update at -16 or -15 cannot touch the saved R6 at [-8, 0).
+    let machine = ebpf::tests::elf(&[
+        (0xb7, 0, 0, 2),
+        (0x61, 0x16, 0, 0),
+        (0x61, 0x17, 4, 0),
+        (0xbf, 0x62, 0, 0),
+        (0x07, 0x02, 0, 1),
+        (0x2d, 0x72, 9, 0),
+        (0x7b, 0x6a, -8, 0),
+        (0x71, 0x62, 0, 0),
+        (0x57, 0x02, 0, 1),
+        (0xbf, 0xa3, 0, 0),
+        (0x07, 0x03, 0, -16),
+        (0x0f, 0x23, 0, 0),
+        (0x72, 0x03, 0, 7),
+        (0x79, 0xa4, -8, 0),
+        (0x71, 0x40, 0, 0),
+        (0x95, 0, 0, 0),
+    ]);
     let limits = Limits {
         packet_capacity: 1,
         ..Limits::default()
@@ -1258,32 +1476,113 @@ fn partial_stack_overwrite_and_later_reuse_keep_the_captured_business_key() {
     let analysis = analyze_xdp(&machine, &limits, Some(&pins)).unwrap();
     let forest = &analysis.forest;
     assert!(forest.pending.is_empty(), "{:?}", problems(forest));
-    assert_eq!(forest.query("packet_write").leaves.len(), 1);
-    let read = forest.query("map_read");
+    let finish = forest.query("finish");
+    let [leaf] = finish.leaves.as_slice() else {
+        panic!("{finish:?}")
+    };
+    let terminal = forest.occurrence(*leaf).unwrap();
+    let global = &terminal.relation.global;
+    let returned = predicate(&terminal.event.fields["action"]);
+    proves(
+        global,
+        eq(
+            returned,
+            Expression::ZeroExtend(56, Box::new(predicate(&global.original["packet_0"]))),
+        ),
+    );
+}
+
+#[test]
+fn a_symbolic_partial_store_only_changes_the_overlapping_byte() {
+    // p[1+(p[0]&1)] = 0x5a, then read the two-byte interval p[1..3). Both
+    // offsets remain reachable under the same source relation.
+    let machine = ebpf::tests::elf(&[
+        (0xb7, 0, 0, 2),
+        (0x61, 0x16, 0, 0),
+        (0x61, 0x17, 4, 0),
+        (0xbf, 0x62, 0, 0),
+        (0x07, 0x02, 0, 3),
+        (0x2d, 0x72, 6, 0),
+        (0x71, 0x62, 0, 0),
+        (0x57, 0x02, 0, 1),
+        (0xbf, 0x63, 0, 0),
+        (0x0f, 0x23, 0, 0),
+        (0x72, 0x03, 1, 0x5a),
+        (0x69, 0x60, 1, 0),
+        (0x95, 0, 0, 0),
+    ]);
+    let limits = Limits {
+        packet_capacity: 3,
+        ..Limits::default()
+    };
+    let pins = BTreeMap::from([("packet_length".into(), 3)]);
+    let analysis = analyze_xdp(&machine, &limits, Some(&pins)).unwrap();
+    let forest = &analysis.forest;
+    assert!(forest.pending.is_empty(), "{:?}", problems(forest));
+    let read = forest.query_where(|_, occurrence| occurrence.pc == 88);
     let [leaf] = read.leaves.as_slice() else {
         panic!("{read:?}")
     };
     let read = forest.occurrence(*leaf).unwrap();
-    let ebpf::LogicalObject::MapValue { business_key, .. } = &read.key.as_ref().unwrap().object
-    else {
-        panic!("the lookup's value object must retain its business key")
+    assert_eq!(read.key.as_ref().unwrap().width, 2);
+    let instance = &forest.instances[read.reference.instance];
+    let program = &forest.program.sources[&instance.source];
+    let projection = program.project(&instance.factors).unwrap();
+    let mut writes = projection.memory_writes();
+    let (store, interval) = writes.next().expect("one logical byte store");
+    assert!(writes.next().is_none());
+    assert_eq!(store.pc, 80);
+    assert_eq!(interval.key.object, ebpf::LogicalObject::Packet);
+    assert_eq!(interval.key.width, 1);
+    let factor = projection
+        .p
+        .iter()
+        .find(|factor| factor.choice.pc == 88)
+        .unwrap();
+    let case = &program
+        .factors
+        .iter()
+        .find(|step| step.instruction.pc == 88)
+        .unwrap()
+        .relation
+        .as_ref()
+        .unwrap()
+        .cases[&factor.choice.case];
+    let (&packet, _) = factor
+        .native
+        .reads
+        .iter()
+        .find(|(slot, _)| case.entity(**slot) == Some("xdp_packet"))
+        .unwrap();
+    assert_eq!(factor.bindings[&packet], ReachingDefinition::Write(store));
+    let write = forest.query("packet_write");
+    let [write] = write.leaves.as_slice() else {
+        panic!("{write:?}")
     };
+    let write = forest.occurrence(*write).unwrap();
+    assert_eq!(write.key.as_ref().unwrap().width, 1);
     let global = &read.relation.global;
-    let original = predicate(&global.original["packet_0"]);
-    let increment = Expression::Bvadd(Box::new(original), Box::new(bits64(1, 8)));
-    let expected = Expression::Concat(Box::new(bits64(0x12, 24)), Box::new(increment));
-    proves(global, eq(predicate(business_key), expected));
-    proves(
-        global,
-        not(eq(predicate(business_key), bits64(0x00200400, 32))),
-    );
-    let Value::Vector(bytes) = global.state["xdp_stack"].as_ref() else {
-        panic!("missing stack")
-    };
-    assert_eq!(
-        bytes[1020..].iter().map(as_u64).collect::<Vec<_>>(),
-        [Some(0), Some(4), Some(0x20), Some(0)]
-    );
+    let bit = Expression::Extract(0, 0, Box::new(predicate(&global.original["packet_0"])));
+    let concat = |hi, lo| Expression::Concat(Box::new(hi), Box::new(lo));
+    let byte = bits64(0x5a, 8);
+    for (which, pair) in [
+        (
+            0,
+            concat(predicate(&global.original["packet_2"]), byte.clone()),
+        ),
+        (1, concat(byte, predicate(&global.original["packet_1"]))),
+    ] {
+        let condition = eq(bit.clone(), bits64(which, 1));
+        assert!(matches!(global.check(&condition).unwrap(), SmtResult::Sat));
+        let expected = eq(
+            predicate(&read.event.fields["value"]),
+            Expression::ZeroExtend(48, Box::new(pair)),
+        );
+        proves(
+            global,
+            Expression::Or(Box::new(not(condition)), Box::new(expected)),
+        );
+    }
 }
 
 #[test]

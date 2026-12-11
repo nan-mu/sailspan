@@ -45,7 +45,7 @@ register xdp_stack_top : bits(64)
 // frame range; bytes outside that range are inaccessible through this view.
 struct helper_frame = {
   base : bits(64), top : bits(64), backing_base : bits(64),
-  bytes : vector(1024, bits(8))
+  bytes : vector(1024, bits(8)), initialized : vector(1024, bits(1))
 }
 struct helper_call_site = {
   id : bits(64), args : vector(5, bits(64)), frame : helper_frame,
@@ -73,13 +73,13 @@ register xdp_object_offset : bits(64) = 0x0000000000000000
 register xdp_ebpf_map_pointer : bits(64) = 0x0000000000000000
 register xdp_ebpf_map_key : bits(32) = 0x00000000
 
-function xdp_stack_can_read(offset : int, n : range(1,8)) -> bool = {
+function xdp_stack_can_read(flags : vector(1024,bits(1)), offset : int, n : range(1,8)) -> bool = {
   var initialized : bool = true;
   foreach (j from 0 to 7) {
     if j < n then {
       let i = offset + j;
       if i >= 0 & i < 1024 then {
-        initialized = initialized & (xdp_stack_initialized[i] == 0b1)
+        initialized = initialized & (flags[i] == 0b1)
       }
       else initialized = false
     }
@@ -138,7 +138,7 @@ function xdp_access_object(addr : bits(64), n : range(1,8), writing : bool,
   } else if (obj == 0x03 | obj == 0x00) & unsigned(s) < 1024 & unsigned(s) + n <= 1024
             & (obj == 0x00 | unsigned(s) >= 512) then {
     if obj != 0x00 then xdp_object_offset = sub_bits(addr,xdp_stack_top);
-    if xdp_check_stack_initialization & writing == false & xdp_stack_can_read(unsigned(s),n) == false then {
+    if xdp_check_stack_initialization & writing == false & xdp_stack_can_read(xdp_stack_initialized,unsigned(s),n) == false then {
       xdp_uninitialized_read = true;
       xdp_emit(0x0a,sub_bits(addr,xdp_stack_top),n,sail_zeros(64));
       return(sail_zeros(64))
@@ -220,7 +220,7 @@ function xdp_lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
   if in_frame & (obj == 0x00 | obj == 0x03) then {
     if obj != 0x00 then xdp_object_offset = sub_bits(key_addr,frame.top);
     let offset = unsigned(sub_bits(key_addr,frame.backing_base));
-    if xdp_check_stack_initialization & xdp_stack_can_read(offset,4) == false then {
+    if xdp_check_stack_initialization & xdp_stack_can_read(frame.initialized,offset,4) == false then {
       xdp_uninitialized_read = true;
       xdp_emit(0x0a,sub_bits(key_addr,frame.top),4,sail_zeros(64));
       return(sail_zeros(64))
@@ -279,7 +279,7 @@ function invoke_helper(
     return(sail_zeros(64))
   };
   let frame : helper_frame = struct {base = frame_base, top = frame_top,
-    backing_base = backing_base, bytes = xdp_stack};
+    backing_base = backing_base, bytes = xdp_stack, initialized = xdp_stack_initialized};
   let site : helper_call_site = struct {id = id, args = args, frame = frame,
     arg_width = arg_width};
   xdp_helper_site = site;

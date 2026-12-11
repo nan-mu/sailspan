@@ -47,7 +47,7 @@ impl HelperRead {
 pub(super) fn snapshot(shared: &State, frame: &Frame, pc: u64) -> Result<HelperCallSite, String> {
     let site =
         reg(frame, name(shared, "xdp_helper_site")?).ok_or("missing Sail helper call site")?;
-    let site = native_snapshot(shared, site, None, None)?;
+    let site = native_snapshot(shared, site, None)?;
     Ok(HelperCallSite {
         pc,
         id: site.id,
@@ -70,7 +70,6 @@ pub(super) fn snapshot(shared: &State, frame: &Frame, pc: u64) -> Result<HelperC
 pub(super) fn native_snapshot(
     shared: &State,
     site: &Value,
-    initialized: Option<&Value>,
     registers: Option<&Registers>,
 ) -> Result<HelperSnapshot, String> {
     let concrete = |value, key| {
@@ -105,6 +104,12 @@ pub(super) fn native_snapshot(
     if !matches!(width, 32 | 64) {
         return Err("unrecognized Sail helper argument width".into());
     }
+    let initialized = match helper_frame {
+        Value::Struct(fields) => name(shared, "initialized")
+            .ok()
+            .and_then(|id| fields.get(&id)),
+        _ => None,
+    };
     let frame_initialized = match initialized {
         Some(Value::Vector(initialized)) => Some(
             initialized

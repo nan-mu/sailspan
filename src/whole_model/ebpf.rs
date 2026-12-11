@@ -5,6 +5,14 @@
 //! Sail still computes the address, bounds checks, effects and observations.
 use std::{collections::BTreeMap, sync::Arc};
 
+use isla_lib::{
+    bitvector::b129::B129,
+    smt::{
+        SmtResult, Solver,
+        smtlib::{Exp, bits64},
+    },
+    source_loc::SourceLoc,
+};
 use object::{Object, ObjectSection, SectionIndex};
 
 use super::image::Image;
@@ -423,6 +431,7 @@ impl Registers {
         before: &Frame<'_>,
         after: &Frame<'_>,
         file_offset: u64,
+        solver: &mut Solver<B129>,
     ) -> Result<(Self, Option<BoundAccess>), String> {
         let mut next = self.clone();
         let opcode = step.word as u8;
@@ -444,6 +453,7 @@ impl Registers {
         let mut access = None;
         if let Some((rule, pointer, base)) = &step.access {
             let offset = pointer.constant.wrapping_add(i64::from(rule.displacement));
+            let effective_offset = native("xdp_object_offset")?;
             let fixed = pointer.terms.is_empty();
             let key = match (rule.direction, pointer.origin.as_ref()) {
                 (Direction::LookupKey, _) => Some(native("xdp_last_map_key")?),
@@ -459,14 +469,9 @@ impl Registers {
                 constant_offset: offset,
                 variable_offset: pointer.terms.clone(),
                 base: base.clone(),
-                offset: native("xdp_object_offset")?,
+                offset: effective_offset.clone(),
                 data: if rule.direction == Direction::LookupKey {
                     key.clone()
-                } else if let Some(Value::Struct(fields)) = reg(after, name(shared, "xdp_event")?)
-                    && fields.get(&name(shared, "kind")?).and_then(super::as_u64) == Some(4)
-                    && rule.direction == Direction::Read
-                {
-                    None
                 } else {
                     Some(native("xdp_ebpf_access_data")?)
                 },
@@ -496,8 +501,30 @@ impl Registers {
                 }
                 Direction::Write if pointer.object == ObjectId::Stack => {
                     let end = offset.saturating_add(i64::from(rule.width));
-                    next.stack_spills
-                        .retain(|slot, _| fixed && (*slot + 8 <= offset || *slot >= end));
+                    if fixed {
+                        next.stack_spills
+                            .retain(|slot, _| *slot + 8 <= offset || *slot >= end);
+                    } else if !next.stack_spills.is_empty() {
+                        let start = crate::relation::value_smt(&effective_offset)?;
+                        let end = Exp::Bvadd(
+                            Box::new(start.clone()),
+                            Box::new(bits64(rule.width.into(), 64)),
+                        );
+                        next.stack_spills.retain(|&slot, _| {
+                            let overlap = Exp::And(
+                                Box::new(Exp::Bvslt(
+                                    Box::new(start.clone()),
+                                    Box::new(bits64((slot + 8) as u64, 64)),
+                                )),
+                                Box::new(Exp::Bvslt(
+                                    Box::new(bits64(slot as u64, 64)),
+                                    Box::new(end.clone()),
+                                )),
+                            );
+                            solver.check_sat_with(&overlap, SourceLoc::unknown())
+                                == SmtResult::Unsat
+                        });
+                    }
                     if fixed && rule.width == 8 && opcode & 7 == 3 {
                         next.stack_spills.insert(offset, self.gpr[src].clone());
                     }
@@ -508,14 +535,22 @@ impl Registers {
                         return Err("missing typed map handle".into());
                     };
                     next.gpr[1..6].fill(Register::Scalar(None));
-                    next.gpr[0] = Register::Pointer(Pointer::new(
-                        ObjectId::MapValue(id),
-                        PointerOrigin::Lookup {
-                            instruction: step.address,
-                            key: key.ok_or("missing Sail lookup key")?,
-                            result: gprs(shared, after)?[0].clone(),
-                        },
-                    ));
+                    let Value::Struct(lookup) = native("xdp_event2")? else {
+                        return Err("missing Sail lookup result".into());
+                    };
+                    next.gpr[0] = match lookup.get(&name(shared, "width")?).and_then(super::as_u64)
+                    {
+                        Some(0) => Register::Scalar(Some(0)),
+                        Some(1) => Register::Pointer(Pointer::new(
+                            ObjectId::MapValue(id),
+                            PointerOrigin::Lookup {
+                                instruction: step.address,
+                                key: key.ok_or("missing Sail lookup key")?,
+                                result: gprs(shared, after)?[0].clone(),
+                            },
+                        )),
+                        _ => return Err("Sail lookup result has no definite hit or miss".into()),
+                    };
                 }
             }
         } else {

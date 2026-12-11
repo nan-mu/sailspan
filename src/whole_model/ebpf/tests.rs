@@ -444,14 +444,14 @@ pub(crate) fn map_lookup_elf_with_observations(prefix_write: bool, post_move: bo
 }
 
 pub(crate) fn stack_key_elf(store: Option<u8>) -> Vec<u8> {
-    stack_key_program(store, false)
+    stack_key_program(store, None)
 }
 
-pub(crate) fn stack_key_overwrite_elf() -> Vec<u8> {
-    stack_key_program(Some(0x63), true)
+pub(crate) fn stack_key_overwrite_elf(check_null: bool) -> Vec<u8> {
+    stack_key_program(Some(0x63), Some(check_null))
 }
 
-fn stack_key_program(store: Option<u8>, overwrite: bool) -> Vec<u8> {
+fn stack_key_program(store: Option<u8>, overwrite: Option<bool>) -> Vec<u8> {
     let mut instructions = vec![
         (0x61, 0x16, 0, 0),  // r6 = ctx->data
         (0x61, 0x17, 4, 0),  // r7 = ctx->data_end
@@ -466,15 +466,19 @@ fn stack_key_program(store: Option<u8>, overwrite: bool) -> Vec<u8> {
     if let Some(opcode) = store {
         instructions.push((opcode, 0x82, 0, 0));
     }
-    if overwrite {
+    if overwrite.is_some() {
         instructions.push((0x72, 0x02, 1, 0x12));
     }
     instructions.push((0x72, 0x06, 0, 0x33)); // mutate packet after the load
     let lddw = instructions.len();
     instructions.extend([(0x18, 0x01, 0, 0), (0, 0, 0, 0), (0x85, 0, 0, 1)]);
-    if overwrite {
+    if let Some(check_null) = overwrite {
         instructions.extend([
-            (0x15, 0, 2, 0),              // skip the value read on a miss
+            if check_null {
+                (0x15, 0, 2, 0)
+            } else {
+                (0xb7, 0x03, 0, 0)
+            },
             (0x62, 0x0a, -4, 0x00200400), // reuse the stack buffer
             (0x61, 0x09, 0, 0),           // r9 = *(u32 *)r0, using the lookup's saved key
         ]);

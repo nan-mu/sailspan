@@ -830,6 +830,13 @@ pub struct NativeObservation {
 }
 
 impl NativeObservation {
+    fn is_fault(&self) -> bool {
+        matches!(
+            self.kind,
+            "runtime_packet_bounds" | "runtime_uninitialized_stack"
+        )
+    }
+
     pub fn render(&self) -> Result<Observation, String> {
         Ok(Observation {
             kind: self.kind.into(),

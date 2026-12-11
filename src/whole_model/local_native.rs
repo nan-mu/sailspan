@@ -90,6 +90,35 @@ pub struct FactorChoice {
     pub exit: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookupField {
+    Result,
+    BusinessKey,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LookupOperand {
+    pub register: usize,
+    pub field: LookupField,
+}
+
+impl LookupOperand {
+    fn read(self, registers: Option<&Registers>) -> Result<&Value, String> {
+        let Some(ebpf::Register::Pointer(pointer)) =
+            registers.and_then(|gprs| gprs.binding(self.register))
+        else {
+            return Err("map value operand has no reaching pointer".into());
+        };
+        let ebpf::PointerOrigin::Lookup { key, result, .. } = pointer.origin.as_ref() else {
+            return Err("map value operand has no reaching lookup".into());
+        };
+        Ok(match self.field {
+            LookupField::Result => result,
+            LookupField::BusinessKey => key,
+        })
+    }
+}
+
 pub struct NativeRelation {
     /// The provenanced object tag selects a disjoint operand interface.
     pub cases: BTreeMap<u64, NativeCase>,
@@ -98,6 +127,7 @@ pub struct NativeRelation {
 pub struct NativeCase {
     pub inputs: BTreeMap<Slot, Sym>,
     pub exits: Vec<NativeExit>,
+    pub lookup_operands: BTreeMap<Slot, LookupOperand>,
     register_names: BTreeMap<Name, String>,
     events: Vec<Event<B129>>,
     shared_prefixes: BTreeSet<usize>,
@@ -142,21 +172,20 @@ impl NativeRelation {
         &self,
         pc: u64,
         shared: &State<'a>,
-        input: &Frame<'a>,
-        checkpoint: &Checkpoint<B129>,
+        input: &MachineState<'a>,
         mut consume: impl FnMut(
             FactorChoice,
             Result<(Value, Frame<'a>), String>,
             &mut Solver<B129>,
         ) -> T,
     ) -> Result<Vec<T>, String> {
-        let tag = reg(input, name(shared, "xdp_ebpf_object")?)
+        let tag = reg(&input.frame, name(shared, "xdp_ebpf_object")?)
             .and_then(as_u64)
             .ok_or("missing prepared XDP object tag")?;
         self.cases
             .get(&tag)
             .ok_or("prepared XDP object has no fixed Isla relation")?
-            .apply(shared, input, checkpoint, |exit, outcome, solver| {
+            .apply(shared, input, |exit, outcome, solver| {
                 consume(
                     FactorChoice {
                         pc,
@@ -231,7 +260,7 @@ impl NativeCase {
         };
         if word as u8 == 0x85 {
             if tag != 3 {
-                arrays.push(("xdp_stack", 8));
+                arrays.extend([("xdp_stack", 8), ("xdp_stack_initialized", 1)]);
             }
             arrays.extend([("xdp_map_keys", 32), ("xdp_map_present", 1)]);
         }
@@ -440,7 +469,7 @@ impl NativeCase {
                             else {
                                 continue;
                             };
-                            if matches!(event.kind, "helper_call" | "runtime_uninitialized_stack") {
+                            if event.kind == "helper_call" || event.is_fault() {
                                 continue;
                             }
                             event.kind
@@ -487,6 +516,21 @@ impl NativeCase {
                 )
             })
             .collect();
+        let mut lookup_operands = BTreeMap::new();
+        if tag == 5 {
+            let register = ebpf::AccessRule::decode(word)
+                .ok_or("map value case has no instruction access rule")?
+                .base_register;
+            for (entity, field) in [
+                ("xdp_ebpf_map_pointer", LookupField::Result),
+                ("xdp_ebpf_map_key", LookupField::BusinessKey),
+            ] {
+                let entity = name(shared, entity)?;
+                if let Some(&slot) = inputs.keys().find(|slot| slot.register == entity) {
+                    lookup_operands.insert(slot, LookupOperand { register, field });
+                }
+            }
+        }
         let mut shared_prefixes = BTreeSet::new();
         for (index, exit) in exits.iter().enumerate() {
             for sibling in &exits[..index] {
@@ -504,6 +548,7 @@ impl NativeCase {
         Ok(Self {
             inputs,
             exits,
+            lookup_operands,
             register_names,
             events: trace_events,
             shared_prefixes,
@@ -517,16 +562,22 @@ impl NativeCase {
     pub(super) fn apply<'a, T>(
         &self,
         shared: &State<'a>,
-        input: &Frame<'a>,
-        checkpoint: &Checkpoint<B129>,
+        input: &MachineState<'a>,
         mut consume: impl FnMut(usize, Result<(Value, Frame<'a>), String>, &mut Solver<B129>) -> T,
     ) -> Result<Vec<T>, String> {
         let bindings = self
             .inputs
             .iter()
-            .map(|(&slot, &symbol)| Ok((symbol, slot.read(input)?.clone())))
+            .map(|(&slot, &symbol)| {
+                let value = match self.lookup_operands.get(&slot) {
+                    Some(&source) => source.read(input.provenance.as_ref())?,
+                    None => slot.read(&input.frame)?,
+                };
+                Ok((symbol, value.clone()))
+            })
             .collect::<Result<HashMap<_, _>, String>>()?;
-        let input = freeze_frame(input);
+        let checkpoint = input.checkpoint();
+        let input = freeze_frame(&input.frame);
         let mut results = Vec::new();
         let mut prefixes = HashMap::new();
         'exit: for (exit_index, exit) in self.exits.iter().enumerate() {

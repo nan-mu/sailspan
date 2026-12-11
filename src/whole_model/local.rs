@@ -510,10 +510,6 @@ impl<'a> Evaluator<'a, '_> {
                     &input.state,
                 )));
             }
-            let uninitialized_read = name(self.shared, "xdp_uninitialized_read")
-                .ok()
-                .and_then(|id| reg(&frame, id))
-                .is_some_and(|value| matches!(value, Value::Bool(true)));
             let events = self
                 .events
                 .into_iter()
@@ -586,14 +582,19 @@ impl<'a> Evaluator<'a, '_> {
                     }
                 }
             }
+            let fault = native
+                .iter()
+                .find(|(event, _)| event.is_fault())
+                .map(|(event, _)| event.clone());
             let (provenance, access) = match &prepared {
-                Some((provenance, _)) if uninitialized_read => (Some((*provenance).clone()), None),
+                Some((provenance, _)) if fault.is_some() => (Some((*provenance).clone()), None),
                 Some((provenance, prepared)) => match provenance.advance(
                     prepared,
                     self.shared,
                     &input.state.frame,
                     &frame,
                     location,
+                    solver,
                 ) {
                     Ok((next, access)) => (Some(next), access),
                     Err(detail) => return Ok(Some(fail(detail, checkpoint, &input.state))),
@@ -605,13 +606,9 @@ impl<'a> Evaluator<'a, '_> {
                 .map(|(event, _)| event.render())
                 .collect::<Result<_, _>>()?;
             let terminal = native.iter().any(|(_, terminal)| *terminal);
-            let fault = native
-                .iter()
-                .find(|(event, _)| event.kind == "runtime_uninitialized_stack")
-                .map(|(event, _)| event.clone());
             let mut native_observations = helper_observations.clone();
             if self.inference_interface.is_some() {
-                native.retain(|(event, _)| event.kind != "runtime_uninitialized_stack");
+                native.retain(|(event, _)| !event.is_fault());
                 if helper {
                     native.retain(|(event, _)| !matches!(event.kind, "helper_call" | "map_lookup"));
                 }
@@ -678,8 +675,7 @@ impl<'a> Evaluator<'a, '_> {
             Some(compiled) => compiled.apply(
                 address,
                 self.shared,
-                &input.state.frame,
-                &input.state.checkpoint,
+                &input.state,
                 |factor, outcome, solver| {
                     let exit = &compiled.cases[&factor.case].exits[factor.exit];
                     consume(outcome, solver, Some(exit)).map(|mut output| {
@@ -826,12 +822,8 @@ impl<'a> Evaluator<'a, '_> {
                 continue;
             }
             let (event, key, helper) = if *register == site_reg {
-                let site = super::helper::native_snapshot(
-                    self.shared,
-                    value,
-                    state.get("xdp_stack_initialized").map(Arc::as_ref),
-                    input.provenance.as_ref(),
-                )?;
+                let site =
+                    super::helper::native_snapshot(self.shared, value, input.provenance.as_ref())?;
                 let mut fields = BTreeMap::from([("helper_id".into(), bv(site.id, 64))]);
                 for (index, value) in site.arguments.iter().enumerate() {
                     fields.insert(format!("r{}", index + 1), value.clone());

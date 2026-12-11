@@ -30,7 +30,8 @@ mod relations;
 #[path = "inference/tests.rs"]
 mod tests;
 pub use super::native::{
-    FactorChoice, NativeCandidate, NativeCase, NativeExit, NativeMemory, NativeRelation, Slot,
+    FactorChoice, LookupField, LookupOperand, NativeCandidate, NativeCase, NativeExit,
+    NativeMemory, NativeRelation, Slot,
 };
 pub use crate::whole_model::helper::{HelperRead, HelperSnapshot};
 pub use graph::{
@@ -113,6 +114,10 @@ pub struct SourceRelation {
 pub enum ReachingDefinition {
     Entry,
     Write(FactorChoice),
+    Lookup {
+        operand: LookupOperand,
+        pointer_write: Option<FactorChoice>,
+    },
 }
 
 pub struct ProjectedFactor<'a> {
@@ -144,27 +149,29 @@ impl SourceRelation {
             return None;
         }
         let mut i = BTreeSet::new();
-        let mut o = BTreeMap::new();
+        let mut o: BTreeMap<Slot, FactorChoice> = BTreeMap::new();
         let mut p = Vec::new();
         for (step, &choice) in self.factors.iter().zip(path) {
             if step.instruction.pc != choice.pc {
                 return None;
             }
-            let native = step
-                .relation
-                .as_ref()?
-                .cases
-                .get(&choice.case)?
-                .exits
-                .get(choice.exit)?;
+            let case = step.relation.as_ref()?.cases.get(&choice.case)?;
+            let native = case.exits.get(choice.exit)?;
             let mut bindings = BTreeMap::new();
             for &slot in native.reads.keys() {
-                let producer = match o.get(&slot) {
-                    Some(&write) => ReachingDefinition::Write(write),
-                    None => {
-                        i.insert(slot);
-                        ReachingDefinition::Entry
+                let producer = if let Some(&operand) = case.lookup_operands.get(&slot) {
+                    let pointer_write = o.iter().find_map(|(slot, &choice)| {
+                        (slot.index == Some(operand.register)).then_some(choice)
+                    });
+                    ReachingDefinition::Lookup {
+                        operand,
+                        pointer_write,
                     }
+                } else if let Some(&write) = o.get(&slot) {
+                    ReachingDefinition::Write(write)
+                } else {
+                    i.insert(slot);
+                    ReachingDefinition::Entry
                 };
                 bindings.insert(slot, producer);
             }
