@@ -665,6 +665,11 @@ fn with_initial<T>(
             shared,
         );
     }
+    if let Ok(id) = name(shared, "xdp_stack_initialized") {
+        frame
+            .regs_mut()
+            .assign(id, Val::Vector(vec![bv(0, 1); STACK_SIZE]), shared);
+    }
     if !image.zero_helper_calls.is_empty() {
         for (register, value) in [
             ("rv32_zero_helper_enabled", true),

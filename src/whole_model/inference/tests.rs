@@ -1,5 +1,8 @@
 use super::*;
-use crate::whole_model::ebpf::{Direction, ObjectId, PointerOrigin, tests::same_store_elf};
+use crate::whole_model::{
+    as_u64,
+    ebpf::{Direction, ObjectId, PointerOrigin, tests::same_store_elf},
+};
 use isla_lib::{
     bitvector::BV,
     smt::smtlib::{Exp, bits64},
@@ -689,6 +692,76 @@ fn map_helper_and_read_keep_order_and_symbolic_packet_key() {
     let history = forest.history(reads.leaves[0]).unwrap();
     assert!(history.iter().any(|event| calls.leaves.contains(event)));
     assert!(history.iter().any(|event| lookups.leaves.contains(event)));
+}
+
+#[test]
+fn stack_key_read_requires_all_bytes_and_uses_the_saved_value() {
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    let pins = BTreeMap::from([("packet_length".into(), 1)]);
+    for (store, initialized) in [(None, 0), (Some(0x73), 1), (Some(0x63), 4)] {
+        let machine = ebpf::tests::stack_key_elf(store);
+        let analysis = analyze_xdp(&machine, &limits, Some(&pins)).unwrap();
+        let forest = &analysis.forest;
+        let calls = forest.query("helper_call");
+        let results = forest.query("map_lookup");
+        let frame = if initialized == 4 {
+            assert!(forest.pending.is_empty(), "{:?}", problems(forest));
+            assert_eq!(calls.leaves.len(), 1);
+            assert_eq!(results.leaves.len(), 2);
+            for reference in results.leaves {
+                let occurrence = forest.occurrence(reference).unwrap();
+                let read = occurrence.helper_read.as_ref().unwrap();
+                assert_eq!(read.key.object, ebpf::LogicalObject::Stack);
+                assert_eq!(read.key.width, 4);
+                let global = &occurrence.relation.global;
+                let byte = predicate(&global.original["packet_0"]);
+                let expected = Expression::Bvadd(
+                    Box::new(Expression::ZeroExtend(24, Box::new(byte.clone()))),
+                    Box::new(bits64(1, 32)),
+                );
+                proves(global, eq(predicate(&read.value), expected.clone()));
+                proves(
+                    global,
+                    eq(predicate(&occurrence.event.fields["key"]), expected),
+                );
+                proves(
+                    global,
+                    Expression::Or(
+                        Box::new(not(eq(byte, bits64(255, 8)))),
+                        Box::new(eq(predicate(&read.value), bits64(256, 32))),
+                    ),
+                );
+            }
+            forest
+                .occurrence(calls.leaves[0])
+                .unwrap()
+                .helper
+                .as_ref()
+                .unwrap()
+        } else {
+            assert!(calls.leaves.is_empty());
+            assert!(results.leaves.is_empty());
+            assert!(forest.query("finish").leaves.is_empty());
+            let [pending] = forest.pending.as_slice() else {
+                panic!("{:?}", problems(forest));
+            };
+            assert!(pending.detail.contains("uninitialized bytes"));
+            pending.helper_attempt.as_deref().unwrap()
+        };
+        assert_eq!(frame.frame_bytes.len(), 512);
+        let mask = frame.frame_initialized.as_ref().unwrap();
+        for (index, byte) in mask.iter().enumerate() {
+            let expected = u64::from((508..508 + initialized).contains(&index));
+            assert_eq!(
+                as_u64(byte),
+                Some(expected),
+                "byte {index}, store {store:?}"
+            );
+        }
+    }
 }
 
 #[test]

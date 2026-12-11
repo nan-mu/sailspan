@@ -89,6 +89,7 @@ enum Transfer<'a> {
         detail: String,
         checkpoint: Checkpoint<B129>,
         prefix: Option<Box<RelationState>>,
+        helper_attempt: Option<Box<super::helper::HelperSnapshot>>,
     },
 }
 
@@ -108,6 +109,7 @@ struct LocalObservation {
     event: NativeObservation,
     key: Option<MemoryKey>,
     helper: Option<super::helper::HelperSnapshot>,
+    helper_read: Option<super::helper::HelperRead>,
     snapshot: Arc<ObservationState>,
 }
 
@@ -355,6 +357,7 @@ impl<'a> Evaluator<'a, '_> {
             transfer: Transfer::Unresolved {
                 detail,
                 checkpoint,
+                helper_attempt: None,
                 prefix: self.inference_interface.map(|entities| {
                     Box::new(RelationState {
                         entities: entities.snapshot(&state.frame),
@@ -493,6 +496,26 @@ impl<'a> Evaluator<'a, '_> {
                         &input.state,
                     )));
                 }
+                if prepared.is_some()
+                    && matches!(
+                        reg(&frame, name(self.shared, "xdp_uninitialized_read")?),
+                        Some(Value::Bool(true))
+                    )
+                {
+                    let mut output = fail(
+                        "private stack read uses uninitialized bytes".into(),
+                        checkpoint,
+                        &input.state,
+                    );
+                    let Transfer::Unresolved { helper_attempt, .. } = &mut output.transfer else {
+                        unreachable!()
+                    };
+                    *helper_attempt = helper_observations
+                        .iter()
+                        .find_map(|observation| observation.helper.clone().map(Box::new));
+                    output.native_observations.clear();
+                    return Ok(Some(output));
+                }
                 let events = self
                     .events
                     .into_iter()
@@ -619,6 +642,7 @@ impl<'a> Evaluator<'a, '_> {
                                     event,
                                     key,
                                     helper: None,
+                                    helper_read: None,
                                     snapshot: Arc::clone(&snapshot),
                                 })
                             },
@@ -692,6 +716,7 @@ impl<'a> Evaluator<'a, '_> {
         let mut solver = Solver::from_checkpoint(&ctx, input.checkpoint.clone());
         let mut state = entities.snapshot(&input.frame);
         let mut offset = None;
+        let mut helper_read = None;
         let mut observations = Vec::new();
         for (index, &event) in events.iter().rev().enumerate() {
             if matches!(event, Event::Smt(..)) {
@@ -707,13 +732,35 @@ impl<'a> Evaluator<'a, '_> {
             if *register == offset_reg {
                 offset = Some(value);
             }
+            if *register == key_reg {
+                let object = match object {
+                    Some(1) => LogicalObject::Packet,
+                    Some(3) => LogicalObject::Stack,
+                    Some(4) => LogicalObject::ReadOnly,
+                    _ => return Err("helper key read has no supported Sail object".into()),
+                };
+                helper_read = Some(super::helper::HelperRead {
+                    key: MemoryKey {
+                        object,
+                        start: offset
+                            .ok_or("helper key read has no Sail object offset")?
+                            .clone(),
+                        width: 4,
+                    },
+                    value: value.clone(),
+                });
+            }
             let address = std::ptr::from_ref(event);
             if let Some(observation) = shared_prefixes.get(&address) {
                 observations.push(Arc::clone(observation));
                 continue;
             }
             let (event, key, helper) = if *register == site_reg {
-                let site = super::helper::native_snapshot(self.shared, value)?;
+                let site = super::helper::native_snapshot(
+                    self.shared,
+                    value,
+                    state.get("xdp_stack_initialized").map(Arc::as_ref),
+                )?;
                 let mut fields = BTreeMap::from([("helper_id".into(), bv(site.id, 64))]);
                 for (index, value) in site.arguments.iter().enumerate() {
                     fields.insert(format!("r{}", index + 1), value.clone());
@@ -728,18 +775,17 @@ impl<'a> Evaluator<'a, '_> {
                     Some(site),
                 )
             } else if *register == key_reg {
-                let (kind, object) = match object {
-                    Some(1) => ("packet_read", LogicalObject::Packet),
-                    Some(4) => ("rodata_read", LogicalObject::ReadOnly),
-                    _ => continue,
+                let read = helper_read.as_ref().expect("native key marker");
+                let kind = match read.key.object {
+                    LogicalObject::Packet => "packet_read",
+                    LogicalObject::ReadOnly => "rodata_read",
+                    LogicalObject::Stack => continue,
+                    _ => unreachable!("map key object checked at marker"),
                 };
-                let offset = offset
-                    .ok_or("helper key read has no Sail object offset")?
-                    .clone();
                 let fields = BTreeMap::from([
-                    ("offset".into(), offset.clone()),
-                    ("width".into(), bv(4, 8)),
-                    ("value".into(), value.clone()),
+                    ("offset".into(), read.key.start.clone()),
+                    ("width".into(), bv(read.key.width.into(), 8)),
+                    ("value".into(), read.value.clone()),
                 ]);
                 (
                     NativeObservation {
@@ -747,11 +793,7 @@ impl<'a> Evaluator<'a, '_> {
                         file_offset: location,
                         fields,
                     },
-                    Some(MemoryKey {
-                        object,
-                        start: offset,
-                        width: 4,
-                    }),
+                    Some(read.key.clone()),
                     None,
                 )
             } else if *register == self.events[1] {
@@ -772,6 +814,7 @@ impl<'a> Evaluator<'a, '_> {
                 event,
                 key,
                 helper,
+                helper_read: helper_read.clone(),
                 snapshot: Arc::new(ObservationState {
                     checkpoint: smt::checkpoint(&mut solver),
                     cut: Some((full.clone(), events.len() - index - 1)),

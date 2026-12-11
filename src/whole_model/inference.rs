@@ -29,7 +29,7 @@ mod relations;
 #[cfg(test)]
 #[path = "inference/tests.rs"]
 mod tests;
-pub use crate::whole_model::helper::HelperSnapshot;
+pub use crate::whole_model::helper::{HelperRead, HelperSnapshot};
 pub use graph::{
     Address, Arm, BaseTask, Candidate, Edge, Migration, SailInstruction, SailInterface, Source,
     SourceGraph,
@@ -86,6 +86,7 @@ pub struct Pending {
     pub edge: Option<Edge>,
     pub migrations: Option<Arc<MigrationStep>>,
     pub detail: String,
+    pub helper_attempt: Option<Box<HelperSnapshot>>,
     pub condition: OutputRelation,
 }
 
@@ -97,6 +98,7 @@ pub struct Occurrence {
     pub event: NativeObservation,
     pub key: Option<MemoryKey>,
     pub helper: Option<HelperSnapshot>,
+    pub helper_read: Option<HelperRead>,
     pub relation: OutputRelation,
 }
 
@@ -381,6 +383,7 @@ fn bind_exit<'a>(
                 event: local.event.clone(),
                 key: local.key.clone(),
                 helper: local.helper.clone(),
+                helper_read: local.helper_read.clone(),
                 relation,
             });
             bindings
@@ -418,6 +421,7 @@ fn bind_exit<'a>(
                     detail,
                     checkpoint,
                     prefix: None,
+                    helper_attempt: None,
                 },
                 relation,
                 Vec::new(),
@@ -539,6 +543,7 @@ fn evaluate<'a>(
                         edge,
                         migrations: migrations.clone(),
                         detail,
+                        helper_attempt: None,
                         condition: relation,
                     });
                     continue;
@@ -630,13 +635,19 @@ fn evaluate<'a>(
             if let Some(inlet) = &incoming {
                 forest.instances[inlet.predecessor].successors.push(id);
             }
-            if let Transfer::Unresolved { detail, .. } = &transfer {
+            if let Transfer::Unresolved {
+                detail,
+                helper_attempt,
+                ..
+            } = &transfer
+            {
                 forest.pending.push(Pending {
                     instance: Some(id),
                     location,
                     edge: None,
                     migrations: migrations.clone(),
                     detail: detail.clone(),
+                    helper_attempt: helper_attempt.clone(),
                     condition: relation.clone(),
                 });
             }
@@ -668,6 +679,7 @@ fn evaluate<'a>(
                     edge,
                     migrations: migrations.clone(),
                     detail: format!("Sail source target {target:?} is outside the graph"),
+                    helper_attempt: None,
                     condition: relation,
                 });
                 continue;

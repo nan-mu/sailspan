@@ -1,6 +1,10 @@
 //! Export the typed Sail helper snapshot separately from logical observations.
-use super::{Frame, State, Value, as_u64, name, reg};
-use crate::{equivalence::HelperCallSite, relation::value_expr};
+use super::{Frame, State, Value, as_u64, ebpf::MemoryKey, name, reg};
+use crate::{
+    equivalence::HelperCallSite,
+    relation::{value_expr, value_smt},
+};
+use isla_lib::smt::{Sym, smtlib::Exp};
 
 #[derive(Clone, Debug)]
 pub struct HelperSnapshot {
@@ -10,12 +14,34 @@ pub struct HelperSnapshot {
     pub frame_base: u64,
     pub frame_top: u64,
     pub frame_bytes: Vec<Value>,
+    pub frame_initialized: Option<Vec<Value>>,
+}
+
+/// The successful map-key read from the native helper trace.
+#[derive(Clone, Debug)]
+pub struct HelperRead {
+    pub key: MemoryKey,
+    pub value: Value,
+}
+
+impl HelperRead {
+    pub fn byte(&self, index: u8) -> Result<Option<Exp<Sym>>, String> {
+        if index >= self.key.width {
+            return Ok(None);
+        }
+        let low = u32::from(index) * 8;
+        Ok(Some(Exp::Extract(
+            low + 7,
+            low,
+            Box::new(value_smt(&self.value)?),
+        )))
+    }
 }
 
 pub(super) fn snapshot(shared: &State, frame: &Frame, pc: u64) -> Result<HelperCallSite, String> {
     let site =
         reg(frame, name(shared, "xdp_helper_site")?).ok_or("missing Sail helper call site")?;
-    let site = native_snapshot(shared, site)?;
+    let site = native_snapshot(shared, site, None)?;
     Ok(HelperCallSite {
         pc,
         id: site.id,
@@ -35,7 +61,11 @@ pub(super) fn snapshot(shared: &State, frame: &Frame, pc: u64) -> Result<HelperC
     })
 }
 
-pub(super) fn native_snapshot(shared: &State, site: &Value) -> Result<HelperSnapshot, String> {
+pub(super) fn native_snapshot(
+    shared: &State,
+    site: &Value,
+    initialized: Option<&Value>,
+) -> Result<HelperSnapshot, String> {
     let concrete = |value, key| {
         as_u64(field(shared, value, key)?)
             .ok_or_else(|| format!("non-concrete Sail helper field {key}"))
@@ -52,8 +82,9 @@ pub(super) fn native_snapshot(shared: &State, site: &Value) -> Result<HelperSnap
             .and_then(|off| usize::try_from(off).ok())
             .ok_or("Sail helper frame is outside its backing object")
     };
+    let range = index(base)?..index(top)?;
     let frame_bytes = bytes
-        .get(index(base)?..index(top)?)
+        .get(range.clone())
         .ok_or("Sail helper frame is outside its backing object")?
         .to_vec();
     let Value::Vector(arguments) = field(shared, site, "args")? else {
@@ -67,6 +98,16 @@ pub(super) fn native_snapshot(shared: &State, site: &Value) -> Result<HelperSnap
     if !matches!(width, 32 | 64) {
         return Err("unrecognized Sail helper argument width".into());
     }
+    let frame_initialized = match initialized {
+        Some(Value::Vector(initialized)) => Some(
+            initialized
+                .get(range)
+                .ok_or("Sail helper initialization vector does not cover its frame")?
+                .to_vec(),
+        ),
+        Some(_) => return Err("Sail helper initialization state is not a vector".into()),
+        None => None,
+    };
     Ok(HelperSnapshot {
         id: concrete(site, "id")?,
         arg_width: width,
@@ -74,6 +115,7 @@ pub(super) fn native_snapshot(shared: &State, site: &Value) -> Result<HelperSnap
         frame_base: base,
         frame_top: top,
         frame_bytes,
+        frame_initialized,
     })
 }
 

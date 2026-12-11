@@ -41,6 +41,7 @@ pub(super) static XDP_INTERFACE: SailInterface = SailInterface {
         "xdp_packet",
         "xdp_ctx_extra",
         "xdp_stack",
+        "xdp_stack_initialized",
         "xdp_packet_base",
         "xdp_packet_extent",
         "xdp_ctx_base",

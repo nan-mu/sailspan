@@ -324,11 +324,6 @@ pub(crate) fn map_lookup_elf() -> Vec<u8> {
 }
 
 pub(crate) fn map_lookup_elf_with_observations(prefix_write: bool, post_move: bool) -> Vec<u8> {
-    use object::{
-        RelocationFlags, SymbolFlags, SymbolKind, SymbolScope,
-        write::{Relocation, Symbol, SymbolSection},
-    };
-
     let mut instructions = vec![
         (0x61, 0x16, 0, 0), // r6 = ctx->data
         (0x61, 0x17, 4, 0), // r7 = ctx->data_end
@@ -352,7 +347,44 @@ pub(crate) fn map_lookup_elf_with_observations(prefix_write: bool, post_move: bo
         instructions[5].2 += 1;
         instructions.insert(6, (0x72, 0x06, 0, 0x33));
     }
-    let (mut object, xdp) = ebpf_object(&instructions);
+    map_elf(&instructions, 7 + u64::from(prefix_write))
+}
+
+pub(crate) fn stack_key_elf(store: Option<u8>) -> Vec<u8> {
+    let mut instructions = vec![
+        (0x61, 0x16, 0, 0),  // r6 = ctx->data
+        (0x61, 0x17, 4, 0),  // r7 = ctx->data_end
+        (0xbf, 0x60, 0, 0),  // r0 = r6
+        (0x07, 0x00, 0, 1),  // r0++
+        (0x2d, 0x70, 0, 0),  // skip body if short
+        (0x71, 0x68, 0, 0),  // r8 = packet[0]
+        (0x04, 0x08, 0, 1),  // w8++
+        (0xbf, 0xa2, 0, 0),  // r2 = r10
+        (0x07, 0x02, 0, -4), // r2 -= 4
+    ];
+    if let Some(opcode) = store {
+        instructions.push((opcode, 0x82, 0, 0));
+    }
+    instructions.push((0x72, 0x06, 0, 0x33)); // mutate packet after the load
+    let lddw = instructions.len();
+    instructions.extend([
+        (0x18, 0x01, 0, 0),
+        (0, 0, 0, 0),
+        (0x85, 0, 0, 1),
+        (0xb7, 0, 0, 2),
+        (0x95, 0, 0, 0),
+    ]);
+    instructions[4].2 = (instructions.len() - 7) as i16;
+    map_elf(&instructions, lddw as u64)
+}
+
+fn map_elf(instructions: &[(u8, u8, i16, i32)], lddw: u64) -> Vec<u8> {
+    use object::{
+        RelocationFlags, SymbolFlags, SymbolKind, SymbolScope,
+        write::{Relocation, Symbol, SymbolSection},
+    };
+
+    let (mut object, xdp) = ebpf_object(instructions);
     let maps = object.add_section(Vec::new(), b"maps".to_vec(), SectionKind::Data);
     let shape: Vec<_> = [1u32, 4, 4, 2]
         .into_iter()
@@ -373,7 +405,7 @@ pub(crate) fn map_lookup_elf_with_observations(prefix_write: bool, post_move: bo
         .add_relocation(
             xdp,
             Relocation {
-                offset: (7 + u64::from(prefix_write)) * 8,
+                offset: lddw * 8,
                 symbol: map,
                 addend: 0,
                 flags: RelocationFlags::Elf {

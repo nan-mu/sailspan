@@ -30,6 +30,8 @@ register xdp_rodata_len : bits(64) = 0x0000000000000000
 register xdp_rodata : vector(512,bits(8))
 register xdp_packet : vector(8258, bits(8))
 register xdp_stack : vector(1024, bits(8))
+register xdp_stack_initialized : vector(1024, bits(1))
+register xdp_uninitialized_read : bool = false
 register xdp_ctx_extra : vector(16, bits(8))
 register xdp_pc : bits(64)
 register xdp_len : bits(64)
@@ -69,6 +71,20 @@ register xdp_ebpf_object : bits(8) = 0x00
 register xdp_object_offset : bits(64) = 0x0000000000000000
 register xdp_ebpf_map_pointer : bits(64) = 0x0000000000000000
 register xdp_ebpf_map_key : bits(32) = 0x00000000
+
+function xdp_stack_can_read(offset : int, n : range(1,8)) -> bool = {
+  var initialized : bool = true;
+  foreach (j from 0 to 7) {
+    if j < n then {
+      let i = offset + j;
+      if i >= 0 & i < 1024 then {
+        if xdp_stack_initialized[i] == 0b0 then initialized = false
+      }
+      else initialized = false
+    }
+  };
+  initialized
+}
 
 function xdp_access_object(addr : bits(64), n : range(1,8), writing : bool,
                            input : bits(64), word : bits(64), obj : bits(8)) -> bits(64) = {
@@ -121,11 +137,18 @@ function xdp_access_object(addr : bits(64), n : range(1,8), writing : bool,
   } else if (obj == 0x03 | obj == 0x00) & unsigned(s) < 1024 & unsigned(s) + n <= 1024
             & (obj == 0x00 | unsigned(s) >= 512) then {
     if obj != 0x00 then xdp_object_offset = sub_bits(addr,xdp_stack_top);
+    if obj == 0x03 & writing == false & xdp_stack_can_read(unsigned(s),n) == false then {
+      xdp_uninitialized_read = true;
+      return(sail_zeros(64))
+    };
     foreach (j from 0 to 7) {
       if j < n then {
         let i = unsigned(s) + j;
         if i >= 0 & i < 1024 then {
-          if writing then xdp_stack[i] = truncate(input >> (8*j),8)
+          if writing then {
+            xdp_stack[i] = truncate(input >> (8*j),8);
+            if obj != 0x00 then xdp_stack_initialized[i] = 0b1
+          }
           else result = result | (zero_extend(xdp_stack[i]) << (8*j))
         }
       }
@@ -195,6 +218,10 @@ function xdp_lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
   if in_frame & (obj == 0x00 | obj == 0x03) then {
     if obj != 0x00 then xdp_object_offset = sub_bits(key_addr,frame.top);
     let offset = unsigned(sub_bits(key_addr,frame.backing_base));
+    if obj == 0x03 & xdp_stack_can_read(offset,4) == false then {
+      xdp_uninitialized_read = true;
+      return(sail_zeros(64))
+    };
     foreach (i from 0 to 3) {
       let j = offset + i;
       if j >= 0 & j < 1024 then
@@ -255,7 +282,7 @@ function invoke_helper(
   xdp_helper_site = site;
   if site.id == 0x0000000000000001 then {
     let result = xdp_lookup(site,word);
-    if xdp_event.kind == 0x00 then
+    if xdp_event.kind == 0x00 & xdp_uninitialized_read == false then
       observe_helper(site.id,0x00,[sail_zeros(64),sail_zeros(64),sail_zeros(64),sail_zeros(64),sail_zeros(64)]);
     result
   } else {
@@ -265,6 +292,7 @@ function invoke_helper(
 }
 
 function begin_xdp_step() -> unit = {
+  xdp_uninitialized_read = false;
   xdp_emit(0x00,sail_zeros(64),0,sail_zeros(64));
   xdp_event2 = xdp_event
 }
