@@ -94,7 +94,7 @@ pub struct Migration {
     pub edges: Vec<Edge>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Candidate {
     pub pc: Address,
     pub access: Option<AccessRule>,

@@ -386,6 +386,20 @@ fn execute_typed(
     limits: &Limits,
     concrete: Option<&BTreeMap<String, u64>>,
 ) -> Result<ebpf::TypedExecution, String> {
+    let (capture, accesses) = execute_typed_recording(machine, binding, limits, concrete, false)?;
+    Ok(ebpf::TypedExecution {
+        execution: capture.execution,
+        accesses,
+    })
+}
+
+fn execute_typed_recording(
+    machine: &[u8],
+    binding: &Binding,
+    limits: &Limits,
+    concrete: Option<&BTreeMap<String, u64>>,
+    capture_packet: bool,
+) -> Result<(CapturedExecution, Vec<Vec<ebpf::BoundAccess>>), String> {
     std::panic::catch_unwind(|| {
         if limits.packet_capacity > MAX_PACKET_LENGTH {
             return Err(format!(
@@ -403,20 +417,20 @@ fn execute_typed(
             |shared, inputs, isa, pc, mut state| {
                 state.provenance =
                     Some(ebpf::Registers::entry(&image, binding, limits.map.as_ref()));
+                let packet = capture_packet
+                    .then(|| local::PacketRegisters::new(shared, limits, inputs, concrete))
+                    .transpose()?;
                 let traversal = local::Traversal {
                     isa,
                     pc,
-                    packet: None,
+                    packet,
                     record_regions: false,
                 };
                 local::compose_recording(shared, &image, limits, inputs, traversal, state)
             },
         )?;
         bind_pins(&mut capture.execution, pins);
-        Ok(ebpf::TypedExecution {
-            execution: capture.execution,
-            accesses,
-        })
+        Ok((capture, accesses))
     })
     .map_err(panic_detail)?
 }
@@ -751,6 +765,17 @@ fn with_initial<T>(
             return Err("XDP model refused the ISA or entry binding".into());
         }
         if initializer == "xdp_initialize_ebpf" {
+            if !binding.parameter_registers.is_empty() {
+                let dirty = name(shared, "ebpf_dirty_gprs")?;
+                let initialized = reg(&state, dirty)
+                    .and_then(as_u64)
+                    .ok_or("missing eBPF entry register initialization mask")?;
+                let mask = binding
+                    .parameter_registers
+                    .values()
+                    .fold(initialized, |mask, register| mask & !(1 << register));
+                state.regs_mut().assign(dirty, bv(mask, 16), shared);
+            }
             // The upstream eBPF exporter represents the empty list literal as an
             // uninitialized Jib local. Materialize its initial Isla value,
             // as the single-object evaluator does at an empty call boundary.

@@ -29,7 +29,9 @@ mod relations;
 #[cfg(test)]
 #[path = "inference/tests.rs"]
 mod tests;
-pub use super::native::{NativeCase, NativeExit, NativeRelation, Slot};
+pub use super::native::{
+    FactorChoice, NativeCandidate, NativeCase, NativeExit, NativeMemory, NativeRelation, Slot,
+};
 pub use crate::whole_model::helper::{HelperRead, HelperSnapshot};
 pub use graph::{
     Address, Arm, BaseTask, Candidate, Edge, Migration, SailInstruction, SailInterface, Source,
@@ -63,9 +65,12 @@ pub struct Instance {
     pub predecessor: Option<Incoming>,
     pub migrations: Option<Arc<MigrationStep>>,
     pub accesses: Vec<BoundAccess>,
+    pub factors: Vec<FactorChoice>,
     pub observations: Vec<Arc<Occurrence>>,
     pub successors: Vec<InstanceId>,
     pub terminated: bool,
+    /// A confirmed terminal fault in the output relation, separate from observations.
+    pub fault: Option<NativeObservation>,
 }
 
 pub struct Incoming {
@@ -79,6 +84,7 @@ pub struct MigrationStep {
     pub previous: Option<Arc<MigrationStep>>,
     pub edge: Edge,
     pub relation: Option<Arc<NativeRelation>>,
+    pub factor: Option<FactorChoice>,
     pub input: Arc<InputRelation>,
     pub output: Arc<OutputRelation>,
 }
@@ -91,8 +97,99 @@ pub struct LocalStep {
 
 #[derive(Default)]
 pub struct LocalProgram {
-    pub sources: BTreeMap<Address, Vec<LocalStep>>,
+    pub sources: BTreeMap<Address, SourceRelation>,
     pub migrations: BTreeMap<Address, LocalStep>,
+}
+
+/// A sequential composition of fixed Isla factors. The output of each
+/// factor is the input state of the next, including inherited byte values.
+pub struct SourceRelation {
+    pub factors: Vec<LocalStep>,
+    pub candidates: Vec<Candidate>,
+    pub exits: Vec<Edge>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReachingDefinition {
+    Entry,
+    Write(FactorChoice),
+}
+
+pub struct ProjectedFactor<'a> {
+    pub choice: FactorChoice,
+    pub native: &'a NativeExit,
+    pub bindings: BTreeMap<Slot, ReachingDefinition>,
+}
+
+/// P is an ordered set of native definitions and applicability conditions.
+/// Each factor's private Isla names are scoped by its choice.
+pub struct SourceProjection<'a> {
+    pub i: BTreeSet<Slot>,
+    pub o: BTreeMap<Slot, FactorChoice>,
+    pub p: Vec<ProjectedFactor<'a>>,
+}
+
+impl<'a> SourceProjection<'a> {
+    pub fn memory_writes(&self) -> impl Iterator<Item = (FactorChoice, &'a NativeMemory)> + '_ {
+        self.p.iter().filter_map(|factor| {
+            let memory = factor.native.memory.as_ref()?;
+            (memory.rule.direction == ebpf::Direction::Write).then_some((factor.choice, memory))
+        })
+    }
+}
+
+impl SourceRelation {
+    pub fn project(&self, path: &[FactorChoice]) -> Option<SourceProjection<'_>> {
+        if path.len() > self.factors.len() {
+            return None;
+        }
+        let mut i = BTreeSet::new();
+        let mut o = BTreeMap::new();
+        let mut p = Vec::new();
+        for (step, &choice) in self.factors.iter().zip(path) {
+            if step.instruction.pc != choice.pc {
+                return None;
+            }
+            let native = step
+                .relation
+                .as_ref()?
+                .cases
+                .get(&choice.case)?
+                .exits
+                .get(choice.exit)?;
+            let mut bindings = BTreeMap::new();
+            for &slot in native.reads.keys() {
+                let producer = match o.get(&slot) {
+                    Some(&write) => ReachingDefinition::Write(write),
+                    None => {
+                        i.insert(slot);
+                        ReachingDefinition::Entry
+                    }
+                };
+                bindings.insert(slot, producer);
+            }
+            o.extend(native.writes.keys().map(|&slot| (slot, choice)));
+            p.push(ProjectedFactor {
+                choice,
+                native,
+                bindings,
+            });
+        }
+        Some(SourceProjection { i, o, p })
+    }
+
+    fn apply<'a>(
+        &self,
+        evaluator: &mut Evaluator<'a, '_>,
+        input: LocalInput<'a>,
+    ) -> Result<Vec<LocalOutput<'a>>, String> {
+        evaluator.node_steps(
+            self.factors
+                .iter()
+                .map(|step| (step.operands(), step.relation.as_deref())),
+            input,
+        )
+    }
 }
 
 impl LocalStep {
@@ -137,11 +234,15 @@ impl LocalProgram {
             .map(|(&entry, source)| {
                 Ok((
                     entry,
-                    source
-                        .ir
-                        .iter()
-                        .map(compile)
-                        .collect::<Result<_, String>>()?,
+                    SourceRelation {
+                        factors: source
+                            .ir
+                            .iter()
+                            .map(compile)
+                            .collect::<Result<_, String>>()?,
+                        candidates: source.candidates.clone(),
+                        exits: source.exits.clone(),
+                    },
                 ))
             })
             .collect::<Result<_, String>>()?;
@@ -322,10 +423,6 @@ fn analyze_linked(
                 })
                 .collect();
             state.provenance = Some(ebpf::Registers::entry(image, binding, limits.map.as_ref()));
-            state
-                .frame
-                .regs_mut()
-                .assign(name(shared, "ebpf_dirty_gprs")?, bv(0x03fd, 16), shared);
             let entities = Entities::new(shared, graph.interface)?;
             let evaluator = Evaluator {
                 shared,
@@ -374,6 +471,7 @@ struct Evaluated<'a> {
     relation: OutputRelation,
     observations: Vec<Arc<Occurrence>>,
     accesses: Vec<BoundAccess>,
+    factors: Vec<FactorChoice>,
     remaining: usize,
     location: u64,
 }
@@ -514,6 +612,7 @@ fn bind_exit<'a>(
         relation,
         observations,
         accesses,
+        factors: exit.factors,
         remaining: remaining - exit.consumed_steps,
         location: exit.location,
     })
@@ -569,6 +668,7 @@ fn evaluate<'a>(
                 let Evaluated {
                     transfer,
                     relation,
+                    factors,
                     observations,
                     remaining,
                     location,
@@ -640,6 +740,7 @@ fn evaluate<'a>(
                     previous: migrations.clone(),
                     edge,
                     relation: operation.relation.clone(),
+                    factor: factors.first().copied(),
                     input: Arc::clone(&input),
                     output: Arc::clone(&output),
                 });
@@ -683,12 +784,8 @@ fn evaluate<'a>(
             ));
         }
         let mut bindings = LocalBindings::default();
-        for exit in evaluator.node_steps(
-            forest.program.sources[&source.entry]
-                .iter()
-                .map(|step| (step.operands(), step.relation.as_deref())),
-            local,
-        )? {
+        let program = &forest.program.sources[&source.entry];
+        for exit in program.apply(&mut evaluator, local)? {
             if exit
                 .native_observations
                 .iter()
@@ -704,6 +801,7 @@ fn evaluate<'a>(
                 relation,
                 observations,
                 accesses,
+                factors,
                 remaining,
                 location,
             } = bind_exit(
@@ -742,13 +840,18 @@ fn evaluate<'a>(
                 migrations: migrations.clone(),
                 observations,
                 accesses,
+                factors,
                 successors: Vec::new(),
                 terminated: matches!(transfer, Transfer::Terminate { .. }),
+                fault: match &transfer {
+                    Transfer::Terminate { fault, .. } => fault.clone(),
+                    _ => None,
+                },
             });
             let Transfer::Continue { state, target } = transfer else {
                 continue;
             };
-            let edge = source
+            let edge = program
                 .exits
                 .iter()
                 .copied()

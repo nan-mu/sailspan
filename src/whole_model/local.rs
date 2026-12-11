@@ -86,6 +86,7 @@ enum Transfer<'a> {
         frame: Box<Frame<'a>>,
         packet_exit: Option<PacketExit>,
         provenance: Option<Registers>,
+        fault: Option<NativeObservation>,
     },
     Unresolved {
         detail: String,
@@ -101,6 +102,7 @@ struct LocalOutput<'a> {
     native_observations: Vec<Arc<LocalObservation>>,
     helper_calls: Vec<HelperCallSite>,
     accesses: Vec<BoundAccess>,
+    factors: Vec<native::FactorChoice>,
     consumed_steps: usize,
     location: u64,
 }
@@ -278,12 +280,20 @@ impl<'a> Evaluator<'a, '_> {
         input: LocalInput<'a>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
         let mut completed = Vec::new();
-        let mut frontier = vec![(input, Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0)];
+        let mut frontier = vec![(
+            input,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            0,
+        )];
         let mut steps = steps.peekable();
         while let Some((step, relation)) = steps.next() {
             let next_address = steps.peek().map(|&((pc, _, _), _)| pc);
             let mut next = Vec::new();
-            for (input, prefix, native, calls, accesses, steps) in frontier {
+            for (input, prefix, native, calls, accesses, factors, steps) in frontier {
                 let remaining = input.remaining_steps;
                 for mut output in self.instruction_step(step, relation, input, |_, _| Ok(()))? {
                     output.observations.splice(..0, prefix.iter().cloned());
@@ -292,6 +302,7 @@ impl<'a> Evaluator<'a, '_> {
                         .splice(..0, native.iter().cloned());
                     output.helper_calls.splice(..0, calls.iter().cloned());
                     output.accesses.splice(..0, accesses.iter().cloned());
+                    output.factors.splice(..0, factors.iter().copied());
                     let consumed_in_instruction = output.consumed_steps;
                     output.consumed_steps += steps;
                     match output.transfer {
@@ -308,6 +319,7 @@ impl<'a> Evaluator<'a, '_> {
                                 output.native_observations,
                                 output.helper_calls,
                                 output.accesses,
+                                output.factors,
                                 output.consumed_steps,
                             ));
                         }
@@ -373,6 +385,7 @@ impl<'a> Evaluator<'a, '_> {
             native_observations: Vec::new(),
             helper_calls: Vec::new(),
             accesses: Vec::new(),
+            factors: Vec::new(),
             consumed_steps: 0,
             location,
         };
@@ -441,9 +454,11 @@ impl<'a> Evaluator<'a, '_> {
         let prefix = fresh_domains::sat_prefix(&input.state.checkpoint);
         let helper = self.inference_interface.is_some() && word as u8 == 0x85;
         let mut helper_prefixes = BTreeMap::new();
+        let mut direct_prefixes = BTreeMap::new();
         let arguments = [bv(self.isa, 8), bv(word, 64), bv(extra, 64)];
-        let consume = |outcome: Result<(Value, Frame<'a>), String>,
-                       solver: &mut Solver<B129>|
+        let mut consume = |outcome: Result<(Value, Frame<'a>), String>,
+                           solver: &mut Solver<B129>,
+                           formal: Option<&native::NativeExit>|
          -> Result<Option<LocalOutput<'a>>, String> {
             let status = if fresh_domains::extends_sat(&prefix, solver.trace()) {
                 SmtResult::Sat
@@ -499,21 +514,6 @@ impl<'a> Evaluator<'a, '_> {
                 .ok()
                 .and_then(|id| reg(&frame, id))
                 .is_some_and(|value| matches!(value, Value::Bool(true)));
-            if uninitialized_read && self.inference_interface.is_some() {
-                let mut output = fail(
-                    "private stack read uses uninitialized bytes".into(),
-                    checkpoint,
-                    &input.state,
-                );
-                let Transfer::Unresolved { helper_attempt, .. } = &mut output.transfer else {
-                    unreachable!()
-                };
-                *helper_attempt = helper_observations
-                    .iter()
-                    .find_map(|observation| observation.helper.clone().map(Box::new));
-                output.native_observations.clear();
-                return Ok(Some(output));
-            }
             let events = self
                 .events
                 .into_iter()
@@ -605,44 +605,38 @@ impl<'a> Evaluator<'a, '_> {
                 .map(|(event, _)| event.render())
                 .collect::<Result<_, _>>()?;
             let terminal = native.iter().any(|(_, terminal)| *terminal);
+            let fault = native
+                .iter()
+                .find(|(event, _)| event.kind == "runtime_uninitialized_stack")
+                .map(|(event, _)| event.clone());
             let mut native_observations = helper_observations.clone();
-            if let Some(entities) = self.inference_interface {
+            if self.inference_interface.is_some() {
+                native.retain(|(event, _)| event.kind != "runtime_uninitialized_stack");
                 if helper {
                     native.retain(|(event, _)| !matches!(event.kind, "helper_call" | "map_lookup"));
                 }
                 if let Some(event) = access.as_ref().and_then(inference_read) {
                     native.push((event, false));
                 }
-                if !native.is_empty() {
-                    let snapshot = Arc::new(ObservationState {
-                        checkpoint: checkpoint.clone(),
-                        cut: None,
-                        state: RelationState {
-                            entities: entities.snapshot(&frame),
-                            provenance: provenance.clone(),
-                        },
-                    });
-                    let first = native_observations.len();
-                    native_observations.extend(native.into_iter().enumerate().map(
-                        |(ordinal, (event, _))| {
-                            let key = match event.kind {
-                                "packet_read" | "packet_write" | "context_read"
-                                | "context_write" | "rodata_read" | "map_read" | "map_write" => {
-                                    access.as_ref().and_then(BoundAccess::memory_key)
-                                }
-                                _ => None,
-                            };
-                            Arc::new(LocalObservation {
-                                pc: address,
-                                ordinal: first + ordinal,
-                                event,
-                                key,
-                                helper: None,
-                                helper_read: None,
-                                snapshot: Arc::clone(&snapshot),
-                            })
-                        },
-                    ));
+                for (event, _) in native {
+                    let candidate = formal
+                        .and_then(|exit| {
+                            exit.candidates
+                                .iter()
+                                .find(|candidate| candidate.kind == event.kind)
+                        })
+                        .ok_or("observation lacks a fixed Sail candidate")?;
+                    let key = access.as_ref().and_then(BoundAccess::memory_key);
+                    native_observations.push(self.direct_observation(
+                        address,
+                        native_observations.len(),
+                        event,
+                        key,
+                        candidate.marker,
+                        &input.state,
+                        &checkpoint,
+                        &mut direct_prefixes,
+                    )?);
                 }
             }
             let transfer = if terminal {
@@ -658,6 +652,7 @@ impl<'a> Evaluator<'a, '_> {
                     frame: Box::new(frame),
                     packet_exit,
                     provenance,
+                    fault,
                 }
             } else {
                 let target = reg(&frame, self.pc).and_then(as_u64);
@@ -674,16 +669,26 @@ impl<'a> Evaluator<'a, '_> {
                 native_observations,
                 helper_calls,
                 accesses: access.into_iter().collect(),
+                factors: Vec::new(),
                 consumed_steps: 1,
                 location,
             }))
         };
         let outcomes = match compiled {
             Some(compiled) => compiled.apply(
+                address,
                 self.shared,
                 &input.state.frame,
                 &input.state.checkpoint,
-                consume,
+                |factor, outcome, solver| {
+                    let exit = &compiled.cases[&factor.case].exits[factor.exit];
+                    consume(outcome, solver, Some(exit)).map(|mut output| {
+                        if let Some(output) = &mut output {
+                            output.factors.push(factor);
+                        }
+                        output
+                    })
+                },
             ),
             None => collect_model(
                 self.shared,
@@ -693,7 +698,7 @@ impl<'a> Evaluator<'a, '_> {
                 self.inference_interface
                     .map_or("xdp_step", |io| io.interface.step),
                 &arguments,
-                consume,
+                |outcome, solver| consume(outcome, solver, None),
             ),
         }?;
         let mut exits = outcomes
@@ -708,6 +713,58 @@ impl<'a> Evaluator<'a, '_> {
             ));
         }
         Ok(exits)
+    }
+
+    fn direct_observation(
+        &self,
+        pc: u64,
+        ordinal: usize,
+        event: NativeObservation,
+        key: Option<MemoryKey>,
+        marker: Name,
+        input: &MachineState<'a>,
+        full: &Checkpoint<B129>,
+        shared_prefixes: &mut BTreeMap<*const Event<B129>, Arc<LocalObservation>>,
+    ) -> Result<Arc<LocalObservation>, String> {
+        let entities = self.inference_interface.expect("inference observation");
+        let events = inference::suffix(input.checkpoint(), full)?;
+        let trailing = events.iter().position(|event| {
+            matches!(event, Event::WriteReg(register, path, _) if *register == marker && path.is_empty())
+        }).ok_or("missing native observation marker")?;
+        let identity = std::ptr::from_ref(events[trailing]);
+        if let Some(observation) = shared_prefixes.get(&identity) {
+            return Ok(Arc::clone(observation));
+        }
+        let ctx = smt::Context::new(smt::Config::new());
+        let mut solver = Solver::from_checkpoint(&ctx, input.checkpoint.clone());
+        let mut state = entities.snapshot(&input.frame);
+        for &event in events[trailing..].iter().rev() {
+            match event {
+                Event::Smt(..) => solver.add_event(event.clone()),
+                Event::WriteReg(register, path, value) if path.is_empty() => {
+                    entities.apply_write(&mut state, *register, value);
+                }
+                _ => {}
+            }
+        }
+        let observation = Arc::new(LocalObservation {
+            pc,
+            ordinal,
+            event,
+            key,
+            helper: None,
+            helper_read: None,
+            snapshot: Arc::new(ObservationState {
+                checkpoint: smt::checkpoint(&mut solver),
+                cut: Some((full.clone(), trailing)),
+                state: RelationState {
+                    entities: state,
+                    provenance: input.provenance.clone(),
+                },
+            }),
+        });
+        shared_prefixes.insert(identity, Arc::clone(&observation));
+        Ok(observation)
     }
 
     fn helper_observations(

@@ -32,6 +32,470 @@ fn proves(global: &GlobalRelation, expression: Expression) {
 }
 
 #[test]
+fn independent_forest_queries_keep_bypasses_and_cut_before_later_observations() {
+    let machine = ebpf::tests::elf(&[(0x95, 0, 0, 0)]);
+    let (binding, limits, image) = load(&machine, &Limits::default()).unwrap();
+    with_initial(
+        ebpf::IR,
+        &image,
+        &binding,
+        &limits,
+        None,
+        InitialMode::VectorBranches,
+        |shared, _, _, _, state| {
+            let entities = Entities::new(shared, &graph::XDP_INTERFACE)?;
+            let global = Arc::new(GlobalRelation::initial(BTreeMap::new(), &state, &entities));
+            let input = InputRelation::bind(global);
+            let output = OutputRelation::identity(&input);
+            let reference = |instance, event| ObservationRef { instance, event };
+            let observation = |instance, ordinal, kind| {
+                Arc::new(Occurrence {
+                    reference: reference(instance, ordinal),
+                    pc: 24,
+                    ordinal,
+                    event: NativeObservation {
+                        kind,
+                        file_offset: 24,
+                        fields: BTreeMap::new(),
+                    },
+                    relation: output.clone(),
+                    key: None,
+                    helper: None,
+                    helper_read: None,
+                })
+            };
+            let instance = |predecessor: Option<usize>, observations, successors| Instance {
+                source: 0,
+                input: Arc::clone(&input),
+                output: output.clone(),
+                predecessor: predecessor.map(|predecessor| Incoming {
+                    predecessor,
+                    edge: Edge {
+                        source: 0,
+                        target: Some(0),
+                        arm: Arm::Sequential,
+                    },
+                    input: Arc::clone(&input),
+                    output: Arc::new(output.clone()),
+                }),
+                migrations: None,
+                accesses: Vec::new(),
+                factors: Vec::new(),
+                observations,
+                successors,
+                terminated: false,
+                fault: None,
+            };
+            let forest = Forest {
+                instances: vec![
+                    instance(None, vec![], vec![1, 3]),
+                    instance(
+                        Some(0),
+                        vec![observation(1, 0, "a"), observation(1, 1, "b")],
+                        vec![2],
+                    ),
+                    instance(Some(1), vec![observation(2, 0, "b")], vec![]),
+                    instance(Some(0), vec![observation(3, 0, "b")], vec![]),
+                ],
+                pending: vec![Pending {
+                    instance: Some(3),
+                    location: 24,
+                    edge: None,
+                    migrations: None,
+                    detail: "symbolic target unresolved".into(),
+                    helper_attempt: None,
+                    condition: output.clone(),
+                }],
+                ..Forest::default()
+            };
+            let a = forest.query("a");
+            let b = forest.query("b");
+            assert_eq!(b, forest.query("b"));
+            assert_eq!(a, forest.query("a"));
+            assert_eq!(a.instances, BTreeSet::from([0, 1]));
+            assert_eq!(a.leaves, [reference(1, 0)]);
+            assert_eq!(
+                b.leaves,
+                [reference(1, 1), reference(2, 0), reference(3, 0)]
+            );
+            for (leaf, history) in [
+                (reference(1, 0), vec![reference(1, 0)]),
+                (
+                    reference(2, 0),
+                    vec![reference(1, 0), reference(1, 1), reference(2, 0)],
+                ),
+                (reference(3, 0), vec![reference(3, 0)]),
+            ] {
+                assert_eq!(forest.history(leaf).unwrap(), history);
+            }
+            let absent = forest.query("c");
+            assert!(absent.leaves.is_empty());
+            assert_eq!(absent.pending, [0]);
+            assert_eq!(forest.machine_steps, 0);
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn compiled_fixture_reports_the_first_divergent_inference_stage() {
+    let machine = ebpf::tests::INFERENCE_STAGES_ELF;
+    let graph = source_graph(machine).unwrap();
+    for (start, instructions) in [
+        (0, &[0, 8, 16, 24, 32][..]),
+        (48, &[48, 56, 72, 80]),
+        (96, &[96, 104, 112, 120, 128, 136]),
+        (144, &[144, 152, 160]),
+        (176, &[176]),
+    ] {
+        assert_eq!(
+            graph.sources[&start]
+                .ir
+                .iter()
+                .map(|step| step.pc)
+                .collect::<Vec<_>>(),
+            instructions,
+            "stage 1 source {start:#x}"
+        );
+    }
+    assert_eq!(
+        graph.migrations.keys().copied().collect::<Vec<_>>(),
+        [40, 88, 168],
+        "stage 1 migrations"
+    );
+    assert_eq!(
+        graph.tasks[&144].ancestors,
+        BTreeSet::from([0, 40, 48, 88, 96, 144, 168]),
+        "stage 2 loop task at 144"
+    );
+    assert_eq!(
+        graph.tasks[&144].candidates,
+        [152],
+        "stage 2 loop store at 152"
+    );
+    let limits = Limits {
+        packet_capacity: 10,
+        ..Limits::default()
+    };
+    for (length, rounds, action) in [
+        (9, 1, 2),
+        (10, 0, 0x83),
+        (10, 1, 0x8a),
+        (10, 2, 0x8d),
+        (10, 3, 0x98),
+    ] {
+        let pins = BTreeMap::from([
+            ("packet_length".into(), length),
+            ("packet_0".into(), rounds),
+            ("packet_8".into(), 5),
+            ("packet_9".into(), 7),
+        ]);
+        let analysis = analyze_xdp(machine, &limits, Some(&pins)).unwrap();
+        let forest = &analysis.forest;
+        assert!(
+            forest.pending.is_empty(),
+            "stage 3 length {length}, rounds {rounds}: {:?}",
+            problems(forest)
+        );
+        let actual_writes = forest
+            .instances
+            .iter()
+            .flat_map(|instance| &instance.accesses)
+            .filter(|access| access.instruction == 152)
+            .count();
+        let trips = if length < 10 { 0 } else { rounds as usize };
+        assert_eq!(
+            actual_writes, trips,
+            "stage 3 length {length}, rounds {rounds}, pc 152"
+        );
+        let finish = forest.query("finish");
+        let [leaf] = finish.leaves.as_slice() else {
+            panic!("stage 4 length {length}, rounds {rounds}, pc 176: {finish:?}");
+        };
+        let mut history = vec![(8, "context_read"), (16, "context_read")];
+        if length >= 10 {
+            history.extend([(48, "packet_read"), (72, "rodata_read")]);
+        }
+        if trips > 0 {
+            history.push((136, "packet_read"));
+            history.extend(std::iter::repeat_n((152, "packet_write"), trips));
+        }
+        history.push((176, "finish"));
+        assert_eq!(
+            forest
+                .history(*leaf)
+                .unwrap()
+                .iter()
+                .map(|reference| {
+                    let observation = forest.occurrence(*reference).unwrap();
+                    (observation.pc, observation.event.kind)
+                })
+                .collect::<Vec<_>>(),
+            history,
+            "stage 4 length {length}, rounds {rounds}, pc 176 history"
+        );
+        assert_eq!(
+            as_u64(&forest.observation(*leaf).unwrap().fields["action"]),
+            Some(action),
+            "stage 4 length {length}, rounds {rounds}, pc 176 action"
+        );
+    }
+}
+
+fn isolated_program(machine: &[u8], check: impl FnOnce(&LocalProgram)) {
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    let (binding, limits, image) = load(machine, &limits).unwrap();
+    let graph = SourceGraph::build(&image);
+    with_initial(
+        ebpf::IR,
+        &image,
+        &binding,
+        &limits,
+        None,
+        InitialMode::VectorBranches,
+        |shared, _, isa, pc, state| {
+            let evaluator = Evaluator {
+                shared,
+                image: &image,
+                isa,
+                pc,
+                events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
+                packet: None,
+                inference_interface: None,
+                task: TaskState::new().with_zero_announce_exit(false),
+                remaining_expansions: 0,
+            };
+            check(&LocalProgram::compile(&graph, &evaluator, &state.frame)?);
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+fn retired_source(source: &SourceRelation) -> Vec<FactorChoice> {
+    source
+        .factors
+        .iter()
+        .map(|step| {
+            let case = &step.relation.as_ref().unwrap().cases[&0];
+            let (exit, _) = case
+                .exits
+                .iter()
+                .enumerate()
+                .find(|(_, exit)| {
+                    exit.fault.is_none() && matches!(exit.observation_code, Some(0 | 1))
+                })
+                .unwrap();
+            FactorChoice {
+                pc: step.instruction.pc,
+                case: 0,
+                exit,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn source_projection_keeps_actual_outputs_and_native_expression_dependencies() {
+    use isla_lib::{
+        smt::{
+            Config, Context, Solver,
+            smtlib::{Def, Ty},
+        },
+        source_loc::SourceLoc,
+    };
+
+    let rows = [
+        ("add", (0x07, 0x06, 0, 1), Some(6), 1),
+        ("copy", (0xbf, 0x76, 0, 0), Some(7), 0),
+        ("self copy", (0xbf, 0x66, 0, 0), Some(6), 0),
+        ("constant", (0xb7, 0x06, 0, 19), None, 19),
+    ];
+    for (label, instruction, input, addend) in rows {
+        let machine = ebpf::tests::elf(&[
+            instruction,
+            (0xbf, 0x60, 0, 0),
+            (0x05, 0, 0, 0),
+            (0x95, 0, 0, 0),
+        ]);
+        isolated_program(&machine, |program| {
+            let source = &program.sources[&0];
+            let choices = retired_source(source);
+            let projection = source.project(&choices).unwrap();
+            assert_eq!(
+                projection
+                    .i
+                    .iter()
+                    .filter_map(|slot| slot.index)
+                    .collect::<Vec<_>>(),
+                input.into_iter().collect::<Vec<_>>(),
+                "{label} I"
+            );
+            assert_eq!(
+                projection
+                    .o
+                    .keys()
+                    .filter_map(|slot| slot.index)
+                    .collect::<Vec<_>>(),
+                [0, 6],
+                "{label} O"
+            );
+            let first = &projection.p[0];
+            let target = *first
+                .native
+                .writes
+                .keys()
+                .find(|slot| slot.index == Some(6))
+                .unwrap();
+            assert_eq!(
+                projection.p[1].bindings[&target],
+                ReachingDefinition::Write(choices[0]),
+                "{label} timed binding"
+            );
+            let expression = first.native.output_expression(target).unwrap();
+            let free = first.native.free_inputs(&expression).unwrap();
+            assert_eq!(
+                free.iter()
+                    .filter_map(|slot| slot.index)
+                    .collect::<Vec<_>>(),
+                input.into_iter().collect::<Vec<_>>(),
+                "{label} r6 dependencies"
+            );
+            let expected = match input {
+                Some(index) => {
+                    let symbol = first
+                        .native
+                        .reads
+                        .iter()
+                        .find(|(slot, _)| slot.index == Some(index))
+                        .unwrap()
+                        .1;
+                    Expression::Bvadd(
+                        Box::new(Expression::Var(*symbol)),
+                        Box::new(bits64(addend, 64)),
+                    )
+                }
+                None => bits64(addend, 64),
+            };
+            let ctx = Context::new(Config::new());
+            let mut solver = Solver::<isla_lib::bitvector::b129::B129>::new(&ctx);
+            for (slot, &symbol) in &first.native.reads {
+                assert!(!slot.array);
+                solver.add(Def::DeclareConst(symbol, Ty::BitVec(slot.width)));
+            }
+            for definition in &first.native.definitions {
+                solver.add(definition.clone());
+            }
+            let loc = SourceLoc::unknown();
+            assert!(
+                matches!(solver.check_sat(loc), SmtResult::Sat),
+                "{label} applicability"
+            );
+            assert!(
+                matches!(
+                    solver.check_sat_with(&not(eq(expression, expected)), loc),
+                    SmtResult::Unsat
+                ),
+                "{label} r6 expression"
+            );
+
+            let migration = &program.migrations[&16].relation.as_ref().unwrap().cases[&0];
+            assert!(
+                migration.inputs.keys().all(|slot| slot.index.is_none()),
+                "{label} JA has no GPR operand"
+            );
+        });
+    }
+}
+
+#[test]
+fn timed_mapping_distinguishes_equal_register_values_at_a_migration() {
+    for (label, compare, right) in [("r7", 0x76, 7), ("r8", 0x86, 8)] {
+        let machine = ebpf::tests::elf(&[
+            (0xb7, 0x06, 0, 18),
+            (0xb7, 0x07, 0, 19),
+            (0xb7, 0x08, 0, 19),
+            (0x05, 0, 0, 0),
+            (0x07, 0x06, 0, 1),
+            (0xbd, compare, 0, 0),
+            (0xbf, 0x60, 0, 0),
+            (0x95, 0, 0, 0),
+        ]);
+        let analysis = analyze_xdp(
+            &machine,
+            &Limits {
+                packet_capacity: 1,
+                ..Limits::default()
+            },
+            None,
+        )
+        .unwrap();
+        let forest = &analysis.forest;
+        assert!(forest.pending.is_empty(), "{label}: {:?}", problems(forest));
+        let [leaf] = forest
+            .query("finish")
+            .leaves
+            .as_slice()
+            .to_vec()
+            .try_into()
+            .unwrap();
+        let end = &forest.instances[leaf.instance];
+        let event = forest.observation(leaf).unwrap();
+        assert_eq!(as_u64(&event.fields["action"]), Some(19), "{label}");
+        let migration = end.migrations.as_ref().unwrap();
+        let choice = migration.factor.unwrap();
+        assert_eq!(choice.pc, 40);
+        let relation = &migration.relation.as_ref().unwrap().cases[&choice.case];
+        let native = &relation.exits[choice.exit];
+        assert_eq!(
+            native
+                .reads
+                .keys()
+                .filter_map(|slot| slot.index)
+                .collect::<Vec<_>>(),
+            [6, right],
+            "{label} M_b distinguishes equal-valued registers"
+        );
+        for &slot in native.reads.keys().filter(|slot| slot.index.is_some()) {
+            assert_eq!(
+                relation.entity(slot),
+                Some("xdp_regs"),
+                "{label} read object"
+            );
+            assert_eq!(slot.width, 64, "{label} read width");
+        }
+        let source = &forest.instances[end.predecessor.as_ref().unwrap().predecessor];
+        let projection = forest.program.sources[&source.source]
+            .project(&source.factors)
+            .unwrap();
+        assert_eq!(
+            projection
+                .i
+                .iter()
+                .filter_map(|slot| slot.index)
+                .collect::<Vec<_>>(),
+            [6],
+            "{label} I_s"
+        );
+        assert_eq!(
+            projection
+                .o
+                .keys()
+                .filter_map(|slot| slot.index)
+                .collect::<Vec<_>>(),
+            [6],
+            "{label} O_s"
+        );
+        assert!(Arc::ptr_eq(&source.output.global, &migration.input.global));
+        assert!(Arc::ptr_eq(&migration.output.global, &end.input.global));
+    }
+}
+
+#[test]
 fn base_tasks_recover_ancestors_and_direction_from_supplied_topology() {
     let edge = |source, arm, target| Edge {
         source,
@@ -754,14 +1218,21 @@ fn stack_key_read_requires_all_bytes_and_uses_the_saved_value() {
                 .as_ref()
                 .unwrap()
         } else {
-            assert!(calls.leaves.is_empty());
+            assert!(forest.pending.is_empty(), "{:?}", problems(forest));
+            let [call] = calls.leaves.as_slice() else {
+                panic!("expected one invoked helper before the fault");
+            };
             assert!(results.leaves.is_empty());
             assert!(forest.query("finish").leaves.is_empty());
-            let [pending] = forest.pending.as_slice() else {
-                panic!("{:?}", problems(forest));
-            };
-            assert!(pending.detail.contains("uninitialized bytes"));
-            pending.helper_attempt.as_deref().unwrap()
+            let instance = &forest.instances[call.instance];
+            assert!(instance.terminated);
+            assert_eq!(
+                instance.fault.as_ref().unwrap().kind,
+                "runtime_uninitialized_stack"
+            );
+            let invocation = forest.occurrence(*call).unwrap();
+            assert!(invocation.helper_read.is_none());
+            invocation.helper.as_ref().unwrap()
         };
         assert_eq!(frame.frame_bytes.len(), 512);
         let mask = frame.frame_initialized.as_ref().unwrap();
@@ -774,6 +1245,45 @@ fn stack_key_read_requires_all_bytes_and_uses_the_saved_value() {
             );
         }
     }
+}
+
+#[test]
+fn partial_stack_overwrite_and_later_reuse_keep_the_captured_business_key() {
+    let machine = ebpf::tests::stack_key_overwrite_elf();
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    let pins = BTreeMap::from([("packet_length".into(), 1)]);
+    let analysis = analyze_xdp(&machine, &limits, Some(&pins)).unwrap();
+    let forest = &analysis.forest;
+    assert!(forest.pending.is_empty(), "{:?}", problems(forest));
+    assert_eq!(forest.query("packet_write").leaves.len(), 1);
+    let read = forest.query("map_read");
+    let [leaf] = read.leaves.as_slice() else {
+        panic!("{read:?}")
+    };
+    let read = forest.occurrence(*leaf).unwrap();
+    let ebpf::LogicalObject::MapValue { business_key, .. } = &read.key.as_ref().unwrap().object
+    else {
+        panic!("the lookup's value object must retain its business key")
+    };
+    let global = &read.relation.global;
+    let original = predicate(&global.original["packet_0"]);
+    let increment = Expression::Bvadd(Box::new(original), Box::new(bits64(1, 8)));
+    let expected = Expression::Concat(Box::new(bits64(0x12, 24)), Box::new(increment));
+    proves(global, eq(predicate(business_key), expected));
+    proves(
+        global,
+        not(eq(predicate(business_key), bits64(0x00200400, 32))),
+    );
+    let Value::Vector(bytes) = global.state["xdp_stack"].as_ref() else {
+        panic!("missing stack")
+    };
+    assert_eq!(
+        bytes[1020..].iter().map(as_u64).collect::<Vec<_>>(),
+        [Some(0), Some(4), Some(0x20), Some(0)]
+    );
 }
 
 #[test]

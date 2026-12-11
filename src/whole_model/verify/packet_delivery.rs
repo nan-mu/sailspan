@@ -3,7 +3,7 @@ use crate::equivalence::{CapturedExecution, Execution, Obligation, Observation, 
 
 use std::collections::BTreeSet;
 
-pub(super) fn changed_offsets(
+pub(in crate::whole_model) fn changed_offsets(
     left: &CapturedExecution,
     right: &CapturedExecution,
 ) -> BTreeSet<usize> {
@@ -15,7 +15,7 @@ pub(super) fn changed_offsets(
         .collect()
 }
 
-pub(super) fn project(
+pub(in crate::whole_model) fn project(
     capture: &CapturedExecution,
     in_place: bool,
     offsets: Option<&BTreeSet<usize>>,
@@ -66,6 +66,7 @@ fn project_path(
     }
     let (kind, action) = match terminal.kind.as_str() {
         "runtime_packet_bounds" => ("packet_fault", None),
+        "runtime_uninitialized_stack" => ("runtime_uninitialized_stack", None),
         "finish" => (
             if in_place {
                 "in_place_response"

@@ -1,6 +1,6 @@
 //! File-oriented entry points for paired execution and concrete witness replay.
 mod coverage;
-mod packet_delivery;
+pub(super) mod packet_delivery;
 pub mod summary;
 pub use coverage::run as run_coverage;
 

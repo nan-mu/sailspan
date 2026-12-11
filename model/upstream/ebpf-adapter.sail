@@ -72,6 +72,7 @@ function xdp_initialize_ebpf(isa : bits(8)) -> bool = {
   if isa != 0x00 | xdp_pc[2..0] != 0b000 then return(false);
   init_program_runtime(HostLittleEndian,unsigned(xdp_pc[63..3]),0,xdp_ctx_base,xdp_stack_top);
   xdp_check_stack_initialization = true;
+  ebpf_dirty_gprs = 0x03fd;
   true
 }
 
