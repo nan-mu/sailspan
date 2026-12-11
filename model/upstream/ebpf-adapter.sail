@@ -46,7 +46,7 @@ function handle_ebpf_result(result : ExecutionResult, word : bits(64)) -> unit =
       else {
         let args = [r5,r4,r3,r2,r1];
         r0 = invoke_helper(zero_extend(id),args,sub_bits(r10,bpf_stack_frame_size_bits),r10,0x40,word);
-        ebpf_dirty_gprs = 0x003e
+        ebpf_dirty_gprs = (ebpf_dirty_gprs & 0x03c0) | 0x003e
       }
     },
     Internal_Call_Request(imm) => {
@@ -71,6 +71,7 @@ function handle_ebpf_result(result : ExecutionResult, word : bits(64)) -> unit =
 function xdp_initialize_ebpf(isa : bits(8)) -> bool = {
   if isa != 0x00 | xdp_pc[2..0] != 0b000 then return(false);
   init_program_runtime(HostLittleEndian,unsigned(xdp_pc[63..3]),0,xdp_ctx_base,xdp_stack_top);
+  xdp_check_stack_initialization = true;
   true
 }
 
@@ -88,8 +89,8 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
       xdp_unsupported(word)
     // The backend records terminating XDP faults. They take priority over
     // the generic architectural failure returned by a refused store.
-    } else if xdp_event.kind != 0x04 & xdp_event.kind != 0x05 then
+    } else if xdp_event.kind != 0x04 & xdp_event.kind != 0x05 & xdp_uninitialized_read == false then
       handle_ebpf_result(result,word);
-    save_ebpf_state()
+    if xdp_uninitialized_read == false then save_ebpf_state()
   } else xdp_unsupported(word)
 }

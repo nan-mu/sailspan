@@ -119,7 +119,7 @@ pub enum ObjectId {
 }
 
 impl ObjectId {
-    fn tag(self) -> u64 {
+    pub(super) fn tag(self) -> u64 {
         match self {
             Self::Packet => 1,
             Self::Context => 2,
@@ -261,13 +261,13 @@ impl BoundAccess {
     }
 }
 
-#[derive(Clone)]
-struct Pointer {
-    object: ObjectId,
-    origin: Arc<PointerOrigin>,
-    constant: i64,
-    terms: Vec<OffsetTerm>,
-    packet_end: bool,
+#[derive(Clone, Debug)]
+pub struct Pointer {
+    pub object: ObjectId,
+    pub origin: Arc<PointerOrigin>,
+    pub constant: i64,
+    pub terms: Vec<OffsetTerm>,
+    pub packet_end: bool,
 }
 
 impl Pointer {
@@ -282,8 +282,8 @@ impl Pointer {
     }
 }
 
-#[derive(Clone)]
-enum Register {
+#[derive(Clone, Debug)]
+pub enum Register {
     Scalar(Option<i64>),
     Map(u64),
     Pointer(Pointer),
@@ -313,6 +313,10 @@ fn gprs<'a>(shared: &State<'_>, frame: &'a Frame<'_>) -> Result<&'a [Value], Str
 }
 
 impl Registers {
+    pub(super) fn binding(&self, register: usize) -> Option<&Register> {
+        self.gpr.get(register)
+    }
+
     pub(super) fn entry(image: &Image, binding: &Binding, map: Option<&MapContract>) -> Self {
         let mut gpr = std::array::from_fn(|_| Register::Scalar(None));
         for (index, object) in [(1, ObjectId::Context), (10, ObjectId::Stack)] {

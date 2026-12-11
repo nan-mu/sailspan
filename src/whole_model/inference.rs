@@ -29,7 +29,7 @@ mod relations;
 #[cfg(test)]
 #[path = "inference/tests.rs"]
 mod tests;
-pub use super::native::{NativeExit, NativeRelation, Slot};
+pub use super::native::{NativeCase, NativeExit, NativeRelation, Slot};
 pub use crate::whole_model::helper::{HelperRead, HelperSnapshot};
 pub use graph::{
     Address, Arm, BaseTask, Candidate, Edge, Migration, SailInstruction, SailInterface, Source,
@@ -114,14 +114,13 @@ impl LocalProgram {
             let SailInstruction {
                 pc, word, extra, ..
             } = instruction;
-            let relation = if NativeRelation::supports(word)
-                && evaluator.image.instructions[&pc].unresolved.is_none()
-            {
+            let relation = if evaluator.image.instructions[&pc].unresolved.is_none() {
                 Some(NativeRelation::compile(
                     evaluator.shared,
                     frame,
                     &evaluator.task,
                     pc,
+                    word,
                     &[bv(evaluator.isa, 8), bv(word, 64), bv(extra, 64)],
                 )?)
             } else {
@@ -323,6 +322,10 @@ fn analyze_linked(
                 })
                 .collect();
             state.provenance = Some(ebpf::Registers::entry(image, binding, limits.map.as_ref()));
+            state
+                .frame
+                .regs_mut()
+                .assign(name(shared, "ebpf_dirty_gprs")?, bv(0x03fd, 16), shared);
             let entities = Entities::new(shared, graph.interface)?;
             let evaluator = Evaluator {
                 shared,

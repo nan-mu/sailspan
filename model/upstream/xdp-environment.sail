@@ -31,6 +31,7 @@ register xdp_rodata : vector(512,bits(8))
 register xdp_packet : vector(8258, bits(8))
 register xdp_stack : vector(1024, bits(8))
 register xdp_stack_initialized : vector(1024, bits(1))
+register xdp_check_stack_initialization : bool = false
 register xdp_uninitialized_read : bool = false
 register xdp_ctx_extra : vector(16, bits(8))
 register xdp_pc : bits(64)
@@ -78,7 +79,7 @@ function xdp_stack_can_read(offset : int, n : range(1,8)) -> bool = {
     if j < n then {
       let i = offset + j;
       if i >= 0 & i < 1024 then {
-        if xdp_stack_initialized[i] == 0b0 then initialized = false
+        initialized = initialized & (xdp_stack_initialized[i] == 0b1)
       }
       else initialized = false
     }
@@ -137,8 +138,9 @@ function xdp_access_object(addr : bits(64), n : range(1,8), writing : bool,
   } else if (obj == 0x03 | obj == 0x00) & unsigned(s) < 1024 & unsigned(s) + n <= 1024
             & (obj == 0x00 | unsigned(s) >= 512) then {
     if obj != 0x00 then xdp_object_offset = sub_bits(addr,xdp_stack_top);
-    if obj == 0x03 & writing == false & xdp_stack_can_read(unsigned(s),n) == false then {
+    if xdp_check_stack_initialization & writing == false & xdp_stack_can_read(unsigned(s),n) == false then {
       xdp_uninitialized_read = true;
+      xdp_emit(0x0a,sub_bits(addr,xdp_stack_top),n,sail_zeros(64));
       return(sail_zeros(64))
     };
     foreach (j from 0 to 7) {
@@ -147,7 +149,7 @@ function xdp_access_object(addr : bits(64), n : range(1,8), writing : bool,
         if i >= 0 & i < 1024 then {
           if writing then {
             xdp_stack[i] = truncate(input >> (8*j),8);
-            if obj != 0x00 then xdp_stack_initialized[i] = 0b1
+            if xdp_check_stack_initialization then xdp_stack_initialized[i] = 0b1
           }
           else result = result | (zero_extend(xdp_stack[i]) << (8*j))
         }
@@ -218,8 +220,9 @@ function xdp_lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
   if in_frame & (obj == 0x00 | obj == 0x03) then {
     if obj != 0x00 then xdp_object_offset = sub_bits(key_addr,frame.top);
     let offset = unsigned(sub_bits(key_addr,frame.backing_base));
-    if obj == 0x03 & xdp_stack_can_read(offset,4) == false then {
+    if xdp_check_stack_initialization & xdp_stack_can_read(offset,4) == false then {
       xdp_uninitialized_read = true;
+      xdp_emit(0x0a,sub_bits(key_addr,frame.top),4,sail_zeros(64));
       return(sail_zeros(64))
     };
     foreach (i from 0 to 3) {

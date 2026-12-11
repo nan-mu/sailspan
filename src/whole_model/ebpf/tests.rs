@@ -63,15 +63,7 @@ fn compare_original(
     let (binding, map) = xdp_binding(machine).unwrap();
     let mut limits = limits.clone();
     limits.map = map;
-    let original = execute_with_pins(
-        include_str!("../../../model/ebpf-xdp.ir"),
-        machine,
-        &binding,
-        &limits,
-        Some(pins),
-        None,
-    )
-    .unwrap();
+    let original = execute_with_pins(IR, machine, &binding, &limits, Some(pins), None).unwrap();
     let vocabulary = inputs(&limits);
     let mut conditions = vec![format!(
         "(bvule packet_length (_ bv{} 64))",
@@ -96,6 +88,83 @@ fn compare_original(
 
 pub(crate) const INFERENCE_STAGES_ELF: &[u8] =
     include_bytes!("../../../tests/fixtures/upstream_xdp/inference_stages.o");
+
+#[test]
+fn uninitialized_stack_fault_matches_raw_sail_in_both_directions() {
+    let load = (0x61, 0xa0, -4, 0);
+    let exit = (0x95, 0, 0, 0);
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    let pins = BTreeMap::new();
+    for (prefix, kind) in [
+        (None, "runtime_uninitialized_stack"),
+        (Some((0x72, 0x0a, -4, 7)), "runtime_uninitialized_stack"),
+        (Some((0x62, 0x0a, -4, 7)), "finish"),
+    ] {
+        let machine = elf(&prefix.into_iter().chain([load, exit]).collect::<Vec<_>>());
+        let typed = execute_xdp(&machine, &limits, Some(&pins)).unwrap();
+        let [path] = typed.execution.paths.as_slice() else {
+            panic!("{:#?}", typed.execution);
+        };
+        let [terminal] = path.observations.as_slice() else {
+            panic!("{:#?}", path.observations);
+        };
+        assert_eq!(terminal.kind, kind);
+        if kind == "finish" {
+            proves(
+                &path.relation,
+                format!("(= {} (_ bv7 64))", terminal.fields["action"]),
+            );
+        } else {
+            proves(
+                &path.relation,
+                format!("(= {} (_ bv4 8))", terminal.fields["width"]),
+            );
+            proves(
+                &path.relation,
+                format!(
+                    "(= {} (_ bv{} 64))",
+                    terminal.fields["offset"],
+                    (-4i64) as u64
+                ),
+            );
+        }
+        compare_original(&machine, &limits, &pins, &typed);
+    }
+
+    let conditional = elf(&[
+        (0x61, 0x16, 0, 0),
+        (0x61, 0x17, 4, 0),
+        (0xbf, 0x62, 0, 0),
+        (0x07, 0x02, 0, 1),
+        (0xb7, 0, 0, 0),
+        (0x2d, 0x72, 4, 0), // short packet returns zero
+        (0x71, 0x63, 0, 0),
+        (0x15, 0x03, 1, 0), // packet[0] == 0 leaves the stack uninitialized
+        (0x62, 0x0a, -4, 7),
+        load,
+        exit,
+    ]);
+    let pins = BTreeMap::from([("packet_length".into(), 1)]);
+    let typed = execute_xdp(&conditional, &limits, Some(&pins)).unwrap();
+    assert_eq!(typed.execution.paths.len(), 2);
+    for path in &typed.execution.paths {
+        let zero = "(= packet_0 #x00)";
+        let terminal = path.observations.last().unwrap();
+        let condition = match terminal.kind.as_str() {
+            "runtime_uninitialized_stack" => zero.to_owned(),
+            "finish" => format!(
+                "(and (not {zero}) (= {} (_ bv7 64)))",
+                terminal.fields["action"]
+            ),
+            kind => panic!("unexpected stack outcome {kind}"),
+        };
+        proves(&logical_scope(&path.relation, &limits), condition);
+    }
+    compare_original(&conditional, &limits, &pins, &typed);
+}
 
 #[test]
 fn linked_read_only_operand_matches_the_raw_sail_execution() {

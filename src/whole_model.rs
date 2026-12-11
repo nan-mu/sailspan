@@ -488,7 +488,12 @@ fn with_initial<T>(
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
     let storage = storage::consumers(&symbols);
-    vector::install(&mut defs, array_packet, &storage);
+    vector::install(
+        &mut defs,
+        array_packet,
+        matches!(mode, InitialMode::VectorBranches),
+        &storage,
+    );
     pmp::install(&mut defs, &symbols);
     if matches!(mode, InitialMode::VectorJit | InitialMode::RankedJit) {
         jit::install_access_trace(&mut defs, &mut symbols)?;
@@ -867,6 +872,11 @@ fn observation(
                 ("width", "width"),
                 ("value", "value"),
             ],
+        ),
+        10 => (
+            "runtime_uninitialized_stack",
+            true,
+            &[("offset", "offset"), ("width", "width")],
         ),
         _ => return Err(format!("unrecognized Sail event kind {code}")),
     };

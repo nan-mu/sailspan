@@ -85,6 +85,10 @@ impl GlobalRelation {
         })
     }
 
+    pub fn register_binding(&self, register: usize) -> Option<&super::ebpf::Register> {
+        self.provenance.as_ref()?.binding(register)
+    }
+
     pub(super) fn checkpoint(&self) -> &Checkpoint<B129> {
         &self.checkpoint
     }

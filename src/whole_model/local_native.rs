@@ -6,6 +6,7 @@ use isla_lib::{
     bitvector::BV,
     executor::{freeze_frame, unfreeze_frame},
     ir::BitsSegment,
+    primop_util::i128_from_bits,
     smt::{
         Sym,
         smtlib::{Def, Exp, Ty},
@@ -13,6 +14,7 @@ use isla_lib::{
 };
 
 use super::*;
+use crate::whole_model::{ebpf, storage};
 
 /// One scalar component in the Sail register ABI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,6 +37,11 @@ pub struct NativeExit {
 }
 
 pub struct NativeRelation {
+    /// The provenanced object tag selects a disjoint operand interface.
+    pub cases: BTreeMap<u64, NativeCase>,
+}
+
+pub struct NativeCase {
     pub inputs: BTreeMap<Slot, Sym>,
     pub exits: Vec<NativeExit>,
     events: Vec<Event<B129>>,
@@ -42,20 +49,67 @@ pub struct NativeRelation {
 }
 
 impl NativeRelation {
-    pub(super) fn supports(word: u64) -> bool {
-        let opcode = word as u8;
-        matches!(opcode & 7, 4 | 7)
-            || (matches!(opcode & 7, 5 | 6) && opcode != 0x85)
-            || opcode == 0x18
-    }
-
     pub(super) fn compile<'a>(
         shared: &State<'a>,
         template: &Frame<'a>,
         task: &TaskState<B129>,
         address: u64,
+        word: u64,
         arguments: &[Value],
     ) -> Result<Arc<Self>, String> {
+        use ebpf::{AccessRule, Direction, ObjectId::*};
+        let objects: &[ebpf::ObjectId] = match AccessRule::decode(word) {
+            Some(rule) if rule.direction == Direction::LookupKey => &[Packet, Stack, ReadOnly],
+            Some(_) => &[Packet, Context, Stack, ReadOnly, MapValue(0)],
+            None => &[],
+        };
+        let cases = if objects.is_empty() {
+            BTreeMap::from([(
+                0,
+                NativeCase::compile(shared, template, task, address, word, 0, arguments)?,
+            )])
+        } else {
+            objects
+                .iter()
+                .map(|object| {
+                    let tag = object.tag();
+                    Ok((
+                        tag,
+                        NativeCase::compile(shared, template, task, address, word, tag, arguments)?,
+                    ))
+                })
+                .collect::<Result<_, String>>()?
+        };
+        Ok(Arc::new(Self { cases }))
+    }
+
+    pub(super) fn apply<'a, T>(
+        &self,
+        shared: &State<'a>,
+        input: &Frame<'a>,
+        checkpoint: &Checkpoint<B129>,
+        consume: impl FnMut(Result<(Value, Frame<'a>), String>, &mut Solver<B129>) -> T,
+    ) -> Result<Vec<T>, String> {
+        let tag = reg(input, name(shared, "xdp_ebpf_object")?)
+            .and_then(as_u64)
+            .ok_or("missing prepared XDP object tag")?;
+        self.cases
+            .get(&tag)
+            .ok_or("prepared XDP object has no fixed Isla relation")?
+            .apply(shared, input, checkpoint, consume)
+    }
+}
+
+impl NativeCase {
+    fn compile<'a>(
+        shared: &State<'a>,
+        template: &Frame<'a>,
+        task: &TaskState<B129>,
+        address: u64,
+        word: u64,
+        tag: u64,
+        arguments: &[Value],
+    ) -> Result<Self, String> {
         let ctx = smt::Context::new(smt::Config::new());
         let mut solver = Solver::new(&ctx);
         let mut frame = unfreeze_frame(&freeze_frame(template));
@@ -63,8 +117,8 @@ impl NativeRelation {
         let dirty = name(shared, "ebpf_dirty_gprs")?;
         let pc = name(shared, "xdp_pc")?;
         let mut inputs = BTreeMap::new();
-        let mut declare = |register, index, width| {
-            let symbol = solver.declare_const(Ty::BitVec(width), SourceLoc::unknown());
+        let mut declare = |register, index, width, ty| {
+            let symbol = solver.declare_const(ty, SourceLoc::unknown());
             inputs.insert(
                 Slot {
                     register,
@@ -75,11 +129,71 @@ impl NativeRelation {
             );
             Value::Symbolic(symbol)
         };
-        let formal_gprs = Value::Vector((0..11).map(|i| declare(gprs, Some(i), 64)).collect());
-        let formal_dirty = declare(dirty, None, 16);
+        let mut formal_gprs = match reg(template, gprs) {
+            Some(Value::Vector(values)) => values.clone(),
+            _ => return Err("missing XDP register vector".into()),
+        };
+        for (index, value) in formal_gprs.iter_mut().take(11).enumerate() {
+            *value = declare(gprs, Some(index), 64, Ty::BitVec(64));
+        }
+        let formal_dirty = declare(dirty, None, 16, Ty::BitVec(16));
         frame.regs_mut().assign(pc, bv(address, 64), shared);
-        frame.regs_mut().assign(gprs, formal_gprs.clone(), shared);
-        frame.regs_mut().assign(dirty, formal_dirty.clone(), shared);
+        frame
+            .regs_mut()
+            .assign(gprs, Value::Vector(formal_gprs), shared);
+        frame.regs_mut().assign(dirty, formal_dirty, shared);
+        frame
+            .regs_mut()
+            .assign(name(shared, "xdp_ebpf_object")?, bv(tag, 8), shared);
+        let mut arrays = match tag {
+            1 => vec![("xdp_packet", 8)],
+            2 => vec![("xdp_ctx_extra", 8)],
+            3 => vec![("xdp_stack", 8), ("xdp_stack_initialized", 1)],
+            4 => vec![("xdp_rodata", 8)],
+            5 => vec![("xdp_map_values", 64)],
+            _ => Vec::new(),
+        };
+        if word as u8 == 0x85 && tag != 3 {
+            arrays.push(("xdp_stack", 8));
+        }
+        for (register, width) in arrays {
+            let register = name(shared, register)?;
+            let ty = Ty::Array(Box::new(Ty::BitVec(128)), Box::new(Ty::BitVec(width)));
+            frame
+                .regs_mut()
+                .assign(register, declare(register, None, width, ty), shared);
+        }
+        let scalars: &[(&str, u32)] = match tag {
+            1 | 2 => &[("xdp_len", 64)],
+            5 => &[("xdp_ebpf_map_pointer", 64), ("xdp_ebpf_map_key", 32)],
+            _ => &[],
+        };
+        for &(register, width) in scalars {
+            let register = name(shared, register)?;
+            frame.regs_mut().assign(
+                register,
+                declare(register, None, width, Ty::BitVec(width)),
+                shared,
+            );
+        }
+        if word as u8 == 0x85 {
+            let entries = reg(template, name(shared, "xdp_map_entries")?)
+                .and_then(as_u64)
+                .ok_or("missing linked map entry count")? as usize;
+            for (register, width) in [("xdp_map_keys", 32), ("xdp_map_present", 1)] {
+                let register = name(shared, register)?;
+                let Some(Value::Vector(values)) = reg(template, register) else {
+                    return Err("missing linked map storage".into());
+                };
+                let mut values = values.clone();
+                for (index, value) in values.iter_mut().take(entries).enumerate() {
+                    *value = declare(register, Some(index), width, Ty::BitVec(width));
+                }
+                frame
+                    .regs_mut()
+                    .assign(register, Value::Vector(values), shared);
+            }
+        }
         let start = smt::checkpoint(&mut solver);
         let mut trace_events = Vec::new();
         let mut event_ids = HashMap::new();
@@ -108,7 +222,10 @@ impl NativeRelation {
                         Event::Function { name, .. }
                             if matches!(
                                 shared.symtab.to_str(*name),
-                                "zfinish_jmp_cmp" | "zjump_by_off16"
+                                "zfinish_jmp_cmp"
+                                    | "zjump_by_off16"
+                                    | "zxdp_lookup"
+                                    | "zobserve_helper"
                             ) => {}
                         Event::ReadMem { .. } | Event::WriteMem { .. } => {
                             return Err("unexpected native memory event in typed XDP step".into());
@@ -177,12 +294,12 @@ impl NativeRelation {
                 }
             }
         }
-        Ok(Arc::new(Self {
+        Ok(Self {
             inputs,
             exits,
             events: trace_events,
             shared_prefixes,
-        }))
+        })
     }
 
     pub(super) fn apply<'a, T>(
@@ -200,7 +317,7 @@ impl NativeRelation {
         let input = freeze_frame(input);
         let mut results = Vec::new();
         let mut prefixes = HashMap::new();
-        for exit in &self.exits {
+        'exit: for exit in &self.exits {
             let (skip, start, mut values) = exit
                 .events
                 .iter()
@@ -216,6 +333,7 @@ impl NativeRelation {
                 .unwrap_or_else(|| (0, checkpoint.clone(), bindings.clone()));
             let ctx = smt::Context::new(smt::Config::new());
             let mut solver = Solver::from_checkpoint(&ctx, start);
+            let mut frame = unfreeze_frame(&input);
             for &id in &exit.events[skip..] {
                 let event = &self.events[id];
                 match event {
@@ -224,22 +342,21 @@ impl NativeRelation {
                         values.insert(*symbol, Value::Symbolic(fresh));
                     }
                     Event::Smt(Def::DefineConst(symbol, expr), _, loc) => {
-                        let expr = substitute(expr, &values)?;
-                        let value = match expr {
-                            Exp::Bits64(bits) => {
-                                Value::Bits(B129::new(bits.lower_u64(), bits.len()))
+                        let value = match evaluate(expr, &values, &mut solver, &mut frame, *loc) {
+                            Ok(value) => value,
+                            Err(_) if solver.check_sat(*loc) == SmtResult::Unsat => {
+                                continue 'exit;
                             }
-                            Exp::Bits(ref bits) if bits.len() <= 129 => {
-                                Value::Bits(wide_bits(bits).ok_or("invalid bitvector")?)
-                            }
-                            Exp::Bool(value) => Value::Bool(value),
-                            Exp::Var(native) => Value::Symbolic(native),
-                            expr => Value::Symbolic(solver.define_const(expr, *loc)),
+                            Err(error) => return Err(error),
                         };
                         values.insert(*symbol, value);
                     }
                     Event::Smt(Def::Assert(guard), _, loc) => {
-                        solver.add_with_location(Def::Assert(substitute(guard, &values)?), *loc);
+                        let guard = substitute(guard, &values)?;
+                        if guard == Exp::Bool(false) {
+                            continue 'exit;
+                        }
+                        solver.add_with_location(Def::Assert(guard), *loc);
                     }
                     Event::Smt(Def::DefineEnum(..), ..) => {}
                     Event::Smt(Def::DeclareFun(..), ..) => {
@@ -262,7 +379,6 @@ impl NativeRelation {
             let outcome = if let Some(detail) = &exit.fault {
                 Err(detail.clone())
             } else {
-                let mut frame = unfreeze_frame(&input);
                 for (&register, value) in &exit.frame_writes {
                     frame
                         .regs_mut()
@@ -274,6 +390,63 @@ impl NativeRelation {
         }
         Ok(results)
     }
+}
+
+/// Interpret the array operations of the fixed relation over the arrival's
+/// Sail storage. Indices retain the relation's full width and current guard.
+fn evaluate(
+    expression: &Exp<Sym>,
+    values: &HashMap<Sym, Value>,
+    solver: &mut Solver<B129>,
+    frame: &mut Frame<'_>,
+    loc: SourceLoc,
+) -> Result<Value, String> {
+    let location = |array: &Exp<Sym>, index: &Exp<Sym>, solver: &mut Solver<B129>| {
+        let Exp::Var(array) = array else {
+            return Err("expected a named Isla storage operand".to_string());
+        };
+        let value = values.get(array).ok_or("missing Isla storage binding")?;
+        let Value::Vector(bytes) = value else {
+            return Err("Isla storage binding is not a Sail vector".into());
+        };
+        let index = match substitute(index, values)? {
+            Exp::Bits64(bits) => Value::I128(i128::from(bits.lower_u64())),
+            Exp::Bits(bits) => Value::I128(i128_from_bits(&bits)),
+            Exp::Var(symbol) => Value::Symbolic(symbol),
+            expr => Value::Symbolic(solver.define_const(expr, loc)),
+        };
+        if let Value::I128(i) = index
+            && usize::try_from(i).ok().is_none_or(|i| i >= bytes.len())
+        {
+            return Err("Isla relation index outside its Sail vector".into());
+        }
+        Ok((value.clone(), index))
+    };
+    match expression {
+        Exp::Select(array, index) => {
+            let (value, index) = location(array, index, solver)?;
+            storage::read(value, index, solver, loc).map_err(|error| error.to_string())
+        }
+        Exp::Store(array, index, byte) => {
+            let (value, index) = location(array, index, solver)?;
+            let byte = scalar(substitute(byte, values)?, solver, loc)?;
+            storage::write(vec![value, index, byte], solver, frame, loc)
+                .map_err(|error| error.to_string())
+        }
+        _ => scalar(substitute(expression, values)?, solver, loc),
+    }
+}
+
+fn scalar(expr: Exp<Sym>, solver: &mut Solver<B129>, loc: SourceLoc) -> Result<Value, String> {
+    Ok(match expr {
+        Exp::Bits64(bits) => Value::Bits(B129::new(bits.lower_u64(), bits.len())),
+        Exp::Bits(ref bits) if bits.len() <= 129 => {
+            Value::Bits(wide_bits(bits).ok_or("invalid bitvector")?)
+        }
+        Exp::Bool(value) => Value::Bool(value),
+        Exp::Var(native) => Value::Symbolic(native),
+        expr => Value::Symbolic(solver.define_const(expr, loc)),
+    })
 }
 
 impl Slot {

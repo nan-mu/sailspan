@@ -420,7 +420,8 @@ fn both_arms_to_one_target_keep_distinct_instances_with_equal_state() {
         (0x71, 0x63, 0, 0),
         (0x15, 0x03, 0, 0), // PC 48: both outcomes land at PC 56.
         (0xb7, 0x03, 0, 0), // remove the only register containing the tested byte
-        (0x95, 0, 0, 0),    // PC 64
+        (0xb7, 0, 0, 0),    // initialize the return register
+        (0x95, 0, 0, 0),
     ]);
     let limits = Limits {
         packet_capacity: 1,
@@ -620,6 +621,14 @@ fn map_helper_and_read_keep_order_and_symbolic_packet_key() {
     assert_eq!(helper.id, 1);
     assert_eq!(helper.arg_width, 64);
     assert_eq!(helper.frame_bytes.len(), 512);
+    let bindings = helper.register_bindings.as_ref().unwrap();
+    assert!(matches!(bindings[0], ebpf::Register::Map(_)));
+    assert!(
+        matches!(bindings[1], ebpf::Register::Pointer(ref pointer) if pointer.object == ObjectId::Packet)
+    );
+    assert!(
+        matches!(bindings[5], ebpf::Register::Pointer(ref pointer) if pointer.object == ObjectId::Stack)
+    );
     assert_eq!(key_read.key.as_ref().unwrap().width, 4);
     for prefix in [call, key_read] {
         let global = &prefix.relation.global;
@@ -653,12 +662,15 @@ fn map_helper_and_read_keep_order_and_symbolic_packet_key() {
         let dirty = "ebpf_dirty_gprs";
         assert_eq!(
             crate::whole_model::as_u64(&node.input.global.state[dirty]),
-            Some(0)
+            Some(0x338)
         );
-        assert_eq!(crate::whole_model::as_u64(&global.state[dirty]), Some(0));
+        assert_eq!(
+            crate::whole_model::as_u64(&global.state[dirty]),
+            Some(0x338)
+        );
         assert_eq!(
             crate::whole_model::as_u64(&node.output.updates[dirty]),
-            Some(0x3e)
+            Some(0x23e)
         );
         assert!(!node.successors.is_empty());
         for &successor in &node.successors {

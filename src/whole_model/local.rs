@@ -495,12 +495,11 @@ impl<'a> Evaluator<'a, '_> {
                     &input.state,
                 )));
             }
-            if prepared.is_some()
-                && matches!(
-                    reg(&frame, name(self.shared, "xdp_uninitialized_read")?),
-                    Some(Value::Bool(true))
-                )
-            {
+            let uninitialized_read = name(self.shared, "xdp_uninitialized_read")
+                .ok()
+                .and_then(|id| reg(&frame, id))
+                .is_some_and(|value| matches!(value, Value::Bool(true)));
+            if uninitialized_read && self.inference_interface.is_some() {
                 let mut output = fail(
                     "private stack read uses uninitialized bytes".into(),
                     checkpoint,
@@ -588,6 +587,7 @@ impl<'a> Evaluator<'a, '_> {
                 }
             }
             let (provenance, access) = match &prepared {
+                Some((provenance, _)) if uninitialized_read => (Some((*provenance).clone()), None),
                 Some((provenance, prepared)) => match provenance.advance(
                     prepared,
                     self.shared,
@@ -773,6 +773,7 @@ impl<'a> Evaluator<'a, '_> {
                     self.shared,
                     value,
                     state.get("xdp_stack_initialized").map(Arc::as_ref),
+                    input.provenance.as_ref(),
                 )?;
                 let mut fields = BTreeMap::from([("helper_id".into(), bv(site.id, 64))]);
                 for (index, value) in site.arguments.iter().enumerate() {

@@ -1,5 +1,9 @@
 //! Export the typed Sail helper snapshot separately from logical observations.
-use super::{Frame, State, Value, as_u64, ebpf::MemoryKey, name, reg};
+use super::{
+    Frame, State, Value, as_u64,
+    ebpf::{MemoryKey, Register, Registers},
+    name, reg,
+};
 use crate::{
     equivalence::HelperCallSite,
     relation::{value_expr, value_smt},
@@ -15,6 +19,8 @@ pub struct HelperSnapshot {
     pub frame_top: u64,
     pub frame_bytes: Vec<Value>,
     pub frame_initialized: Option<Vec<Value>>,
+    /// Provenance of R1–R5 and R10 at entry to the eBPF helper.
+    pub register_bindings: Option<[Register; 6]>,
 }
 
 /// The successful map-key read from the native helper trace.
@@ -41,7 +47,7 @@ impl HelperRead {
 pub(super) fn snapshot(shared: &State, frame: &Frame, pc: u64) -> Result<HelperCallSite, String> {
     let site =
         reg(frame, name(shared, "xdp_helper_site")?).ok_or("missing Sail helper call site")?;
-    let site = native_snapshot(shared, site, None)?;
+    let site = native_snapshot(shared, site, None, None)?;
     Ok(HelperCallSite {
         pc,
         id: site.id,
@@ -65,6 +71,7 @@ pub(super) fn native_snapshot(
     shared: &State,
     site: &Value,
     initialized: Option<&Value>,
+    registers: Option<&Registers>,
 ) -> Result<HelperSnapshot, String> {
     let concrete = |value, key| {
         as_u64(field(shared, value, key)?)
@@ -116,6 +123,9 @@ pub(super) fn native_snapshot(
         frame_top: top,
         frame_bytes,
         frame_initialized,
+        register_bindings: registers.map(|registers| {
+            [1, 2, 3, 4, 5, 10].map(|index| registers.binding(index).unwrap().clone())
+        }),
     })
 }
 

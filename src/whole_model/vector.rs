@@ -7,7 +7,7 @@ use isla_lib::{
     executor::LocalFrame,
     ir::{Def, Instr, Name, Ty, Val},
     primop::vector_update,
-    primop_util::smt_value,
+    primop_util::{smt_i128, smt_value},
     smt::{
         SmtResult, Solver, Sym,
         smtlib::{self, Exp, bits64},
@@ -21,6 +21,7 @@ use super::{MAX_PACKET_LENGTH, storage};
 pub(super) fn install(
     defs: &mut [Def<Name, B129>],
     array_packet: bool,
+    formal_storage: bool,
     storage_consumers: &[Name],
 ) {
     let byte_vector =
@@ -76,6 +77,7 @@ pub(super) fn install(
                     let op = match (byte_access.contains(id), storage) {
                         (true, true) => packet_lookup::<true>,
                         (true, false) => packet_lookup::<false>,
+                        (false, true) if formal_storage => formal_lookup,
                         (false, true) => storage::read,
                         (false, false) => lookup,
                     };
@@ -88,11 +90,54 @@ pub(super) fn install(
                     };
                     *instr = Instr::PrimopVariadic(dst.clone(), op, args.clone(), *loc);
                 } else if storage && storage_update.contains(id) {
-                    *instr = Instr::PrimopVariadic(dst.clone(), storage::write, args.clone(), *loc);
+                    let op = if formal_storage {
+                        formal_update
+                    } else {
+                        storage::write
+                    };
+                    *instr = Instr::PrimopVariadic(dst.clone(), op, args.clone(), *loc);
                 }
             }
         }
     }
+}
+
+fn formal_index(index: &Val<B129>, loc: SourceLoc) -> Result<Box<Exp<Sym>>, ExecError> {
+    match *index {
+        Val::I128(index) => Ok(Box::new(smt_i128(index))),
+        Val::Symbolic(index) => Ok(Box::new(Exp::Var(index))),
+        _ => Err(ExecError::Type("expected Sail storage index".into(), loc)),
+    }
+}
+
+fn formal_lookup(
+    vector: Val<B129>,
+    index: Val<B129>,
+    solver: &mut Solver<B129>,
+    loc: SourceLoc,
+) -> Result<Val<B129>, ExecError> {
+    let Val::Symbolic(array) = vector else {
+        return storage::read(vector, index, solver, loc);
+    };
+    let expression = Exp::Select(Box::new(Exp::Var(array)), formal_index(&index, loc)?);
+    Ok(Val::Symbolic(solver.define_const(expression, loc)))
+}
+
+fn formal_update(
+    args: Vec<Val<B129>>,
+    solver: &mut Solver<B129>,
+    frame: &mut LocalFrame<B129>,
+    loc: SourceLoc,
+) -> Result<Val<B129>, ExecError> {
+    let [Val::Symbolic(array), index, value] = args.as_slice() else {
+        return storage::write(args, solver, frame, loc);
+    };
+    let expression = Exp::Store(
+        Box::new(Exp::Var(*array)),
+        formal_index(index, loc)?,
+        Box::new(smt_value(value, loc)?),
+    );
+    Ok(Val::Symbolic(solver.define_const(expression, loc)))
 }
 
 /// Only ranked execution of the reviewed IR installs an array symbol in the
