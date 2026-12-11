@@ -2,9 +2,40 @@
 use super::{Frame, State, Value, as_u64, name, reg};
 use crate::{equivalence::HelperCallSite, relation::value_expr};
 
+#[derive(Clone, Debug)]
+pub struct HelperSnapshot {
+    pub id: u64,
+    pub arg_width: u64,
+    pub arguments: [Value; 5],
+    pub frame_base: u64,
+    pub frame_top: u64,
+    pub frame_bytes: Vec<Value>,
+}
+
 pub(super) fn snapshot(shared: &State, frame: &Frame, pc: u64) -> Result<HelperCallSite, String> {
     let site =
         reg(frame, name(shared, "xdp_helper_site")?).ok_or("missing Sail helper call site")?;
+    let site = native_snapshot(shared, site)?;
+    Ok(HelperCallSite {
+        pc,
+        id: site.id,
+        arg_width: site.arg_width,
+        arguments: site
+            .arguments
+            .iter()
+            .map(value_expr)
+            .collect::<Result<_, _>>()?,
+        frame_base: site.frame_base,
+        frame_top: site.frame_top,
+        frame_bytes: site
+            .frame_bytes
+            .iter()
+            .map(value_expr)
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+pub(super) fn native_snapshot(shared: &State, site: &Value) -> Result<HelperSnapshot, String> {
     let concrete = |value, key| {
         as_u64(field(shared, value, key)?)
             .ok_or_else(|| format!("non-concrete Sail helper field {key}"))
@@ -24,25 +55,22 @@ pub(super) fn snapshot(shared: &State, frame: &Frame, pc: u64) -> Result<HelperC
     let frame_bytes = bytes
         .get(index(base)?..index(top)?)
         .ok_or("Sail helper frame is outside its backing object")?
-        .iter()
-        .map(value_expr)
-        .collect::<Result<_, _>>()?;
+        .to_vec();
     let Value::Vector(arguments) = field(shared, site, "args")? else {
         return Err("Sail helper site has no arguments".into());
     };
-    if arguments.len() != 5 {
-        return Err("Sail helper site must carry five ABI argument slots".into());
-    }
-    let arguments = arguments.iter().map(value_expr).collect::<Result<_, _>>()?;
+    let arguments: &[Value; 5] = arguments
+        .as_slice()
+        .try_into()
+        .map_err(|_| "Sail helper site must carry five ABI argument slots")?;
     let width = concrete(site, "arg_width")?;
     if !matches!(width, 32 | 64) {
         return Err("unrecognized Sail helper argument width".into());
     }
-    Ok(HelperCallSite {
-        pc,
+    Ok(HelperSnapshot {
         id: concrete(site, "id")?,
         arg_width: width,
-        arguments,
+        arguments: arguments.clone(),
         frame_base: base,
         frame_top: top,
         frame_bytes,

@@ -29,12 +29,14 @@ mod relations;
 #[cfg(test)]
 #[path = "inference/tests.rs"]
 mod tests;
+pub use crate::whole_model::helper::HelperSnapshot;
 pub use graph::{
     Address, Arm, BaseTask, Candidate, Edge, Migration, SailInstruction, SailInterface, Source,
     SourceGraph,
 };
+use relations::Definitions;
 pub(super) use relations::Entities;
-use relations::{Definitions, suffix};
+pub(super) use relations::suffix;
 pub use relations::{Expression, GlobalRelation, GlobalSymbol, InputRelation, OutputRelation};
 
 pub type InstanceId = usize;
@@ -87,13 +89,14 @@ pub struct Pending {
     pub condition: OutputRelation,
 }
 
-/// The event and the relation at the end of the Sail step that emitted it.
+/// The event and its relation at the Sail prefix that emitted it.
 pub struct Occurrence {
     pub reference: ObservationRef,
     pub pc: Address,
     pub ordinal: usize,
     pub event: NativeObservation,
     pub key: Option<MemoryKey>,
+    pub helper: Option<HelperSnapshot>,
     pub relation: OutputRelation,
 }
 
@@ -340,11 +343,23 @@ fn bind_exit<'a>(
                 observations.push(Arc::clone(occurrence));
                 continue;
             }
-            let relation = OutputRelation::compose(
+            let checkpoint = &local.snapshot.checkpoint;
+            let events = match &local.snapshot.cut {
+                Some((full, trailing)) => {
+                    let events = suffix(input.global.checkpoint(), full)?;
+                    events
+                        .get(*trailing..)
+                        .ok_or("invalid observation cut")?
+                        .to_vec()
+                }
+                None => suffix(input.global.checkpoint(), checkpoint)?,
+            };
+            let relation = OutputRelation::compose_prefix(
                 *scope,
                 &mut bindings.definitions,
                 input,
-                &local.snapshot.checkpoint,
+                checkpoint,
+                &events,
                 local
                     .snapshot
                     .state
@@ -354,7 +369,8 @@ fn bind_exit<'a>(
                 local.snapshot.state.provenance.as_ref(),
                 [&local.event],
                 &[],
-            )?;
+            )
+            .map_err(|detail| format!("{} at {:#x}: {detail}", local.event.kind, local.pc))?;
             let occurrence = Arc::new(Occurrence {
                 reference: ObservationRef {
                     instance: id,
@@ -364,6 +380,7 @@ fn bind_exit<'a>(
                 ordinal: local.ordinal,
                 event: local.event.clone(),
                 key: local.key.clone(),
+                helper: local.helper.clone(),
                 relation,
             });
             bindings

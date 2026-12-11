@@ -53,6 +53,7 @@ struct helper_call_site = {
 register xdp_helper_logical_count : bits(8) = 0x00
 register xdp_helper_logical_args : vector(5, bits(64))
 register xdp_helper_site : helper_call_site
+register xdp_helper_key : bits(32) = 0x00000000
 
 function xdp_emit(k : bits(8), o : bits(64), n : int, v : bits(64)) -> unit =
   xdp_event = struct {kind = k, offset = o, width = get_slice_int(8,n,0), value = v, map_id = sail_zeros(64), key = sail_zeros(32)}
@@ -201,6 +202,7 @@ function xdp_lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
     }
   } else key = xdp_access_object(key_addr,4,false,sail_zeros(64),word,obj)[31..0];
   if xdp_event.kind != 0x00 then return(sail_zeros(64));
+  xdp_helper_key = key;
   var ptr : bits(64) = sail_zeros(64);
   if xdp_map_is_array then {
     if unsigned(key) < unsigned(xdp_map_entries) then

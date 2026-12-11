@@ -603,14 +603,42 @@ fn map_helper_and_read_keep_order_and_symbolic_packet_key() {
     let calls = forest.query("helper_call");
     let lookups = forest.query("map_lookup");
     let reads = forest.query("map_read");
-    assert!(!calls.leaves.is_empty());
-    assert_eq!(calls.leaves.len(), lookups.leaves.len());
+    let key_reads =
+        forest.query_where(|_, event| event.pc == 72 && event.event.kind == "packet_read");
+    assert_eq!(calls.leaves.len(), 1);
+    assert_eq!(key_reads.leaves.len(), 1);
+    assert_eq!(lookups.leaves.len(), 2);
     assert_eq!(reads.leaves.len(), 1);
-    for (&call, &lookup) in calls.leaves.iter().zip(&lookups.leaves) {
-        assert_eq!(call.instance, lookup.instance);
-        assert_eq!(call.event + 1, lookup.event);
+    let call = forest.occurrence(calls.leaves[0]).unwrap();
+    let key_read = forest.occurrence(key_reads.leaves[0]).unwrap();
+    assert_eq!(call.ordinal, 0);
+    assert_eq!(key_read.ordinal, 1);
+    let helper = call.helper.as_ref().unwrap();
+    assert_eq!(helper.id, 1);
+    assert_eq!(helper.arg_width, 64);
+    assert_eq!(helper.frame_bytes.len(), 512);
+    assert_eq!(key_read.key.as_ref().unwrap().width, 4);
+    for prefix in [call, key_read] {
+        let global = &prefix.relation.global;
+        let active = predicate(&global.original["map_present_0"]);
+        for present in [0, 1] {
+            assert!(matches!(
+                global
+                    .check(&eq(active.clone(), bits64(present, 1)))
+                    .unwrap(),
+                SmtResult::Sat
+            ));
+        }
+    }
+    for &lookup in &lookups.leaves {
         let node = &forest.instances[lookup.instance];
         let occurrence = forest.occurrence(lookup).unwrap();
+        assert_eq!(occurrence.ordinal, 2);
+        let history = forest.history(lookup).unwrap();
+        assert_eq!(
+            &history[history.len() - 3..],
+            &[call.reference, key_read.reference, lookup]
+        );
         let event = &occurrence.event;
         let global = &occurrence.relation.global;
         for relation in [&node.input.global, global, &node.output.global] {
@@ -624,7 +652,7 @@ fn map_helper_and_read_keep_order_and_symbolic_packet_key() {
             crate::whole_model::as_u64(&node.input.global.state[dirty]),
             Some(0)
         );
-        assert_eq!(crate::whole_model::as_u64(&global.state[dirty]), Some(0x3e));
+        assert_eq!(crate::whole_model::as_u64(&global.state[dirty]), Some(0));
         assert_eq!(
             crate::whole_model::as_u64(&node.output.updates[dirty]),
             Some(0x3e)
@@ -652,10 +680,10 @@ fn map_helper_and_read_keep_order_and_symbolic_packet_key() {
         let key = bytes
             .reduce(|hi, lo| Expression::Concat(Box::new(hi), Box::new(lo)))
             .unwrap();
-        proves(global, eq(predicate(&event.fields["key"]), key));
-        assert_eq!(
-            forest.observation(call).unwrap().fields["key"],
-            event.fields["key"]
+        proves(global, eq(predicate(&event.fields["key"]), key.clone()));
+        proves(
+            &key_read.relation.global,
+            eq(predicate(&key_read.event.fields["value"]), key),
         );
     }
     let history = forest.history(reads.leaves[0]).unwrap();

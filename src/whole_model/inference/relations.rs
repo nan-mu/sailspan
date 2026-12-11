@@ -166,11 +166,35 @@ impl OutputRelation {
         accesses: &[BoundAccess],
     ) -> Result<Self, String> {
         let events = suffix(input.global.checkpoint(), checkpoint)?;
+        Self::compose_prefix(
+            scope,
+            definitions_by_event,
+            input,
+            checkpoint,
+            &events,
+            state_values,
+            provenance,
+            observations,
+            accesses,
+        )
+    }
+
+    pub(super) fn compose_prefix<'obs>(
+        scope: usize,
+        definitions_by_event: &mut Definitions,
+        input: &InputRelation,
+        checkpoint: &Checkpoint<B129>,
+        events: &[&Event<B129>],
+        state_values: impl IntoIterator<Item = (&'static str, Arc<Value>)>,
+        provenance: Option<&Registers>,
+        observations: impl IntoIterator<Item = &'obs NativeObservation>,
+        accesses: &[BoundAccess],
+    ) -> Result<Self, String> {
         let mut mapping = input.mapping.clone();
         let mut definitions = Vec::new();
         let mut guards = Vec::new();
         let mut expressions = HashMap::new();
-        for event in events.into_iter().rev() {
+        for &event in events.iter().rev() {
             let Event::Smt(def, ..) = event else { continue };
             if let Some(native) = symbol(event) {
                 match mapping.entry(native) {
@@ -291,7 +315,7 @@ fn symbol(event: &Event<B129>) -> Option<Sym> {
     }
 }
 
-pub(super) fn suffix<'a>(
+pub(in crate::whole_model::local) fn suffix<'a>(
     input: &Checkpoint<B129>,
     output: &'a Checkpoint<B129>,
 ) -> Result<Vec<&'a Event<B129>>, String> {
@@ -346,6 +370,17 @@ impl Entities {
         self.read(frame)
             .map(|(key, value)| (key, Arc::new(value.clone())))
             .collect()
+    }
+
+    pub(in crate::whole_model::local) fn apply_write(
+        &self,
+        state: &mut BTreeMap<&'static str, Arc<Value>>,
+        register: Name,
+        value: &Value,
+    ) {
+        if let Some(&(key, _)) = self.registers.iter().find(|&&(_, id)| id == register) {
+            state.insert(key, Arc::new(value.clone()));
+        }
     }
 
     /// The checkpoint and evaluated ABI frame must both be those represented

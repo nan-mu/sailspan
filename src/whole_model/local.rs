@@ -6,13 +6,13 @@ use isla_lib::{
     bitvector::b129::B129,
     executor::TaskState,
     ir::Name,
-    smt::{self, Checkpoint, SmtResult, Solver},
+    smt::{self, Checkpoint, Event, SmtResult, Solver},
     source_loc::SourceLoc,
 };
 
 use super::{
     Frame, Limits, NativeObservation, State, Value, as_u64, bv,
-    ebpf::{BoundAccess, Direction, MemoryKey, ObjectId, Registers},
+    ebpf::{BoundAccess, Direction, LogicalObject, MemoryKey, ObjectId, Registers},
     image::{Image, Region},
     name, observation, reg,
 };
@@ -107,11 +107,15 @@ struct LocalObservation {
     ordinal: usize,
     event: NativeObservation,
     key: Option<MemoryKey>,
+    helper: Option<super::helper::HelperSnapshot>,
     snapshot: Arc<ObservationState>,
 }
 
 struct ObservationState {
     checkpoint: Checkpoint<B129>,
+    /// The native trace and the number of events after the observation retain
+    /// the identity of shared definitions when the prefix is replayed.
+    cut: Option<(Checkpoint<B129>, usize)>,
     state: RelationState,
 }
 
@@ -428,6 +432,8 @@ impl<'a> Evaluator<'a, '_> {
             None => None,
         };
         let prefix = fresh_domains::sat_prefix(&input.state.checkpoint);
+        let helper = self.inference_interface.is_some() && word as u8 == 0x85;
+        let mut helper_prefixes = BTreeMap::new();
         let outcomes = collect_model(
             self.shared,
             &input.state.frame,
@@ -442,16 +448,33 @@ impl<'a> Evaluator<'a, '_> {
                 } else {
                     solver.check_sat(SourceLoc::unknown())
                 };
-                match status {
-                    SmtResult::Unsat => return Ok(None),
-                    SmtResult::Unknown => {
-                        return Ok(Some(fail(
-                            "Isla solver returned unknown".into(),
-                            smt::checkpoint(solver),
-                            &input.state,
-                        )));
-                    }
-                    SmtResult::Sat => {}
+                if status == SmtResult::Unsat {
+                    return Ok(None);
+                }
+                let checkpoint = smt::checkpoint(solver);
+                let helper_observations = if helper && status != SmtResult::Unsat {
+                    self.helper_observations(
+                        address,
+                        location,
+                        &input.state,
+                        &checkpoint,
+                        status,
+                        &mut helper_prefixes,
+                    )?
+                } else {
+                    Vec::new()
+                };
+                let fail = |detail, checkpoint, state: &MachineState<'a>| {
+                    let mut output = fail(detail, checkpoint, state);
+                    output.native_observations = helper_observations.clone();
+                    output
+                };
+                if status == SmtResult::Unknown {
+                    return Ok(Some(fail(
+                        "Isla solver returned unknown".into(),
+                        checkpoint,
+                        &input.state,
+                    )));
                 }
                 observe(&input.state, solver)?;
                 let (ret, frame) = match outcome {
@@ -542,7 +565,6 @@ impl<'a> Evaluator<'a, '_> {
                         }
                     }
                 }
-                let checkpoint = smt::checkpoint(solver);
                 let (provenance, access) = match &prepared {
                     Some((provenance, prepared)) => match provenance.advance(
                         prepared,
@@ -561,19 +583,26 @@ impl<'a> Evaluator<'a, '_> {
                     .map(|(event, _)| event.render())
                     .collect::<Result<_, _>>()?;
                 let terminal = native.iter().any(|(_, terminal)| *terminal);
-                let mut native_observations = Vec::new();
+                let mut native_observations = helper_observations.clone();
                 if let Some(entities) = self.inference_interface {
+                    if helper {
+                        native.retain(|(event, _)| {
+                            !matches!(event.kind, "helper_call" | "map_lookup")
+                        });
+                    }
                     if let Some(event) = access.as_ref().and_then(inference_read) {
                         native.push((event, false));
                     }
                     if !native.is_empty() {
                         let snapshot = Arc::new(ObservationState {
                             checkpoint: checkpoint.clone(),
+                            cut: None,
                             state: RelationState {
                                 entities: entities.snapshot(&frame),
                                 provenance: provenance.clone(),
                             },
                         });
+                        let first = native_observations.len();
                         native_observations.extend(native.into_iter().enumerate().map(
                             |(ordinal, (event, _))| {
                                 let key = match event.kind {
@@ -586,9 +615,10 @@ impl<'a> Evaluator<'a, '_> {
                                 };
                                 Arc::new(LocalObservation {
                                     pc: address,
-                                    ordinal,
+                                    ordinal: first + ordinal,
                                     event,
                                     key,
+                                    helper: None,
                                     snapshot: Arc::clone(&snapshot),
                                 })
                             },
@@ -641,6 +671,120 @@ impl<'a> Evaluator<'a, '_> {
             ));
         }
         Ok(exits)
+    }
+
+    fn helper_observations(
+        &self,
+        pc: u64,
+        location: u64,
+        input: &MachineState<'a>,
+        full: &Checkpoint<B129>,
+        status: SmtResult,
+        shared_prefixes: &mut BTreeMap<*const Event<B129>, Arc<LocalObservation>>,
+    ) -> Result<Vec<Arc<LocalObservation>>, String> {
+        let entities = self.inference_interface.expect("inference helper");
+        let site_reg = name(self.shared, "xdp_helper_site")?;
+        let key_reg = name(self.shared, "xdp_helper_key")?;
+        let offset_reg = name(self.shared, "xdp_object_offset")?;
+        let object = reg(&input.frame, name(self.shared, "xdp_ebpf_object")?).and_then(as_u64);
+        let events = inference::suffix(input.checkpoint(), full)?;
+        let ctx = smt::Context::new(smt::Config::new());
+        let mut solver = Solver::from_checkpoint(&ctx, input.checkpoint.clone());
+        let mut state = entities.snapshot(&input.frame);
+        let mut offset = None;
+        let mut observations = Vec::new();
+        for (index, &event) in events.iter().rev().enumerate() {
+            if matches!(event, Event::Smt(..)) {
+                solver.add_event(event.clone());
+            }
+            let Event::WriteReg(register, path, value) = event else {
+                continue;
+            };
+            if !path.is_empty() {
+                continue;
+            }
+            entities.apply_write(&mut state, *register, value);
+            if *register == offset_reg {
+                offset = Some(value);
+            }
+            let address = std::ptr::from_ref(event);
+            if let Some(observation) = shared_prefixes.get(&address) {
+                observations.push(Arc::clone(observation));
+                continue;
+            }
+            let (event, key, helper) = if *register == site_reg {
+                let site = super::helper::native_snapshot(self.shared, value)?;
+                let mut fields = BTreeMap::from([("helper_id".into(), bv(site.id, 64))]);
+                for (index, value) in site.arguments.iter().enumerate() {
+                    fields.insert(format!("r{}", index + 1), value.clone());
+                }
+                (
+                    NativeObservation {
+                        kind: "helper_call",
+                        file_offset: location,
+                        fields,
+                    },
+                    None,
+                    Some(site),
+                )
+            } else if *register == key_reg {
+                let (kind, object) = match object {
+                    Some(1) => ("packet_read", LogicalObject::Packet),
+                    Some(4) => ("rodata_read", LogicalObject::ReadOnly),
+                    _ => continue,
+                };
+                let offset = offset
+                    .ok_or("helper key read has no Sail object offset")?
+                    .clone();
+                let fields = BTreeMap::from([
+                    ("offset".into(), offset.clone()),
+                    ("width".into(), bv(4, 8)),
+                    ("value".into(), value.clone()),
+                ]);
+                (
+                    NativeObservation {
+                        kind,
+                        file_offset: location,
+                        fields,
+                    },
+                    Some(MemoryKey {
+                        object,
+                        start: offset,
+                        width: 4,
+                    }),
+                    None,
+                )
+            } else if *register == self.events[1] {
+                let Some((result, _)) = observation(self.shared, Some(value), location)? else {
+                    continue;
+                };
+                (result, None, None)
+            } else {
+                continue;
+            };
+            if status != SmtResult::Sat && solver.check_sat(SourceLoc::unknown()) != SmtResult::Sat
+            {
+                continue;
+            }
+            let observation = Arc::new(LocalObservation {
+                pc,
+                ordinal: observations.len(),
+                event,
+                key,
+                helper,
+                snapshot: Arc::new(ObservationState {
+                    checkpoint: smt::checkpoint(&mut solver),
+                    cut: Some((full.clone(), events.len() - index - 1)),
+                    state: RelationState {
+                        entities: state.clone(),
+                        provenance: input.provenance.clone(),
+                    },
+                }),
+            });
+            shared_prefixes.insert(address, Arc::clone(&observation));
+            observations.push(observation);
+        }
+        Ok(observations)
     }
 }
 
