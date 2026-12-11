@@ -222,6 +222,45 @@ pub struct BoundAccess {
     pub key: Option<Value>,
 }
 
+/// The map business key identifies a value object and is captured by lookup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LogicalObject {
+    Packet,
+    Context,
+    Stack,
+    ReadOnly,
+    MapValue { id: u64, business_key: Value },
+}
+
+/// A byte interval [start, start + width) in a logical object. The start is
+/// a native value in the associated checkpoint, signed for the stack frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryKey {
+    pub object: LogicalObject,
+    pub start: Value,
+    pub width: u8,
+}
+
+impl BoundAccess {
+    pub fn memory_key(&self) -> Option<MemoryKey> {
+        let object = match self.object {
+            ObjectId::Packet => LogicalObject::Packet,
+            ObjectId::Context => LogicalObject::Context,
+            ObjectId::Stack => LogicalObject::Stack,
+            ObjectId::ReadOnly => LogicalObject::ReadOnly,
+            ObjectId::MapValue(id) => LogicalObject::MapValue {
+                id,
+                business_key: self.key.clone()?,
+            },
+        };
+        Some(MemoryKey {
+            object,
+            start: self.offset.clone(),
+            width: self.rule.width,
+        })
+    }
+}
+
 #[derive(Clone)]
 struct Pointer {
     object: ObjectId,

@@ -494,6 +494,50 @@ fn dynamic_offset_preserves_original_byte_dependence_through_exit() {
         (ObjectId::Packet, 8)
     );
     assert_eq!(access.variable_offset[0].register, 2);
+    let reads = forest.query("packet_read");
+    let occurrence = reads
+        .leaves
+        .iter()
+        .find_map(|&leaf| {
+            let occurrence = forest.occurrence(leaf)?;
+            (occurrence.pc == 64).then_some(occurrence)
+        })
+        .expect("the indirect byte load is an external occurrence");
+    let key = occurrence.key.as_ref().unwrap();
+    assert_eq!(
+        (occurrence.ordinal, key.object.clone(), key.width),
+        (0, ebpf::LogicalObject::Packet, 1)
+    );
+    let at_read = &occurrence.relation.global;
+    let byte_at_read = |i| predicate(&at_read.original[&format!("packet_{i}")]);
+    let low = Expression::Extract(0, 0, Box::new(byte_at_read(0)));
+    let first = eq(low, bits64(0, 1));
+    proves(
+        at_read,
+        eq(
+            predicate(&key.start),
+            Expression::Ite(
+                Box::new(first.clone()),
+                Box::new(bits64(8, 64)),
+                Box::new(bits64(9, 64)),
+            ),
+        ),
+    );
+    let value = predicate(&occurrence.event.fields["value"]);
+    proves(
+        at_read,
+        eq(
+            value,
+            Expression::ZeroExtend(
+                56,
+                Box::new(Expression::Ite(
+                    Box::new(first),
+                    Box::new(byte_at_read(8)),
+                    Box::new(byte_at_read(9)),
+                )),
+            ),
+        ),
+    );
     assert_eq!(read.output.o.len(), read.output.p.len());
     assert!(!read.output.p.is_empty());
     assert!(
@@ -642,9 +686,11 @@ fn one_observation_prefix_is_shared_before_two_helper_outcomes() {
     assert!(Arc::ptr_eq(&first.input, &second.input));
     assert!(Arc::ptr_eq(&first.observations[0], &second.observations[0]));
     let prefix = forest.occurrence(*write).unwrap();
+    let prefix_history = forest.history(*write).unwrap();
+    assert_eq!(prefix_history.last(), Some(write));
     for lookup in lookups.leaves {
         let node = &forest.instances[lookup.instance];
-        assert_eq!(forest.history(lookup).unwrap().first(), Some(write));
+        assert!(forest.history(lookup).unwrap().starts_with(&prefix_history));
         let occurrence = forest.occurrence(lookup).unwrap();
         assert!(prefix.relation.guards.len() < occurrence.relation.guards.len());
         for (id, symbol) in &prefix.relation.mapping {
@@ -673,11 +719,10 @@ fn one_observation_prefix_is_shared_before_two_helper_outcomes() {
             eq(Expression::Extract(7, 0, Box::new(key)), bits64(0x33, 8)),
         );
     }
-    assert_eq!(forest.history(*write), Some(vec![*write]));
     let finish = forest.query("finish");
     assert_eq!(finish.leaves.len(), 2);
     for leaf in finish.leaves {
-        assert_eq!(forest.history(leaf).unwrap().first(), Some(write));
+        assert!(forest.history(leaf).unwrap().starts_with(&prefix_history));
     }
 }
 

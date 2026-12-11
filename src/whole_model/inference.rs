@@ -16,7 +16,7 @@ use crate::{
     whole_model::{
         Binding, InitialMode, Limits, MAX_PACKET_LENGTH, NativeObservation, State, Value, bv,
         checked_image,
-        ebpf::{self, BoundAccess},
+        ebpf::{self, BoundAccess, MemoryKey},
         image::Image,
         inputs, name, panic_detail, reg, with_initial,
     },
@@ -90,7 +90,10 @@ pub struct Pending {
 /// The event and the relation at the end of the Sail step that emitted it.
 pub struct Occurrence {
     pub reference: ObservationRef,
+    pub pc: Address,
+    pub ordinal: usize,
     pub event: NativeObservation,
+    pub key: Option<MemoryKey>,
     pub relation: OutputRelation,
 }
 
@@ -357,7 +360,10 @@ fn bind_exit<'a>(
                     instance: id,
                     event: observations.len(),
                 },
+                pc: local.pc,
+                ordinal: local.ordinal,
                 event: local.event.clone(),
+                key: local.key.clone(),
                 relation,
             });
             bindings

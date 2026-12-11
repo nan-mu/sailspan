@@ -12,7 +12,7 @@ use isla_lib::{
 
 use super::{
     Frame, Limits, NativeObservation, State, Value, as_u64, bv,
-    ebpf::{BoundAccess, Registers},
+    ebpf::{BoundAccess, Direction, MemoryKey, ObjectId, Registers},
     image::{Image, Region},
     name, observation, reg,
 };
@@ -104,7 +104,9 @@ struct LocalOutput<'a> {
 
 struct LocalObservation {
     pc: u64,
+    ordinal: usize,
     event: NativeObservation,
+    key: Option<MemoryKey>,
     snapshot: Arc<ObservationState>,
 }
 
@@ -560,23 +562,38 @@ impl<'a> Evaluator<'a, '_> {
                     .collect::<Result<_, _>>()?;
                 let terminal = native.iter().any(|(_, terminal)| *terminal);
                 let mut native_observations = Vec::new();
-                if let Some(entities) = self.inference_interface
-                    && !native.is_empty()
-                {
-                    let snapshot = Arc::new(ObservationState {
-                        checkpoint: checkpoint.clone(),
-                        state: RelationState {
-                            entities: entities.snapshot(&frame),
-                            provenance: provenance.clone(),
-                        },
-                    });
-                    native_observations.extend(native.into_iter().map(|(event, _)| {
-                        Arc::new(LocalObservation {
-                            pc: address,
-                            event,
-                            snapshot: Arc::clone(&snapshot),
-                        })
-                    }));
+                if let Some(entities) = self.inference_interface {
+                    if let Some(event) = access.as_ref().and_then(inference_read) {
+                        native.push((event, false));
+                    }
+                    if !native.is_empty() {
+                        let snapshot = Arc::new(ObservationState {
+                            checkpoint: checkpoint.clone(),
+                            state: RelationState {
+                                entities: entities.snapshot(&frame),
+                                provenance: provenance.clone(),
+                            },
+                        });
+                        native_observations.extend(native.into_iter().enumerate().map(
+                            |(ordinal, (event, _))| {
+                                let key = match event.kind {
+                                    "packet_read" | "packet_write" | "context_read"
+                                    | "context_write" | "rodata_read" | "map_read"
+                                    | "map_write" => {
+                                        access.as_ref().and_then(BoundAccess::memory_key)
+                                    }
+                                    _ => None,
+                                };
+                                Arc::new(LocalObservation {
+                                    pc: address,
+                                    ordinal,
+                                    event,
+                                    key,
+                                    snapshot: Arc::clone(&snapshot),
+                                })
+                            },
+                        ));
+                    }
                 }
                 let transfer = if terminal {
                     let packet_exit = match &self.packet {
@@ -625,6 +642,28 @@ impl<'a> Evaluator<'a, '_> {
         }
         Ok(exits)
     }
+}
+
+fn inference_read(access: &BoundAccess) -> Option<NativeObservation> {
+    if access.rule.direction != Direction::Read {
+        return None;
+    }
+    let data = access.data.as_ref()?;
+    let kind = match access.object {
+        ObjectId::Packet => "packet_read",
+        ObjectId::Context => "context_read",
+        ObjectId::ReadOnly => "rodata_read",
+        ObjectId::Stack | ObjectId::MapValue(_) => return None,
+    };
+    Some(NativeObservation {
+        kind,
+        file_offset: access.file_offset,
+        fields: BTreeMap::from([
+            ("offset".into(), access.offset.clone()),
+            ("width".into(), bv(u64::from(access.rule.width), 8)),
+            ("value".into(), data.clone()),
+        ]),
+    })
 }
 
 pub(super) struct Traversal {
