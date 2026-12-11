@@ -32,9 +32,13 @@ gzip -dc just_tx-jit.json.gz > just_tx-jit.result.json
 ./sailspan replay just_tx-jit.pair.json just_tx-jit.result.json
 ```
 
-### Strict release acceptance
+### Formal release acceptance
 
-Run the acceptance checker from the repository root with the trusted verifier
+The release ledger checks the original archive bytes, ABI, original domains and machine-bound proof receipts. Run `python3 scripts/release_ledger.py check ARCHIVES results/v0.1.3 --binary TRUSTED_CLI --support SUPPORT --generated GENERATED` from the repository root. A pending original pair or short control gives exit status 1. [Execution and recovery](../../../../docs/release-ledger.md) · [Per-row results and reports](../../../../results/v0.1.3/)
+
+### Historical symbolic matrix audit
+
+Run the historical symbolic auditor from the repository root with the trusted verifier
 and Z3 used to generate the matrix. The checker reconstructs the pinned inputs
 in a fresh directory, checks the archived inputs against them, and compares the
 submitted evidence with newly generated reports and certificates. Each
