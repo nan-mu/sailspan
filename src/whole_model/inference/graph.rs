@@ -8,7 +8,7 @@ use crate::whole_model::ebpf::AccessRule;
 pub type Address = u64;
 
 /// One executable fragment of the linked Sail instruction stream.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct SailInstruction {
     pub pc: Address,
     pub file_offset: u64,

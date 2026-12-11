@@ -29,6 +29,7 @@ mod relations;
 #[cfg(test)]
 #[path = "inference/tests.rs"]
 mod tests;
+pub use super::native::{NativeExit, NativeRelation, Slot};
 pub use crate::whole_model::helper::{HelperRead, HelperSnapshot};
 pub use graph::{
     Address, Arm, BaseTask, Candidate, Edge, Migration, SailInstruction, SailInterface, Source,
@@ -48,6 +49,7 @@ pub struct Inference {
 
 #[derive(Default)]
 pub struct Forest {
+    pub program: LocalProgram,
     pub entry: Option<Arc<GlobalRelation>>,
     pub instances: Vec<Instance>,
     pub pending: Vec<Pending>,
@@ -76,8 +78,84 @@ pub struct Incoming {
 pub struct MigrationStep {
     pub previous: Option<Arc<MigrationStep>>,
     pub edge: Edge,
+    pub relation: Option<Arc<NativeRelation>>,
     pub input: Arc<InputRelation>,
     pub output: Arc<OutputRelation>,
+}
+
+/// Fixed Sail operands and their compiled relation, where available.
+pub struct LocalStep {
+    pub instruction: SailInstruction,
+    pub relation: Option<Arc<NativeRelation>>,
+}
+
+#[derive(Default)]
+pub struct LocalProgram {
+    pub sources: BTreeMap<Address, Vec<LocalStep>>,
+    pub migrations: BTreeMap<Address, LocalStep>,
+}
+
+impl LocalStep {
+    fn operands(&self) -> (Address, u64, u64) {
+        let SailInstruction {
+            pc, word, extra, ..
+        } = self.instruction;
+        (pc, word, extra)
+    }
+}
+
+impl LocalProgram {
+    fn compile<'a>(
+        graph: &SourceGraph,
+        evaluator: &Evaluator<'a, '_>,
+        frame: &Frame<'a>,
+    ) -> Result<Self, String> {
+        let compile = |&instruction: &SailInstruction| {
+            let SailInstruction {
+                pc, word, extra, ..
+            } = instruction;
+            let relation = if NativeRelation::supports(word)
+                && evaluator.image.instructions[&pc].unresolved.is_none()
+            {
+                Some(NativeRelation::compile(
+                    evaluator.shared,
+                    frame,
+                    &evaluator.task,
+                    pc,
+                    &[bv(evaluator.isa, 8), bv(word, 64), bv(extra, 64)],
+                )?)
+            } else {
+                None
+            };
+            Ok(LocalStep {
+                instruction,
+                relation,
+            })
+        };
+        let sources = graph
+            .sources
+            .iter()
+            .map(|(&entry, source)| {
+                Ok((
+                    entry,
+                    source
+                        .ir
+                        .iter()
+                        .map(compile)
+                        .collect::<Result<_, String>>()?,
+                ))
+            })
+            .collect::<Result<_, String>>()?;
+        let migrations = graph
+            .migrations
+            .iter()
+            .map(|(&pc, migration)| Ok((pc, compile(&migration.instruction)?)))
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
+            sources,
+            migrations,
+        })
+    }
 }
 
 pub struct Pending {
@@ -448,6 +526,7 @@ fn evaluate<'a>(
 ) -> Result<Forest, String> {
     let global = Arc::new(GlobalRelation::initial(original, &initial, entities));
     let mut forest = Forest {
+        program: LocalProgram::compile(graph, &evaluator, &initial.frame)?,
         entry: Some(Arc::clone(&global)),
         ..Forest::default()
     };
@@ -476,10 +555,11 @@ fn evaluate<'a>(
             remaining_steps: remaining,
         };
         if let Some(migration) = graph.migrations.get(&pc) {
-            let instruction = &migration.instruction;
+            let operation = &forest.program.migrations[&pc];
             let mut bindings = LocalBindings::default();
             for exit in evaluator.instruction_step(
-                (instruction.pc, instruction.word, instruction.extra),
+                operation.operands(),
+                operation.relation.as_deref(),
                 local,
                 |_, _| Ok(()),
             )? {
@@ -556,6 +636,7 @@ fn evaluate<'a>(
                 let step = Arc::new(MigrationStep {
                     previous: migrations.clone(),
                     edge,
+                    relation: operation.relation.clone(),
                     input: Arc::clone(&input),
                     output: Arc::clone(&output),
                 });
@@ -600,10 +681,9 @@ fn evaluate<'a>(
         }
         let mut bindings = LocalBindings::default();
         for exit in evaluator.node_steps(
-            source
-                .ir
+            forest.program.sources[&source.entry]
                 .iter()
-                .map(|instruction| (instruction.pc, instruction.word, instruction.extra)),
+                .map(|step| (step.operands(), step.relation.as_deref())),
             local,
         )? {
             if exit

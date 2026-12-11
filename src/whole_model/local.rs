@@ -28,6 +28,8 @@ use crate::{
 mod fresh_domains;
 #[path = "inference.rs"]
 pub mod inference;
+#[path = "local_native.rs"]
+mod native;
 #[path = "ranked.rs"]
 pub(super) mod ranked;
 #[path = "termination.rs"]
@@ -264,26 +266,26 @@ impl<'a> Evaluator<'a, '_> {
         self.node_steps(
             addresses.iter().map(|&address| {
                 let instruction = &image.instructions[&address];
-                (address, instruction.word, instruction.extra)
+                ((address, instruction.word, instruction.extra), None)
             }),
             input,
         )
     }
 
-    fn node_steps(
+    fn node_steps<'r>(
         &mut self,
-        steps: impl Iterator<Item = (u64, u64, u64)>,
+        steps: impl Iterator<Item = ((u64, u64, u64), Option<&'r native::NativeRelation>)>,
         input: LocalInput<'a>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
         let mut completed = Vec::new();
         let mut frontier = vec![(input, Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0)];
         let mut steps = steps.peekable();
-        while let Some(step) = steps.next() {
-            let next_address = steps.peek().map(|&(pc, _, _)| pc);
+        while let Some((step, relation)) = steps.next() {
+            let next_address = steps.peek().map(|&((pc, _, _), _)| pc);
             let mut next = Vec::new();
             for (input, prefix, native, calls, accesses, steps) in frontier {
                 let remaining = input.remaining_steps;
-                for mut output in self.instruction_step(step, input, |_, _| Ok(()))? {
+                for mut output in self.instruction_step(step, relation, input, |_, _| Ok(()))? {
                     output.observations.splice(..0, prefix.iter().cloned());
                     output
                         .native_observations
@@ -335,6 +337,7 @@ impl<'a> Evaluator<'a, '_> {
         let instruction = &self.image.instructions[&address];
         self.instruction_step(
             (address, instruction.word, instruction.extra),
+            None,
             input,
             observe,
         )
@@ -343,6 +346,7 @@ impl<'a> Evaluator<'a, '_> {
     fn instruction_step(
         &mut self,
         (address, word, extra): (u64, u64, u64),
+        compiled: Option<&native::NativeRelation>,
         mut input: LocalInput<'a>,
         mut observe: impl FnMut(&MachineState<'a>, &Solver<B129>) -> Result<(), String>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
@@ -437,252 +441,261 @@ impl<'a> Evaluator<'a, '_> {
         let prefix = fresh_domains::sat_prefix(&input.state.checkpoint);
         let helper = self.inference_interface.is_some() && word as u8 == 0x85;
         let mut helper_prefixes = BTreeMap::new();
-        let outcomes = collect_model(
-            self.shared,
-            &input.state.frame,
-            &self.task,
-            input.state.checkpoint.clone(),
-            self.inference_interface
-                .map_or("xdp_step", |io| io.interface.step),
-            &[bv(self.isa, 8), bv(word, 64), bv(extra, 64)],
-            |outcome, solver| -> Result<Option<LocalOutput<'a>>, String> {
-                let status = if fresh_domains::extends_sat(&prefix, solver.trace()) {
-                    SmtResult::Sat
-                } else {
-                    solver.check_sat(SourceLoc::unknown())
-                };
-                if status == SmtResult::Unsat {
-                    return Ok(None);
-                }
-                let checkpoint = smt::checkpoint(solver);
-                let helper_observations = if helper && status != SmtResult::Unsat {
-                    self.helper_observations(
-                        address,
-                        location,
-                        &input.state,
-                        &checkpoint,
-                        status,
-                        &mut helper_prefixes,
-                    )?
-                } else {
-                    Vec::new()
-                };
-                let fail = |detail, checkpoint, state: &MachineState<'a>| {
-                    let mut output = fail(detail, checkpoint, state);
-                    output.native_observations = helper_observations.clone();
-                    output
-                };
-                if status == SmtResult::Unknown {
-                    return Ok(Some(fail(
-                        "Isla solver returned unknown".into(),
-                        checkpoint,
-                        &input.state,
-                    )));
-                }
-                observe(&input.state, solver)?;
-                let (ret, frame) = match outcome {
-                    Ok(pair) => pair,
-                    Err(detail) => {
-                        return Ok(Some(fail(detail, smt::checkpoint(solver), &input.state)));
-                    }
-                };
-                if !matches!(ret, Value::Unit) {
-                    return Err("xdp_step did not return unit".into());
-                }
-                if let Some((value, loc)) = frame.get_exception() {
-                    return Ok(Some(fail(
-                        format!("model exception at {loc}: {}", value.to_string(self.shared)),
-                        smt::checkpoint(solver),
-                        &input.state,
-                    )));
-                }
-                if prepared.is_some()
-                    && matches!(
-                        reg(&frame, name(self.shared, "xdp_uninitialized_read")?),
-                        Some(Value::Bool(true))
-                    )
-                {
-                    let mut output = fail(
-                        "private stack read uses uninitialized bytes".into(),
-                        checkpoint,
-                        &input.state,
-                    );
-                    let Transfer::Unresolved { helper_attempt, .. } = &mut output.transfer else {
-                        unreachable!()
-                    };
-                    *helper_attempt = helper_observations
-                        .iter()
-                        .find_map(|observation| observation.helper.clone().map(Box::new));
-                    output.native_observations.clear();
-                    return Ok(Some(output));
-                }
-                let events = self
-                    .events
-                    .into_iter()
-                    .map(|event| observation(self.shared, reg(&frame, event), location))
-                    .filter_map(Result::transpose)
-                    .collect::<Result<Vec<_>, _>>();
-                let mut native = match events {
-                    Ok(events) => events,
-                    Err(detail) => {
-                        return Ok(Some(fail(detail, smt::checkpoint(solver), &input.state)));
-                    }
-                };
-                let valid = match native.as_mut_slice() {
-                    [] => true,
-                    [(event, false)] if event.kind == "helper_call" => event
-                        .fields
-                        .get("helper_id")
-                        .and_then(as_u64)
-                        .is_some_and(|id| id != 1),
-                    [(event, _)] => !matches!(event.kind, "helper_call" | "map_lookup"),
-                    [(call, false), (result, false)] => {
-                        // Preserve the public logical-argument projection. Sail's
-                        // map helper resolves object identity and dereferences the
-                        // key. The generic invocation carries the helper ID only.
-                        if call.kind == "helper_call"
-                            && result.kind == "map_lookup"
-                            && call.fields.get("helper_id").and_then(as_u64) == Some(1)
-                        {
-                            for field in ["map_id", "key"] {
-                                call.fields
-                                    .insert(field.into(), result.fields[field].clone());
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    _ => false,
-                };
-                if !valid {
-                    return Ok(Some(fail(
-                        "invalid Sail observation sequence".into(),
-                        smt::checkpoint(solver),
-                        &input.state,
-                    )));
-                }
-                let mut helper_calls = Vec::new();
-                if let Some((event, _)) = native.first_mut()
-                    && event.kind == "helper_call"
-                {
-                    let snapshot = (|| {
-                        let site = super::helper::snapshot(self.shared, &frame, location)?;
-                        if as_u64(&event.fields["helper_id"]) != Some(site.id) {
-                            return Err("Sail helper snapshot disagrees with observation".into());
-                        }
-                        for (index, value) in super::helper::logical_arguments(self.shared, &frame)?
-                            .iter()
-                            .enumerate()
-                        {
-                            event
-                                .fields
-                                .insert(format!("arg{}", index + 1), value.clone());
-                        }
-                        Ok(site)
-                    })();
-                    match snapshot {
-                        Ok(site) => helper_calls.push(site),
-                        Err(detail) => {
-                            return Ok(Some(fail(detail, smt::checkpoint(solver), &input.state)));
-                        }
-                    }
-                }
-                let (provenance, access) = match &prepared {
-                    Some((provenance, prepared)) => match provenance.advance(
-                        prepared,
-                        self.shared,
-                        &input.state.frame,
-                        &frame,
-                        location,
-                    ) {
-                        Ok((next, access)) => (Some(next), access),
-                        Err(detail) => return Ok(Some(fail(detail, checkpoint, &input.state))),
-                    },
-                    None => (None, None),
-                };
-                let observations = native
-                    .iter()
-                    .map(|(event, _)| event.render())
-                    .collect::<Result<_, _>>()?;
-                let terminal = native.iter().any(|(_, terminal)| *terminal);
-                let mut native_observations = helper_observations.clone();
-                if let Some(entities) = self.inference_interface {
-                    if helper {
-                        native.retain(|(event, _)| {
-                            !matches!(event.kind, "helper_call" | "map_lookup")
-                        });
-                    }
-                    if let Some(event) = access.as_ref().and_then(inference_read) {
-                        native.push((event, false));
-                    }
-                    if !native.is_empty() {
-                        let snapshot = Arc::new(ObservationState {
-                            checkpoint: checkpoint.clone(),
-                            cut: None,
-                            state: RelationState {
-                                entities: entities.snapshot(&frame),
-                                provenance: provenance.clone(),
-                            },
-                        });
-                        let first = native_observations.len();
-                        native_observations.extend(native.into_iter().enumerate().map(
-                            |(ordinal, (event, _))| {
-                                let key = match event.kind {
-                                    "packet_read" | "packet_write" | "context_read"
-                                    | "context_write" | "rodata_read" | "map_read"
-                                    | "map_write" => {
-                                        access.as_ref().and_then(BoundAccess::memory_key)
-                                    }
-                                    _ => None,
-                                };
-                                Arc::new(LocalObservation {
-                                    pc: address,
-                                    ordinal: first + ordinal,
-                                    event,
-                                    key,
-                                    helper: None,
-                                    helper_read: None,
-                                    snapshot: Arc::clone(&snapshot),
-                                })
-                            },
-                        ));
-                    }
-                }
-                let transfer = if terminal {
-                    let packet_exit = match &self.packet {
-                        Some(packet) => match packet.capture(&frame) {
-                            Ok(exit) => Some(exit),
-                            Err(error) => return Ok(Some(fail(error, checkpoint, &input.state))),
-                        },
-                        _ => None,
-                    };
-                    Transfer::Terminate {
-                        checkpoint,
-                        frame: Box::new(frame),
-                        packet_exit,
-                        provenance,
-                    }
-                } else {
-                    let target = reg(&frame, self.pc).and_then(as_u64);
-                    let mut state = MachineState::reachable(frame, checkpoint);
-                    state.provenance = provenance;
-                    Transfer::Continue {
-                        state: Box::new(state),
-                        target,
-                    }
-                };
-                Ok(Some(LocalOutput {
-                    transfer,
-                    observations,
-                    native_observations,
-                    helper_calls,
-                    accesses: access.into_iter().collect(),
-                    consumed_steps: 1,
+        let arguments = [bv(self.isa, 8), bv(word, 64), bv(extra, 64)];
+        let consume = |outcome: Result<(Value, Frame<'a>), String>,
+                       solver: &mut Solver<B129>|
+         -> Result<Option<LocalOutput<'a>>, String> {
+            let status = if fresh_domains::extends_sat(&prefix, solver.trace()) {
+                SmtResult::Sat
+            } else {
+                solver.check_sat(SourceLoc::unknown())
+            };
+            if status == SmtResult::Unsat {
+                return Ok(None);
+            }
+            let checkpoint = smt::checkpoint(solver);
+            let helper_observations = if helper && status != SmtResult::Unsat {
+                self.helper_observations(
+                    address,
                     location,
-                }))
-            },
-        )?;
+                    &input.state,
+                    &checkpoint,
+                    status,
+                    &mut helper_prefixes,
+                )?
+            } else {
+                Vec::new()
+            };
+            let fail = |detail, checkpoint, state: &MachineState<'a>| {
+                let mut output = fail(detail, checkpoint, state);
+                output.native_observations = helper_observations.clone();
+                output
+            };
+            if status == SmtResult::Unknown {
+                return Ok(Some(fail(
+                    "Isla solver returned unknown".into(),
+                    checkpoint,
+                    &input.state,
+                )));
+            }
+            observe(&input.state, solver)?;
+            let (ret, frame) = match outcome {
+                Ok(pair) => pair,
+                Err(detail) => {
+                    return Ok(Some(fail(detail, smt::checkpoint(solver), &input.state)));
+                }
+            };
+            if !matches!(ret, Value::Unit) {
+                return Err("xdp_step did not return unit".into());
+            }
+            if let Some((value, loc)) = frame.get_exception() {
+                return Ok(Some(fail(
+                    format!("model exception at {loc}: {}", value.to_string(self.shared)),
+                    smt::checkpoint(solver),
+                    &input.state,
+                )));
+            }
+            if prepared.is_some()
+                && matches!(
+                    reg(&frame, name(self.shared, "xdp_uninitialized_read")?),
+                    Some(Value::Bool(true))
+                )
+            {
+                let mut output = fail(
+                    "private stack read uses uninitialized bytes".into(),
+                    checkpoint,
+                    &input.state,
+                );
+                let Transfer::Unresolved { helper_attempt, .. } = &mut output.transfer else {
+                    unreachable!()
+                };
+                *helper_attempt = helper_observations
+                    .iter()
+                    .find_map(|observation| observation.helper.clone().map(Box::new));
+                output.native_observations.clear();
+                return Ok(Some(output));
+            }
+            let events = self
+                .events
+                .into_iter()
+                .map(|event| observation(self.shared, reg(&frame, event), location))
+                .filter_map(Result::transpose)
+                .collect::<Result<Vec<_>, _>>();
+            let mut native = match events {
+                Ok(events) => events,
+                Err(detail) => {
+                    return Ok(Some(fail(detail, smt::checkpoint(solver), &input.state)));
+                }
+            };
+            let valid = match native.as_mut_slice() {
+                [] => true,
+                [(event, false)] if event.kind == "helper_call" => event
+                    .fields
+                    .get("helper_id")
+                    .and_then(as_u64)
+                    .is_some_and(|id| id != 1),
+                [(event, _)] => !matches!(event.kind, "helper_call" | "map_lookup"),
+                [(call, false), (result, false)] => {
+                    // Preserve the public logical-argument projection. Sail's
+                    // map helper resolves object identity and dereferences the
+                    // key. The generic invocation carries the helper ID only.
+                    if call.kind == "helper_call"
+                        && result.kind == "map_lookup"
+                        && call.fields.get("helper_id").and_then(as_u64) == Some(1)
+                    {
+                        for field in ["map_id", "key"] {
+                            call.fields
+                                .insert(field.into(), result.fields[field].clone());
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if !valid {
+                return Ok(Some(fail(
+                    "invalid Sail observation sequence".into(),
+                    smt::checkpoint(solver),
+                    &input.state,
+                )));
+            }
+            let mut helper_calls = Vec::new();
+            if let Some((event, _)) = native.first_mut()
+                && event.kind == "helper_call"
+            {
+                let snapshot = (|| {
+                    let site = super::helper::snapshot(self.shared, &frame, location)?;
+                    if as_u64(&event.fields["helper_id"]) != Some(site.id) {
+                        return Err("Sail helper snapshot disagrees with observation".into());
+                    }
+                    for (index, value) in super::helper::logical_arguments(self.shared, &frame)?
+                        .iter()
+                        .enumerate()
+                    {
+                        event
+                            .fields
+                            .insert(format!("arg{}", index + 1), value.clone());
+                    }
+                    Ok(site)
+                })();
+                match snapshot {
+                    Ok(site) => helper_calls.push(site),
+                    Err(detail) => {
+                        return Ok(Some(fail(detail, smt::checkpoint(solver), &input.state)));
+                    }
+                }
+            }
+            let (provenance, access) = match &prepared {
+                Some((provenance, prepared)) => match provenance.advance(
+                    prepared,
+                    self.shared,
+                    &input.state.frame,
+                    &frame,
+                    location,
+                ) {
+                    Ok((next, access)) => (Some(next), access),
+                    Err(detail) => return Ok(Some(fail(detail, checkpoint, &input.state))),
+                },
+                None => (None, None),
+            };
+            let observations = native
+                .iter()
+                .map(|(event, _)| event.render())
+                .collect::<Result<_, _>>()?;
+            let terminal = native.iter().any(|(_, terminal)| *terminal);
+            let mut native_observations = helper_observations.clone();
+            if let Some(entities) = self.inference_interface {
+                if helper {
+                    native.retain(|(event, _)| !matches!(event.kind, "helper_call" | "map_lookup"));
+                }
+                if let Some(event) = access.as_ref().and_then(inference_read) {
+                    native.push((event, false));
+                }
+                if !native.is_empty() {
+                    let snapshot = Arc::new(ObservationState {
+                        checkpoint: checkpoint.clone(),
+                        cut: None,
+                        state: RelationState {
+                            entities: entities.snapshot(&frame),
+                            provenance: provenance.clone(),
+                        },
+                    });
+                    let first = native_observations.len();
+                    native_observations.extend(native.into_iter().enumerate().map(
+                        |(ordinal, (event, _))| {
+                            let key = match event.kind {
+                                "packet_read" | "packet_write" | "context_read"
+                                | "context_write" | "rodata_read" | "map_read" | "map_write" => {
+                                    access.as_ref().and_then(BoundAccess::memory_key)
+                                }
+                                _ => None,
+                            };
+                            Arc::new(LocalObservation {
+                                pc: address,
+                                ordinal: first + ordinal,
+                                event,
+                                key,
+                                helper: None,
+                                helper_read: None,
+                                snapshot: Arc::clone(&snapshot),
+                            })
+                        },
+                    ));
+                }
+            }
+            let transfer = if terminal {
+                let packet_exit = match &self.packet {
+                    Some(packet) => match packet.capture(&frame) {
+                        Ok(exit) => Some(exit),
+                        Err(error) => return Ok(Some(fail(error, checkpoint, &input.state))),
+                    },
+                    _ => None,
+                };
+                Transfer::Terminate {
+                    checkpoint,
+                    frame: Box::new(frame),
+                    packet_exit,
+                    provenance,
+                }
+            } else {
+                let target = reg(&frame, self.pc).and_then(as_u64);
+                let mut state = MachineState::reachable(frame, checkpoint);
+                state.provenance = provenance;
+                Transfer::Continue {
+                    state: Box::new(state),
+                    target,
+                }
+            };
+            Ok(Some(LocalOutput {
+                transfer,
+                observations,
+                native_observations,
+                helper_calls,
+                accesses: access.into_iter().collect(),
+                consumed_steps: 1,
+                location,
+            }))
+        };
+        let outcomes = match compiled {
+            Some(compiled) => compiled.apply(
+                self.shared,
+                &input.state.frame,
+                &input.state.checkpoint,
+                consume,
+            ),
+            None => collect_model(
+                self.shared,
+                &input.state.frame,
+                &self.task,
+                input.state.checkpoint.clone(),
+                self.inference_interface
+                    .map_or("xdp_step", |io| io.interface.step),
+                &arguments,
+                consume,
+            ),
+        }?;
         let mut exits = outcomes
             .into_iter()
             .filter_map(Result::transpose)
