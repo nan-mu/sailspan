@@ -105,45 +105,68 @@ struct Sequential {
 
 type Term = Exp<Sym>;
 
-struct Byte {
+struct Element {
     index: Term,
-    /// Only map storage packs eight byte lanes into one 64-bit element.
-    shift: Option<Term>,
+    part: Part,
+}
+
+enum Part {
+    Byte(u32),
+    WholeSlot,
+    PartialSlot { shift: Term, width: u32 },
 }
 
 impl Layout {
-    fn byte(self, address: &Term, i: u32) -> Byte {
-        let address = if i == 0 {
-            address.clone()
+    fn elements(self, address: Term, bytes: u32) -> impl Iterator<Item = Element> {
+        // xdp_check_request requires an aligned lookup result and the entire
+        // interval to fit in its value (at most eight bytes). A map request
+        // therefore touches just one slot, even with a symbolic address.
+        let count = if matches!(self, Self::MapValues(_)) {
+            1
         } else {
-            Exp::Bvadd(Box::new(address.clone()), Box::new(bits64(i.into(), 64)))
+            bytes
         };
-        let base = match self {
-            Self::Flat => {
-                return Byte {
+        (0..count).map(move |i| {
+            let address = if i == 0 {
+                address.clone()
+            } else {
+                Exp::Bvadd(Box::new(address.clone()), Box::new(bits64(i.into(), 64)))
+            };
+            let offset = |base| Exp::Bvsub(Box::new(address.clone()), Box::new(bits64(base, 64)));
+            let index = |offset| Exp::ZeroExtend(64, Box::new(offset));
+            match self {
+                Self::Flat => Element {
                     index: address,
-                    shift: None,
-                };
+                    part: Part::Byte(i),
+                },
+                Self::Bytes(base) => Element {
+                    index: index(offset(base)),
+                    part: Part::Byte(i),
+                },
+                Self::MapValues(base) => {
+                    let offset = offset(base);
+                    let slot = Exp::Bvlshr(Box::new(offset.clone()), Box::new(bits64(3, 64)));
+                    let part = if bytes == 8 {
+                        // A full-width request starts at lane zero by the same guard.
+                        Part::WholeSlot
+                    } else {
+                        let lane = Exp::Bvand(Box::new(offset), Box::new(bits64(7, 64)));
+                        Part::PartialSlot {
+                            shift: Exp::Bvshl(Box::new(lane), Box::new(bits64(3, 64))),
+                            width: 8 * bytes,
+                        }
+                    };
+                    Element {
+                        index: index(slot),
+                        part,
+                    }
+                }
             }
-            Self::Bytes(base) | Self::MapValues(base) => base,
-        };
-        let offset = Exp::Bvsub(Box::new(address), Box::new(bits64(base, 64)));
-        let (index, shift) = if matches!(self, Self::MapValues(_)) {
-            let slot = Exp::Bvlshr(Box::new(offset.clone()), Box::new(bits64(3, 64)));
-            let lane = Exp::Bvand(Box::new(offset), Box::new(bits64(7, 64)));
-            let shift = Exp::Bvshl(Box::new(lane), Box::new(bits64(3, 64)));
-            (slot, Some(shift))
-        } else {
-            (offset, None)
-        };
-        Byte {
-            index: Exp::ZeroExtend(64, Box::new(index)),
-            shift,
-        }
+        })
     }
 }
 
-impl Byte {
+impl Element {
     // Keep Select and Store as named operations on named arrays so a formal
     // relation can bind each operation to the arrival's Sail vector.
     fn select(&self, solver: &mut Solver<B129>, version: Sym) -> Term {
@@ -153,25 +176,28 @@ impl Byte {
 
     fn read(self, solver: &mut Solver<B129>, version: Sym) -> Term {
         let value = self.select(solver, version);
-        match self.shift {
-            None => value,
-            Some(shift) => {
+        match self.part {
+            Part::Byte(_) | Part::WholeSlot => value,
+            Part::PartialSlot { shift, width } => {
                 let shifted = Exp::Bvlshr(Box::new(value), Box::new(shift));
-                Exp::Extract(7, 0, Box::new(shifted))
+                Exp::Extract(width - 1, 0, Box::new(shifted))
             }
         }
     }
 
-    fn store(self, solver: &mut Solver<B129>, version: Sym, byte: Term) -> Sym {
-        let element = if let Some(shift) = &self.shift {
-            let align = |x| Exp::Bvshl(Box::new(x), Box::new(shift.clone()));
-            let preserve = Exp::Bvnot(Box::new(align(bits64(0xff, 64))));
-            let old = self.select(solver, version);
-            let retained = Exp::Bvand(Box::new(old), Box::new(preserve));
-            let inserted = align(Exp::ZeroExtend(56, Box::new(byte)));
-            Exp::Bvor(Box::new(retained), Box::new(inserted))
-        } else {
-            byte
+    fn store(self, solver: &mut Solver<B129>, version: Sym, data: &Term) -> Sym {
+        let element = match &self.part {
+            Part::Byte(i) => Exp::Extract(8 * i + 7, 8 * i, Box::new(data.clone())),
+            Part::WholeSlot => data.clone(),
+            Part::PartialSlot { shift, width } => {
+                let align = |x| Exp::Bvshl(Box::new(x), Box::new(shift.clone()));
+                let mask = (1u64 << width) - 1;
+                let preserve = Exp::Bvnot(Box::new(align(bits64(mask, 64))));
+                let old = self.select(solver, version);
+                let retained = Exp::Bvand(Box::new(old), Box::new(preserve));
+                let inserted = align(Exp::ZeroExtend(64 - width, Box::new(data.clone())));
+                Exp::Bvor(Box::new(retained), Box::new(inserted))
+            }
         };
         let update = Exp::Store(
             Box::new(Exp::Var(version)),
@@ -196,8 +222,10 @@ impl MemoryCallbacks<B129> for Sequential {
     ) {
         assert!(tag.is_none(), "unexpected tagged eBPF read");
         let address = value_smt(address).expect("bitvector memory address");
-        let read = (0..bytes)
-            .map(|i| self.layout.byte(&address, i).read(solver, self.version))
+        let read = self
+            .layout
+            .elements(address, bytes)
+            .map(|element| element.read(solver, self.version))
             .reduce(|low, high| Exp::Concat(Box::new(high), Box::new(low)))
             .expect("nonempty eBPF read");
         solver.assert_eq(value_smt(value).expect("symbolic read result"), read);
@@ -224,12 +252,8 @@ impl MemoryCallbacks<B129> for Sequential {
         // The local interface has total flat memory. In XDP only a permitted
         // in-bounds write reaches this callback. Neither has spurious failure.
         solver.assert_eq(Exp::Var(success), Exp::Bool(true));
-        for i in 0..bytes {
-            let byte = Exp::Extract(8 * i + 7, 8 * i, Box::new(data.clone()));
-            self.version = self
-                .layout
-                .byte(&address, i)
-                .store(solver, self.version, byte);
+        for element in self.layout.elements(address, bytes) {
+            self.version = element.store(solver, self.version, &data);
         }
         // Isla exposes no getter for the callback. Export only the committed
         // binding, before Isla emits WriteMem, for consumers of the trace.
