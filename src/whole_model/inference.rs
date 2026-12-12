@@ -722,6 +722,7 @@ fn bind_exit<'a>(
         ),
     };
     let mut observations = Vec::new();
+    let mut failed_prefix = None;
     let relation = (|| {
         for local in exit.native_observations {
             let key = Arc::as_ptr(&local);
@@ -736,7 +737,10 @@ fn bind_exit<'a>(
                 &local.snapshot,
                 local.event.fields.values(),
             )
-            .map_err(|detail| format!("{} at {:#x}: {detail}", local.event.kind, local.pc))?;
+            .map_err(|detail| {
+                failed_prefix = Some((Arc::clone(&local.snapshot), local.event.file_offset));
+                format!("{} at {:#x}: {detail}", local.event.kind, local.pc)
+            })?;
             let occurrence = Arc::new(Occurrence {
                 reference: ObservationRef {
                     instance: id,
@@ -771,7 +775,10 @@ fn bind_exit<'a>(
                 &local.snapshot,
                 [&local.map_id, &local.read.key.start, &local.read.value],
             )
-            .map_err(|detail| format!("helper key read at {:#x}: {detail}", call.pc))?;
+            .map_err(|detail| {
+                failed_prefix = Some((Arc::clone(&local.snapshot), call.event.file_offset));
+                format!("helper key read at {:#x}: {detail}", call.pc)
+            })?;
             bindings
                 .helper_keys
                 .entry(call.reference)
@@ -788,7 +795,9 @@ fn bind_exit<'a>(
             &mut bindings.definitions,
             input,
             checkpoint,
-            state_values,
+            state_values
+                .iter()
+                .map(|(&name, value)| (name, Arc::clone(value))),
             provenance,
             observations.iter().map(|occurrence| &occurrence.event),
             &exit.accesses,
@@ -797,22 +806,33 @@ fn bind_exit<'a>(
     let (transfer, relation, accesses) = match relation {
         Ok(relation) => (exit.transfer, relation, exit.accesses),
         Err(detail) => {
+            let (checkpoint, state_values, provenance) = match &failed_prefix {
+                Some((snapshot, _)) => (
+                    &snapshot.checkpoint,
+                    &snapshot.state.entities,
+                    snapshot.state.provenance.as_ref(),
+                ),
+                None => (checkpoint, &state_values, provenance),
+            };
             let checkpoint = checkpoint.clone();
-            let relation = OutputRelation::compose(
+            let relation = OutputRelation::pending_prefix(
                 *scope,
                 &mut bindings.definitions,
                 input,
                 &checkpoint,
-                [],
-                None,
-                [],
-                &[],
+                state_values
+                    .iter()
+                    .map(|(&name, value)| (name, Arc::clone(value))),
+                provenance,
             )?;
             (
                 Transfer::Unresolved {
                     detail,
                     checkpoint,
-                    prefix: None,
+                    prefix: Some(Box::new(super::RelationState {
+                        entities: state_values.clone(),
+                        provenance: provenance.cloned(),
+                    })),
                     helper_attempt: None,
                 },
                 relation,
@@ -827,7 +847,7 @@ fn bind_exit<'a>(
         accesses,
         factors: exit.factors,
         remaining: remaining - exit.consumed_steps,
-        location: exit.location,
+        location: failed_prefix.map_or(exit.location, |(_, location)| location),
     })
 }
 

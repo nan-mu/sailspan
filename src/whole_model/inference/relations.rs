@@ -198,7 +198,9 @@ impl OutputRelation {
             &events,
             state_values,
             provenance,
-            observations.into_iter().flat_map(|event| event.fields.values()),
+            observations
+                .into_iter()
+                .flat_map(|event| event.fields.values()),
             accesses,
         )
     }
@@ -213,6 +215,49 @@ impl OutputRelation {
         provenance: Option<&Registers>,
         projected_values: impl IntoIterator<Item = &'value Value>,
         accesses: &[BoundAccess],
+    ) -> Result<Self, String> {
+        Self::record_prefix(
+            scope,
+            definitions_by_event,
+            input,
+            checkpoint,
+            events,
+            state_values,
+            provenance,
+            Some((projected_values, accesses)),
+        )
+    }
+
+    pub(super) fn pending_prefix(
+        scope: usize,
+        definitions_by_event: &mut Definitions,
+        input: &InputRelation,
+        checkpoint: &Checkpoint<B129>,
+        state_values: impl IntoIterator<Item = (&'static str, Arc<Value>)>,
+        provenance: Option<&Registers>,
+    ) -> Result<Self, String> {
+        let events = suffix(input.global.checkpoint(), checkpoint)?;
+        Self::record_prefix(
+            scope,
+            definitions_by_event,
+            input,
+            checkpoint,
+            &events,
+            state_values,
+            provenance,
+            None::<(std::iter::Empty<&Value>, &[BoundAccess])>,
+        )
+    }
+
+    fn record_prefix<'value>(
+        scope: usize,
+        definitions_by_event: &mut Definitions,
+        input: &InputRelation,
+        checkpoint: &Checkpoint<B129>,
+        events: &[&Event<B129>],
+        state_values: impl IntoIterator<Item = (&'static str, Arc<Value>)>,
+        provenance: Option<&Registers>,
+        projection: Option<(impl IntoIterator<Item = &'value Value>, &[BoundAccess])>,
     ) -> Result<Self, String> {
         let mut mapping = input.mapping.clone();
         let mut definitions = Vec::new();
@@ -250,27 +295,29 @@ impl OutputRelation {
             }
         }
 
-        let mut used = Default::default();
-        for value in updates
-            .values()
-            .map(Arc::as_ref)
-            .chain(accesses.iter().flat_map(access_values))
-        {
-            value.collect_symbolic_variables(&mut used);
-        }
-        for value in projected_values {
-            value.collect_symbolic_variables(&mut used);
-        }
         let mut p = HashMap::new();
         let mut o = HashSet::new();
-        for native in used {
-            if input.i.contains(&native) {
-                continue;
+        if let Some((projected_values, accesses)) = projection {
+            let mut used = Default::default();
+            for value in updates
+                .values()
+                .map(Arc::as_ref)
+                .chain(accesses.iter().flat_map(access_values))
+            {
+                value.collect_symbolic_variables(&mut used);
             }
-            o.insert(native);
-            expand(native, &input.i, &expressions, &mut p)?;
+            for value in projected_values {
+                value.collect_symbolic_variables(&mut used);
+            }
+            for native in used {
+                if input.i.contains(&native) {
+                    continue;
+                }
+                o.insert(native);
+                expand(native, &input.i, &expressions, &mut p)?;
+            }
+            p.retain(|output, _| o.contains(output));
         }
-        p.retain(|output, _| o.contains(output));
         let global = Arc::new(GlobalRelation {
             original: Arc::clone(&input.global.original),
             symbols: mapping.clone(),
