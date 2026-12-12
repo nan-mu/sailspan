@@ -217,7 +217,7 @@ pub struct BoundAccess {
     pub rule: AccessRule,
     pub object: ObjectId,
     pub origin: Arc<PointerOrigin>,
-    pub constant_offset: i64,
+    pub constant_offset: i128,
     pub variable_offset: Vec<OffsetTerm>,
     pub base: Value,
     pub offset: Value,
@@ -276,7 +276,9 @@ impl BoundAccess {
 pub struct Pointer {
     pub object: ObjectId,
     pub origin: Arc<PointerOrigin>,
-    pub constant: i64,
+    /// A relocation plus at most usize::MAX signed 32-bit immediates.
+    /// Keep the mathematical sum separate from Sail's 64-bit register value.
+    pub constant: i128,
     pub terms: Vec<OffsetTerm>,
     pub packet_end: bool,
 }
@@ -464,32 +466,21 @@ impl Registers {
         lookup_hit: Option<bool>,
         checkpoint: &Checkpoint<B129>,
     ) -> Result<(Vec<Advance>, Option<BoundAccess>), String> {
-        // A single XDP frame is anchored to its entry R10 throughout.
-        if gprs(shared, before)?[10] != gprs(shared, after)?[10] {
-            return Err(format!(
-                "instruction at {:#x} changed the XDP frame pointer",
-                step.address
-            ));
-        }
         let mut next = self.clone();
         let opcode = step.word as u8;
         let dst = ((step.word >> 8) & 0xf) as usize;
         let src = ((step.word >> 12) & 0xf) as usize;
-        let imm = (step.word >> 32) as i32 as i64;
         if dst >= next.gpr.len() || src >= next.gpr.len() {
             return Err(format!(
                 "invalid eBPF register operand at {:#x}",
                 step.address
             ));
         }
-        let scalar = || -> Result<Register, String> {
-            Ok(Register::Scalar(
-                as_u64(&gprs(shared, after)?[dst]).map(|v| v as i64),
-            ))
-        };
+        let post = &gprs(shared, after)?[dst];
+        let scalar = Register::Scalar(as_u64(post).map(|v| v as i64));
         let access = if let Some((rule, pointer, base)) = &step.access {
             let data = memory.ok_or("successful memory operation lacks a native request")?;
-            let offset = pointer.constant.wrapping_add(i64::from(rule.displacement));
+            let offset = pointer.constant + i128::from(rule.displacement);
             let effective_offset = reg(after, name(shared, "xdp_object_offset")?)
                 .ok_or("Sail did not supply xdp_object_offset")?;
             let key = match (rule.direction, pointer.origin.as_ref()) {
@@ -512,7 +503,14 @@ impl Registers {
             };
             match rule.direction {
                 Direction::Read => {
-                    let branches = bindings::load(next, dst, scalar()?, &access, checkpoint)?;
+                    let branches = bindings::bind(
+                        next,
+                        dst,
+                        step.address,
+                        post,
+                        bindings::Source::Load(&access),
+                        checkpoint,
+                    )?;
                     return Ok((branches, Some(access)));
                 }
                 Direction::Write if pointer.object == ObjectId::Stack => {
@@ -558,7 +556,7 @@ impl Registers {
                                 instruction: step.address,
                             },
                         );
-                        pointer.constant = offset as i64;
+                        pointer.constant = i128::from(offset);
                         Register::Pointer(pointer)
                     } else if src == 1 {
                         let Some((_, id)) = self.map.filter(|&(handle, _)| handle == value) else {
@@ -566,47 +564,53 @@ impl Registers {
                         };
                         Register::Map(id)
                     } else {
-                        scalar()?
+                        scalar
                     };
                 }
                 0xbf if (step.word >> 16) as u16 == 0 => next.gpr[dst] = self.gpr[src].clone(),
-                0x07 | 0x17 => {
-                    next.gpr[dst] = if let Register::Pointer(pointer) = &self.gpr[dst] {
-                        let mut pointer = pointer.clone();
-                        pointer.constant = if opcode == 0x17 {
-                            pointer.constant.wrapping_sub(imm)
-                        } else {
-                            pointer.constant.wrapping_add(imm)
-                        };
-                        Register::Pointer(pointer)
-                    } else {
-                        scalar()?
-                    };
-                }
-                0x0f | 0x1f => {
-                    // ADD64 accepts a pointer in either position. Keep the actual
-                    // scalar register and its pre-write value even if concrete.
-                    let operands = match (&self.gpr[dst], &self.gpr[src]) {
-                        (Register::Pointer(p), Register::Scalar(_)) => Some((p, src)),
-                        (Register::Scalar(_), Register::Pointer(p)) if opcode == 0x0f => {
-                            Some((p, dst))
+                0x07 | 0x17 | 0x0f | 0x1f => {
+                    // Read both ADD64 operands before writing dst. Only SUB64
+                    // with a pointer on the left can retain a binding.
+                    let operands = match (opcode, &self.gpr[dst], &self.gpr[src]) {
+                        (0x07 | 0x17, Register::Pointer(p), _) => Some((p, dst, None)),
+                        (_, Register::Pointer(p), Register::Scalar(_)) => Some((p, dst, Some(src))),
+                        (0x0f, Register::Scalar(_), Register::Pointer(p)) => {
+                            Some((p, src, Some(dst)))
                         }
                         _ => None,
                     };
-                    next.gpr[dst] = if let Some((pointer, offset)) = operands {
+                    if let Some((pointer, base, offset)) = operands {
                         let mut pointer = pointer.clone();
-                        pointer.terms.push(OffsetTerm {
-                            instruction: step.address,
-                            register: offset,
-                            subtract: opcode == 0x1f,
-                            operand: gprs(shared, before)?[offset].clone(),
-                        });
-                        Register::Pointer(pointer)
-                    } else {
-                        scalar()?
-                    };
+                        let subtract = opcode & 0x10 != 0;
+                        let pre = gprs(shared, before)?;
+                        let displacement = if let Some(register) = offset {
+                            let operand = pre[register].clone();
+                            pointer.terms.push(OffsetTerm {
+                                instruction: step.address,
+                                register,
+                                subtract,
+                                operand: operand.clone(),
+                            });
+                            operand
+                        } else {
+                            let imm = (step.word >> 32) as i32;
+                            let delta = i128::from(imm);
+                            pointer.constant += if subtract { -delta } else { delta };
+                            bv(imm as u64, 64)
+                        };
+                        let source = bindings::Source::Arithmetic {
+                            pointer,
+                            base: &pre[base],
+                            displacement,
+                            subtract,
+                        };
+                        let branches =
+                            bindings::bind(next, dst, step.address, post, source, checkpoint)?;
+                        return Ok((branches, None));
+                    }
+                    next.gpr[dst] = scalar;
                 }
-                _ if matches!(opcode & 7, 4 | 7) => next.gpr[dst] = scalar()?,
+                _ if matches!(opcode & 7, 4 | 7) => next.gpr[dst] = scalar,
                 _ => {}
             }
             None

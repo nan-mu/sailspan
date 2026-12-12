@@ -1,5 +1,5 @@
-//! A native load has already supplied its value. Only the authority conveyed by
-//! that load depends on which field or intact spill it read.
+//! Split a retired native instruction by the provenance of its result.
+//! Every case shares the actual register value produced by Sail.
 use std::cell::OnceCell;
 
 use isla_lib::{
@@ -19,28 +19,52 @@ use crate::relation::value_smt;
 
 type Guard = Exp<Sym>;
 
-pub(super) fn load(
-    mut registers: Registers,
-    dst: usize,
-    scalar: Register,
-    access: &BoundAccess,
-    checkpoint: &Checkpoint<B129>,
-) -> Result<Vec<Advance>, String> {
-    let loc = SourceLoc::unknown();
-    let ctx = OnceCell::new();
-    let mut solver = None;
-    // Name shared symbolic prefixes once. Concrete fields, direct spills and
-    // ordinary scalar loads require no solver replay or additional definitions.
-    let mut share = |guard: Guard| match guard.eval() {
-        simple @ (Exp::Bool(_) | Exp::Var(_)) => simple,
-        guard => {
-            let solver = solver.get_or_insert_with(|| {
-                let ctx = ctx.get_or_init(|| smt::Context::new(smt::Config::new()));
-                Solver::from_checkpoint(ctx, checkpoint.clone())
-            });
-            Exp::Var(solver.define_const(guard, loc))
-        }
+pub(super) enum Source<'a> {
+    Load(&'a BoundAccess),
+    Arithmetic {
+        pointer: Pointer,
+        base: &'a Value,
+        displacement: Value,
+        subtract: bool,
+    },
+}
+
+/// An unsigned address moves down for ADD of a negative displacement or
+/// SUB of a positive one. Reversing the comparison for SUB also covers
+/// i64::MIN without negating it or recomputing the result.
+fn no_wrap(
+    base: &Value,
+    displacement: &Value,
+    subtract: bool,
+    post: &Value,
+) -> Result<Guard, String> {
+    let (left, right) = if subtract { (post, base) } else { (base, post) };
+    let negative = as_u64(displacement).map(|bits| (bits as i64) < 0);
+    if let (Some(a), Some(b), Some(negative)) = (as_u64(left), as_u64(right), negative) {
+        return Ok(Exp::Bool(if negative { b <= a } else { a <= b }));
+    }
+    let le = |a, b| -> Result<Guard, String> {
+        Ok(Exp::Bvule(Box::new(value_smt(a)?), Box::new(value_smt(b)?)))
     };
+    match negative {
+        Some(true) => le(right, left),
+        Some(false) => le(left, right),
+        None => Ok(Exp::Ite(
+            Box::new(Exp::Bvslt(
+                Box::new(value_smt(displacement)?),
+                Box::new(bits64(0, 64)),
+            )),
+            Box::new(le(right, left)?),
+            Box::new(le(left, right)?),
+        )),
+    }
+}
+
+fn load(
+    registers: &Registers,
+    access: &BoundAccess,
+    mut share: impl FnMut(Guard) -> Guard,
+) -> Result<Vec<(Guard, Register)>, String> {
     let mut choices = Vec::new();
     match (access.object, access.rule.width) {
         (ObjectId::Context, 4) => {
@@ -85,8 +109,46 @@ pub(super) fn load(
         }
         _ => {}
     }
-    // The complement includes mutable context fields, partial overlaps and
-    // scalar spills. The native register and byte history retain their values.
+    Ok(choices)
+}
+
+pub(super) fn bind(
+    mut registers: Registers,
+    dst: usize,
+    instruction: u64,
+    post: &Value,
+    source: Source<'_>,
+    checkpoint: &Checkpoint<B129>,
+) -> Result<Vec<Advance>, String> {
+    let loc = SourceLoc::unknown();
+    let ctx = OnceCell::new();
+    let mut solver = None;
+    // Name shared symbolic prefixes once. Concrete fields, direct spills and
+    // ordinary scalar loads require no solver replay or additional definitions.
+    let mut share = |guard: Guard| match guard.eval() {
+        simple @ (Exp::Bool(_) | Exp::Var(_)) => simple,
+        guard => {
+            let solver = solver.get_or_insert_with(|| {
+                let ctx = ctx.get_or_init(|| smt::Context::new(smt::Config::new()));
+                Solver::from_checkpoint(ctx, checkpoint.clone())
+            });
+            Exp::Var(solver.define_const(guard, loc))
+        }
+    };
+    let mut choices = match source {
+        Source::Load(access) => load(&registers, access, &mut share)?,
+        Source::Arithmetic {
+            pointer,
+            base,
+            displacement,
+            subtract,
+        } => {
+            let guard = no_wrap(base, &displacement, subtract, post)?;
+            vec![(share(guard), Register::Pointer(pointer))]
+        }
+    };
+    // The complement includes scalar fields, partial overwrites and wrapped
+    // addresses. Preserve the native result for subsequent scalar operations.
     let mut other = Exp::Bool(true);
     for (guard, _) in &choices {
         other = share(Exp::And(
@@ -94,7 +156,7 @@ pub(super) fn load(
             Box::new(Exp::Not(Box::new(guard.clone()))),
         ));
     }
-    choices.push((other, scalar));
+    choices.push((other, Register::Scalar(as_u64(post).map(|v| v as i64))));
     let mut possible = Vec::new();
     for (guard, binding) in choices {
         let status = match guard {
@@ -102,7 +164,7 @@ pub(super) fn load(
             Exp::Bool(true) => SmtResult::Sat,
             _ => solver
                 .as_mut()
-                .ok_or("symbolic load binding lacks a solver")?
+                .ok_or("symbolic register binding lacks a solver")?
                 .check_sat_with(&guard, loc),
         };
         if status != SmtResult::Unsat {
@@ -116,9 +178,9 @@ pub(super) fn load(
         return Ok(vec![Advance::resolved(registers, checkpoint)]);
     }
     if possible.is_empty() {
-        return Err("no binding covers a reachable native load".into());
+        return Err("no binding covers a reachable native result".into());
     }
-    let solver = solver.as_mut().ok_or("missing feasible load binding")?;
+    let solver = solver.as_mut().ok_or("missing feasible register binding")?;
     let common = smt::checkpoint(solver);
     let mut branches = Vec::new();
     for (guard, binding, status) in possible {
@@ -128,10 +190,7 @@ pub(super) fn load(
         let mut next = registers.clone();
         next.gpr[dst] = binding;
         let unresolved = (status == SmtResult::Unknown).then(|| {
-            format!(
-                "Isla solver returned unknown for {:?} load binding at {:#x}",
-                access.object, access.instruction
-            )
+            format!("Isla solver returned unknown for r{dst} binding at {instruction:#x}")
         });
         branches.push(Advance {
             checkpoint: smt::checkpoint(&mut branch),
