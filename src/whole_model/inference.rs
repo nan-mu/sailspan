@@ -1,6 +1,6 @@
 //! Source graph, feasible instance forest and observation history for linked eBPF.
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque, hash_map::Entry},
     sync::Arc,
 };
 
@@ -314,7 +314,16 @@ pub struct ObservationRef {
 pub struct ObservationTree {
     pub instances: BTreeSet<InstanceId>,
     pub leaves: Vec<ObservationRef>,
+    /// Matching cases for each corresponding leaf, in the same order.
+    pub cases: Vec<Vec<ObservationRef>>,
     pub pending: Vec<usize>,
+}
+
+impl ObservationTree {
+    pub fn matching_cases(&self, leaf: ObservationRef) -> Option<&[ObservationRef]> {
+        let index = self.leaves.binary_search(&leaf).ok()?;
+        self.cases.get(index).map(Vec::as_slice)
+    }
 }
 
 pub struct ObservationCase<'a> {
@@ -435,17 +444,25 @@ impl Forest {
         let mut tree = ObservationTree {
             instances: BTreeSet::new(),
             leaves: Vec::new(),
+            cases: Vec::new(),
             pending: (0..self.pending.len()).collect(),
         };
-        let mut selected = HashSet::new();
+        let mut selected = HashMap::<_, usize>::new();
         let mut migrations = MigrationHistories::default();
         for (id, instance) in self.instances.iter().enumerate() {
             for native in &instance.observations {
                 if id != native.reference.instance || !select(instance, native) {
                     continue;
                 }
-                if selected.insert(migrations.site(instance, native)) {
-                    tree.leaves.push(native.reference);
+                match selected.entry(migrations.site(instance, native)) {
+                    Entry::Occupied(existing) => {
+                        tree.cases[*existing.get()].push(native.reference);
+                    }
+                    Entry::Vacant(new) => {
+                        new.insert(tree.leaves.len());
+                        tree.leaves.push(native.reference);
+                        tree.cases.push(vec![native.reference]);
+                    }
                 }
                 let mut current = Some(native.reference.instance);
                 while let Some(id) = current {
