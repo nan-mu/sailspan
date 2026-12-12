@@ -71,6 +71,7 @@ pub struct Forest {
     pub arrivals: Vec<Arrival>,
     pub instances: Vec<Instance>,
     pub pending: Vec<Pending>,
+    /// Indexed by the shared request's [`Occurrence::reference`].
     pub helper_keys: BTreeMap<ObservationRef, Vec<HelperKeyProjection>>,
     pub machine_steps: usize,
     composition: crate::equivalence::Composition,
@@ -535,8 +536,11 @@ impl Occurrence {
 
 impl Forest {
     /// Key reads from the same helper call, with each read's own guard and state.
+    /// Any instance slot sharing the request resolves to the same projections.
     pub fn helper_key_projections(&self, call: ObservationRef) -> &[HelperKeyProjection] {
-        self.helper_keys.get(&call).map_or(&[], Vec::as_slice)
+        self.occurrence(call)
+            .and_then(|request| self.helper_keys.get(&request.reference))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn observation(&self, reference: ObservationRef) -> Option<&NativeObservation> {
