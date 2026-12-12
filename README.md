@@ -13,7 +13,7 @@ Sail input and Isla revision. No model rebuild or eBPF compiler is needed.
 cargo test --locked -- --nocapture
 ```
 
-All seven checks share [T01](tests/common/mod.rs), a little-endian eBPF
+The seven T01 checks share [a fixture](tests/common/mod.rs), a little-endian eBPF
 ELF built in memory. It has 36 instructions in 37 slots, a bounded loop,
 a store targeting either the packet or the private stack, and a lookup
 in a single-entry hash map. The [six unit checks](src/whole_model/inference/t01.rs)
@@ -26,6 +26,20 @@ and eight lookup requests, each with hit and miss outcomes.
 
 These checks concern execution under the eBPF XDP model. Linux verifier
 acceptance, comparisons across architectures and Rocq proofs are separate.
+
+## Trace RV32IMC machine code
+
+Run a 14-byte program with a symbolic register through the checked-in
+upstream Sail model and Isla. The two histories take different branches
+across mixed 16-bit and 32-bit instructions.
+
+```sh
+cargo run --locked --release --example rv32_trace > trace.json
+cargo test --locked --release --test rv32
+```
+
+The [RV32 trace guide](docs/rv32-trace.md) shows how to load published
+XPost images, inspect each step and check a path predicate with Z3.
 
 ## Verify a program pair
 
