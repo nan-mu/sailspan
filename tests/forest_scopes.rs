@@ -60,15 +60,21 @@ fn scoped_queries_reject_reused_native_ids_across_forests() {
     let pinned = run(Some(&BTreeMap::from([("ctx_8".into(), 5)])));
     let a = free.entry.as_ref().unwrap();
     let b = pinned.entry.as_ref().unwrap();
-    // Pinning byte 8 shifts byte 9 into the same native slot in the second run.
+    // A pinned byte may change the native numbering of subsequent inputs.
     let byte8 = input(a, "ctx_8");
     let byte9 = input(b, "ctx_9");
     assert_eq!(b.original["ctx_8"], Val::Bits(B129::new(5, 8)));
-    assert_eq!(byte8.native, byte9.native);
+    assert_ne!(byte8.scope, byte9.scope);
     let is_seven = |s| Exp::Eq(Exp::Var(s).into(), bits64(7, 8).into());
     let output = &free.instances[0].output.global;
     assert_eq!(output.check_scoped(&is_seven(byte8)), Ok(SmtResult::Sat));
     assert_eq!(b.check_scoped(&is_seven(byte9)), Ok(SmtResult::Sat));
+    // Force a collision even with an allocator that chooses fresh numbers.
+    b.check_scoped(&is_seven(GlobalSymbol {
+        native: byte9.native,
+        ..byte8
+    }))
+    .expect_err("foreign scope accepted with an existing native number");
     b.check_scoped(&is_seven(byte8))
         .expect_err("foreign context byte accepted");
 }
@@ -90,13 +96,19 @@ fn repeated_analyses_cannot_share_exit_definitions() {
     let forest = run(None);
     let foreign = other.join().unwrap();
     let local = action(&forest);
-    assert_eq!(local.native, foreign.native);
+    assert_ne!(local.scope, foreign.scope);
     let output = &forest.instances[0].output.global;
     let returns_seven = |s| Exp::Eq(Exp::Var(s).into(), bits64(7, 64).into());
     assert_eq!(
         output.check_scoped(&returns_seven(local)),
         Ok(SmtResult::Sat)
     );
+    output
+        .check_scoped(&returns_seven(GlobalSymbol {
+            native: local.native,
+            ..foreign
+        }))
+        .expect_err("a foreign exit scope must not bind a matching local number");
     output
         .check_scoped(&returns_seven(foreign))
         .expect_err("foreign exit action accepted");

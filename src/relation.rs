@@ -92,8 +92,6 @@ pub fn capture(
     let mut accesses = Vec::new();
     let mut definitions = Vec::new();
     let mut smtlib = String::new();
-    let local = shared.symtab.get(crate::model::memory::LOCAL);
-    let mut memory = local.and_then(|_| inputs.get("memory").copied());
     for event in solver.trace().to_vec().into_iter().rev() {
         match event {
             // Isla's SMT-only writer omits algebraic datatype declarations.
@@ -120,11 +118,6 @@ pub fn capture(
             }
             Event::Smt(..) => definitions.push(event.clone()),
             Event::Instr(Val::I64(id)) => instruction_id = Some(*id),
-            Event::WriteReg(id, path, Val::Symbolic(version))
-                if Some(*id) == local && path.is_empty() =>
-            {
-                memory = Some(*version);
-            }
             Event::ReadMem {
                 address,
                 bytes,
@@ -183,9 +176,7 @@ pub fn capture(
         .iter()
         .map(|(name, v)| Ok((name.clone(), value_expr(v)?)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
-    let memory = registers
-        .remove("memory")
-        .or_else(|| memory.map(|v| format!("v{v}")));
+    let memory = registers.remove("memory");
     Ok(Relation {
         smtlib,
         predicate,

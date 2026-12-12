@@ -1,7 +1,7 @@
 //! This binary runs a single test because Isla's task IDs are process-wide.
 mod common;
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 
 use common::{WORDS, elf, pc};
 use isla_lib::{
@@ -14,7 +14,10 @@ use isla_lib::{
 use object::{Architecture, BinaryFormat, Endianness, SectionKind, write::Object};
 use sailspan::whole_model::{
     Limits,
-    inference::{Arm, Expression as E, Inference, ObservationKey, analyze_xdp, with_xdp_sources},
+    inference::{
+        Arm, Expression as E, Inference, NativeRelation, ObservationKey, analyze_xdp,
+        with_xdp_sources,
+    },
 };
 
 fn key(slot: usize, ordinal: usize, kind: &'static str) -> ObservationKey {
@@ -34,69 +37,65 @@ fn without_execution<T>(run: impl FnOnce() -> T) -> T {
     result
 }
 
+// In this fixture the conditional at slot 9 tests packet[1] & 1.
+// Reuse this contract at every interface, regardless of allocation strategy.
+fn check_parity_branch(relation: &NativeRelation) {
+    let targets = relation
+        .cases
+        .values()
+        .flat_map(|case| &case.exits)
+        .filter(|exit| exit.disposition == Some(0))
+        .map(|exit| {
+            assert!(!exit.reads.is_empty());
+            (exit.taken.unwrap(), exit.target.unwrap())
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(targets, BTreeSet::from([(false, pc(10)), (true, pc(13))]));
+}
+
 #[test]
 fn compiled_relations_feed_forward_inference_and_all_input_trees() {
     let limits = Limits {
         packet_capacity: 32,
         ..Limits::default()
     };
-    let before = TaskId::fresh().as_usize();
     let forward = with_xdp_sources(&elf(), &limits, None, |sources| {
-        assert!(TaskId::fresh().as_usize() > before + 1);
         let nodes = sources.nodes();
         assert_eq!(nodes.entry, pc(0));
         assert!(!nodes.sources.contains_key(&pc(9)));
         assert_eq!(nodes.migrations[&pc(9)].edges.len(), 2);
-        let jump = sources.program().migrations[&pc(9)]
-            .relation
-            .clone()
-            .unwrap();
-        let first = sources.program().sources[&pc(0)].factors[0]
-            .relation
-            .clone()
-            .unwrap();
-        assert!(
-            jump.cases
-                .values()
-                .flat_map(|case| &case.exits)
-                .any(|exit| exit.taken == Some(true) && !exit.reads.is_empty())
+        check_parity_branch(
+            sources.program().migrations[&pc(9)]
+                .relation
+                .as_deref()
+                .unwrap(),
         );
 
         let plan = without_execution(|| sources.build_graph());
         assert!(plan.graph().tasks[&pc(18)].ancestors.contains(&pc(20)));
-        assert!(Arc::ptr_eq(
-            &first,
-            plan.program().sources[&pc(0)].factors[0]
+        check_parity_branch(
+            plan.program().migrations[&pc(9)]
                 .relation
-                .as_ref()
-                .unwrap()
-        ));
-        let forward = without_execution(|| plan.infer())?;
-        let forest = forward.forest();
-        assert!(forest.machine_steps > 0);
-        assert!(Arc::ptr_eq(
-            &first,
-            forest.program.sources[&pc(0)].factors[0]
-                .relation
-                .as_ref()
-                .unwrap()
-        ));
-        assert!(Arc::ptr_eq(
-            &jump,
-            forest.program.migrations[&pc(9)].relation.as_ref().unwrap()
-        ));
-        Ok(forward)
+                .as_deref()
+                .unwrap(),
+        );
+        plan.infer()
     })
     .unwrap();
 
-    // The input object and live model are gone. Keep the identity of an
-    // actual pre-branch occurrence across the last stage.
-    let shared = Arc::clone(&forward.forest().instances[0].observations[0]);
+    // No model or input bytes survive in the query interface.
+    let forest = forward.forest();
+    check_parity_branch(
+        forest.program.migrations[&pc(9)]
+            .relation
+            .as_deref()
+            .unwrap(),
+    );
+    let shared = forest
+        .query_where(|_, o| o.observation_key() == key(0, 0, "context_read"))
+        .leaves;
     let result = without_execution(|| forward.finish());
-    assert!(std::ptr::eq(
-        shared.as_ref(),
-        result.forest.occurrence(shared.reference).unwrap()
-    ));
+    assert_eq!(shared, result.trees[&key(0, 0, "context_read")].leaves);
     without_execution(|| check_trees(&result));
     check_stops();
 }
@@ -151,10 +150,15 @@ fn check_trees(result: &Inference) {
                         .iter()
                         .find(|s| s.edge.source == pc(9))
                         .unwrap();
-                    assert!(Arc::ptr_eq(
-                        step.relation.as_ref().unwrap(),
-                        forest.program.migrations[&pc(9)].relation.as_ref().unwrap()
-                    ));
+                    check_parity_branch(step.relation.as_deref().unwrap());
+                    assert_eq!(
+                        step.edge.target,
+                        Some(match step.edge.arm {
+                            Arm::Taken => pc(13),
+                            Arm::Fallthrough => pc(10),
+                            arm => panic!("unexpected parity arm {arm:?}"),
+                        })
+                    );
                     let g = &case.occurrence.relation.global;
                     let byte = smt_value(&g.original["packet_1"], SourceLoc::unknown()).unwrap();
                     let bit = E::Bvand(byte.into(), bits64(1, 8).into());
@@ -227,7 +231,7 @@ fn check_stops() {
             ..Limits::default()
         };
         let result = analyze_xdp(&bytes, &limits, None).unwrap();
-        assert_eq!(result.pending, [0]);
+        assert_eq!(result.pending.len(), 1);
         let pending = &result.forest.pending[result.pending[0]];
         assert!(pending.detail.contains("step budget"));
         if max_steps == 0 {

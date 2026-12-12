@@ -8,37 +8,13 @@ use isla_lib::{
     memory::{MemoryCallbacks, Region},
     smt::{
         Event, ReadOpts, Solver, Sym, WriteOpts,
-        smtlib::{Exp, Ty, bits64},
+        smtlib::{Exp, bits64},
     },
     source_loc::SourceLoc,
 };
 
 use super::{Frame, State, Value, name};
 use crate::relation::value_smt;
-
-/// Trace-only name for the flat array in the local instruction interface.
-pub(crate) const LOCAL: &str = "sailspan.local.memory";
-
-pub(super) fn install_local(
-    shared: &State,
-    frame: &mut Frame,
-    solver: &mut Solver<B129>,
-) -> Result<Sym, String> {
-    let register = shared
-        .symtab
-        .get(LOCAL)
-        .ok_or("missing local memory name")?;
-    let version = solver.declare_const(
-        Ty::Array(Box::new(Ty::BitVec(64)), Box::new(Ty::BitVec(8))),
-        SourceLoc::unknown(),
-    );
-    frame.memory_mut().set_client_info(Box::new(Sequential {
-        register,
-        version,
-        layout: Layout::Flat,
-    }));
-    Ok(version)
-}
 
 type Array = (&'static str, u32);
 
@@ -91,7 +67,6 @@ pub(crate) fn install_xdp(shared: &State, frame: &mut Frame, tag: u64) -> Result
 
 #[derive(Debug, Clone, Copy)]
 enum Layout {
-    Flat,
     Bytes(u64),
     MapValues(u64),
 }
@@ -135,10 +110,6 @@ impl Layout {
             let offset = |base| Exp::Bvsub(Box::new(address.clone()), Box::new(bits64(base, 64)));
             let index = |offset| Exp::ZeroExtend(64, Box::new(offset));
             match self {
-                Self::Flat => Element {
-                    index: address,
-                    part: Part::Byte(i),
-                },
                 Self::Bytes(base) => Element {
                     index: index(offset(base)),
                     part: Part::Byte(i),

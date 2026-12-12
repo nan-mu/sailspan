@@ -1,6 +1,9 @@
 # Sailspan
 
-Sailspan analyzes little-endian ELF64 eBPF relocatable objects. It partitions executable sections into ordinary instruction sequences (nodes) and individual control-flow instructions (boundaries). For each item it executes the Sail model through the Rust `isla-lib` library with fresh symbolic inputs. The resulting JSON contains the disassembly, partition, path predicates, model outcomes and state changes.
+Sailspan infers symbolic observation trees for a linked, single-function
+XDP program. The upstream Sail model executes through Isla. Each tree
+references actual occurrences in the shared forest, including observations
+made before a fault or an unfinished path.
 
 ## Run the T01 checks
 
@@ -95,104 +98,21 @@ the result `undecided`. This entry currently enumerates completed paths
 within the step and expansion budgets. Inductive loop families still require
 a coverage proof.
 
-## Run the analysis
-
-Set `object` to the path of your ELF file.
+## Inspect one program
 
 ```sh
-cargo run --locked -- "$object" model/ebpf.ir report.json
+cargo run --locked -- infer "$object" --length 64
 ```
 
-The three arguments are the object, compiled model and destination JSON. The command replaces the destination atomically after evaluation. Object or model setup errors produce a diagnostic and a nonzero exit. When an individual item cannot be analyzed, inspect the item error or path error in the report. A modeled failure such as a rejected store is itself an execution outcome. That path ends at the failing instruction.
+The argument fixes the logical packet length. Packet contents stay symbolic.
+The command uses the linked XDP entry and the pinned upstream Sail model.
+It lists actual observation sites, leaves and cases, including prefixes of
+unresolved histories. Faults and remaining analysis obligations are separate.
+This inventory makes no equivalence claim. The library entry
+`whole_model::inference::analyze_xdp` also returns the underlying native
+relations and observation histories.
 
-## Symbolic memory and virtual registers
-
-```sh
-cargo run --locked --example virtual_memory
-```
-
-The example consumes a supplied stack, map entry, context and packet. It
-prints the accessed cell versions and evaluates two reads from the same
-converted packet after alternating fixed and symbolic writes. The standalone
-entry uses Isla's SMT expressions and needs the Z3 library.
-
-The upstream eBPF and RV32 `verify` paths use the same location check inside
-the shared Sail memory and map-lookup code. The current Sail vectors in each
-Isla frame hold the register slots for packet and stack bytes, writable
-context bytes, and map value entries. A fixed load reads the current slot
-and a fixed store replaces that slot. An unresolved store updates slots
-under index equality and a later unresolved load selects from their current
-values. A proven local upper bound can limit the number of slots involved.
-Ranked entry and cutpoints keep the free packet array and use the same
-location check for successful reads and writes to that array. The full-width
-index and its guards stay in the current path's checkpoint.
-Sail continues to supply context pointer fields, access checks, faults,
-helper-call snapshots and byte masks for partial map-value writes.
-
-For a logical object instance `o` and byte offset `p`, let `M(o,p)` be its
-current cell (byte, initialization bit, and input-model metadata). The converted
-state `V` assigns each `(o,p)` either a current virtual register or an entry in
-that object's backing array. The relation `R(M,V)` requires the same object
-instances and liveness, and `M(o,p) = V(o,p)` at every offset. References retain
-their input bindings and conditions. Numeric addresses may be reused across
-object lifetimes.
-
-An access carries a guarded binding to an object and an object-relative byte
-offset. The input model supplies the eligible bindings, byte order, ordered
-access checks, fault labels, write commit condition, and cell metadata effects.
-For a conditional binding, each alternative is represented under its own
-condition. Disjoint alternatives can update the same state under their guards.
-For overlapping nondeterministic alternatives, continue from separate copies
-of the predecessor state. Access checks can use the object's current liveness
-and the initialization of the addressed cells. Failure-specific effects, if
-any, are applied under the returned failure condition.
-
-For a successful read, the result assembles the current bytes in the supplied
-byte order. A committed write replaces only the addressed cells. A fixed write
-updates virtual registers. A symbolic read sees those overrides in the current
-array image, and a symbolic write extends that image before discarding the old
-overrides. Both routes preserve the same byte-level last-writer relation under
-the original guards. This is the per-byte aliasing and ordered update scheme of
-[K2 §4.2](https://k2.cs.rutgers.edu/wp-content/uploads/sites/85/2021/09/k2.pdf)
-expressed with array selects and stores. As in K2 Appendix C.1, known locations
-get a specialized route with an exact general case. Map bindings keep the
-lookup's key value from the time of lookup, following K2 Appendix B.1. Object
-identity is independent of value updates and is renewed by allocation, as in
-the [CompCert memory model](https://compcert.org/doc/html/compcert.common.Memory.html).
-
-## Read the report
-
-The instruction table records section, slot, original file offset, bytes, disassembly and relocations. Each node and boundary owns Instruction IDs from this table. A dual-slot LDDW owns a single ID. Slots and the model PC are relative to their section. Boundary target and next fields use Instruction IDs. The next field describes the adjacent instruction in the file.
-
-Single-slot instructions use model-provided `ext_decode`. Double-slot instructions use `decode_ldimm64` with both words. The `execute` entry point receives the decoded instruction and the current path state.
-
-Each node and boundary result refers back to its static item by ID. A path records the executed Instruction IDs, model result, payload, and a local relation. Load `relation.smtlib` into a solver and assert `relation.predicate`. The inputs map identifies the terms for entry registers, byte memory and external bindings. Registers and memory on the output side name the resulting SMT terms. Access records identify the instruction, address, width and value, plus the success flag for a write. Declarations belong to that path. When composing separately analyzed items, rename their private symbols and equate the successor inputs with the predecessor outputs.
-
-A top-level exit carries the final `r0`. The same instruction with an internal caller yields the restored caller state and a stack-free request.
-
-The analysis assumes little-endian execution. `core_encoded_operands` lists Instruction IDs evaluated with the object's encoded CO-RE operands. An LDDW relocation uses the symbolic input `binding.<symbol_index>.<name>`. The ELF symbol index distinguishes local symbols with the same spelling. A call path preserves the model request kind. Its `call` field records the callee Instruction ID when known, the continuation ID, and whether the immediate awaits link-time resolution. The output describes local execution, including possible model exceptions. This local analysis command does not execute helpers or enumerate whole-program paths.
-
-## Rebuild the model
-
-The local analysis command uses the checked-in `model/ebpf.ir`. The T01 checks use [the XDP adapter build](model/upstream/README.md) in `model/ebpf-typed-xdp.ir`. To regenerate it, extract the model from the pinned upstream commit into a temporary directory. Run the two pinned Wolfi compiler packages against that unmodified model. This command uses Docker only for regeneration.
-
-```sh
-model_tmp=$(mktemp -d)
-git clone --no-checkout https://github.com/OpenSourceVerif/sail-ebpf.git "$model_tmp/upstream"
-git -C "$model_tmp/upstream" archive 767a79b954aeec91464303220a65f92008cbdb8f model | tar -x -C "$model_tmp"
-docker run --rm -v "$model_tmp/model:/model" -w /model \
-  cgr.dev/chainguard/wolfi-base@sha256:f451ed0bb366a673c00f8c785c525714aee443096c7e2376b7b98aa0b74c88d7 \
-  /bin/sh -ec 'apk add --no-cache sail=0.20.3-r1 isla-sail=0.20.3-r1 &&
-    isla-sail --all-modules --isla-preserve step_program --isla-preserve execute \
-      --isla-preserve ext_decode --isla-preserve init_and_run_program \
-      --isla-preserve begin_internal_call --isla-preserve finish_tail_call \
-      -o ebpf ebpf.sail_project'
-cp "$model_tmp/model/ebpf.ir" model/ebpf.ir
-```
-
-Compiler-generated local identifiers can change on regeneration. The included IR has SHA-256 `0b600ba1150c13b5090a8ce96b3094b18007cb12e2cb86965615582114918217`. [Upstream Sail model](https://github.com/OpenSourceVerif/sail-ebpf/tree/767a79b954aeec91464303220a65f92008cbdb8f/model)
-
-### Checking a Sail summary
+## Checking a Sail summary
 
 `sailspan summarize PAIR.json` writes a candidate for the two entry
 instructions on each side of an eBPF pair. Save it and use the same manifest

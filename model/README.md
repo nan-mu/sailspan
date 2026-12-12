@@ -6,8 +6,7 @@ the historical `xdp.ir` baseline.
 
 Run `./model/rebuild-xdp.sh` to regenerate `xdp.ir`. The script uses the pinned Wolfi Sail 0.20.3 and
 isla-sail 0.20.3 packages in a network-isolated compilation container. The same Sail source generates the eBPF and RV32
-whole-program entry. The older `ebpf.ir` remains the upstream model used by
-local instruction analysis.
+whole-program entry.
 
 The rebuild uses Python 3 to stabilize unused formal parameters on the compiler-generated observation and helper record constructors. The normalizer preserves the function bodies and leaves parameters used in a body untouched. The termination checker binds its cut abstraction to the reviewed IR.
 
