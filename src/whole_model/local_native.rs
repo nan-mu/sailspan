@@ -29,6 +29,30 @@ pub struct Slot {
     pub array: bool,
 }
 
+/// Corresponds to Xdp_stop in the environment and the instruction adapter.
+pub(super) fn refusal_reason(status: u64) -> Option<&'static str> {
+    Some(match status {
+        0x05 => "unsupported or illegal instruction result",
+        0x10 => "ISA mismatch",
+        0x11 => "read of an uninitialized or clobbered register",
+        0x12 => "write to the XDP frame pointer",
+        0x13 => "EXIT with uninitialized R0",
+        0x14 => "unsupported helper kind or ID",
+        0x15 => "uninitialized helper argument register",
+        0x16 => "missing map or mismatched handle",
+        0x17 => "packet too short for the lookup key",
+        0x20 => "unsupported memory request kind or width",
+        0x21 => "missing or unauthorized object binding",
+        0x22 => "packet address outside the allocation",
+        0x23 => "context range or write permission violation",
+        0x24 => "invalid XDP stack frame or range",
+        0x25 => "read-only object range or write permission violation",
+        0x26 => "invalid map value reference or range",
+        0x27 => "memory address wrapped at the instruction displacement",
+        _ => return None,
+    })
+}
+
 /// A direction of a fixed Isla relation. Expressions refer to formal inputs
 /// and to definitions in this exit, in definition order.
 pub struct NativeExit {
@@ -38,7 +62,7 @@ pub struct NativeExit {
     pub target: Option<u64>,
     pub taken: Option<bool>,
     pub fault: Option<String>,
-    pub observation_code: Option<u8>,
+    pub disposition: Option<u8>,
     pub memory: Option<NativeMemory>,
     pub candidates: Vec<NativeCandidate>,
     pub(super) markers: Vec<NativeMarker>,
@@ -92,6 +116,11 @@ pub struct NativeMemory {
 }
 
 impl NativeExit {
+    /// Platform refusal is unresolved, distinct from an original runtime fault.
+    pub fn refusal_reason(&self) -> Option<&'static str> {
+        refusal_reason(self.disposition?.into())
+    }
+
     /// P_o is interpreted in this exit's ordered Isla definitions.
     pub fn output_expression(&self, output: Slot) -> Option<Exp<Sym>> {
         relation::value_smt(self.writes.get(&output)?).ok()
@@ -519,11 +548,11 @@ impl NativeCase {
 
                 let mut writes = BTreeMap::new();
                 let mut target = None;
-                let mut observation_code = None;
+                let mut disposition = None;
                 let fault = match outcome {
                     Ok((Value::Unit, after)) => {
                         target = reg(&after, pc).and_then(as_u64);
-                        observation_code = reg(&after, status)
+                        disposition = reg(&after, status)
                             .and_then(as_u64)
                             .and_then(|status| u8::try_from(status).ok());
                         let saved = registers.remove(&gprs);
@@ -600,7 +629,7 @@ impl NativeCase {
                     target,
                     taken,
                     fault,
-                    observation_code,
+                    disposition,
                     memory,
                     candidates,
                     markers,

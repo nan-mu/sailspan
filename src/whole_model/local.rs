@@ -706,16 +706,15 @@ impl<'a> Evaluator<'a, '_> {
                             ("width".into(), field("xdp_fault_width")?),
                         ]),
                     }),
-                    5 => {
+                    _ => {
+                        let reason = native::refusal_reason(status)
+                            .ok_or_else(|| format!("invalid XDP disposition {status}"))?;
                         return fail(
-                            format!(
-                                "XDP environment refused instruction {word:#018x} at {address:#x}"
-                            ),
+                            format!("{reason} for instruction {word:#018x} at {address:#x}"),
                             checkpoint,
                             &input.state,
                         );
                     }
-                    _ => return Err(format!("invalid XDP disposition {status}")),
                 };
                 (Vec::new(), Vec::new(), status != 0, fault)
             };
@@ -758,15 +757,15 @@ impl<'a> Evaluator<'a, '_> {
                     unfreeze_frame(&freeze_frame(last_frame.as_ref().unwrap()))
                 };
                 let transfer = if let Some(detail) = unresolved {
-                    // The load retired. Only the feasibility of this provenance
-                    // case is unknown. Preserve the post-load register file.
+                    // The instruction retired. Only the feasibility of this provenance
+                    // case is unknown. Preserve the post-instruction register file.
                     Transfer::Unresolved {
                         detail,
                         checkpoint,
                         prefix: Some(Box::new(RelationState {
                             entities: self
                                 .inference_interface
-                                .ok_or("load without interface")?
+                                .ok_or("provenance split without interface")?
                                 .snapshot(&frame),
                             provenance,
                         })),

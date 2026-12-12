@@ -187,7 +187,9 @@ impl OperandInterface {
 }
 
 pub struct GuardedCandidate<'a> {
+    /// A representative for the shared prefix and every exit containing it.
     pub choice: FactorChoice,
+    pub choices: Vec<FactorChoice>,
     pub native: &'a NativeExit,
     pub observation: &'a NativeCandidate,
 }
@@ -251,31 +253,39 @@ impl<'a> SourceProjection<'a> {
 }
 
 impl SourceRelation {
+    /// Enumerate distinct native prefixes in program and action order.
+    /// Mutually exclusive object cases have separate formal environments.
     pub fn observation_candidates(&self) -> impl Iterator<Item = GuardedCandidate<'_>> {
         self.factors.iter().flat_map(|step| {
-            step.relation.iter().flat_map(move |relation| {
-                relation.cases.iter().flat_map(move |(&case, relation)| {
-                    relation
-                        .exits
-                        .iter()
-                        .enumerate()
-                        .flat_map(move |(exit, native)| {
-                            let choice = FactorChoice {
-                                pc: step.instruction.pc,
-                                case,
-                                exit,
+            let mut prefixes = BTreeMap::new();
+            if let Some(relation) = &step.relation {
+                for (&case, relation) in &relation.cases {
+                    for (exit, native) in relation.exits.iter().enumerate() {
+                        let choice = FactorChoice {
+                            pc: step.instruction.pc,
+                            case,
+                            exit,
+                        };
+                        for marker in &native.markers {
+                            let Some(index) = marker.observation else {
+                                continue;
                             };
-                            native
-                                .candidates
-                                .iter()
-                                .map(move |observation| GuardedCandidate {
+                            let observation = &native.candidates[index];
+                            prefixes
+                                .entry((observation.ordinal, case, marker.event))
+                                .or_insert_with(|| GuardedCandidate {
                                     choice,
+                                    choices: Vec::new(),
                                     native,
                                     observation,
                                 })
-                        })
-                })
-            })
+                                .choices
+                                .push(choice);
+                        }
+                    }
+                }
+            }
+            prefixes.into_values()
         })
     }
 
