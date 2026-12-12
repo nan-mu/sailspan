@@ -26,6 +26,7 @@ use crate::{
 };
 
 pub mod ebpf;
+pub mod rv32;
 mod helper;
 mod identity;
 pub(crate) mod image;
