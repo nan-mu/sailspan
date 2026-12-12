@@ -16,6 +16,9 @@ use isla_lib::{
 use super::*;
 use crate::whole_model::{ebpf, maps, storage};
 
+#[path = "local_native/trace.rs"]
+mod trace;
+
 /// One formal location in the Sail register ABI. Arrays describe storage
 /// values before or after their guarded native Select/Store operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -43,14 +46,16 @@ pub struct NativeExit {
     frame_writes: BTreeMap<Name, Value>,
 }
 
-/// An observable Sail write at its own native prefix.
+/// An action at its own native prefix. A register marker identifies an
+/// environment result. Memory actions use the native request itself.
 pub struct NativeCandidate {
     pub kind: &'static str,
     pub ordinal: usize,
     pub prefix_definitions: usize,
     pub payload: Value,
-    pub marker: Name,
+    pub marker: Option<Name>,
     pub key: Option<MemoryKey>,
+    pub hit: Option<bool>,
 }
 
 pub(super) struct NativeMarker {
@@ -58,9 +63,11 @@ pub(super) struct NativeMarker {
     pub observation: Option<usize>,
     pub key: Option<MemoryKey>,
     pub helper_key: bool,
+    pub hit: Option<bool>,
+    payload: Value,
 }
 
-pub(super) type PrefixCheckpoints = BTreeMap<usize, Checkpoint<B129>>;
+pub(super) type PrefixCheckpoints = BTreeMap<usize, (Checkpoint<B129>, Value)>;
 
 pub(super) struct NativeReplay<'a, T> {
     pub outputs: Vec<T>,
@@ -77,7 +84,11 @@ pub(super) enum ReplayedExit<'a> {
 pub struct NativeMemory {
     pub key: MemoryKey,
     pub rule: ebpf::AccessRule,
+    pub address: Value,
     pub value: Value,
+    /// For a helper dereference this identifies the map consuming `value`
+    /// as its business key. `key` still locates the original buffer.
+    pub lookup_map: Option<u64>,
 }
 
 impl NativeExit {
@@ -194,27 +205,21 @@ impl NativeRelation {
             Some(_) => &[Packet, Context, Stack, ReadOnly, MapValue(0)],
             None => &[],
         };
-        let cases = if objects.is_empty() {
-            BTreeMap::from([(
-                0,
-                NativeCase::compile(
-                    shared, template, task, address, word, 0, selector, arguments,
-                )?,
-            )])
-        } else {
-            objects
-                .iter()
-                .map(|object| {
-                    let tag = object.tag();
-                    Ok((
-                        tag,
-                        NativeCase::compile(
-                            shared, template, task, address, word, tag, selector, arguments,
-                        )?,
-                    ))
-                })
-                .collect::<Result<_, String>>()?
-        };
+        // A request still occurs when no supported map/key binding exists.
+        let unbound = selector.is_none_or(|rule| rule.direction == Direction::LookupKey);
+        let cases = objects
+            .iter()
+            .map(|object| object.tag())
+            .chain(unbound.then_some(0))
+            .map(|tag| {
+                Ok((
+                    tag,
+                    NativeCase::compile(
+                        shared, template, task, address, word, tag, selector, arguments,
+                    )?,
+                ))
+            })
+            .collect::<Result<_, String>>()?;
         Ok(Arc::new(Self { cases }))
     }
 
@@ -281,8 +286,8 @@ impl NativeCase {
         let mut frame = unfreeze_frame(&freeze_frame(template));
         let gprs = name(shared, "xdp_regs")?;
         let dirty = name(shared, "ebpf_dirty_gprs")?;
-        let dirty_read = name(shared, "ebpf_dirty_read")?;
         let pc = name(shared, "xdp_pc")?;
+        let status = name(shared, "xdp_status")?;
         let observe_gprs = name(shared, "ebpf_observe_gprs")?;
         let architectural_gprs = (0..11)
             .map(|index| Ok((name(shared, &format!("r{index}"))?, index)))
@@ -318,18 +323,12 @@ impl NativeCase {
         frame
             .regs_mut()
             .assign(name(shared, "xdp_ebpf_object")?, bv(tag, 8), shared);
-        let mut arrays = match tag {
-            1 => vec![("xdp_packet", 8)],
-            2 => vec![("xdp_ctx_extra", 8)],
-            3 => vec![("xdp_stack", 8), ("xdp_stack_initialized", 1)],
-            4 => vec![("xdp_rodata", 8)],
-            5 => vec![("xdp_map_values", 64)],
-            _ => Vec::new(),
-        };
-        if word as u8 == 0x85 {
-            if tag != 3 {
-                arrays.extend([("xdp_stack", 8), ("xdp_stack_initialized", 1)]);
-            }
+        let mut arrays: Vec<_> = crate::model::memory::xdp_array(tag)?.into_iter().collect();
+        if tag == 3 {
+            arrays.push(("xdp_stack_initialized", 1));
+        }
+        if word as u8 == 0x85 && tag != 3 {
+            arrays.push(("xdp_stack", 8));
         }
         for (register, width) in arrays {
             let register = name(shared, register)?;
@@ -351,7 +350,7 @@ impl NativeCase {
             }
         }
         let scalars: &[(&str, u32)] = match tag {
-            1 | 2 => &[("xdp_len", 64)],
+            1 => &[("xdp_len", 64)],
             5 => &[("xdp_ebpf_map_pointer", 64), ("xdp_ebpf_map_key", 32)],
             _ => &[],
         };
@@ -363,6 +362,7 @@ impl NativeCase {
                 shared,
             );
         }
+        crate::model::memory::install_xdp(shared, &mut frame, tag)?;
         let start = smt::checkpoint(&mut solver);
         let mut trace_events = Vec::new();
         let mut event_ids = HashMap::new();
@@ -379,25 +379,21 @@ impl NativeCase {
                 let end = smt::checkpoint(solver);
                 let trace = inference::suffix(&start, &end)?;
                 let taken = crate::model::comparison_taken_in(shared, trace.iter().copied());
-                let invalidated = trace
-                    .iter()
-                    .find_map(|&event| match event {
-                        Event::WriteReg(register, path, value)
-                            if *register == dirty_read && path.is_empty() =>
-                        {
-                            Some(value == &Value::Bool(true))
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or(false);
+                let mut callbacks = trace::Callbacks::new(&trace);
                 let mut definitions = Vec::new();
                 let mut registers = BTreeSet::new();
                 let mut written_gprs = BTreeSet::new();
-                let mut executed = false;
+                let mut executing = false;
+                let mut loaded = false;
                 let mut events = Vec::new();
                 let mut used_inputs = Default::default();
-                for &event in trace.iter().rev() {
-                    match event {
+                let mut frame_writes = BTreeMap::new();
+                let mut actions = trace::Actions::default();
+                for &raw in trace.iter().rev() {
+                    let Some(event) = callbacks.normalize(raw)? else {
+                        continue;
+                    };
+                    match event.as_ref() {
                         Event::Smt(definition, ..) => {
                             if matches!(definition, Def::DeclareFun(..)) {
                                 return Err(
@@ -414,12 +410,20 @@ impl NativeCase {
                             }
                             definitions.push(definition.clone());
                         }
-                        Event::WriteReg(register, _, value) => {
+                        Event::ReadReg(register, _, value)
+                            if executing && architectural_gprs.contains_key(register) =>
+                        {
+                            value.collect_symbolic_variables(&mut used_inputs);
+                            continue;
+                        }
+                        Event::WriteReg(register, path, value) => {
                             registers.insert(*register);
-                            if *register == observe_gprs && *value == Value::Bool(true) {
-                                executed = true;
+                            if *register == observe_gprs {
+                                executing = *value == Value::Bool(true);
+                                loaded |= executing;
                             }
-                            if executed && let Some(&index) = architectural_gprs.get(register) {
+                            if loaded && let Some(&index) = architectural_gprs.get(register) {
+                                // Includes the helper return after execute has finished.
                                 written_gprs.insert(index);
                             }
                             if !shared.symtab.to_str(*register).starts_with("zxdp_")
@@ -427,101 +431,147 @@ impl NativeCase {
                             {
                                 continue;
                             }
+                            if path.is_empty() {
+                                // The callback records the committed array here. It
+                                // cannot assign a register in Isla's calling frame.
+                                frame_writes.insert(*register, value.clone());
+                                if *register == status && as_u64(value) == Some(1) {
+                                    // The adapter accepts Program_Exit only for a valid
+                                    // R0. This projection belongs to that prefix alone.
+                                    let r0 = Slot {
+                                        register: gprs,
+                                        index: Some(0),
+                                        width: 64,
+                                        array: false,
+                                    };
+                                    let input = inputs[&r0];
+                                    let action = solver.fresh();
+                                    let definition = Def::DefineConst(
+                                        action,
+                                        Exp::ZeroExtend(
+                                            32,
+                                            Box::new(Exp::Extract(
+                                                31,
+                                                0,
+                                                Box::new(Exp::Var(input)),
+                                            )),
+                                        ),
+                                    );
+                                    used_inputs.insert(input);
+                                    events.push(trace_events.len());
+                                    trace_events.push(Event::Smt(
+                                        definition.clone(),
+                                        Default::default(),
+                                        SourceLoc::unknown(),
+                                    ));
+                                    definitions.push(definition);
+                                    actions.finish = Some(Value::Symbolic(action));
+                                }
+                            }
                             value.collect_symbolic_variables(&mut used_inputs);
                         }
                         Event::Function { name, .. }
                             if matches!(
                                 shared.symtab.to_str(*name),
-                                "zfinish_jmp_cmp"
-                                    | "zjump_by_off16"
-                                    | "zxdp_lookup"
-                                    | "zobserve_helper"
+                                "zfinish_jmp_cmp" | "zjump_by_off16"
                             ) => {}
                         Event::ReadMem { .. } | Event::WriteMem { .. } => {
-                            return Err("unexpected native memory event in typed XDP step".into());
+                            event.collect_memory_symbolic_variables(&mut used_inputs);
                         }
                         _ => continue,
                     }
-                    let id = *event_ids
-                        .entry(event as *const Event<B129>)
-                        .or_insert_with(|| {
-                            let id = trace_events.len();
-                            trace_events.push(event.clone());
-                            id
-                        });
+                    // Siblings inherited from an Isla fork share event identity.
+                    // Keep checkpoints alive until all of these IDs are interned.
+                    let id = *event_ids.entry(std::ptr::from_ref(raw)).or_insert_with(|| {
+                        let id = trace_events.len();
+                        trace_events.push(event.into_owned());
+                        id
+                    });
                     events.push(id);
+                    actions.record(
+                        id,
+                        &trace_events[id],
+                        definitions.len(),
+                        shared,
+                        &frame,
+                        tag,
+                        selector,
+                    )?;
                 }
                 retained.push(end);
+                if actions.call {
+                    // The request retains its pre-call evidence even when the
+                    // environment subsequently rejects the handle or key.
+                    let stack = name(shared, "xdp_stack")?;
+                    for (slot, &symbol) in &inputs {
+                        if slot.register == stack || matches!(slot.index, Some(1..=5 | 10)) {
+                            used_inputs.insert(symbol);
+                        }
+                    }
+                }
+                if let Some(memory) = &actions.memory
+                    && let LogicalObject::MapValue { business_key, .. } = &memory.key.object
+                {
+                    business_key.collect_symbolic_variables(&mut used_inputs);
+                }
 
                 let mut writes = BTreeMap::new();
-                let mut frame_writes = BTreeMap::new();
                 let mut target = None;
                 let mut observation_code = None;
-                let mut memory = None;
                 let fault = match outcome {
                     Ok((Value::Unit, after)) => {
                         target = reg(&after, pc).and_then(as_u64);
-                        if let Some(Value::Struct(fields)) = reg(&after, name(shared, "xdp_event")?)
-                        {
-                            observation_code = fields
-                                .get(&name(shared, "kind")?)
-                                .and_then(as_u64)
-                                .map(|kind| kind as u8);
-                        }
-                        if let Some(rule) = selector
-                            && matches!(observation_code, Some(0 | 2 | 3 | 6 | 8 | 9))
-                        {
-                            let native = |register| {
-                                reg(&after, name(shared, register)?)
-                                    .cloned()
-                                    .ok_or_else(|| format!("missing native {register}"))
-                            };
-                            let object = match tag {
-                                1 => LogicalObject::Packet,
-                                2 => LogicalObject::Context,
-                                3 => LogicalObject::Stack,
-                                4 => LogicalObject::ReadOnly,
-                                5 => LogicalObject::MapValue {
-                                    id: as_u64(&native("xdp_map_id")?)
-                                        .ok_or("symbolic linked map identity")?,
-                                    business_key: native("xdp_ebpf_map_key")?,
-                                },
-                                _ => {
-                                    return Err("compiled memory rule has no logical object".into());
-                                }
-                            };
-                            let key = MemoryKey {
-                                object,
-                                start: native("xdp_object_offset")?,
-                                width: rule.width,
-                            };
-                            let value = native(if rule.direction == Direction::LookupKey {
-                                "xdp_helper_key"
-                            } else {
-                                "xdp_ebpf_access_data"
-                            })?;
-                            memory = Some(NativeMemory { key, rule, value });
-                        }
+                        observation_code = reg(&after, status)
+                            .and_then(as_u64)
+                            .and_then(|status| u8::try_from(status).ok());
                         let saved = registers.remove(&gprs);
                         for register in registers {
                             if architectural_gprs.contains_key(&register) {
                                 continue;
                             }
-                            let value =
-                                reg(&after, register).ok_or("missing written Sail register")?;
-                            value.collect_symbolic_variables(&mut used_inputs);
-                            frame_writes.insert(register, value.clone());
+                            if let std::collections::btree_map::Entry::Vacant(entry) =
+                                frame_writes.entry(register)
+                            {
+                                let value =
+                                    reg(&after, register).ok_or("missing written Sail register")?;
+                                value.collect_symbolic_variables(&mut used_inputs);
+                                entry.insert(value.clone());
+                            }
                         }
                         for (&slot, &symbol) in &inputs {
-                            let value = slot.read(&after)?;
-                            let written = if let Some(index) = slot.index {
-                                saved && written_gprs.contains(&index)
+                            let value = if let Some(index) = slot.index {
+                                if !saved || !written_gprs.contains(&index) {
+                                    continue;
+                                }
+                                slot.read(&after)?
                             } else {
-                                *value != Value::Symbolic(symbol)
+                                let Some(value) = frame_writes.get(&slot.register) else {
+                                    continue;
+                                };
+                                if value == &Value::Symbolic(symbol) {
+                                    continue;
+                                }
+                                value
                             };
-                            if written {
-                                value.collect_symbolic_variables(&mut used_inputs);
-                                writes.insert(slot, value.clone());
+                            value.collect_symbolic_variables(&mut used_inputs);
+                            writes.insert(slot, value.clone());
+                        }
+                        for (entity, width) in [
+                            ("xdp_last_map_key", 32),
+                            ("xdp_last_map_hit", 1),
+                            ("xdp_last_map_ptr", 64),
+                        ] {
+                            let register = name(shared, entity)?;
+                            if let Some(value) = frame_writes.get(&register) {
+                                writes.insert(
+                                    Slot {
+                                        register,
+                                        index: None,
+                                        width,
+                                        array: false,
+                                    },
+                                    value.clone(),
+                                );
                             }
                         }
                         after.get_exception().map(|(value, loc)| {
@@ -531,134 +581,12 @@ impl NativeCase {
                     Ok(_) => Some("xdp_step did not return unit".into()),
                     Err(detail) => Some(detail),
                 };
-                let mut candidates = Vec::new();
-                let mut markers = Vec::new();
-                let access = selector;
-                let mut access_failed = false;
-                let mut offset = None;
-                let mut prefix_definitions = 0;
-                for &id in events.iter().filter(|_| !invalidated) {
-                    let Event::WriteReg(register, accessors, payload) = &trace_events[id] else {
-                        if matches!(trace_events[id], Event::Smt(..)) {
-                            prefix_definitions += 1;
-                        }
-                        continue;
-                    };
-                    if !accessors.is_empty() {
-                        continue;
-                    }
-                    let name = shared.symtab.to_str(*register);
-                    let helper_key = name == "zxdp_helper_key";
-                    let mut event_fields = None;
-                    let kind = match name {
-                        "zxdp_object_offset" => {
-                            offset = Some(payload);
-                            continue;
-                        }
-                        "zxdp_helper_site" => Some("helper_call"),
-                        "zxdp_helper_key" => match tag {
-                            1 => Some("packet_read"),
-                            3 => None,
-                            4 => Some("rodata_read"),
-                            _ => return Err("helper key read has no supported Sail object".into()),
-                        },
-                        "zxdp_ebpf_access_data"
-                            if !access_failed
-                                && access.is_some_and(|rule| rule.direction == Direction::Read) =>
-                        {
-                            match tag {
-                                1 => Some("packet_read"),
-                                2 => Some("context_read"),
-                                4 => Some("rodata_read"),
-                                _ => continue,
-                            }
-                        }
-                        "zxdp_event" | "zxdp_event2" => {
-                            match observation(shared, Some(payload), address) {
-                                Ok(Some((event, _))) if !event.is_fault() => {
-                                    if event.kind == "helper_call" {
-                                        continue;
-                                    }
-                                    let kind = event.kind;
-                                    event_fields = Some(event.fields);
-                                    Some(kind)
-                                }
-                                Ok(None) => {
-                                    if name == "zxdp_event" {
-                                        access_failed = false;
-                                    }
-                                    continue;
-                                }
-                                _ => {
-                                    if name == "zxdp_event" {
-                                        access_failed = true;
-                                    }
-                                    continue;
-                                }
-                            }
-                        }
-                        _ => continue,
-                    };
-                    let key = if helper_key
-                        || matches!(
-                            kind,
-                            Some(
-                                "packet_read"
-                                    | "context_read"
-                                    | "rodata_read"
-                                    | "packet_write"
-                                    | "context_write"
-                                    | "map_read"
-                                    | "map_write"
-                            )
-                        ) {
-                        let rule = access.ok_or("observable access has no eBPF rule")?;
-                        let object = match tag {
-                            1 => LogicalObject::Packet,
-                            2 => LogicalObject::Context,
-                            3 => LogicalObject::Stack,
-                            4 => LogicalObject::ReadOnly,
-                            5 => {
-                                let fields = event_fields
-                                    .as_ref()
-                                    .ok_or("map value access has no Sail fields")?;
-                                LogicalObject::MapValue {
-                                    id: as_u64(&fields["map_id"])
-                                        .ok_or("symbolic linked map identity")?,
-                                    business_key: fields["key"].clone(),
-                                }
-                            }
-                            _ => return Err("observable access has no logical object".into()),
-                        };
-                        Some(MemoryKey {
-                            object,
-                            start: offset
-                                .ok_or("observable access has no Sail offset")?
-                                .clone(),
-                            width: rule.width,
-                        })
-                    } else {
-                        None
-                    };
-                    let observation = kind.map(|kind| {
-                        let ordinal = candidates.len();
-                        candidates.push(NativeCandidate {
-                            kind,
-                            ordinal,
-                            prefix_definitions,
-                            payload: payload.clone(),
-                            marker: *register,
-                            key: key.clone(),
-                        });
-                        ordinal
-                    });
-                    markers.push(NativeMarker {
-                        event: id,
-                        observation,
-                        key,
-                        helper_key,
-                    });
-                }
+                let trace::Actions {
+                    memory,
+                    candidates,
+                    markers,
+                    ..
+                } = actions;
                 Ok(NativeExit {
                     definitions,
                     reads: inputs
@@ -815,7 +743,9 @@ impl NativeCase {
                             }
                             solver.add_with_location(Def::Assert(guard), *loc);
                         }
-                        Event::Smt(Def::DefineEnum(..), ..) => {}
+                        Event::Smt(Def::DefineEnum(name, size), ..) => {
+                            solver.get_enum(*name, *size);
+                        }
                         Event::WriteReg(register, accessors, value) => {
                             solver.add_event(Event::WriteReg(
                                 *register,
@@ -824,15 +754,19 @@ impl NativeCase {
                             ))
                         }
                         Event::Function { .. } => solver.add_event(event.clone()),
+                        Event::ReadMem { .. } | Event::WriteMem { .. } => {
+                            trace::replay_memory(event, &values, &mut solver)?;
+                        }
                         _ => unreachable!("invalid event in compiled XDP trace"),
                     }
                     if self.shared_prefixes.contains(&id) {
                         prefixes.insert(id, (smt::checkpoint(&mut solver), values.clone()));
                     }
-                    if exit.markers.iter().any(|marker| marker.event == id) {
+                    if let Some(marker) = exit.markers.iter().find(|marker| marker.event == id) {
+                        let payload = substitute_value(&marker.payload, &values)?;
                         checkpoints
                             .entry(id)
-                            .or_insert_with(|| smt::checkpoint(&mut solver));
+                            .or_insert_with(|| (smt::checkpoint(&mut solver), payload));
                     }
                 }
                 if let Some(detail) = &exit.fault {
