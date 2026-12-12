@@ -535,7 +535,6 @@ impl Registers {
         if let Some((rule, pointer, base)) = &step.access {
             let offset = pointer.constant.wrapping_add(i64::from(rule.displacement));
             let effective_offset = native("xdp_object_offset")?;
-            let fixed = pointer.terms.is_empty();
             let key = match (rule.direction, pointer.origin.as_ref()) {
                 (Direction::LookupKey, _) => Some(native("xdp_last_map_key")?),
                 (_, PointerOrigin::Lookup { key, .. }) => Some(key.clone()),
@@ -561,18 +560,21 @@ impl Registers {
             match rule.direction {
                 Direction::Read => {
                     next.gpr[dst] = match pointer.object {
-                        ObjectId::Context
-                            if fixed && rule.width == 4 && matches!(offset, 0 | 4) =>
-                        {
-                            let mut p = Pointer::new(
-                                ObjectId::Packet,
-                                PointerOrigin::ContextField {
-                                    instruction: step.address,
-                                    offset,
-                                },
-                            );
-                            p.packet_end = offset == 4;
-                            Register::Pointer(p)
+                        ObjectId::Context if rule.width == 4 => {
+                            match context_pointer_offset(&effective_offset, solver)? {
+                                Some(offset) => {
+                                    let mut p = Pointer::new(
+                                        ObjectId::Packet,
+                                        PointerOrigin::ContextField {
+                                            instruction: step.address,
+                                            offset,
+                                        },
+                                    );
+                                    p.packet_end = offset == 4;
+                                    Register::Pointer(p)
+                                }
+                                None => scalar,
+                            }
                         }
                         ObjectId::Stack if rule.width == 8 => self
                             .stack_binding(&effective_offset, solver)?
@@ -637,7 +639,11 @@ impl Registers {
                         Register::Scalar(Some(value as i64))
                     };
                 }
-                0xbf => next.gpr[dst] = self.gpr[src].clone(),
+                0xbf if (step.word >> 16) as u16 == 0 => next.gpr[dst] = self.gpr[src].clone(),
+                0xbf => {
+                    next.gpr[dst] =
+                        Register::Scalar(as_u64(&gprs(shared, after)?[dst]).map(|v| v as i64));
+                }
                 0xb7 => next.gpr[dst] = Register::Scalar(Some(imm)),
                 0xb4 => next.gpr[dst] = Register::Scalar(Some(i64::from(imm as u32))),
                 0x07 | 0x0f | 0x17 | 0x1f => {
@@ -685,4 +691,29 @@ impl Registers {
         }
         Ok((next, access))
     }
+}
+
+fn context_pointer_offset(
+    offset: &Value,
+    solver: &mut Solver<B129>,
+) -> Result<Option<i64>, String> {
+    if let Some(offset) = as_u64(offset) {
+        return Ok(matches!(offset, 0 | 4).then_some(offset as i64));
+    }
+    let offset = value_smt(offset)?;
+    let loc = SourceLoc::unknown();
+    let mut possible_field = false;
+    for field in [0, 4] {
+        let is_field = Exp::Eq(Box::new(offset.clone()), Box::new(bits64(field, 64)));
+        if solver.check_sat_with(&is_field, loc) != SmtResult::Unsat {
+            if solver.check_sat_with(&Exp::Not(Box::new(is_field)), loc) == SmtResult::Unsat {
+                return Ok(Some(field as i64));
+            }
+            possible_field = true;
+        }
+    }
+    if possible_field {
+        return Err("context load has no determined packet pointer field".into());
+    }
+    Ok(None)
 }
