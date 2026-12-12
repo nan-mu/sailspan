@@ -1,6 +1,7 @@
 //! Resolve each formal read at its own arrival or migration, including
 //! the pre-clobber call and the last writer of every byte of the key.
 use super::*;
+use oracle::same_global;
 
 fn same(global: &GlobalRelation, label: &str, actual: &Value, expected: &Value) {
     if actual == expected {
@@ -83,10 +84,7 @@ fn migration(forest: &Forest, slots: &Slots, node: &Instance, label: &str) {
         21 => 27,
         31 => 34,
         13 | 28 | 35 => {
-            assert!(
-                Arc::ptr_eq(&prior.output.global, &node.input.global),
-                "#94 {label} sequential"
-            );
+            same_global(&prior.output.global, &node.input.global, label);
             return;
         }
         _ => panic!("#94 {label} invalid predecessor"),
@@ -99,14 +97,17 @@ fn migration(forest: &Forest, slots: &Slots, node: &Instance, label: &str) {
         "#94 {label} migration"
     );
     assert_eq!(step.edge, incoming.edge, "#94 {label} edge");
-    assert!(Arc::ptr_eq(&prior.output.global, &step.input.global));
-    assert!(Arc::ptr_eq(&node.input.global, &step.output.global));
+    same_global(&prior.output.global, &step.input.global, label);
+    same_global(&node.input.global, &step.output.global, label);
     let relation = forest.program.migrations[&pc(slot)]
         .relation
         .as_ref()
         .unwrap();
-    assert!(Arc::ptr_eq(relation, step.relation.as_ref().unwrap()));
-    let e = &relation.cases[&0].exits[choice.exit];
+    let expected = &relation.cases[&choice.case];
+    let case = &step.relation.as_ref().unwrap().cases[&choice.case];
+    assert_eq!(case.inputs, expected.inputs, "#94 {label} migration inputs");
+    let e = &case.exits[choice.exit];
+    same_exit(e, &expected.exits[choice.exit], label);
     assert!(
         e.fault.is_none() && e.disposition == Some(0),
         "#94 {label} migration did not retire"
@@ -385,10 +386,21 @@ fn call(forest: &Forest, node: &Instance, label: &str, stack: bool, c: usize, wr
                         SmtResult::Unsat
                     );
                     assert_eq!(byte, 0);
-                    assert!(std::ptr::eq(
+                    let writer = &forest.instances[instance];
+                    let [write] = writer.accesses.as_slice() else {
+                        panic!("#94 {label} expected one write")
+                    };
+                    assert_eq!(access.file_offset, write.file_offset);
+                    assert_eq!(access.memory_key(), write.memory_key());
+                    assert_eq!(access.data, write.data);
+                    check_access(
+                        label,
+                        &writer.output.global,
                         access,
-                        &forest.instances[instance].accesses[0]
-                    ));
+                        source_row((writer.source / 8) as usize, stack),
+                        stack,
+                        writes.len(),
+                    );
                     source = Some(Some(instance));
                     break;
                 }
@@ -412,52 +424,77 @@ fn call(forest: &Forest, node: &Instance, label: &str, stack: bool, c: usize, wr
     }
 }
 
-// Isla reuses numeric IDs when a checkpoint forks. The trace is persistent,
-// so a shared declaration has one event identity across every descendant.
-// Check both directions to detect accidental sharing and accidental renaming.
-fn scopes(forest: &Forest) {
+// A declaration belongs to the ordered SMT prefix up to that definition.
+// In T01, sibling paths diverge at a guard. Intern typed prefixes so a copied
+// checkpoint shares the same definitions but a later fork cannot alias them.
+fn scopes<'a>(forest: &'a Forest) {
     use smt::Event;
-    let mut by_event = HashMap::new();
+    let entry = forest.entry.as_deref().unwrap();
+    let Value::Symbolic(id) = entry.original["packet_length"] else {
+        panic!("#94 length")
+    };
+    let shared = entry.symbols[&id];
+    let reflexive = |s| Exp::Eq(Box::new(Exp::Var(s)), Box::new(Exp::Var(s)));
+    let check_pair = |g: &GlobalRelation, current: GlobalSymbol, foreign: GlobalSymbol| {
+        assert_eq!(g.check_scoped(&reflexive(current)).unwrap(), SmtResult::Sat);
+        let error = g
+            .check_scoped(&reflexive(foreign))
+            .expect_err("#94 foreign scope accepted");
+        assert!(error.contains("different global scope"), "#94 {error}");
+    };
+    // Exercise both sides even when every native ID is globally fresh.
+    let descendant = &forest.instances.last().unwrap().output.global;
+    check_pair(
+        descendant,
+        shared,
+        GlobalSymbol {
+            scope: shared.scope ^ 1,
+            ..shared
+        },
+    );
+
+    let mut prefixes: Vec<Vec<(&Def, usize)>> = vec![Vec::new()];
+    let mut by_prefix = HashMap::new();
     let mut by_symbol = HashMap::new();
     let mut first = HashMap::new();
-    let mut collision = false;
-    let mut inspect = |g: &GlobalRelation, label: &str| {
+    let mut tested_siblings = false;
+    let mut inspect = |g: &'a GlobalRelation, label: &str| {
+        let mut at = 0;
         let mut count = 0;
-        for event in fresh_domains::sat_prefix(g.checkpoint()) {
-            let Event::Smt(
-                Def::DeclareConst(id, _) | Def::DeclareFun(id, ..) | Def::DefineConst(id, _),
-                ..,
-            ) = event
+        for event in fresh_domains::sat_prefix(g.checkpoint()).into_iter().rev() {
+            let Event::Smt(def, ..) = event else { continue };
+            at = if let Some((_, next)) =
+                prefixes[at].iter().find(|(prior, _)| same_def(prior, def))
+            {
+                *next
+            } else {
+                let next = prefixes.len();
+                prefixes[at].push((def, next));
+                prefixes.push(Vec::new());
+                next
+            };
+            let (Def::DeclareConst(id, _) | Def::DeclareFun(id, ..) | Def::DefineConst(id, _)) =
+                def
             else {
                 continue;
             };
             let symbol = g.symbols[id];
             assert_eq!(symbol.native, *id, "#94 {label} native identity");
-            let address = std::ptr::from_ref(event);
             assert_eq!(
-                *by_event.entry(address).or_insert(symbol),
+                *by_prefix.entry(at).or_insert(symbol),
                 symbol,
-                "#94 {label} shared definition {id} renamed"
+                "#94 {label} renamed shared definition {id}"
             );
             assert_eq!(
-                *by_symbol.entry(symbol).or_insert(address),
-                address,
+                *by_symbol.entry(symbol).or_insert(at),
+                at,
                 "#94 {label} unrelated definitions share {symbol:?}"
             );
             count += 1;
             let other = *first.entry(*id).or_insert(symbol);
-            if !collision && symbol != other {
-                let reflexive = |s| Exp::Eq(Box::new(Exp::Var(s)), Box::new(Exp::Var(s)));
-                assert_eq!(
-                    g.check_scoped(&reflexive(symbol)).unwrap(),
-                    SmtResult::Sat,
-                    "#94 {label} current scope"
-                );
-                assert!(
-                    g.check_scoped(&reflexive(other)).is_err(),
-                    "#94 {label} foreign sibling symbol accepted {other:?}"
-                );
-                collision = true;
+            if !tested_siblings && symbol != other && !matches!(def, Def::DeclareFun(..)) {
+                check_pair(g, symbol, other);
+                tested_siblings = true;
             }
         }
         assert_eq!(count, g.symbols.len(), "#94 {label} declarations");
@@ -478,10 +515,6 @@ fn scopes(forest: &Forest) {
             }
         }
     }
-    assert!(
-        collision,
-        "#94 expected native ID reuse across T01 histories"
-    );
 }
 
 pub(super) fn check(forest: &Forest, slots: &Slots) {

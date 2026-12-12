@@ -322,6 +322,66 @@ fn native_io_table() {
     }
 }
 
+// Check which guarded alternative was selected even when two exits
+// expose the same operands (notably the two lookup outcomes).
+fn same_exit(a: &NativeExit, b: &NativeExit, label: &str) {
+    assert_eq!(
+        (a.target, a.taken, &a.fault, a.disposition),
+        (b.target, b.taken, &b.fault, b.disposition),
+        "{label} direction"
+    );
+    assert_eq!(a.reads, b.reads, "{label} reads");
+    assert_eq!(a.writes, b.writes, "{label} writes");
+    assert_eq!(
+        a.definitions.len(),
+        b.definitions.len(),
+        "{label} definitions"
+    );
+    assert!(
+        a.definitions
+            .iter()
+            .zip(&b.definitions)
+            .all(|(x, y)| same_def(x, y)),
+        "{label} guarded definitions"
+    );
+    fn memory(m: &NativeMemory) -> (&MemoryKey, AccessRule, &Value, &Value, Option<u64>) {
+        (&m.key, m.rule, &m.address, &m.value, m.lookup_map)
+    }
+    assert_eq!(
+        a.memory.as_ref().map(memory),
+        b.memory.as_ref().map(memory),
+        "{label} access"
+    );
+    assert_eq!(
+        a.candidates.len(),
+        b.candidates.len(),
+        "{label} observations"
+    );
+    for (x, y) in a.candidates.iter().zip(&b.candidates) {
+        assert_eq!(
+            (
+                x.kind,
+                x.ordinal,
+                x.prefix_definitions,
+                x.marker,
+                &x.payload,
+                &x.key,
+                x.hit
+            ),
+            (
+                y.kind,
+                y.ordinal,
+                y.prefix_definitions,
+                y.marker,
+                &y.payload,
+                &y.key,
+                y.hit
+            ),
+            "{label} observation"
+        );
+    }
+}
+
 fn verify_projection(
     issue: &str,
     slots: &Slots,
@@ -346,10 +406,7 @@ fn verify_projection(
             "{label} choice"
         );
         let case = &src.factors[index].relation.as_ref().unwrap().cases[&row.tag];
-        assert!(
-            std::ptr::eq(factor.native, &case.exits[choice.exit]),
-            "{label} selected wrong exit"
-        );
+        same_exit(factor.native, &case.exits[choice.exit], &label);
         verify_slots(&label, row, slots, case, factor.native);
         assert_eq!(factor.provenance_from, previous, "{label} provenance");
         let mut bindings = BTreeMap::new();

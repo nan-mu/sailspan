@@ -321,17 +321,30 @@ fn check_binding(input: &InputRelation, output: &OutputRelation, label: &str) {
     for (id, term) in &output.p {
         assert_eq!(term, defs[id], "{label} definition of {id}");
     }
-    let delta = suffix(input.global.checkpoint(), output.global.checkpoint()).unwrap();
-    let trace = delta.iter().rev().filter_map(|e| match e {
-        Event::Smt(d, ..) => Some(d),
-        _ => None,
-    });
-    assert!(
-        trace
-            .map(|d| format!("{d:?}"))
-            .eq(output.definitions.iter().map(|d| format!("{d:?}"))),
-        "{label} lost definition or guard"
-    );
+    fn trace(g: &GlobalRelation) -> Vec<&Event<B129>> {
+        fresh_domains::sat_prefix(g.checkpoint())
+    }
+    let before = trace(&input.global);
+    let after = trace(&output.global);
+    fn smt(event: &Event<B129>) -> Option<&Def> {
+        match event {
+            Event::Smt(d, ..) => Some(d),
+            _ => None,
+        }
+    }
+    let expected = before
+        .into_iter()
+        .rev()
+        .filter_map(smt)
+        .chain(&output.definitions);
+    let mut actual = after.into_iter().rev().filter_map(smt);
+    for def in expected {
+        assert!(
+            actual.next().is_some_and(|d| same_def(d, def)),
+            "{label} lost definition or guard {def:?}"
+        );
+    }
+    assert!(actual.next().is_none(), "{label} extra definitions");
     assert!(
         output
             .definitions
@@ -345,13 +358,71 @@ fn check_binding(input: &InputRelation, output: &OutputRelation, label: &str) {
     );
 }
 
-fn check_forest(f: &Forest, budget: bool) {
+fn same_input(a: &InputRelation, b: &InputRelation, label: &str) {
+    same_global(&a.global, &b.global, label);
+    assert_eq!(a.i, b.i, "{label} input symbols");
+    assert_eq!(a.mapping, b.mapping, "{label} input scope");
+    assert!(a.operands.keys().eq(b.operands.keys()), "{label} operands");
+    if let (Some(x), Some(y)) = (a.bindings(), b.bindings()) {
+        for i in 0..=10 {
+            same_register(x.binding(i), y.binding(i), label);
+        }
+        assert!(
+            x.stack_writes()
+                .map(stack_write)
+                .eq(y.stack_writes().map(stack_write)),
+            "{label} stack bindings"
+        );
+    } else {
+        assert!(
+            a.bindings().is_none() && b.bindings().is_none(),
+            "{label} missing provenance"
+        );
+    }
+    for &key in a.operands.keys() {
+        assert_eq!(
+            a.operand_value(key),
+            b.operand_value(key),
+            "{label} {key:?}"
+        );
+    }
+}
+
+fn same_output(a: &OutputRelation, b: &OutputRelation, label: &str) {
+    same_global(&a.global, &b.global, label);
+    assert_eq!(a.mapping, b.mapping, "{label} output scope");
+    assert_eq!(a.o, b.o, "{label} outputs");
+    assert_eq!(a.p, b.p, "{label} expressions");
+    assert_eq!(a.guards, b.guards, "{label} guards");
+    assert_eq!(a.updates, b.updates, "{label} updates");
+    assert_eq!(a.definitions.len(), b.definitions.len());
+    assert!(
+        a.definitions
+            .iter()
+            .zip(&b.definitions)
+            .all(|(a, b)| same_def(a, b)),
+        "{label} definitions"
+    );
+}
+
+// Compare the entire ordered prefix, including repeated visits to W.
+fn same_history(mut a: Option<&MigrationStep>, mut b: Option<&MigrationStep>, label: &str) {
+    while let (Some(x), Some(y)) = (a, b) {
+        assert_eq!((x.edge, x.factor), (y.edge, y.factor), "{label} migration");
+        same_input(&x.input, &y.input, label);
+        same_output(&x.output, &y.output, label);
+        (a, b) = (x.previous.as_deref(), y.previous.as_deref());
+    }
+    assert!(a.is_none() && b.is_none(), "{label} migration count");
+}
+
+fn check_forest(f: &Forest, stop: Option<u64>) {
     let entry = f.entry.as_ref().unwrap();
     prove(entry, &[], None, state(entry, &[], None));
     let mut expected = BTreeMap::<Vec<usize>, BTreeSet<Option<bool>>>::new();
     for exit in exits() {
         for k in 1..=exit.len() {
-            if budget && exit[1] == 4 && k > 2 {
+            if stop.is_some() && exit[1] == 4 && k > 2 {
                 break;
             }
             let path = &exit[..k];
@@ -398,28 +469,22 @@ fn check_forest(f: &Forest, budget: bool) {
                 );
             }
         }
-        assert!(
-            Arc::ptr_eq(&entry.original, &g.original),
-            "{label} replaced original"
-        );
+        assert_eq!(entry.original, g.original, "{label} replaced original");
         if let Some(prev) = case.predecessor {
             let previous = &f.instances[prev];
             assert_eq!(a.predecessor, Some(previous.arrival));
             let m = case.migrations.as_deref().unwrap();
-            assert_eq!(
-                m.previous.as_ref().map(Arc::as_ptr),
-                previous.migrations.as_ref().map(Arc::as_ptr),
-                "{label} migration prefix"
+            same_history(
+                m.previous.as_deref(),
+                previous.migrations.as_deref(),
+                &label,
             );
             assert_eq!(
                 m.edge,
                 direction(*prior.last().unwrap(), path[path.len() - 1])
             );
-            assert!(
-                Arc::ptr_eq(&m.input.global, &previous.output.global),
-                "{label} predecessor output"
-            );
-            assert!(Arc::ptr_eq(g, &m.output.global), "{label} successor input");
+            same_global(&m.input.global, &previous.output.global, &label);
+            same_global(g, &m.output.global, &label);
             check_binding(&m.input, &m.output, &label);
             let reads: &[usize] = match m.edge.source / 8 {
                 3 => &[7],
@@ -448,7 +513,7 @@ fn check_forest(f: &Forest, budget: bool) {
             );
         } else {
             assert_eq!(path, [0]);
-            assert!(Arc::ptr_eq(entry, g));
+            same_global(entry, g, &label);
             assert!(case.migrations.is_none());
         }
         prove(g, &path, before, state(g, prior, before));
@@ -459,11 +524,11 @@ fn check_forest(f: &Forest, budget: bool) {
                 (node.arrival, node.arrival_case, node.source),
                 (id, 0, a.source)
             );
-            assert!(Arc::ptr_eq(&node.input, &case.input));
-            assert_eq!(
-                node.migrations.as_ref().map(Arc::as_ptr),
-                case.migrations.as_ref().map(Arc::as_ptr),
-                "{label} instance migration"
+            same_input(&node.input, &case.input, &label);
+            same_history(
+                node.migrations.as_deref(),
+                case.migrations.as_deref(),
+                &label,
             );
             assert!(node.fault.is_none(), "{label} {:?}", node.fault);
             assert_eq!(node.terminated, a.source == pc(36), "{label}");
@@ -475,11 +540,8 @@ fn check_forest(f: &Forest, budget: bool) {
                 assert!(f.instances[p.predecessor].successors.contains(&i));
                 let step = case.migrations.as_ref().unwrap();
                 assert_eq!(p.edge, step.edge);
-                assert!(
-                    Arc::ptr_eq(&p.input, &step.input) && Arc::ptr_eq(&p.output, &step.output),
-                    "{label} incoming version"
-                );
-                assert!(Arc::ptr_eq(&p.output.global, g));
+                same_input(&p.input, &step.input, &label);
+                same_output(&p.output, &step.output, &label);
             }
             let actual = node
                 .observations
@@ -521,8 +583,8 @@ fn check_forest(f: &Forest, budget: bool) {
             }
             check_binding(&case.input, &node.output, &label);
             let out = &node.output.global;
-            assert!(
-                Arc::ptr_eq(&entry.original, &out.original),
+            assert_eq!(
+                entry.original, out.original,
                 "{label} lost original outputs"
             );
             assert_eq!(
@@ -576,18 +638,30 @@ fn check_forest(f: &Forest, budget: bool) {
                 } else {
                     before
                 };
-                assert!(
-                    Arc::ptr_eq(&entry.original, &at.original),
+                assert_eq!(
+                    entry.original, at.original,
                     "{label} replaced observation inputs"
                 );
-                prove(at, &path, hit, vec![]);
+                let mut facts = vec![];
+                if o.pc == pc(8) {
+                    // A commits this write even when slot 9 cannot run.
+                    facts.push((
+                        "packet write offset".into(),
+                        eq(expr(&o.event.fields["offset"]), u(4, 64)),
+                    ));
+                    facts.push((
+                        "packet write value".into(),
+                        eq(expr(&o.event.fields["value"]), u(0x33, 8)),
+                    ));
+                }
+                prove(at, &path, hit, facts);
                 if o.event.kind == "helper_call" {
                     let [projection] = f.helper_key_projections(o.reference) else {
                         panic!("{label} missing or ambiguous helper read")
                     };
                     let read = &projection.relation.global;
-                    assert!(
-                        Arc::ptr_eq(&entry.original, &read.original),
+                    assert_eq!(
+                        entry.original, read.original,
                         "{label} replaced helper inputs"
                     );
                     // This projection owns a separate checkpoint between the
@@ -612,29 +686,52 @@ fn check_forest(f: &Forest, budget: bool) {
     }
     assert!(expected.is_empty());
     assert_eq!(seen.len(), f.instances.len());
-    assert_eq!(f.pending.len(), usize::from(budget));
-    if budget {
+    assert_eq!(f.pending.len(), usize::from(stop.is_some()));
+    if let Some(location) = stop {
         let pending = &f.pending[0];
+        assert!(
+            pending.location == location && pending.detail.contains("step budget exhausted"),
+            "#69 expected step budget exhausted at slot 9 (file offset {location}), got {:?} at file offset {}",
+            pending.detail,
+            pending.location
+        );
+        assert_eq!(pending.edge, None, "#69 selected B before executing slot 9");
         let a = pending.arrival.unwrap();
         assert_eq!(paths[a], [0, 4]);
         let node = &f.instances[pending.instance.unwrap()];
         assert_eq!((node.arrival, node.source), (a, pc(4)));
         assert!(!node.terminated && node.successors.is_empty());
+        same_history(
+            pending.migrations.as_deref(),
+            node.migrations.as_deref(),
+            "#69 pending",
+        );
         let migration = pending.migrations.as_ref().unwrap();
         assert_eq!(migration.edge, direction(0, 4));
         assert!(migration.previous.is_none());
         let g = &pending.condition.global;
+        same_global(g, &node.output.global, "#69 after A");
         prove(g, &[0, 4], None, state(g, &[0, 4], None));
     }
 }
 
 #[test]
 fn stage3_symbolic_histories() {
-    let (image, binding, mut limits) = loaded();
+    use object::{Object, ObjectSection};
+    let bytes = elf();
+    let object = object::File::parse(bytes.as_slice()).unwrap();
+    // Pending locations are file offsets. Slot 9 starts 72 bytes into xdp.
+    let start = object
+        .section_by_name("xdp")
+        .unwrap()
+        .file_range()
+        .unwrap()
+        .0;
+    let (image, binding, mut limits) = load_fixture(&bytes);
     let graph = hand_graph(&image);
     let full = analyze_linked(&graph, &image, &binding, &limits, None).unwrap();
-    check_forest(&full, false);
+    check_forest(&full, None);
     limits.max_steps = 9;
     let partial = analyze_linked(&graph, &image, &binding, &limits, None).unwrap();
-    check_forest(&partial, true);
+    check_forest(&partial, Some(start + 9 * 8));
 }
