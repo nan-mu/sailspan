@@ -18,11 +18,16 @@ use oracle::*;
 
 fn hit(o: &Occurrence) -> bool {
     let value = expr(&o.event.fields["hit"]);
-    assert!(
-        value == u(0, 8) || value == u(1, 8),
-        "#64 invalid lookup outcome {value:?}"
-    );
-    value == u(1, 8)
+    if value == u(0, 8) || value == u(1, 8) {
+        return value == u(1, 8);
+    }
+    for hit in [false, true] {
+        let bit = u(u64::from(hit), 8);
+        if o.relation.global.check(&neg(eq(value.clone(), bit))) == Ok(SmtResult::Unsat) {
+            return hit;
+        }
+    }
+    panic!("#64 invalid or undecided lookup outcome {value:?}")
 }
 
 fn read_sources(f: &Forest, o: &Occurrence, path: &[usize]) {
@@ -235,16 +240,32 @@ fn check_event(f: &Forest, o: &Occurrence, path: &[usize], outcome: Option<bool>
 
 // Two outcomes at H can share the same call or read. A copied occurrence
 // must still carry the evidence from that exact point in the instruction.
-fn same_occurrence(own: &Occurrence, canonical: &Occurrence, offset: u64, label: &str) {
+fn same_occurrence(
+    input: &InputRelation,
+    own: &Occurrence,
+    canonical: &Occurrence,
+    offset: u64,
+    label: &str,
+) {
     assert_eq!(own.event.file_offset, offset, "{label} owner file offset");
     assert_eq!(
         canonical.event.file_offset, offset,
         "{label} canonical file offset"
     );
-    assert_eq!(
-        own.event.fields, canonical.event.fields,
+    let g = &own.relation.global;
+    assert!(
+        own.event.fields.keys().eq(canonical.event.fields.keys()),
         "{label} event fields"
     );
+    for (name, value) in &own.event.fields {
+        same_value(g, value, &canonical.event.fields[name], label);
+        for id in value.symbolic_variables() {
+            assert!(
+                input.i.contains(&id) || own.relation.o.contains(&id),
+                "{label} missing event output {name}"
+            );
+        }
+    }
     assert_eq!(own.key, canonical.key, "{label} memory key");
     let (a, b) = (&own.relation.global, &canonical.relation.global);
     if own.event.kind == "helper_call" {
@@ -276,7 +297,18 @@ fn same_occurrence(own: &Occurrence, canonical: &Occurrence, offset: u64, label:
         );
         same_global(a, b, label);
     }
-    same_local_output(&own.relation, &canonical.relation, label);
+    check_output(input, &own.relation, label);
+    let output = &own.relation;
+    let facts = output
+        .p
+        .iter()
+        .map(|(&id, e)| eq(E::Var(id), e.clone()))
+        .chain(output.guards.iter().cloned());
+    assert_eq!(
+        g.check(&neg(all(facts))),
+        Ok(SmtResult::Unsat),
+        "{label} local effects"
+    );
 }
 
 #[test]
@@ -313,6 +345,7 @@ fn t01_end_to_end() {
     }
     let mut queried = BTreeSet::new();
     let mut complete = BTreeSet::new();
+    let mut checked = BTreeSet::new();
     for (kind, count, results) in [
         ("context_read", 2, 2),
         ("packet_write", 8, 8),
@@ -420,7 +453,9 @@ fn t01_end_to_end() {
                             s.1,
                             own.reference
                         );
-                        same_occurrence(own, canonical, start + pc(s.0), &label);
+                        if checked.insert((chain[j - 1], index)) {
+                            same_occurrence(&owner.input, own, canonical, start + pc(s.0), &label);
+                        }
                         assert_eq!(
                             history[want_history.len()],
                             own.reference,

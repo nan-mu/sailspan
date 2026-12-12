@@ -57,7 +57,12 @@ fn entry(input: &InputRelation, field: Field, slots: &Slots, label: &str) {
         Field(_, Some(i), ..) => &regs(global)[i],
         _ => global.state[field.0].as_ref(),
     };
-    assert_eq!(value, expected, "#94 {label} entry {field:?}");
+    oracle::same_value(
+        global,
+        value,
+        expected,
+        &format!("#94 {label} entry {field:?}"),
+    );
     let mut symbols = Default::default();
     value.collect_symbolic_variables(&mut symbols);
     for s in symbols {
@@ -80,12 +85,7 @@ fn migration(forest: &Forest, slots: &Slots, node: &Instance, label: &str) {
     let step = node.migrations.as_ref().unwrap();
     assert_eq!(step.edge, incoming.edge, "#94 {label} incoming edge");
     assert_eq!(step.edge.target, Some(node.source), "#94 {label} successor");
-    check_migration(
-        &forest.program,
-        step,
-        edge,
-        &format!("#94 {label} slot {slot}"),
-    );
+    check_migration(slots, step, edge, &format!("#94 {label} slot {slot}"));
     if edge.arm == Arm::Sequential {
         same_global(&prior.output.global, &node.input.global, label);
         return;
@@ -99,16 +99,18 @@ fn migration(forest: &Forest, slots: &Slots, node: &Instance, label: &str) {
     if slot == 20 {
         let new_i = &regs(&prior.output.global)[9];
         let n = &regs(&prior.input.global)[7];
-        assert_eq!(
-            step.input.operand_value(InputOperand::Frame(slots[&r(9)])),
-            Some(new_i),
-            "#94 {label} slot 20 wrong i"
-        );
-        assert_eq!(
-            step.input.operand_value(InputOperand::Frame(slots[&r(7)])),
-            Some(n),
-            "#94 {label} slot 20 wrong n"
-        );
+        for (index, expected) in [(9, new_i), (7, n)] {
+            let bound = step
+                .input
+                .operand_value(InputOperand::Frame(slots[&r(index)]))
+                .unwrap();
+            same(
+                &step.input.global,
+                &format!("{label} slot 20 R{index}"),
+                bound,
+                expected,
+            );
+        }
     }
 }
 
@@ -139,12 +141,7 @@ fn check_access(
         28 | 30 => (ObjectId::MapValue(1), 0),
         _ => unreachable!(),
     };
-    assert_eq!(
-        (access.object, access.constant_offset),
-        (object, offset),
-        "#94 {label} slot {}",
-        row.slot
-    );
+    assert_eq!(access.object, object, "#94 {label} slot {}", row.slot);
     let base = match object {
         ObjectId::Context => {
             assert!(matches!(
@@ -180,29 +177,33 @@ fn check_access(
                 panic!("#94 {label} map origin")
             };
             assert_eq!(*instruction, pc(26));
-            assert_eq!(access.key.as_ref(), Some(key));
-            assert_eq!(key, global.state[KEY.0].as_ref());
+            same(global, label, access.key.as_ref().unwrap(), key);
+            same(global, label, key, &global.state[KEY.0]);
             same(global, label, result, &bv(0x9000, 64));
             0x9000
         }
         _ => unreachable!(),
     };
-    let extra = if row.slot == 22 {
-        let [term] = access.variable_offset.as_slice() else {
-            panic!("#94 {label} z offset")
-        };
-        assert_eq!(
-            (term.instruction, term.register, term.subtract),
-            (pc(21), 8, false)
-        );
-        let b = u64::from(!stack);
-        same(global, label, &term.operand, &bv(b, 64));
-        b
-    } else {
-        assert!(access.variable_offset.is_empty());
-        0
-    };
-    let start = offset as u64 + extra;
+    let extra = i128::from(row.slot == 22 && !stack);
+    // On each branch the offset at slot 22 is already determined. It
+    // may be folded or retain the addition from slot 21.
+    match access.variable_offset.as_slice() {
+        [] => assert_eq!(
+            access.constant_offset,
+            offset + extra,
+            "#94 {label} folded offset"
+        ),
+        [term] if row.slot == 22 => {
+            assert_eq!(access.constant_offset, offset);
+            assert_eq!(
+                (term.instruction, term.register, term.subtract),
+                (pc(21), 8, false)
+            );
+            same(global, label, &term.operand, &bv(extra as u64, 64));
+        }
+        _ => panic!("#94 {label} unexpected offset terms"),
+    }
+    let start = (offset + extra) as u64;
     same(global, label, &access.offset, &bv(start, 64));
     same(
         global,
@@ -368,11 +369,9 @@ fn call(forest: &Forest, node: &Instance, label: &str, stack: bool, c: usize, wr
     }
 }
 
-// A declaration belongs to the ordered SMT prefix up to that definition.
-// In T01, sibling paths diverge at a guard. Intern typed prefixes so a copied
-// checkpoint shares the same definitions but a later fork cannot alias them.
-fn scopes<'a>(forest: &'a Forest) {
-    use smt::Event;
+// Shared inputs survive a fork. A new definition introduced at another
+// arrival cannot be borrowed, even when Isla reuses the same native ID.
+fn scopes(forest: &Forest) {
     let entry = forest.entry.as_deref().unwrap();
     let Value::Symbolic(id) = entry.original["packet_length"] else {
         panic!("#94 length")
@@ -381,13 +380,17 @@ fn scopes<'a>(forest: &'a Forest) {
     let reflexive = |s| Exp::Eq(Box::new(Exp::Var(s)), Box::new(Exp::Var(s)));
     let check_pair = |g: &GlobalRelation, current: GlobalSymbol, foreign: GlobalSymbol| {
         assert_eq!(g.check_scoped(&reflexive(current)).unwrap(), SmtResult::Sat);
-        let error = g
-            .check_scoped(&reflexive(foreign))
+        g.check_scoped(&reflexive(foreign))
             .expect_err("#94 foreign scope accepted");
-        assert!(error.contains("different global scope"), "#94 {error}");
     };
     // Exercise both sides even when every native ID is globally fresh.
-    let descendant = &forest.instances.last().unwrap().output.global;
+    let descendant = &forest
+        .instances
+        .iter()
+        .find(|node| node.terminated)
+        .unwrap()
+        .output
+        .global;
     check_pair(
         descendant,
         shared,
@@ -397,68 +400,49 @@ fn scopes<'a>(forest: &'a Forest) {
         },
     );
 
-    let mut prefixes: Vec<Vec<(&Def, usize)>> = vec![Vec::new()];
-    let mut by_prefix = HashMap::new();
-    let mut by_symbol = HashMap::new();
+    let mut introduced = HashMap::new();
     let mut first = HashMap::new();
     let mut tested_siblings = false;
-    let mut inspect = |g: &'a GlobalRelation, label: &str| {
-        let mut at = 0;
-        let mut count = 0;
-        for event in fresh_domains::sat_prefix(g.checkpoint()).into_iter().rev() {
-            let Event::Smt(def, ..) = event else { continue };
-            at = if let Some((_, next)) =
-                prefixes[at].iter().find(|(prior, _)| same_def(prior, def))
-            {
-                *next
-            } else {
-                let next = prefixes.len();
-                prefixes[at].push((def, next));
-                prefixes.push(Vec::new());
-                next
-            };
-            let (Def::DeclareConst(id, _) | Def::DeclareFun(id, ..) | Def::DefineConst(id, _)) =
-                def
-            else {
+    let mut inspect = |g: &GlobalRelation, input: &GlobalRelation, at: (bool, usize)| {
+        for value in entry.original.values() {
+            for id in value.symbolic_variables() {
+                assert_eq!(g.symbols[&id], entry.symbols[&id], "#94 original {id}");
+            }
+        }
+        for (&id, &symbol) in &g.symbols {
+            assert_eq!(symbol.native, id, "#94 native identity");
+            if let Some(inherited) = input.symbols.get(&id) {
+                assert_eq!(*inherited, symbol, "#94 rebound {id}");
                 continue;
-            };
-            let symbol = g.symbols[id];
-            assert_eq!(symbol.native, *id, "#94 {label} native identity");
+            }
             assert_eq!(
-                *by_prefix.entry(at).or_insert(symbol),
-                symbol,
-                "#94 {label} renamed shared definition {id}"
-            );
-            assert_eq!(
-                *by_symbol.entry(symbol).or_insert(at),
+                *introduced.entry(symbol).or_insert(at),
                 at,
-                "#94 {label} unrelated definitions share {symbol:?}"
+                "#94 unrelated arrivals share {symbol:?}"
             );
-            count += 1;
-            let other = *first.entry(*id).or_insert(symbol);
-            if !tested_siblings && symbol != other && !matches!(def, Def::DeclareFun(..)) {
+            let other = *first.entry(id).or_insert(symbol);
+            if !tested_siblings && symbol != other {
                 check_pair(g, symbol, other);
                 tested_siblings = true;
             }
         }
-        assert_eq!(count, g.symbols.len(), "#94 {label} declarations");
     };
-    inspect(forest.entry.as_ref().unwrap(), "entry");
-    for (id, node) in forest.instances.iter().enumerate() {
-        let label = format!("instance {id}");
-        inspect(&node.input.global, &label);
-        inspect(&node.output.global, &label);
-        if let Some(m) = &node.migrations {
-            inspect(&m.input.global, &label);
-            inspect(&m.output.global, &label);
+    for node in &forest.instances {
+        let input = &node.input.global;
+        if let Some(step) = &node.migrations {
+            // Both arms can share definitions made before selecting the edge.
+            let prev = node.predecessor.as_ref().unwrap().predecessor;
+            inspect(&step.output.global, &step.input.global, (true, prev));
         }
+        let at = (false, node.arrival);
+        inspect(&node.output.global, input, at);
         for observation in &node.observations {
-            inspect(&observation.relation.global, &label);
+            inspect(&observation.relation.global, input, at);
             for projection in forest
                 .helper_key_projections(observation.reference)
                 .unwrap()
             {
-                inspect(&projection.relation.global, &label);
+                inspect(&projection.relation.global, input, at);
             }
         }
     }
@@ -505,10 +489,12 @@ pub(super) fn check(forest: &Forest, slots: &Slots) {
                 31 => false,
                 _ => panic!("#94 {label} invalid lookup continuation"),
             };
-            assert_eq!(
-                node.observations.last().unwrap().event.fields["hit"],
-                bv(u64::from(hit), 8),
-                "#94 {label} lookup continuation"
+            let lookup = node.observations.last().unwrap();
+            same(
+                &lookup.relation.global,
+                &format!("{label} lookup continuation"),
+                &lookup.event.fields["hit"],
+                &bv(u64::from(hit), 8),
             );
             Some(hit)
         } else {

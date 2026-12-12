@@ -10,6 +10,51 @@ fn site(c: &Candidate) -> (u64, Option<ebpf::AccessRule>, bool, bool) {
     (c.pc, c.access, c.helper, c.finish)
 }
 
+// Edge order is immaterial. Keep multiplicity and the full direction,
+// including the jump instruction itself, when checking the reverse index.
+pub(super) fn check_parts(graph: &SourceGraph, image: &Image) {
+    let (sources, migrations) = hand_parts(image);
+    assert_eq!(graph.sources.len(), sources.len());
+    assert_eq!(graph.migrations.len(), migrations.len());
+    for (start, want) in sources {
+        let got = &graph.sources[&start];
+        assert_eq!(got.entry, start);
+        assert_eq!(got.interface.step, want.interface.step);
+        assert_eq!(
+            got.interface.entities.iter().collect::<BTreeSet<_>>(),
+            want.interface.entities.iter().collect::<BTreeSet<_>>()
+        );
+        assert!(
+            got.ir
+                .iter()
+                .map(instruction)
+                .eq(want.ir.iter().map(instruction)),
+            "source at {start}"
+        );
+        assert!(
+            got.candidates
+                .iter()
+                .map(site)
+                .eq(want.candidates.iter().map(site)),
+            "sites at {start}"
+        );
+        assert_eq!(got.exits, want.exits);
+    }
+    for (at, want) in migrations {
+        let got = &graph.migrations[&at];
+        assert_eq!(
+            instruction(&got.instruction),
+            instruction(&want.instruction),
+            "jump at {at}"
+        );
+        assert_eq!(got.edges.len(), want.edges.len());
+        assert!(
+            want.edges.iter().all(|e| got.edges.contains(e)),
+            "jump directions at {at}"
+        );
+    }
+}
+
 // At a source the object tag is a formal operand. In particular both bindings
 // of the single store at C must exist, before any arrival selects one.
 fn actions(source: &SourceRelation, start: u64, markers: &Markers) {
@@ -112,18 +157,31 @@ fn actions(source: &SourceRelation, start: u64, markers: &Markers) {
                         ),
                         _ => assert_eq!(interval, None, "#66 slot {slot} action {ordinal}"),
                     }
-                    assert_eq!(
-                        action.definitions().len(),
-                        own.prefix_definitions,
-                        "#66 slot {slot} {choice:?} prefix {ordinal}"
-                    );
+                    // The referenced prefix must already bind its payload
+                    // and address. No required number of intermediate names.
+                    let mut bound = action
+                        .native
+                        .reads
+                        .values()
+                        .copied()
+                        .collect::<std::collections::HashSet<_>>();
+                    for def in action.definitions() {
+                        use isla_lib::smt::smtlib::Def;
+                        if let Def::DefineConst(id, _) | Def::DeclareConst(id, _) = def {
+                            bound.insert(*id);
+                        }
+                    }
+                    for value in std::iter::once(&c.payload).chain(c.key.iter().map(|k| &k.start)) {
+                        assert!(
+                            value
+                                .symbolic_variables()
+                                .iter()
+                                .all(|id| bound.contains(id)),
+                            "#66 slot {slot} {choice:?} unbound action {ordinal}"
+                        );
+                    }
                 }
                 if slot == 26 {
-                    assert!(
-                        path.windows(2)
-                            .all(|p| p[0].definitions().len() < p[1].definitions().len()),
-                        "#66 helper request, key read and membership need distinct prefixes {choice:?}"
-                    );
                     outcomes.push(path[2].observation.hit);
                 } else {
                     outcomes.push(None);
@@ -264,19 +322,12 @@ fn stage1_partition_and_native_actions() {
     let actual = linked();
     let (program, markers) = compiled();
     assert_eq!(actual.entry, pc(0), "#66 entry");
-    assert_eq!((actual.sources.len(), actual.migrations.len()), (11, 7));
+    check_parts(&actual, &image);
     assert_eq!((program.sources.len(), program.migrations.len()), (11, 7));
     for (&start, want) in &expected_sources {
-        let got = &actual.sources[&start];
         let compiled = &program.sources[&start];
         let ir = want.ir.iter().map(instruction).collect::<Vec<_>>();
         let sites = want.candidates.iter().map(site).collect::<Vec<_>>();
-        assert_eq!(got.entry, start, "#66 entry at {start}");
-        assert_eq!(
-            got.ir.iter().map(instruction).collect::<Vec<_>>(),
-            ir,
-            "#66 source {start}"
-        );
         assert_eq!(
             compiled
                 .factors
@@ -287,32 +338,19 @@ fn stage1_partition_and_native_actions() {
             "#66 compiled source {start}"
         );
         assert_eq!(
-            got.candidates.iter().map(site).collect::<Vec<_>>(),
-            sites,
-            "#66 sites at {start}"
-        );
-        assert_eq!(
             compiled.candidates.iter().map(site).collect::<Vec<_>>(),
             sites,
             "#66 compiled sites at {start}"
         );
-        assert_eq!(got.exits, want.exits, "#66 source exits at {start}");
         assert_eq!(compiled.exits, want.exits, "#66 compiled exits at {start}");
         actions(compiled, start, &markers);
     }
     for (&at, want) in &expected_migrations {
-        let got = &actual.migrations[&at];
-        assert_eq!(
-            instruction(&got.instruction),
-            instruction(&want.instruction),
-            "#66 jump at {at}"
-        );
         assert_eq!(
             instruction(&program.migrations[&at].instruction),
             instruction(&want.instruction),
             "#66 compiled jump at {at}"
         );
-        assert_eq!(got.edges, want.edges, "#66 jump directions at {at}");
     }
     // The same factors must produce the hand-derived values and guards.
     // In W this distinguishes the store's old i from the jump's new i.

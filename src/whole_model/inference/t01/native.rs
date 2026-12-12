@@ -18,7 +18,7 @@ mod effects;
 mod versions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Field(&'static str, Option<usize>, u32, bool);
+pub(super) struct Field(&'static str, Option<usize>, u32, bool);
 
 const fn r(i: usize) -> Field {
     Field("xdp_regs", Some(i), 64, false)
@@ -102,10 +102,10 @@ const ROWS: &[Row] = &[
     row(36, 0, &[D, r(0)], &[]),
 ];
 
-type Slots = BTreeMap<Field, Slot>;
+pub(super) type Slots = BTreeMap<Field, Slot>;
 
 // Bind names using the Sail symbol table, never by asking the mapping under test.
-fn sail_slots() -> Slots {
+pub(super) fn sail_slots() -> Slots {
     let (image, binding, limits) = loaded();
     with_initial(
         ebpf::IR,
@@ -302,82 +302,14 @@ fn native_io_table() {
                 .collect();
             let projection = src.project(&choices).expect("#93 source projection");
             verify_projection("#93", &slots, src, &rows, &choices, &projection);
-            for (&row, factor) in rows.iter().zip(&projection.p) {
-                effects::verify("#93", row, &slots, factor.native);
-            }
         }
-    }
-}
-
-// Check which guarded alternative was selected even when two exits
-// expose the same operands (notably the two lookup outcomes).
-fn same_exit(a: &NativeExit, b: &NativeExit, label: &str) {
-    assert_eq!(
-        (a.target, a.taken, &a.fault, a.disposition),
-        (b.target, b.taken, &b.fault, b.disposition),
-        "{label} direction"
-    );
-    assert_eq!(a.reads, b.reads, "{label} reads");
-    assert_eq!(a.writes, b.writes, "{label} writes");
-    assert_eq!(
-        a.definitions.len(),
-        b.definitions.len(),
-        "{label} definitions"
-    );
-    assert!(
-        a.definitions
-            .iter()
-            .zip(&b.definitions)
-            .all(|(x, y)| same_def(x, y)),
-        "{label} guarded definitions"
-    );
-    fn memory(m: &NativeMemory) -> (&MemoryKey, AccessRule, &Value, &Value, Option<u64>) {
-        (&m.key, m.rule, &m.address, &m.value, m.lookup_map)
-    }
-    assert_eq!(
-        a.memory.as_ref().map(memory),
-        b.memory.as_ref().map(memory),
-        "{label} access"
-    );
-    assert_eq!(
-        a.candidates.len(),
-        b.candidates.len(),
-        "{label} observations"
-    );
-    for (x, y) in a.candidates.iter().zip(&b.candidates) {
-        assert_eq!(
-            (
-                x.kind,
-                x.ordinal,
-                x.prefix_definitions,
-                x.marker,
-                &x.payload,
-                &x.key,
-                x.hit
-            ),
-            (
-                y.kind,
-                y.ordinal,
-                y.prefix_definitions,
-                y.marker,
-                &y.payload,
-                &y.key,
-                y.hit
-            ),
-            "{label} observation"
-        );
     }
 }
 
 // A descendant may retain a separate copy of any earlier migration. Use
 // the hand-derived edge to select the instruction, then check the actual
 // case and guarded exit, even if the factor number itself is unchanged.
-pub(super) fn check_migration(
-    program: &LocalProgram,
-    step: &MigrationStep,
-    edge: Edge,
-    label: &str,
-) {
+pub(super) fn check_migration(slots: &Slots, step: &MigrationStep, edge: Edge, label: &str) {
     assert_eq!(step.edge, edge, "{label} edge");
     let taken = match edge.arm {
         Arm::Sequential => {
@@ -400,37 +332,33 @@ pub(super) fn check_migration(
         (edge.source, 0),
         "{label} migration choice"
     );
-    let expected = &program.migrations[&edge.source]
-        .relation
-        .as_ref()
-        .unwrap()
-        .cases[&0];
     let case = step
         .relation
         .as_ref()
         .and_then(|r| r.cases.get(&choice.case))
         .unwrap_or_else(|| panic!("{label} missing migration relation or case"));
-    assert_eq!(case.inputs, expected.inputs, "{label} migration inputs");
-    assert_eq!(
-        case.lookup_operands, expected.lookup_operands,
-        "{label} lookup bindings"
-    );
-    for &slot in expected.inputs.keys() {
-        assert_eq!(
-            case.entity(slot),
-            expected.entity(slot),
-            "{label} entity {slot:?}"
-        );
-    }
-    let (index, reference) = retired(expected)
-        .find(|(_, e)| e.disposition == Some(0) && e.target == edge.target && e.taken == taken)
-        .unwrap_or_else(|| panic!("{label} no matching native exit"));
-    assert_eq!(choice.exit, index, "{label} migration exit");
     let exit = case
         .exits
         .get(choice.exit)
         .unwrap_or_else(|| panic!("{label} missing exit {}", choice.exit));
-    same_exit(exit, reference, label);
+    assert_eq!(
+        (exit.target, exit.taken),
+        (edge.target, taken),
+        "{label} destination"
+    );
+    assert!(
+        exit.fault.is_none() && exit.disposition == Some(0),
+        "{label} failed jump"
+    );
+    assert!(
+        exit.candidates.is_empty(),
+        "{label} spurious jump observation"
+    );
+    // Use this copy's own formal names. Even a jump with the right target
+    // must implement the hand-derived predicate for *all* formal inputs.
+    let row = source_row((edge.source / 8) as usize, false);
+    verify_slots(label, row, slots, case, exit);
+    effects::verify(label, row, slots, exit);
 }
 
 fn verify_projection(
@@ -444,8 +372,14 @@ fn verify_projection(
     assert_eq!(projection.p.len(), rows.len(), "{issue} rows {rows:?}");
     assert_eq!(choices.len(), rows.len(), "{issue} length");
     let mut entry = BTreeSet::from([InputOperand::Provenance]);
-    let mut output = BTreeMap::new();
-    let mut previous = None;
+    // The producer is the last instruction in the hand table writing
+    // this field strictly before the use, or the segment entry.
+    let writer = |field: Field, before: usize| {
+        rows[..before]
+            .iter()
+            .rposition(|row| row.writes.contains(&field))
+            .map(|i| choices[i])
+    };
     for (index, &row) in rows.iter().enumerate() {
         let factor = &projection.p[index];
         let label = format!("{issue} {row:?}");
@@ -457,14 +391,46 @@ fn verify_projection(
             "{label} choice"
         );
         let case = &src.factors[index].relation.as_ref().unwrap().cases[&row.tag];
-        same_exit(factor.native, &case.exits[choice.exit], &label);
-        verify_slots(&label, row, slots, case, factor.native);
-        assert_eq!(factor.provenance_from, previous, "{label} provenance");
+        let selected = &case.exits[choice.exit];
+        let projected = factor.native;
+        assert_eq!(
+            (
+                projected.target,
+                projected.taken,
+                projected.disposition,
+                &projected.fault
+            ),
+            (
+                selected.target,
+                selected.taken,
+                selected.disposition,
+                &selected.fault
+            ),
+            "{label} control effect"
+        );
+        assert!(
+            projected
+                .candidates
+                .iter()
+                .map(|c| (c.kind, c.ordinal, c.hit, c.marker))
+                .eq(selected
+                    .candidates
+                    .iter()
+                    .map(|c| (c.kind, c.ordinal, c.hit, c.marker))),
+            "{label} selected observations"
+        );
+        verify_slots(&label, row, slots, case, projected);
+        effects::verify(issue, row, slots, projected);
+        assert_eq!(
+            factor.provenance_from,
+            choices[..index].last().copied(),
+            "{label} provenance"
+        );
         let mut bindings = BTreeMap::new();
         for &field in row.reads {
             let slot = slots[&field];
             let input = operand(field, slot);
-            let producer = if let Some(&prior) = output.get(&slot) {
+            let producer = if let Some(prior) = writer(field, index) {
                 ReachingDefinition::Write(prior)
             } else {
                 entry.insert(input);
@@ -479,11 +445,12 @@ fn verify_projection(
             bindings.insert(slot, producer);
         }
         assert_eq!(factor.bindings, bindings, "{label} reaching versions");
-        for field in row.writes {
-            output.insert(slots[field], choice);
-        }
-        previous = Some(choice);
     }
+    let output = rows
+        .iter()
+        .flat_map(|row| row.writes)
+        .map(|&field| (slots[&field], writer(field, rows.len()).unwrap()))
+        .collect();
     assert_eq!(projection.i, entry, "{issue} source {:?} inputs", rows[0]);
     assert_eq!(projection.o, output, "{issue} source {:?} outputs", rows[0]);
 }

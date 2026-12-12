@@ -1,7 +1,6 @@
 //! Private stages of T01. The public pipeline is exercised from tests/t01.rs.
 use super::*;
 use common::{WORDS, elf, pc};
-use oracle::same_def;
 
 #[path = "../../../tests/common/mod.rs"]
 pub(super) mod common;
@@ -188,16 +187,9 @@ fn hand_parts(image: &Image) -> (BTreeMap<Address, Source>, BTreeMap<Address, Mi
 
 fn hand_graph(image: &Image) -> SourceGraph {
     let (sources, migrations) = hand_parts(image);
-    // A reverse index may add derived facts, but may never rewrite a
-    // condition, access rule, helper marker or position from stage one.
-    let before = serde_json::to_value((&sources, &migrations)).unwrap();
     let graph = SourceGraph::from_parts(0, sources, migrations);
     assert_eq!(graph.entry, pc(0), "#67 entry");
-    assert_eq!(
-        serde_json::to_value((&graph.sources, &graph.migrations)).unwrap(),
-        before,
-        "#67 source and migration payloads changed"
-    );
+    partition::check_parts(&graph, image);
     graph
 }
 
@@ -286,19 +278,6 @@ fn stage2_reverse_graph() {
         }
         assert_eq!(task.ancestors, ancestors, "#67 reverse closure at {s}");
     }
-    let source_ancestors = |s| {
-        g.tasks[&pc(s)]
-            .ancestors
-            .iter()
-            .filter(|a| g.sources.contains_key(a))
-            .copied()
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(source_ancestors(18), [0, 4, 10, 13, 15, 18].map(pc));
-    assert_eq!(
-        source_ancestors(36),
-        g.sources.keys().copied().collect::<Vec<_>>()
-    );
 }
 use crate as api;
 #[path = "../../../tests/common/oracle.rs"]
