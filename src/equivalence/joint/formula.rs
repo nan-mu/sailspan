@@ -9,6 +9,8 @@ use std::{
     fmt::Write,
 };
 
+mod ackermann;
+
 pub(super) struct Formula {
     pub commands: String,
     pub guard: Closure,
@@ -18,6 +20,7 @@ pub(super) struct Formula {
 #[derive(Default)]
 pub(super) struct Closure {
     exact: Bindings,
+    finite: Option<ackermann::Finite>,
     restricted: Bindings,
     pub pins: String,
 }
@@ -35,23 +38,27 @@ impl Bindings {
             write!(self.equations, " (= {name} {value})").unwrap();
         }
     }
+
+    fn close(&self, guard: &str, equal: &str) -> String {
+        let body = format!("(and {guard} {equal})");
+        if self.binders.is_empty() {
+            return body;
+        }
+        format!("(exists ({}) (and {body}{}))", self.binders, self.equations)
+    }
 }
 
 impl Closure {
     pub fn close(&self, guard: &str, equal: &str, restrict: bool) -> String {
-        let scope = if restrict && !self.pins.is_empty() {
-            &self.restricted
-        } else {
-            &self.exact
-        };
-        let body = format!("(and {guard} {equal})");
-        if scope.binders.is_empty() {
+        if restrict && !self.pins.is_empty() {
+            return self.restricted.close(guard, equal);
+        }
+        if let Some(finite) = &self.finite
+            && let Some(body) = finite.close(guard, equal)
+        {
             return body;
         }
-        format!(
-            "(exists ({}) (and {body}{}))",
-            scope.binders, scope.equations
-        )
+        self.exact.close(guard, equal)
     }
 }
 
@@ -88,10 +95,14 @@ impl Formula {
         let mut commands = parse(&path.relation.commands)?;
         lower_lookups(&mut commands);
         let mut guard = BTreeSet::new();
-        term(&path.relation.predicate)?.atoms(&mut guard);
+        let predicate = term(&path.relation.predicate)?;
+        predicate.atoms(&mut guard);
         let mut word = guard.clone();
+        let mut fields = Vec::new();
         for value in path.observations.iter().flat_map(|o| o.fields.values()) {
-            term(value)?.atoms(&mut word);
+            let value = term(value)?;
+            value.atoms(&mut word);
+            fields.push(value);
         }
         let mut kept = Vec::new();
         for command in commands.iter().rev() {
@@ -118,6 +129,7 @@ impl Formula {
         // dependent definitions need typed equations inside the quantifier.
         let mut private = BTreeSet::new();
         let mut unpinned = BTreeSet::new();
+        let mut bindings = Vec::new();
         for command in kept.into_iter().rev() {
             writeln!(result.commands, "{command}").unwrap();
             let (name, sort, value) = match command.list()? {
@@ -132,6 +144,7 @@ impl Formula {
                 _ => return Err(format!("unsupported joint command {command}")),
             };
             private.insert(name);
+            bindings.push((name, sort, value));
             let remains = match value {
                 Some(value) => depends_on(value, &unpinned),
                 None => array_width(sort).is_none(),
@@ -159,6 +172,20 @@ impl Formula {
                     .unwrap();
                 }
             }
+        }
+        if !result.word.pins.is_empty() && ackermann::eligible(&commands, &predicate, &fields) {
+            if !result.guard.pins.is_empty() {
+                result.guard.finite = ackermann::Finite::compile(
+                    bindings
+                        .iter()
+                        .copied()
+                        .filter(|(name, ..)| guard.contains(*name)),
+                    &predicate,
+                    &[],
+                );
+            }
+            result.word.finite =
+                ackermann::Finite::compile(bindings.into_iter(), &predicate, &fields);
         }
         Ok(result)
     }
@@ -260,3 +287,6 @@ fn lookup(arrays: &Arrays<'_>, sort: &Expr, value: &Expr) -> Option<Expr> {
     }
     Some(result)
 }
+
+#[cfg(test)]
+mod tests;
