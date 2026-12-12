@@ -1,7 +1,9 @@
 //! Hand calculation for a prefix, shared by the symbolic and public checks.
 //! No graph, instruction decoder, evaluator or query supplies these answers.
 use super::api::whole_model::ebpf::{OffsetTerm, PointerOrigin, Register, StackWrite};
-use super::api::whole_model::inference::{Arm, Edge, Expression as E, GlobalRelation};
+use super::api::whole_model::inference::{
+    Arm, Edge, Expression as E, GlobalRelation, OutputRelation,
+};
 use super::pc;
 use isla_lib::{
     bitvector::b129::B129, ir::Val, primop_util::smt_value, smt::smtlib::bits64,
@@ -241,4 +243,67 @@ pub fn same_register(a: Option<&Register>, b: Option<&Register>, label: &str) {
         }
         _ => panic!("{label} register binding {a:?} vs {b:?}"),
     }
+}
+
+// Isla's Def and Ty have no PartialEq. Compare the typed SMT prefix, including
+// guards, without relying on the trace's allocation or debug representation.
+pub fn same_def(a: &isla_lib::smt::smtlib::Def, b: &isla_lib::smt::smtlib::Def) -> bool {
+    use isla_lib::smt::smtlib::{Def::*, Ty};
+    fn same_ty(a: &Ty, b: &Ty) -> bool {
+        match (a, b) {
+            (Ty::Bool, Ty::Bool) | (Ty::RoundingMode, Ty::RoundingMode) => true,
+            (Ty::BitVec(a), Ty::BitVec(b)) => a == b,
+            (Ty::Enum(a), Ty::Enum(b)) => a == b,
+            (Ty::Float(a, b), Ty::Float(c, d)) => (a, b) == (c, d),
+            (Ty::Array(a, b), Ty::Array(c, d)) => same_ty(a, c) && same_ty(b, d),
+            _ => false,
+        }
+    }
+    match (a, b) {
+        (DeclareConst(i, t), DeclareConst(j, u)) => i == j && same_ty(t, u),
+        (DeclareFun(i, args, t), DeclareFun(j, params, u)) => {
+            i == j
+                && same_ty(t, u)
+                && args.len() == params.len()
+                && args.iter().zip(params).all(|(a, b)| same_ty(a, b))
+        }
+        (DefineConst(i, e), DefineConst(j, f)) => i == j && e == f,
+        (DefineEnum(i, n), DefineEnum(j, m)) => (i, n) == (j, m),
+        (Assert(e), Assert(f)) => e == f,
+        _ => false,
+    }
+}
+
+// The local relation and its global checkpoint must bind the same symbols.
+// Comparing only the global states would miss changes to a copied projection.
+pub fn same_local_output(a: &OutputRelation, b: &OutputRelation, label: &str) {
+    assert_eq!(
+        a.mapping.len(),
+        a.global.symbols.len(),
+        "{label} output symbol count"
+    );
+    for (id, symbol) in &a.global.symbols {
+        assert_eq!(
+            a.mapping.get(id),
+            Some(symbol),
+            "{label} local/global output scope {id}"
+        );
+    }
+    assert_eq!(a.mapping, b.mapping, "{label} output scope");
+    assert_eq!(a.o, b.o, "{label} outputs");
+    assert_eq!(a.p, b.p, "{label} expressions");
+    assert_eq!(a.guards, b.guards, "{label} guards");
+    assert_eq!(a.updates, b.updates, "{label} updates");
+    assert_eq!(
+        a.definitions.len(),
+        b.definitions.len(),
+        "{label} definition count"
+    );
+    assert!(
+        a.definitions
+            .iter()
+            .zip(&b.definitions)
+            .all(|(a, b)| same_def(a, b)),
+        "{label} definitions"
+    );
 }

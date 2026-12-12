@@ -1,6 +1,7 @@
 //! Private stages of T01. The public pipeline is exercised from tests/t01.rs.
 use super::*;
 use common::{WORDS, elf, pc};
+use oracle::same_def;
 
 #[path = "../../../tests/common/mod.rs"]
 pub(super) mod common;
@@ -302,32 +303,3 @@ fn stage2_reverse_graph() {
 use crate as api;
 #[path = "../../../tests/common/oracle.rs"]
 pub(super) mod oracle;
-
-// Isla's Def and Ty have no PartialEq. Compare the typed SMT prefix, including
-// guards, without relying on the trace's allocation or debug representation.
-fn same_def(a: &isla_lib::smt::smtlib::Def, b: &isla_lib::smt::smtlib::Def) -> bool {
-    use isla_lib::smt::smtlib::{Def::*, Ty};
-    fn same_ty(a: &Ty, b: &Ty) -> bool {
-        match (a, b) {
-            (Ty::Bool, Ty::Bool) | (Ty::RoundingMode, Ty::RoundingMode) => true,
-            (Ty::BitVec(a), Ty::BitVec(b)) => a == b,
-            (Ty::Enum(a), Ty::Enum(b)) => a == b,
-            (Ty::Float(a, b), Ty::Float(c, d)) => (a, b) == (c, d),
-            (Ty::Array(a, b), Ty::Array(c, d)) => same_ty(a, c) && same_ty(b, d),
-            _ => false,
-        }
-    }
-    match (a, b) {
-        (DeclareConst(i, t), DeclareConst(j, u)) => i == j && same_ty(t, u),
-        (DeclareFun(i, args, t), DeclareFun(j, params, u)) => {
-            i == j
-                && same_ty(t, u)
-                && args.len() == params.len()
-                && args.iter().zip(params).all(|(a, b)| same_ty(a, b))
-        }
-        (DefineConst(i, e), DefineConst(j, f)) => i == j && e == f,
-        (DefineEnum(i, n), DefineEnum(j, m)) => (i, n) == (j, m),
-        (Assert(e), Assert(f)) => e == f,
-        _ => false,
-    }
-}

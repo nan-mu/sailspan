@@ -399,19 +399,7 @@ fn same_input(a: &InputRelation, b: &InputRelation, label: &str) {
 
 fn same_output(a: &OutputRelation, b: &OutputRelation, label: &str) {
     same_version(&a.global, &b.global, label);
-    assert_eq!(a.mapping, b.mapping, "{label} output scope");
-    assert_eq!(a.o, b.o, "{label} outputs");
-    assert_eq!(a.p, b.p, "{label} expressions");
-    assert_eq!(a.guards, b.guards, "{label} guards");
-    assert_eq!(a.updates, b.updates, "{label} updates");
-    assert_eq!(a.definitions.len(), b.definitions.len());
-    assert!(
-        a.definitions
-            .iter()
-            .zip(&b.definitions)
-            .all(|(a, b)| same_def(a, b)),
-        "{label} definitions"
-    );
+    same_local_output(a, b, label);
 }
 
 // Compare the entire ordered prefix, including repeated visits to W.
@@ -664,6 +652,8 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
             }
             prove(out, &path, outcome, checks);
             for o in &node.observations {
+                let site = format!("{label} slot {}.{} {}", o.pc / 8, o.ordinal, o.event.kind);
+                check_binding(&case.input, &o.relation, &site);
                 let at = &o.relation.global;
                 let hit = if o.event.kind == "map_lookup" {
                     outcome
@@ -691,6 +681,11 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                     let [projection] = f.helper_key_projections(o.reference) else {
                         panic!("{label} missing or ambiguous helper read")
                     };
+                    check_binding(
+                        &case.input,
+                        &projection.relation,
+                        &format!("{site} key read"),
+                    );
                     let read = &projection.relation.global;
                     assert_eq!(
                         entry.original, read.original,

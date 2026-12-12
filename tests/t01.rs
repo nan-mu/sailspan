@@ -1,5 +1,9 @@
 //! #64. Run the unpinned object once, then use public queries only.
-use api::whole_model::{Limits, ebpf::LogicalObject, inference::*};
+use api::whole_model::{
+    Limits,
+    ebpf::{LogicalObject, MemoryKey},
+    inference::*,
+};
 use isla_lib::smt::SmtResult;
 use object::{Object, ObjectSection};
 use sailspan as api;
@@ -222,6 +226,53 @@ fn check_event(f: &Forest, o: &Occurrence, path: &[usize], outcome: Option<bool>
     }
 }
 
+// Two outcomes at H can share the same call or read. A copied occurrence
+// must still carry the evidence from that exact point in the instruction.
+fn same_occurrence(own: &Occurrence, canonical: &Occurrence, offset: u64, label: &str) {
+    assert_eq!(own.event.file_offset, offset, "{label} owner file offset");
+    assert_eq!(
+        canonical.event.file_offset, offset,
+        "{label} canonical file offset"
+    );
+    assert_eq!(
+        own.event.fields, canonical.event.fields,
+        "{label} event fields"
+    );
+    assert_eq!(own.key, canonical.key, "{label} memory key");
+    fn read(r: &HelperRead) -> (&MemoryKey, &Scalar) {
+        (&r.key, &r.value)
+    }
+    assert_eq!(
+        own.helper_read.as_ref().map(read),
+        canonical.helper_read.as_ref().map(read),
+        "{label} helper read"
+    );
+    match (&own.helper, &canonical.helper) {
+        (None, None) => (),
+        (Some(x), Some(y)) => {
+            assert_eq!(
+                (x.id, x.arg_width, &x.arguments, x.frame_base, x.frame_top),
+                (y.id, y.arg_width, &y.arguments, y.frame_base, y.frame_top),
+                "{label} helper arguments"
+            );
+            assert_eq!(x.frame_bytes, y.frame_bytes, "{label} helper frame");
+            assert_eq!(
+                x.frame_initialized, y.frame_initialized,
+                "{label} helper initialization"
+            );
+            let (Some(a), Some(b)) = (&x.register_bindings, &y.register_bindings) else {
+                panic!("{label} missing helper register bindings")
+            };
+            for (left, right) in a.iter().zip(b) {
+                same_register(Some(left), Some(right), label);
+            }
+        }
+        _ => panic!("{label} helper snapshot presence"),
+    }
+    same_global(&own.relation.global, &canonical.relation.global, label);
+    same_local_output(&own.relation, &canonical.relation, label);
+}
+
 #[test]
 fn t01_end_to_end() {
     let bytes = elf();
@@ -356,16 +407,14 @@ fn t01_end_to_end() {
                             (pc(s.0), s.1, s.2),
                             "#64 {id:?} owner site"
                         );
-                        assert_eq!(
-                            own.event.fields, canonical.event.fields,
-                            "#64 {id:?} event fields"
+                        let label = format!(
+                            "#64 {id:?} owner {} slot {}.{} {:?}",
+                            chain[j - 1],
+                            s.0,
+                            s.1,
+                            own.reference
                         );
-                        assert_eq!(own.key, canonical.key, "#64 {id:?} memory key");
-                        same_global(
-                            &own.relation.global,
-                            &canonical.relation.global,
-                            "#64 event prefix",
-                        );
+                        same_occurrence(own, canonical, start + pc(s.0), &label);
                         assert_eq!(
                             history[want_history.len()],
                             own.reference,
