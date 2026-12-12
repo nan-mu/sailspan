@@ -9,8 +9,7 @@ use serde::Serialize;
 
 use super::{
     Evaluator, Frame, LocalHelperKey, LocalInput, LocalObservation, LocalOutput, MachineState,
-    ObservationState, Transfer,
-    fresh_domains,
+    ObservationState, Transfer, fresh_domains,
 };
 use crate::{
     model::comparison_taken_in,
@@ -112,6 +111,33 @@ pub struct SourceRelation {
     pub exits: Vec<Edge>,
 }
 
+pub struct GuardedCandidate<'a> {
+    pub choice: FactorChoice,
+    pub native: &'a NativeExit,
+    pub observation: &'a NativeCandidate,
+}
+
+impl GuardedCandidate<'_> {
+    pub fn definitions(&self) -> &[isla_lib::smt::smtlib::Def] {
+        &self.native.definitions[..self.observation.prefix_definitions]
+    }
+}
+
+impl BaseTask {
+    pub fn available<'a>(
+        &self,
+        source: Address,
+        program: &'a LocalProgram,
+    ) -> Option<&'a SourceRelation> {
+        let relation = program.sources.get(&source)?;
+        self.candidates
+            .iter()
+            .copied()
+            .eq(relation.candidates.iter().map(|site| site.pc))
+            .then_some(relation)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReachingDefinition {
     Entry,
@@ -146,6 +172,34 @@ impl<'a> SourceProjection<'a> {
 }
 
 impl SourceRelation {
+    pub fn observation_candidates(&self) -> impl Iterator<Item = GuardedCandidate<'_>> {
+        self.factors.iter().flat_map(|step| {
+            step.relation.iter().flat_map(move |relation| {
+                relation.cases.iter().flat_map(move |(&case, relation)| {
+                    relation
+                        .exits
+                        .iter()
+                        .enumerate()
+                        .flat_map(move |(exit, native)| {
+                            let choice = FactorChoice {
+                                pc: step.instruction.pc,
+                                case,
+                                exit,
+                            };
+                            native
+                                .candidates
+                                .iter()
+                                .map(move |observation| GuardedCandidate {
+                                    choice,
+                                    native,
+                                    observation,
+                                })
+                        })
+                })
+            })
+        })
+    }
+
     pub fn project(&self, path: &[FactorChoice]) -> Option<SourceProjection<'_>> {
         if path.len() > self.factors.len() {
             return None;
@@ -615,13 +669,7 @@ fn bind_prefix<'value>(
     values: impl IntoIterator<Item = &'value Value>,
 ) -> Result<OutputRelation, String> {
     let checkpoint = &snapshot.checkpoint;
-    let events = match &snapshot.cut {
-        Some((full, trailing)) => {
-            let events = suffix(input.global.checkpoint(), full)?;
-            events.get(*trailing..).ok_or("invalid observation cut")?.to_vec()
-        }
-        None => suffix(input.global.checkpoint(), checkpoint)?,
-    };
+    let events = suffix(input.global.checkpoint(), checkpoint)?;
     OutputRelation::compose_prefix(
         scope,
         definitions,
@@ -724,13 +772,15 @@ fn bind_exit<'a>(
                 [&local.map_id, &local.read.key.start, &local.read.value],
             )
             .map_err(|detail| format!("helper key read at {:#x}: {detail}", call.pc))?;
-            bindings.helper_keys.entry(call.reference).or_default().push(
-                HelperKeyProjection {
+            bindings
+                .helper_keys
+                .entry(call.reference)
+                .or_default()
+                .push(HelperKeyProjection {
                     map_id: local.map_id.clone(),
                     read: local.read.clone(),
                     relation,
-                },
-            );
+                });
             bindings.helper_prefixes.insert(prefix, local);
         }
         OutputRelation::compose(
@@ -977,17 +1027,10 @@ fn evaluate<'a>(
             ));
         }
         let mut bindings = LocalBindings::default();
-        let program = &forest.program.sources[&source.entry];
+        let program = task
+            .available(source.entry, &forest.program)
+            .ok_or_else(|| format!("base task lacks the source relation at {pc:#x}"))?;
         for exit in program.apply(&mut evaluator, local)? {
-            if exit
-                .native_observations
-                .iter()
-                .any(|o| !task.candidates.contains(&o.pc))
-            {
-                return Err(format!(
-                    "Sail observation disagrees with the base task at {pc:#x}"
-                ));
-            }
             let id = forest.instances.len();
             let Evaluated {
                 transfer,

@@ -38,18 +38,34 @@ pub struct NativeExit {
     pub observation_code: Option<u8>,
     pub memory: Option<NativeMemory>,
     pub candidates: Vec<NativeCandidate>,
+    pub(super) markers: Vec<NativeMarker>,
     events: Vec<usize>,
     frame_writes: BTreeMap<Name, Value>,
 }
 
-/// An observable Sail write at its own native prefix. For a read, `payload`
-/// is assembled data and `NativeExit::memory` supplies its logical interval.
+/// An observable Sail write at its own native prefix.
 pub struct NativeCandidate {
     pub kind: &'static str,
     pub ordinal: usize,
     pub prefix_definitions: usize,
     pub payload: Value,
-    pub(super) marker: Name,
+    pub marker: Name,
+    pub key: Option<MemoryKey>,
+}
+
+pub(super) struct NativeMarker {
+    pub event: usize,
+    pub observation: Option<usize>,
+    pub key: Option<MemoryKey>,
+    pub helper_key: bool,
+}
+
+pub(super) type PrefixCheckpoints = BTreeMap<usize, Checkpoint<B129>>;
+
+pub(super) struct NativeReplay<'a, T> {
+    pub outputs: Vec<T>,
+    pub case: &'a NativeCase,
+    pub checkpoints: PrefixCheckpoints,
 }
 
 /// A successful access to a logical interval, under the exit's native guard.
@@ -176,16 +192,20 @@ impl NativeRelation {
         mut consume: impl FnMut(
             FactorChoice,
             Result<(Value, Frame<'a>), String>,
+            &NativeExit,
+            &PrefixCheckpoints,
             &mut Solver<B129>,
         ) -> T,
-    ) -> Result<Vec<T>, String> {
+    ) -> Result<NativeReplay<'_, T>, String> {
         let tag = reg(&input.frame, name(shared, "xdp_ebpf_object")?)
             .and_then(as_u64)
             .ok_or("missing prepared XDP object tag")?;
-        self.cases
+        let case = self
+            .cases
             .get(&tag)
-            .ok_or("prepared XDP object has no fixed Isla relation")?
-            .apply(shared, input, |exit, outcome, solver| {
+            .ok_or("prepared XDP object has no fixed Isla relation")?;
+        let (outputs, checkpoints) =
+            case.apply(shared, input, |exit, outcome, checkpoints, solver| {
                 consume(
                     FactorChoice {
                         pc,
@@ -193,9 +213,16 @@ impl NativeRelation {
                         exit,
                     },
                     outcome,
+                    &case.exits[exit],
+                    checkpoints,
                     solver,
                 )
-            })
+            })?;
+        Ok(NativeReplay {
+            outputs,
+            case,
+            checkpoints,
+        })
     }
 }
 
@@ -214,6 +241,7 @@ impl NativeCase {
         let mut frame = unfreeze_frame(&freeze_frame(template));
         let gprs = name(shared, "xdp_regs")?;
         let dirty = name(shared, "ebpf_dirty_gprs")?;
+        let dirty_read = name(shared, "ebpf_dirty_read")?;
         let pc = name(shared, "xdp_pc")?;
         let observe_gprs = name(shared, "ebpf_observe_gprs")?;
         let architectural_gprs = (0..11)
@@ -448,8 +476,24 @@ impl NativeCase {
                     Err(detail) => Some(detail),
                 };
                 let mut candidates = Vec::new();
+                let mut markers = Vec::new();
+                let access = ebpf::AccessRule::decode(word);
+                let mut access_failed = false;
+                let mut offset = None;
                 let mut prefix_definitions = 0;
-                for &id in &events {
+                let invalidated = events
+                    .iter()
+                    .rev()
+                    .find_map(|&id| match &trace_events[id] {
+                        Event::WriteReg(register, path, value)
+                            if *register == dirty_read && path.is_empty() =>
+                        {
+                            Some(value == &Value::Bool(true))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(false);
+                for &id in events.iter().filter(|_| !invalidated) {
                     let Event::WriteReg(register, accessors, payload) = &trace_events[id] else {
                         if matches!(trace_events[id], Event::Smt(..)) {
                             prefix_definitions += 1;
@@ -459,40 +503,116 @@ impl NativeCase {
                     if !accessors.is_empty() {
                         continue;
                     }
-                    let kind = match shared.symtab.to_str(*register) {
-                        "zxdp_helper_site" => "helper_call",
-                        "zxdp_helper_key" if tag == 1 => "packet_read",
-                        "zxdp_helper_key" if tag == 4 => "rodata_read",
+                    let name = shared.symtab.to_str(*register);
+                    let helper_key = name == "zxdp_helper_key";
+                    let mut event_fields = None;
+                    let kind = match name {
+                        "zxdp_object_offset" => {
+                            offset = Some(payload);
+                            continue;
+                        }
+                        "zxdp_helper_site" => Some("helper_call"),
+                        "zxdp_helper_key" => match tag {
+                            1 => Some("packet_read"),
+                            3 => None,
+                            4 => Some("rodata_read"),
+                            _ => return Err("helper key read has no supported Sail object".into()),
+                        },
                         "zxdp_ebpf_access_data"
-                            if memory
-                                .as_ref()
-                                .is_some_and(|a| a.rule.direction == Direction::Read) =>
+                            if !access_failed
+                                && access.is_some_and(|rule| rule.direction == Direction::Read) =>
                         {
                             match tag {
-                                1 => "packet_read",
-                                2 => "context_read",
-                                4 => "rodata_read",
+                                1 => Some("packet_read"),
+                                2 => Some("context_read"),
+                                4 => Some("rodata_read"),
                                 _ => continue,
                             }
                         }
                         "zxdp_event" | "zxdp_event2" => {
-                            let Ok(Some((event, _))) = observation(shared, Some(payload), address)
-                            else {
-                                continue;
-                            };
-                            if event.kind == "helper_call" || event.is_fault() {
-                                continue;
+                            match observation(shared, Some(payload), address) {
+                                Ok(Some((event, _))) if !event.is_fault() => {
+                                    if event.kind == "helper_call" {
+                                        continue;
+                                    }
+                                    let kind = event.kind;
+                                    event_fields = Some(event.fields);
+                                    Some(kind)
+                                }
+                                Ok(None) => {
+                                    if name == "zxdp_event" {
+                                        access_failed = false;
+                                    }
+                                    continue;
+                                }
+                                _ => {
+                                    if name == "zxdp_event" {
+                                        access_failed = true;
+                                    }
+                                    continue;
+                                }
                             }
-                            event.kind
                         }
                         _ => continue,
                     };
-                    candidates.push(NativeCandidate {
-                        kind,
-                        ordinal: candidates.len(),
-                        prefix_definitions,
-                        payload: payload.clone(),
-                        marker: *register,
+                    let key = if helper_key
+                        || matches!(
+                            kind,
+                            Some(
+                                "packet_read"
+                                    | "context_read"
+                                    | "rodata_read"
+                                    | "packet_write"
+                                    | "context_write"
+                                    | "map_read"
+                                    | "map_write"
+                            )
+                        ) {
+                        let rule = access.ok_or("observable access has no eBPF rule")?;
+                        let object = match tag {
+                            1 => LogicalObject::Packet,
+                            2 => LogicalObject::Context,
+                            3 => LogicalObject::Stack,
+                            4 => LogicalObject::ReadOnly,
+                            5 => {
+                                let fields = event_fields
+                                    .as_ref()
+                                    .ok_or("map value access has no Sail fields")?;
+                                LogicalObject::MapValue {
+                                    id: as_u64(&fields["map_id"])
+                                        .ok_or("symbolic linked map identity")?,
+                                    business_key: fields["key"].clone(),
+                                }
+                            }
+                            _ => return Err("observable access has no logical object".into()),
+                        };
+                        Some(MemoryKey {
+                            object,
+                            start: offset
+                                .ok_or("observable access has no Sail offset")?
+                                .clone(),
+                            width: rule.width,
+                        })
+                    } else {
+                        None
+                    };
+                    let observation = kind.map(|kind| {
+                        let ordinal = candidates.len();
+                        candidates.push(NativeCandidate {
+                            kind,
+                            ordinal,
+                            prefix_definitions,
+                            payload: payload.clone(),
+                            marker: *register,
+                            key: key.clone(),
+                        });
+                        ordinal
+                    });
+                    markers.push(NativeMarker {
+                        event: id,
+                        observation,
+                        key,
+                        helper_key,
                     });
                 }
                 Ok(NativeExit {
@@ -509,6 +629,7 @@ impl NativeCase {
                     observation_code,
                     memory,
                     candidates,
+                    markers,
                     events,
                     frame_writes,
                 })
@@ -574,8 +695,13 @@ impl NativeCase {
         &self,
         shared: &State<'a>,
         input: &MachineState<'a>,
-        mut consume: impl FnMut(usize, Result<(Value, Frame<'a>), String>, &mut Solver<B129>) -> T,
-    ) -> Result<Vec<T>, String> {
+        mut consume: impl FnMut(
+            usize,
+            Result<(Value, Frame<'a>), String>,
+            &PrefixCheckpoints,
+            &mut Solver<B129>,
+        ) -> T,
+    ) -> Result<(Vec<T>, PrefixCheckpoints), String> {
         let bindings = self
             .inputs
             .iter()
@@ -591,6 +717,7 @@ impl NativeCase {
         let input = freeze_frame(&input.frame);
         let mut results = Vec::new();
         let mut prefixes = HashMap::new();
+        let mut checkpoints = PrefixCheckpoints::new();
         'exit: for (exit_index, exit) in self.exits.iter().enumerate() {
             let (skip, start, mut values) = exit
                 .events
@@ -649,6 +776,11 @@ impl NativeCase {
                 if self.shared_prefixes.contains(&id) {
                     prefixes.insert(id, (smt::checkpoint(&mut solver), values.clone()));
                 }
+                if exit.markers.iter().any(|marker| marker.event == id) {
+                    checkpoints
+                        .entry(id)
+                        .or_insert_with(|| smt::checkpoint(&mut solver));
+                }
             }
             let outcome = if let Some(detail) = &exit.fault {
                 Err(detail.clone())
@@ -672,9 +804,9 @@ impl NativeCase {
                 }
                 Ok((Value::Unit, frame))
             };
-            results.push(consume(exit_index, outcome, &mut solver));
+            results.push(consume(exit_index, outcome, &checkpoints, &mut solver));
         }
-        Ok(results)
+        Ok((results, checkpoints))
     }
 }
 
