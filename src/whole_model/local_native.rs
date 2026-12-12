@@ -106,32 +106,56 @@ pub struct FactorChoice {
     pub exit: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LookupField {
     Result,
     BusinessKey,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LookupOperand {
     pub register: usize,
     pub field: LookupField,
 }
 
 impl LookupOperand {
-    fn read(self, registers: Option<&Registers>) -> Result<&Value, String> {
+    pub(super) fn value(self, registers: Option<&Registers>) -> Option<&Value> {
         let Some(ebpf::Register::Pointer(pointer)) =
             registers.and_then(|gprs| gprs.binding(self.register))
         else {
-            return Err("map value operand has no reaching pointer".into());
+            return None;
         };
         let ebpf::PointerOrigin::Lookup { key, result, .. } = pointer.origin.as_ref() else {
-            return Err("map value operand has no reaching lookup".into());
+            return None;
         };
-        Ok(match self.field {
+        Some(match self.field {
             LookupField::Result => result,
             LookupField::BusinessKey => key,
         })
+    }
+}
+
+/// An instruction input's source in a frame version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum InputOperand {
+    Frame(Slot),
+    Lookup { slot: Slot, pointer: LookupOperand },
+}
+
+impl InputOperand {
+    pub fn slot(self) -> Slot {
+        match self {
+            Self::Frame(slot) | Self::Lookup { slot, .. } => slot,
+        }
+    }
+
+    fn inherited(self, written: &BTreeSet<Slot>) -> bool {
+        match self {
+            Self::Frame(slot) => !written.contains(&slot),
+            Self::Lookup { pointer, .. } => !written
+                .iter()
+                .any(|slot| slot.index == Some(pointer.register)),
+        }
     }
 }
 
@@ -156,10 +180,11 @@ impl NativeRelation {
         task: &TaskState<B129>,
         address: u64,
         word: u64,
+        selector: Option<ebpf::AccessRule>,
         arguments: &[Value],
     ) -> Result<Arc<Self>, String> {
-        use ebpf::{AccessRule, Direction, ObjectId::*};
-        let objects: &[ebpf::ObjectId] = match AccessRule::decode(word) {
+        use ebpf::{Direction, ObjectId::*};
+        let objects: &[ebpf::ObjectId] = match selector {
             Some(rule) if rule.direction == Direction::LookupKey => &[Packet, Stack, ReadOnly],
             Some(_) => &[Packet, Context, Stack, ReadOnly, MapValue(0)],
             None => &[],
@@ -167,7 +192,9 @@ impl NativeRelation {
         let cases = if objects.is_empty() {
             BTreeMap::from([(
                 0,
-                NativeCase::compile(shared, template, task, address, word, 0, arguments)?,
+                NativeCase::compile(
+                    shared, template, task, address, word, 0, selector, arguments,
+                )?,
             )])
         } else {
             objects
@@ -176,7 +203,9 @@ impl NativeRelation {
                     let tag = object.tag();
                     Ok((
                         tag,
-                        NativeCase::compile(shared, template, task, address, word, tag, arguments)?,
+                        NativeCase::compile(
+                            shared, template, task, address, word, tag, selector, arguments,
+                        )?,
                     ))
                 })
                 .collect::<Result<_, String>>()?
@@ -189,6 +218,7 @@ impl NativeRelation {
         pc: u64,
         shared: &State<'a>,
         input: &MachineState<'a>,
+        reaching: Option<ReachingInputs<'_>>,
         mut consume: impl FnMut(
             FactorChoice,
             Result<(Value, Frame<'a>), String>,
@@ -204,8 +234,11 @@ impl NativeRelation {
             .cases
             .get(&tag)
             .ok_or("prepared XDP object has no fixed Isla relation")?;
-        let (outputs, checkpoints) =
-            case.apply(shared, input, |exit, outcome, checkpoints, solver| {
+        let (outputs, checkpoints) = case.apply(
+            shared,
+            input,
+            reaching,
+            |exit, outcome, checkpoints, solver| {
                 consume(
                     FactorChoice {
                         pc,
@@ -217,7 +250,8 @@ impl NativeRelation {
                     checkpoints,
                     solver,
                 )
-            })?;
+            },
+        )?;
         Ok(NativeReplay {
             outputs,
             case,
@@ -234,6 +268,7 @@ impl NativeCase {
         address: u64,
         word: u64,
         tag: u64,
+        selector: Option<ebpf::AccessRule>,
         arguments: &[Value],
     ) -> Result<Self, String> {
         let ctx = smt::Context::new(smt::Config::new());
@@ -423,7 +458,7 @@ impl NativeCase {
                                 .and_then(as_u64)
                                 .map(|kind| kind as u8);
                         }
-                        if let Some(rule) = ebpf::AccessRule::decode(word)
+                        if let Some(rule) = selector
                             && matches!(observation_code, Some(0 | 2 | 3 | 6 | 8 | 9))
                         {
                             let native = |register| {
@@ -488,7 +523,7 @@ impl NativeCase {
                 };
                 let mut candidates = Vec::new();
                 let mut markers = Vec::new();
-                let access = ebpf::AccessRule::decode(word);
+                let access = selector;
                 let mut access_failed = false;
                 let mut offset = None;
                 let mut prefix_definitions = 0;
@@ -649,7 +684,7 @@ impl NativeCase {
             .collect();
         let mut lookup_operands = BTreeMap::new();
         if tag == 5 {
-            let register = ebpf::AccessRule::decode(word)
+            let register = selector
                 .ok_or("map value case has no instruction access rule")?
                 .base_register;
             for (entity, field) in [
@@ -690,10 +725,18 @@ impl NativeCase {
         self.register_names.get(&slot.register).map(String::as_str)
     }
 
+    pub fn input_operand(&self, slot: Slot) -> InputOperand {
+        match self.lookup_operands.get(&slot) {
+            Some(&pointer) => InputOperand::Lookup { slot, pointer },
+            None => InputOperand::Frame(slot),
+        }
+    }
+
     pub(super) fn apply<'a, T>(
         &self,
         shared: &State<'a>,
         input: &MachineState<'a>,
+        reaching: Option<ReachingInputs<'_>>,
         mut consume: impl FnMut(
             usize,
             Result<(Value, Frame<'a>), String>,
@@ -705,9 +748,23 @@ impl NativeCase {
             .inputs
             .iter()
             .map(|(&slot, &symbol)| {
-                let value = match self.lookup_operands.get(&slot) {
-                    Some(&source) => source.read(input.provenance.as_ref())?,
-                    None => slot.read(&input.frame)?,
+                let operand = self.input_operand(slot);
+                let value = if let Some(reaching) =
+                    reaching.filter(|reaching| operand.inherited(reaching.written))
+                {
+                    reaching
+                        .entry
+                        .operands
+                        .get(&operand)
+                        .and_then(Option::as_deref)
+                        .ok_or("selected instruction operand has no reaching entry value")?
+                } else {
+                    match operand {
+                        InputOperand::Frame(slot) => slot.read(&input.frame)?,
+                        InputOperand::Lookup { pointer, .. } => pointer
+                            .value(input.provenance.as_ref())
+                            .ok_or("map value operand has no reaching lookup")?,
+                    }
                 };
                 Ok((symbol, value.clone()))
             })
@@ -869,6 +926,10 @@ fn scalar(expr: Exp<Sym>, solver: &mut Solver<B129>, loc: SourceLoc) -> Result<V
 impl Slot {
     fn read<'f>(self, frame: &'f Frame<'_>) -> Result<&'f Value, String> {
         let value = reg(frame, self.register).ok_or("missing Sail relation input")?;
+        self.select(value)
+    }
+
+    pub(super) fn select(self, value: &Value) -> Result<&Value, String> {
         match self.index {
             None => Ok(value),
             Some(index) => match value {

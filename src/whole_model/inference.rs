@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::{
     Evaluator, Frame, LocalHelperKey, LocalInput, LocalObservation, LocalOutput, LocalRecord,
-    MachineState, ObservationState, Transfer, fresh_domains,
+    MachineState, ObservationState, ReachingInputs, Transfer, fresh_domains,
 };
 use crate::{
     model::comparison_taken_in,
@@ -30,8 +30,8 @@ mod relations;
 #[path = "inference/tests.rs"]
 mod tests;
 pub use super::native::{
-    FactorChoice, LookupField, LookupOperand, NativeCandidate, NativeCase, NativeExit,
-    NativeMemory, NativeRelation, Slot,
+    FactorChoice, InputOperand, LookupField, LookupOperand, NativeCandidate, NativeCase,
+    NativeExit, NativeMemory, NativeRelation, Slot,
 };
 pub use crate::whole_model::helper::{HelperRead, HelperSnapshot};
 pub use graph::{
@@ -95,6 +95,7 @@ pub struct MigrationStep {
 pub struct LocalStep {
     pub instruction: SailInstruction,
     pub relation: Option<Arc<NativeRelation>>,
+    pub operands: OperandInterface,
 }
 
 #[derive(Default)]
@@ -109,6 +110,51 @@ pub struct SourceRelation {
     pub factors: Vec<LocalStep>,
     pub candidates: Vec<Candidate>,
     pub exits: Vec<Edge>,
+    pub operands: OperandInterface,
+}
+
+/// Potential inputs before case and exit selection, shared by a source.
+/// Each access rule selects a case from the provenance at its instruction.
+#[derive(Default)]
+pub struct OperandInterface {
+    pub inputs: BTreeSet<InputOperand>,
+    pub selectors: BTreeMap<Address, ebpf::AccessRule>,
+}
+
+impl OperandInterface {
+    fn instruction(
+        instruction: SailInstruction,
+        selector: Option<ebpf::AccessRule>,
+        relation: Option<&NativeRelation>,
+    ) -> Self {
+        let inputs = relation
+            .into_iter()
+            .flat_map(|relation| relation.cases.values())
+            .flat_map(|case| case.inputs.keys().map(|&slot| case.input_operand(slot)))
+            .collect();
+        let selectors = selector
+            .into_iter()
+            .map(|rule| (instruction.pc, rule))
+            .collect();
+        Self { inputs, selectors }
+    }
+
+    fn source(factors: &[LocalStep]) -> Self {
+        let mut operands = Self::default();
+        for factor in factors {
+            operands
+                .inputs
+                .extend(factor.operands.inputs.iter().copied());
+            operands.selectors.extend(
+                factor
+                    .operands
+                    .selectors
+                    .iter()
+                    .map(|(&pc, &rule)| (pc, rule)),
+            );
+        }
+        operands
+    }
 }
 
 pub struct GuardedCandidate<'a> {
@@ -158,6 +204,7 @@ pub struct ProjectedFactor<'a> {
 /// Each factor's private Isla names are scoped by its choice.
 pub struct SourceProjection<'a> {
     pub i: BTreeSet<Slot>,
+    pub entry_operands: BTreeSet<InputOperand>,
     pub o: BTreeMap<Slot, FactorChoice>,
     pub p: Vec<ProjectedFactor<'a>>,
 }
@@ -205,6 +252,7 @@ impl SourceRelation {
             return None;
         }
         let mut i = BTreeSet::new();
+        let mut entry_operands = BTreeSet::new();
         let mut o: BTreeMap<Slot, FactorChoice> = BTreeMap::new();
         let mut p = Vec::new();
         for (step, &choice) in self.factors.iter().zip(path) {
@@ -215,10 +263,18 @@ impl SourceRelation {
             let native = case.exits.get(choice.exit)?;
             let mut bindings = BTreeMap::new();
             for &slot in native.reads.keys() {
-                let producer = if let Some(&operand) = case.lookup_operands.get(&slot) {
+                let input_operand = case.input_operand(slot);
+                let producer = if let InputOperand::Lookup {
+                    pointer: operand, ..
+                } = input_operand
+                {
                     let pointer_write = o.iter().find_map(|(slot, &choice)| {
                         (slot.index == Some(operand.register)).then_some(choice)
                     });
+                    if pointer_write.is_none() {
+                        i.insert(slot);
+                        entry_operands.insert(input_operand);
+                    }
                     ReachingDefinition::Lookup {
                         operand,
                         pointer_write,
@@ -227,6 +283,7 @@ impl SourceRelation {
                     ReachingDefinition::Write(write)
                 } else {
                     i.insert(slot);
+                    entry_operands.insert(input_operand);
                     ReachingDefinition::Entry
                 };
                 bindings.insert(slot, producer);
@@ -238,19 +295,26 @@ impl SourceRelation {
                 bindings,
             });
         }
-        Some(SourceProjection { i, o, p })
+        Some(SourceProjection {
+            i,
+            entry_operands,
+            o,
+            p,
+        })
     }
 
     fn apply<'a>(
         &self,
         evaluator: &mut Evaluator<'a, '_>,
         input: LocalInput<'a>,
+        bound: &InputRelation,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
         evaluator.node_steps(
             self.factors
                 .iter()
                 .map(|step| (step.operands(), step.relation.as_deref())),
             input,
+            Some((bound, &self.operands)),
         )
     }
 }
@@ -274,6 +338,7 @@ impl LocalProgram {
             let SailInstruction {
                 pc, word, extra, ..
             } = instruction;
+            let selector = ebpf::AccessRule::decode(word);
             let relation = if evaluator.image.instructions[&pc].unresolved.is_none() {
                 Some(NativeRelation::compile(
                     evaluator.shared,
@@ -281,30 +346,37 @@ impl LocalProgram {
                     &evaluator.task,
                     pc,
                     word,
+                    selector,
                     &[bv(evaluator.isa, 8), bv(word, 64), bv(extra, 64)],
                 )?)
             } else {
                 None
             };
+            let operands =
+                OperandInterface::instruction(instruction, selector, relation.as_deref());
             Ok(LocalStep {
                 instruction,
                 relation,
+                operands,
             })
         };
         let sources = graph
             .sources
             .iter()
             .map(|(&entry, source)| {
+                let factors = source
+                    .ir
+                    .iter()
+                    .map(compile)
+                    .collect::<Result<Vec<_>, String>>()?;
+                let operands = OperandInterface::source(&factors);
                 Ok((
                     entry,
                     SourceRelation {
-                        factors: source
-                            .ir
-                            .iter()
-                            .map(compile)
-                            .collect::<Result<_, String>>()?,
+                        factors,
                         candidates: source.candidates.clone(),
                         exits: source.exits.clone(),
+                        operands,
                     },
                 ))
             })
@@ -925,18 +997,24 @@ fn evaluate<'a>(
     }) = queue.pop_front()
     {
         entities.install(&mut state, &global, evaluator.shared)?;
-        let input = InputRelation::bind(global);
         let local = LocalInput {
             state,
             remaining_steps: remaining,
         };
         if let Some(migration) = graph.migrations.get(&pc) {
             let operation = &forest.program.migrations[&pc];
+            let input = InputRelation::bind_operands(global, &operation.operands, entities)?;
+            let written = BTreeSet::new();
             let mut bindings = LocalBindings::default();
             for exit in evaluator.instruction_step(
                 operation.operands(),
                 operation.relation.as_deref(),
                 local,
+                Some(ReachingInputs {
+                    entry: &input,
+                    interface: &operation.operands,
+                    written: &written,
+                }),
                 |_, _| Ok(()),
             )? {
                 let Evaluated {
@@ -1073,7 +1151,8 @@ fn evaluate<'a>(
         let program = task
             .available(source.entry, &forest.program)
             .ok_or_else(|| format!("base task lacks the source relation at {pc:#x}"))?;
-        for exit in program.apply(&mut evaluator, local)? {
+        let input = InputRelation::bind_operands(global, &program.operands, entities)?;
+        for exit in program.apply(&mut evaluator, local, &input)? {
             let id = forest.instances.len();
             let Evaluated {
                 transfer,

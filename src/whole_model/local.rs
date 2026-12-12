@@ -1,5 +1,5 @@
 //! Evaluate a local relation against an incoming symbolic machine state.
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
 
 use isla_lib::{
@@ -74,6 +74,13 @@ impl<'a> MachineState<'a> {
 struct LocalInput<'a> {
     state: MachineState<'a>,
     remaining_steps: usize,
+}
+
+#[derive(Clone, Copy)]
+struct ReachingInputs<'a> {
+    entry: &'a inference::InputRelation,
+    interface: &'a inference::OperandInterface,
+    written: &'a BTreeSet<native::Slot>,
 }
 
 enum Transfer<'a> {
@@ -304,6 +311,7 @@ impl<'a> Evaluator<'a, '_> {
                 ((address, instruction.word, instruction.extra), None)
             }),
             input,
+            None,
         )
     }
 
@@ -311,6 +319,7 @@ impl<'a> Evaluator<'a, '_> {
         &mut self,
         steps: impl Iterator<Item = ((u64, u64, u64), Option<&'r native::NativeRelation>)>,
         input: LocalInput<'a>,
+        entry: Option<(&inference::InputRelation, &inference::OperandInterface)>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
         let mut completed = Vec::new();
         let mut frontier = vec![(
@@ -320,15 +329,32 @@ impl<'a> Evaluator<'a, '_> {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            BTreeSet::new(),
             0,
         )];
         let mut steps = steps.peekable();
         while let Some((step, relation)) = steps.next() {
             let next_address = steps.peek().map(|&((pc, _, _), _)| pc);
             let mut next = Vec::new();
-            for (input, prefix, records, calls, accesses, factors, steps) in frontier {
+            for (input, prefix, records, calls, accesses, factors, written, steps) in frontier {
                 let remaining = input.remaining_steps;
-                for mut output in self.instruction_step(step, relation, input, |_, _| Ok(()))? {
+                let reaching = entry.map(|(entry, interface)| ReachingInputs {
+                    entry,
+                    interface,
+                    written: &written,
+                });
+                for mut output in
+                    self.instruction_step(step, relation, input, reaching, |_, _| Ok(()))?
+                {
+                    let mut written = written.clone();
+                    if let (Some(relation), Some(choice)) = (relation, output.factors.last()) {
+                        written.extend(
+                            relation.cases[&choice.case].exits[choice.exit]
+                                .writes
+                                .keys()
+                                .copied(),
+                        );
+                    }
                     output.observations.splice(..0, prefix.iter().cloned());
                     output.records.splice(..0, records.iter().cloned());
                     output.helper_calls.splice(..0, calls.iter().cloned());
@@ -351,6 +377,7 @@ impl<'a> Evaluator<'a, '_> {
                                 output.helper_calls,
                                 output.accesses,
                                 output.factors,
+                                written,
                                 output.consumed_steps,
                             ));
                         }
@@ -382,6 +409,7 @@ impl<'a> Evaluator<'a, '_> {
             (address, instruction.word, instruction.extra),
             None,
             input,
+            None,
             observe,
         )
     }
@@ -391,6 +419,7 @@ impl<'a> Evaluator<'a, '_> {
         (address, word, extra): (u64, u64, u64),
         compiled: Option<&native::NativeRelation>,
         mut input: LocalInput<'a>,
+        reaching: Option<ReachingInputs<'_>>,
         mut observe: impl FnMut(&MachineState<'a>, &Solver<B129>) -> Result<(), String>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
         let instruction = &self.image.instructions[&address];
@@ -468,8 +497,18 @@ impl<'a> Evaluator<'a, '_> {
         }
         let prepared = match &input.state.provenance {
             Some(provenance) => {
-                match provenance.prepare(address, word, extra, self.shared, &mut input.state.frame)
-                {
+                let selector = match reaching {
+                    Some(reaching) => reaching.interface.selectors.get(&address).copied(),
+                    None => super::ebpf::AccessRule::decode(word),
+                };
+                match provenance.prepare(
+                    address,
+                    word,
+                    extra,
+                    selector,
+                    self.shared,
+                    &mut input.state.frame,
+                ) {
                     Ok(prepared) => Some((provenance, prepared)),
                     Err(detail) => {
                         return Ok(vec![fail(
@@ -680,6 +719,7 @@ impl<'a> Evaluator<'a, '_> {
                     address,
                     self.shared,
                     &input.state,
+                    reaching,
                     |factor, outcome, exit, checkpoints, solver| {
                         consume(outcome, solver, Some((exit, checkpoints))).map(|mut output| {
                             if let Some(output) = &mut output {

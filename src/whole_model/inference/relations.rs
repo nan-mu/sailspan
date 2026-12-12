@@ -14,7 +14,8 @@ use isla_lib::{
 };
 
 use super::{
-    BoundAccess, Frame, MachineState, NativeObservation, SailInterface, State, Value,
+    BoundAccess, Frame, InputOperand, MachineState, NativeObservation, OperandInterface,
+    SailInterface, State, Value,
     ebpf::{Registers, StackWrite},
     fresh_domains, name, reg,
 };
@@ -139,15 +140,60 @@ pub struct InputRelation {
     pub i: HashSet<Sym>,
     pub global: Arc<GlobalRelation>,
     pub mapping: HashMap<Sym, GlobalSymbol>,
+    /// Operand values on the same global checkpoint. A lookup operand can
+    /// be absent when its base register has no lookup provenance at entry.
+    pub operands: BTreeMap<InputOperand, Option<Arc<Value>>>,
 }
 
 impl InputRelation {
     pub(super) fn bind(global: Arc<GlobalRelation>) -> Arc<Self> {
+        Self::with_operands(global, BTreeMap::new())
+    }
+
+    pub(super) fn bind_operands(
+        global: Arc<GlobalRelation>,
+        interface: &OperandInterface,
+        entities: &Entities,
+    ) -> Result<Arc<Self>, String> {
+        let operands = interface
+            .inputs
+            .iter()
+            .map(|&operand| {
+                let value = match operand {
+                    InputOperand::Frame(slot) => {
+                        let value = entities
+                            .registers
+                            .iter()
+                            .find_map(|&(entity, register)| {
+                                (register == slot.register).then_some(entity)
+                            })
+                            .and_then(|entity| global.state.get(entity))
+                            .ok_or("source operand is absent from its global frame")?;
+                        Some(match slot.index {
+                            None => Arc::clone(value),
+                            Some(_) => Arc::new(slot.select(value)?.clone()),
+                        })
+                    }
+                    InputOperand::Lookup { pointer, .. } => pointer
+                        .value(global.provenance.as_deref())
+                        .map(|value| Arc::new(value.clone())),
+                };
+                Ok((operand, value))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self::with_operands(global, operands))
+    }
+
+    fn with_operands(
+        global: Arc<GlobalRelation>,
+        operands: BTreeMap<InputOperand, Option<Arc<Value>>>,
+    ) -> Arc<Self> {
         let mapping = global.symbols.clone();
         Arc::new(Self {
             i: mapping.keys().copied().collect(),
             global,
             mapping,
+            operands,
         })
     }
 }

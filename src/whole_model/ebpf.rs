@@ -313,7 +313,6 @@ pub(super) struct Registers {
     gpr: [Register; 11],
     stack_writes: Option<Arc<StackWrite>>,
     map: Option<(u64, u64)>,
-    rules: Arc<BTreeMap<u64, AccessRule>>,
     read_only_loads: Arc<BTreeMap<u64, u64>>,
 }
 
@@ -415,13 +414,6 @@ impl Registers {
         Self {
             gpr,
             stack_writes: None,
-            rules: Arc::new(
-                image
-                    .instructions
-                    .iter()
-                    .filter_map(|(&pc, inst)| AccessRule::decode(inst.word).map(|rule| (pc, rule)))
-                    .collect(),
-            ),
             read_only_loads: Arc::new(
                 image
                     .instructions
@@ -442,6 +434,7 @@ impl Registers {
         address: u64,
         word: u64,
         extra: u64,
+        selector: Option<AccessRule>,
         shared: &State<'a>,
         frame: &mut Frame<'a>,
     ) -> Result<Prepared, String> {
@@ -450,10 +443,7 @@ impl Registers {
                 "internal eBPF call at {address:#x} is outside the typed model"
             ));
         }
-        let access = self
-            .rules
-            .get(&address)
-            .copied()
+        let access = selector
             .map(|rule| {
                 let Some(Register::Pointer(pointer)) = self.gpr.get(rule.base_register) else {
                     return Err(format!(
