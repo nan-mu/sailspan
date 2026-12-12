@@ -577,7 +577,12 @@ impl NativeCase {
                             .and_then(|status| u8::try_from(status).ok());
                         let saved = registers.remove(&gprs);
                         for register in registers {
-                            if architectural_gprs.contains_key(&register) {
+                            // A dirty source is detected after execute, before
+                            // save_ebpf_state. The destination's tentative
+                            // dirty-bit clear must not outlive its GPR write.
+                            if architectural_gprs.contains_key(&register)
+                                || (register == dirty && !saved)
+                            {
                                 continue;
                             }
                             if let std::collections::btree_map::Entry::Vacant(entry) =

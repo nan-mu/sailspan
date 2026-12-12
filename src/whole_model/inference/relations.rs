@@ -557,3 +557,7 @@ impl Entities {
 #[cfg(test)]
 #[path = "t01/query.rs"]
 mod query;
+
+#[cfg(test)]
+#[path = "mapping.rs"]
+mod mapping;
