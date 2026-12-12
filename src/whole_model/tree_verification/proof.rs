@@ -17,14 +17,15 @@ pub(super) struct ProofIndex {
 
 pub(super) struct Tree {
     pub site: Site,
-    pub guard: E,
-    pub cases: Vec<CaseProof>,
+    /// Slot n holds mutually exclusive cases with exactly n visits to
+    /// this site in their strict prefix. No guard selected means absence.
+    pub word: Vec<Vec<CaseProof>>,
 }
 
 pub(super) struct CaseProof {
     pub guard: E,
     pub fields: BTreeMap<String, E>,
-    pub prior: BTreeSet<Site>,
+    prior: BTreeMap<Site, usize>,
     id: usize,
     pointer: Result<E, String>,
 }
@@ -176,7 +177,6 @@ impl CaseProof {
         id: usize,
         index: &I,
         event: &I::Event,
-        prior: BTreeSet<Site>,
     ) -> Result<Self, String> {
         let prefix = scope.import(engine, I::prefix(event))?;
         let mut fields = I::fields(event)
@@ -219,8 +219,12 @@ impl CaseProof {
             pointer,
             guard: prefix.guard,
             fields,
-            prior,
+            prior: BTreeMap::new(),
         })
+    }
+
+    pub fn before(&self, site: Site) -> usize {
+        self.prior.get(&site).copied().unwrap_or(0)
     }
 
     pub fn same_payload(
@@ -266,61 +270,58 @@ impl ProofIndex {
 
         // Keys stay local to this inference. The only new bindings below
         // are solver terms and proof indices for checking the partitions.
-        let mut predecessors = BTreeMap::new();
-        for (id, reference) in index.references().enumerate() {
-            let previous = index.previous(reference)?;
-            if predecessors.insert(reference, (id, previous)).is_some() {
-                return Err("duplicate canonical reference".into());
-            }
-        }
         let mut atoms = BTreeMap::new();
-        let mut children = BTreeMap::<_, Vec<E>>::new();
-        for (&reference, &(id, previous)) in &predecessors {
+        let mut children = BTreeMap::<_, Vec<I::Ref>>::new();
+        for (id, reference) in index.references().enumerate() {
             let event = index
                 .occurrence(reference)
                 .ok_or("missing canonical occurrence")?;
             let site = I::site(event);
-            let mut prior = BTreeSet::new();
-            let mut at = previous;
-            while let Some(parent) = at {
-                let ancestor = I::site(index.occurrence(parent).ok_or("unresolved predecessor")?);
-                if ancestor == site || !prior.insert(ancestor) {
-                    return Err(format!(
-                        "repeated static observation in history at {site:?}"
-                    ));
-                }
-                if ancestor.kind == "finish" {
-                    return Err("observation after finish".into());
-                }
-                at = predecessors
-                    .get(&parent)
-                    .ok_or("predecessor is not a canonical reference")?
-                    .1;
-            }
-            let atom = CaseProof::import(engine, &mut scope, id, index, event, prior)
+            let atom = CaseProof::import(engine, &mut scope, id, index, event)
                 .map_err(|e| format!("case {reference:?} {site:?}: {e}"))?;
-            children
-                .entry(previous)
-                .or_default()
-                .push(atom.guard.clone());
-            atoms.insert(reference, atom);
-        }
-        partition(
-            engine,
-            &entry.guard,
-            children.entry(None).or_default(),
-            "entry",
-        )?;
-        for (&reference, atom) in &atoms {
-            let event = index.occurrence(reference).ok_or("missing occurrence")?;
-            if I::site(event).kind != "finish" {
-                partition(
-                    engine,
-                    &atom.guard,
-                    children.entry(Some(reference)).or_default(),
-                    &format!("case {reference:?}"),
-                )?;
+            if atoms.insert(reference, atom).is_some() {
+                return Err("duplicate canonical reference".into());
             }
+            children
+                .entry(index.previous(reference)?)
+                .or_default()
+                .push(reference);
+        }
+
+        if children.keys().flatten().any(|r| !atoms.contains_key(r)) {
+            return Err("predecessor is not a canonical reference".into());
+        }
+
+        // Traverse only canonical edges from entry. Each reference has one
+        // predecessor, so any unreachable component contains a cycle.
+        // The producer need not enumerate parents before their children.
+        let mut frontier = vec![None];
+        while let Some(parent) = frontier.pop() {
+            let next = children.remove(&parent).unwrap_or_default();
+            let (guard, prior, cut) = if let Some(r) = parent {
+                let site = I::site(index.occurrence(r).ok_or("missing occurrence")?);
+                if site.kind == "finish" {
+                    if !next.is_empty() {
+                        return Err("observation after finish".into());
+                    }
+                    continue;
+                }
+                let atom = &atoms[&r];
+                let mut prior = atom.prior.clone();
+                *prior.entry(site).or_default() += 1;
+                (&atom.guard, prior, format!("case {r:?}"))
+            } else {
+                (&entry.guard, BTreeMap::new(), "entry".into())
+            };
+            let guards: Vec<_> = next.iter().map(|r| atoms[r].guard.clone()).collect();
+            partition(engine, guard, &guards, &cut)?;
+            for r in next {
+                atoms.get_mut(&r).unwrap().prior = prior.clone();
+                frontier.push(Some(r));
+            }
+        }
+        if !children.is_empty() {
+            return Err("cyclic history of canonical references".into());
         }
         // Private declarations (e.g. the base array of a hash index) must
         // never choose another case or change its payload. Two independent
@@ -329,7 +330,7 @@ impl ProofIndex {
             let mut other = Scope::new(root);
             for (&reference, a) in &atoms {
                 let event = index.occurrence(reference).ok_or("missing occurrence")?;
-                let b = CaseProof::import(engine, &mut other, a.id, index, event, BTreeSet::new())?;
+                let b = CaseProof::import(engine, &mut other, a.id, index, event)?;
                 let same = a.same_payload(engine, &b, false)?;
                 engine.exclude(
                     or(
@@ -347,7 +348,7 @@ impl ProofIndex {
             if !sites.insert(site) {
                 return Err(format!("duplicate static site {site:?}"));
             }
-            let mut cases = Vec::new();
+            let mut word: Vec<Vec<CaseProof>> = Vec::new();
             for leaf in index.leaves(tree) {
                 if leaf.is_empty() {
                     return Err(format!("empty leaf at {site:?}"));
@@ -359,17 +360,17 @@ impl ProofIndex {
                     if index.occurrence(r).map(I::site) != Some(site) {
                         return Err(format!("case {r:?} belongs to a different tree"));
                     }
-                    cases.push(atom);
+                    let rank = atom.before(site);
+                    if word.len() <= rank {
+                        word.resize_with(rank + 1, Vec::new);
+                    }
+                    word[rank].push(atom);
                 }
             }
-            if cases.is_empty() {
+            if word.is_empty() {
                 return Err(format!("empty tree at {site:?}"));
             }
-            let guard = engine.bind(combine(
-                cases.iter().map(|a| a.guard.clone()).collect(),
-                false,
-            ));
-            trees.push(Tree { site, guard, cases });
+            trees.push(Tree { site, word });
         }
         if let Some(id) = atoms.keys().next() {
             return Err(format!("tree index omits case {id:?}"));
@@ -385,7 +386,7 @@ impl ProofIndex {
         let mut events = Vec::new();
         for &index in indices {
             let tree = &self.trees[index];
-            for atom in &tree.cases {
+            for atom in tree.word.iter().flatten() {
                 if model.scalar(&atom.guard)? == 0 {
                     continue;
                 }
@@ -395,7 +396,7 @@ impl ProofIndex {
                     .map(|(k, v)| Ok((k.clone(), model.scalar(v)?)))
                     .collect::<Result<_, String>>()?;
                 events.push((
-                    atom.prior.len(),
+                    atom.prior.values().sum::<usize>(),
                     Observation {
                         site: tree.site,
                         case: atom.id,

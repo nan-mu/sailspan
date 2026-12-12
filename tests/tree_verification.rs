@@ -543,7 +543,7 @@ fn pending_conditions_have_to_be_excluded_by_the_legal_contract() {
 }
 
 #[test]
-fn repeated_static_sites_and_missing_native_evidence_are_not_proofs() {
+fn repeated_static_sites_require_complete_native_evidence() {
     let mut p = Example::new();
     for _ in 0..2 {
         p.append(
@@ -554,8 +554,12 @@ fn repeated_static_sites_and_missing_native_evidence_are_not_proofs() {
     p.finish();
     let input = InputContract::fixed_length(8);
     let repeated = verify(&p, &p, &input);
-    assert_eq!(repeated.verdict, Unknown);
-    assert!(repeated.obligations[0].contains("repeated static"));
+    assert_eq!(repeated.verdict, Equivalent, "{repeated:?}");
+    assert_eq!(repeated.left.counts.equivalent, 2);
+    p.trees.get_mut(&site(11, "packet_read")).unwrap().pop();
+    let omitted = verify(&p, &p, &input);
+    assert_eq!(omitted.verdict, Unknown);
+    assert!(omitted.obligations[0].contains("omits"));
     let mut altered = Example::new();
     altered.finish();
     altered.events[0]
@@ -573,4 +577,221 @@ fn repeated_static_sites_and_missing_native_evidence_are_not_proofs() {
     let missing = verify(&unbound, &unbound, &input);
     assert_eq!(missing.verdict, Unknown);
     assert!(missing.obligations[0].contains("outside the selected prefix"));
+}
+
+// A shared first write, with a second and third on just one arm. Cuts
+// describe actual transitions. No event is inserted for a skipped visit.
+fn bounded_writes(pc: u64, bit: u32, extra: &[u64]) -> Example {
+    let mut p = Example::new();
+    let write = site(pc, "packet_write");
+    p.append(write, memory(2, 1, bits(1, 8)));
+    for yes in [false, true] {
+        let cut = p.entry.arm(p.entry.bit(bit), yes);
+        let mut prev = 0;
+        if yes {
+            for &value in extra {
+                prev = p.push(write, Some(prev), cut.clone(), memory(2, 1, bits(value, 8)));
+            }
+        }
+        p.push(site(pc + 1, "finish"), Some(prev), cut, action(1));
+    }
+    p
+}
+
+#[test]
+fn repeated_writes_are_ordered_words_under_the_same_input() {
+    use sailspan::whole_model::tree_verification::Refutation::*;
+    let domain = InputContract::fixed_length(8);
+    let a = bounded_writes(10, 3, &[2, 3]);
+    let mut b = bounded_writes(80, 3, &[2, 3]);
+    // Split the first visit into two disjoint cuts. The short arm's
+    // predecessor is now enumerated after its finish, with leaves reversed.
+    let write = site(80, "packet_write");
+    b.events[0].prefix = b.entry.arm(b.entry.bit(3), true);
+    let first = b.push(
+        write,
+        None,
+        b.entry.arm(b.entry.bit(3), false),
+        memory(2, 1, bits(1, 8)),
+    );
+    b.events[1].previous = Some(first);
+    b.trees.get_mut(&write).unwrap().reverse();
+    let report = verify(&a, &b, &domain);
+    assert_eq!(report.verdict, Equivalent, "{report:?}");
+    assert_eq!(report.left.counts.equivalent, 2);
+    assert_eq!(report.right.counts.total, 2);
+    let write = report.left.trees.iter().find(|t| t.site.pc == 10).unwrap();
+    assert_eq!(write.counterpart, Some(site(80, "packet_write")));
+    assert_eq!((write.leaves, write.cases), (3, 3));
+
+    for (bit, extra, failure) in [
+        (3, vec![2], OccurrenceCondition),
+        (4, vec![2, 3], OccurrenceCondition),
+        (3, vec![3, 2], Payload),
+        (3, vec![2, 9], Payload),
+    ] {
+        let b = bounded_writes(80, bit, &extra);
+        let r = verify(&a, &b, &domain);
+        assert_eq!(r.verdict, Different, "{r:?}");
+        for side in [&r.left, &r.right] {
+            assert_eq!((side.counts.different, side.counts.equivalent), (1, 1));
+            assert_eq!(
+                side.trees[side.first_difference.unwrap()].site.kind,
+                "packet_write"
+            );
+        }
+        let [w] = r.witnesses.as_slice() else {
+            panic!("{r:?}")
+        };
+        assert_eq!(w.refutation, failure);
+        let expected = |b, more: &[u64]| {
+            let mut writes = vec![1];
+            if w.input["packet_0"] & (1u64 << b) != 0 {
+                writes.extend_from_slice(more);
+            }
+            writes
+        };
+        let left: Vec<_> = w.left.iter().map(|o| o.fields["value"]).collect();
+        let right: Vec<_> = w.right.iter().map(|o| o.fields["value"]).collect();
+        assert_eq!(left, expected(3, &[2, 3]));
+        assert_eq!(right, expected(bit, &extra));
+        assert_ne!(left, right);
+        let mut replay = domain.clone();
+        replay.fixed_inputs = w.input.clone();
+        assert_eq!(verify(&a, &b, &replay).verdict, Different);
+        replay.fixed_inputs.insert("packet_0".into(), 0);
+        assert_eq!(verify(&a, &b, &replay).verdict, Equivalent);
+    }
+}
+
+#[test]
+fn only_a_reversed_pair_can_witness_a_conflict() {
+    use sailspan::whole_model::tree_verification::Refutation;
+    // A0 and B0 always overlap and never swap. Only B1 and A1 swap.
+    // Both words have a visit after the other tree in either ordering.
+    let interleaved = |swap: bool, offset: u64| {
+        let mut p = Example::new();
+        for yes in [false, true] {
+            let cut = p.entry.arm(p.entry.bit(5), yes);
+            // When the swap is disabled the middle pair always aliases.
+            let at = if yes { offset } else { 3 };
+            let mut steps = [(1, 0, 1), (2, 0, 2), (1, 3, 3), (2, at, 4), (1, 0, 5)];
+            if yes && swap {
+                steps.swap(2, 3);
+            }
+            let mut prev = None;
+            for (pc, at, value) in steps {
+                prev = Some(p.push(
+                    site(pc, "packet_write"),
+                    prev,
+                    cut.clone(),
+                    memory(at, 1, bits(value, 8)),
+                ));
+            }
+            p.push(site(900, "finish"), prev, cut, action(1));
+        }
+        p
+    };
+    let input = InputContract::fixed_length(8);
+    for (offset, verdict) in [(3, Different), (4, Unknown)] {
+        let a = interleaved(false, offset);
+        let b = interleaved(true, offset);
+        assert_eq!(verify(&a, &a, &input).verdict, Equivalent);
+        let r = verify(&a, &b, &input);
+        assert_eq!(r.verdict, verdict, "{r:?}");
+        assert_eq!(r.left.counts.equivalent, 1);
+        if verdict == Different {
+            let [w] = r.witnesses.as_slice() else {
+                panic!("{r:?}")
+            };
+            assert_eq!(w.refutation, Refutation::ConflictingOrder);
+            assert_ne!(w.input["packet_0"] & 32, 0);
+            assert_eq!(
+                w.left.iter().map(|o| o.fields["value"]).collect::<Vec<_>>(),
+                [1, 2, 3, 4, 5]
+            );
+            assert_eq!(
+                w.right
+                    .iter()
+                    .map(|o| o.fields["value"])
+                    .collect::<Vec<_>>(),
+                [1, 2, 4, 3, 5]
+            );
+        } else {
+            assert_eq!(r.left.counts.unknown, 2);
+            assert!(r.witnesses.is_empty());
+            assert!(r.obligations.iter().all(|s| s.contains("independence")));
+        }
+    }
+}
+
+#[test]
+fn repeated_occurrences_do_not_supply_a_static_matching() {
+    let reads = |sites: &[u64]| {
+        let mut p = Example::new();
+        for &pc in sites {
+            p.append(
+                site(pc, "packet_read"),
+                memory(0, 1, p.entry.inputs["packet_0"].clone()),
+            );
+        }
+        p.finish();
+        p
+    };
+    let input = InputContract::fixed_length(8);
+    let repeated = reads(&[1, 1]);
+    // Same ordered trace, but two singleton sites cannot refine one word.
+    let split = verify(&repeated, &reads(&[2, 3]), &input);
+    assert_eq!(split.verdict, Different);
+    assert_eq!(
+        (split.left.counts.different, split.right.counts.different),
+        (1, 2)
+    );
+    assert_eq!(split.witnesses.len(), 2);
+    for w in &split.witnesses {
+        assert_eq!((w.left.len(), w.right.len()), (2, 1));
+        assert_ne!(w.left[0].case, w.left[1].case);
+        assert_eq!(w.left[0].fields, w.left[1].fields);
+    }
+    // Equal repeated words at two sites are still ambiguous, even in a
+    // self-comparison. Neither PCs nor the trace order break the tie.
+    let twins = reads(&[2, 3, 2, 3]);
+    let r = verify(&twins, &twins, &input);
+    assert_eq!(r.verdict, Unknown);
+    assert_eq!(r.left.counts.unknown, 2);
+    assert!(r.witnesses.is_empty());
+    assert!(r.obligations.iter().all(|s| s.contains("unique")));
+}
+
+#[test]
+fn incomplete_or_cyclic_repetitions_stay_unknown() {
+    let domain = InputContract::fixed_length(8);
+    let mut incomplete = bounded_writes(1, 0, &[2, 3]);
+    incomplete.events.pop();
+    incomplete.trees.get_mut(&site(2, "finish")).unwrap().pop();
+    let r = verify(&incomplete, &incomplete, &domain);
+    assert_eq!(r.verdict, Unknown);
+    assert!(r.obligations[0].contains("coverage"));
+    // A valid exit must not hide a disconnected cycle of references.
+    let mut cyclic = Example::new();
+    cyclic.finish();
+    for next in [2, 1] {
+        cyclic.push(
+            site(1, "packet_write"),
+            Some(next),
+            cyclic.entry.clone(),
+            memory(0, 1, bits(7, 8)),
+        );
+    }
+    let r = verify(&cyclic, &cyclic, &domain);
+    assert_eq!(r.verdict, Unknown);
+    assert!(r.obligations[0].contains("cyclic"));
+    cyclic.events[1].previous = Some(99);
+    let r = verify(&cyclic, &cyclic, &domain);
+    assert_eq!(r.verdict, Unknown);
+    assert!(r.obligations[0].contains("canonical reference"));
+    cyclic.events[1].previous = Some(0);
+    let r = verify(&cyclic, &cyclic, &domain);
+    assert_eq!(r.verdict, Unknown);
+    assert!(r.obligations[0].contains("after finish"));
 }

@@ -1,10 +1,11 @@
 //! #64. Run the unpinned object once, then use public queries only.
 use api::whole_model::{
-    Limits,
+    Limits, MapContract, MapKind,
     ebpf::{LogicalObject, MemoryKey},
     inference::*,
+    tree_verification::{InputContract, Verdict, verify},
 };
-use isla_lib::smt::SmtResult;
+use isla_lib::{executor::TaskId, smt::SmtResult};
 use object::{Object, ObjectSection};
 use sailspan as api;
 use std::collections::{BTreeMap, BTreeSet};
@@ -488,4 +489,34 @@ fn t01_end_to_end() {
             .collect(),
         "#64 observations not accounted for by public queries"
     );
+
+    // Reuse this unpinned inference, including the zero-to-three iterations
+    // at slot 18 and the early exit. No new execution during comparison.
+    let mut domain = InputContract::new(32);
+    domain.map = Some(MapContract {
+        id: 1,
+        kind: MapKind::Hash,
+        entries: 1,
+        value_bytes: 4,
+    });
+    let before = TaskId::fresh().as_usize();
+    let start = std::time::Instant::now();
+    let report = verify(&inference, &inference, &domain);
+    println!("T01 comparison took {:?}", start.elapsed());
+    assert_eq!(TaskId::fresh().as_usize(), before + 1);
+    assert_eq!(
+        report.verdict,
+        Verdict::Equivalent,
+        "{:?}",
+        report.obligations
+    );
+    assert!(report.witnesses.is_empty());
+    assert!(report.obligations.is_empty());
+    for side in [&report.left, &report.right] {
+        assert_eq!(side.counts.total, inference.trees.len());
+        assert_eq!(side.counts.equivalent, 14);
+        let writes = side.trees.iter().find(|r| r.site.pc == pc(18)).unwrap();
+        assert_eq!(writes.cases, 6);
+        assert_eq!(writes.counterpart, Some(writes.site));
+    }
 }
