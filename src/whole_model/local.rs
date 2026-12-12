@@ -699,7 +699,12 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                     && event.kind == "helper_call"
                 {
                     let snapshot = (|| {
-                        let site = super::helper::snapshot(self.shared, &frame, location)?;
+                        let site = super::helper::snapshot(
+                            self.shared,
+                            &input.state.frame,
+                            &frame,
+                            location,
+                        )?;
                         if as_u64(&event.fields["helper_id"]) != Some(site.id) {
                             return Err("Sail helper snapshot disagrees with observation".into());
                         }

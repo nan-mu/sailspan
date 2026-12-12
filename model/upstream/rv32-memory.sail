@@ -126,8 +126,8 @@ function rv32_write_ram(plain, addr, width, value) = {
   }
 }
 
-// The dispatcher has an ILP32 caller-save contract. Until an actual
-// instruction overwrites a caller-saved register, reading it is unresolved.
+// A dirty GPR has arbitrary contents. Only a full-width copy into another
+// scratch slot can defer the obligation until the value is consumed.
 register rv32_observe_gprs : bool = false
 register rv32_dirty_read : bool = false
 register rv32_dirty_gprs : bits(32) = 0x00000000
@@ -145,5 +145,17 @@ function rv32_write_gpr(index : range(0,31), value : bits(64)) -> unit = {
     xdp_regs[index] = value;
     rv32_dirty_gprs = rv32_dirty_gprs & not_vec(0x00000001 << index);
     if index == 1 then rv32_wrote_link = true
+  }
+}
+
+// Called after upstream ADDI rd,rs1,0 has read its only operand and written
+// rd. The normal write callback cleared rd, including when rd == rs1.
+// Restore invalidity for t0-t6 or a3-a7 only. This excludes link, return,
+// frame and lookup inputs, and every destination that survives dispatch.
+function rv32_finish_copy(index : range(0,31)) -> unit = {
+  let scratch = (index >= 5 & index <= 7) | (index >= 13 & index <= 17) | index >= 28;
+  if rv32_observe_gprs & rv32_code_size == 4 & rv32_dirty_read & scratch then {
+    rv32_dirty_gprs = rv32_dirty_gprs | (0x00000001 << index);
+    rv32_dirty_read = false
   }
 }

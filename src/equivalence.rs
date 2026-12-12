@@ -78,6 +78,10 @@ pub struct HelperCallSite {
     pub id: u64,
     pub arg_width: u64,
     pub arguments: Vec<String>,
+    /// Zero-based RV32 slots with arbitrary caller-clobbered contents.
+    /// Their backing expressions are diagnostic only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub invalid_arguments: Vec<usize>,
     pub frame_base: u64,
     pub frame_top: u64,
     pub frame_bytes: Vec<String>,

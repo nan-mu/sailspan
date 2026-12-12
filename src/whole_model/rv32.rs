@@ -94,6 +94,8 @@ pub struct Step {
     /// The complete conjunction, including entry assumptions, is in relation.
     pub guards: Vec<String>,
     pub registers: Vec<RegisterAccess>,
+    /// Bit i marks x[i] as caller-clobbered after this step.
+    pub dirty_gprs: u32,
     /// Data request issued by the instruction itself.
     pub access: Option<Access>,
     /// Dereference by the dispatched helper, independent of instruction loads.
@@ -180,6 +182,12 @@ fn field<'a>(shared: &State, frame: &'a Frame, id: &str) -> Result<&'a Value, St
     reg(frame, name(shared, id)?).ok_or_else(|| format!("missing RV32 register {id}"))
 }
 
+pub(super) fn dirty_gprs(shared: &State, frame: &Frame) -> Result<u32, String> {
+    as_u64(field(shared, frame, "rv32_dirty_gprs")?)
+        .and_then(|mask| u32::try_from(mask).ok())
+        .ok_or_else(|| "invalid RV32 caller-save mask".into())
+}
+
 fn project(
     shared: &State,
     frame: &Frame,
@@ -249,6 +257,7 @@ fn project(
             pc,
             next_pc,
             registers,
+            dirty_gprs: dirty_gprs(shared, frame)?,
             guards,
             access,
             helper_read,
@@ -275,7 +284,14 @@ fn finish(
         return Err("missing RV32 zero register".into());
     };
     let mut outputs = BTreeMap::from([("x0".into(), zero.clone())]);
-    for register in (1..=31).map(|i| format!("x{i}")).chain(["PC".into()]) {
+    // The backing register file still contains bits for invalid slots.
+    // Never export them as established outputs, even on a stopped prefix.
+    let dirty = dirty_gprs(shared, frame)?;
+    for register in (1..=31)
+        .filter(|i| dirty & (1 << i) == 0)
+        .map(|i| format!("x{i}"))
+        .chain(["PC".into()])
+    {
         outputs.insert(register.clone(), field(shared, frame, &register)?.clone());
     }
     let relation = relation::capture(shared, &solver, inputs, &outputs)?;
@@ -359,7 +375,7 @@ fn walk<'a>(
                 };
                 let mut attempt = None;
                 let result = (|| {
-                    attempt = Some(effects(shared, solver, prefix, insn.file_offset)?);
+                    attempt = Some(effects(shared, &frame, solver, prefix, insn.file_offset)?);
                     let (ret, next) = result?;
                     if let Some((value, loc)) = next.get_exception() {
                         return Err(format!(
@@ -483,6 +499,7 @@ fn entry_constraints(
 /// The adapter also inspects the link register after every retirement.
 fn effects(
     shared: &State,
+    before: &Frame,
     solver: &Solver<B129>,
     prefix: usize,
     offset: u64,
@@ -499,7 +516,7 @@ fn effects(
             // The site register persists across steps. Only an actual write
             // in this instruction establishes a fresh helper request.
             Event::WriteReg(id, _, site) if shared.symtab.to_str(*id) == "zxdp_helper_site" => {
-                helper = Some(helper::snapshot_value(shared, site, offset)?);
+                helper = Some(helper::snapshot_value(shared, before, site, offset)?);
             }
             Event::WriteReg(id, _, Value::Bool(enabled))
                 if shared.symtab.to_str(*id) == "zrv32_observe_gprs" =>

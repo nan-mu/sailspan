@@ -80,8 +80,15 @@ starts with no pending timer deadline or enabled interrupts and resets
 the retirement counter and filter. The executor seeds the upstream
 register file during initialization and carries it across each instruction.
 A bound dispatcher may receive a real upstream link edge carrying the
-five ILP32 arguments and current caller frame. The adapter tracks reads of
-caller-saved registers until the actual instructions overwrite them.
+five ILP32 arguments and current caller frame. After dispatch, caller-saved
+registers other than the result have arbitrary contents. A 32-bit
+`addi rd,rs1,0` can copy those bits to t0–t6 or a3–a7. Upstream execution
+reads one operand and writes its exact bits with no memory or control
+effect. The adapter marks the destination invalid even on a self-copy.
+All other instruction reads of invalid registers remain unresolved.
+Lookup requires valid a0–a2 and only snapshots a3–a5. Every allowed copy
+destination is clobbered again on dispatch. A clean write restores
+validity independently for its destination.
 Lookup is modeled in shared Sail. The host return sentinel requires an
 upstream JALR through the ABI return register. The chip-independent
 release manifests place the native slot and the helper symbol at

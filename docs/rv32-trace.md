@@ -119,13 +119,19 @@ have distinct keys. See [binding and contract fields](../README.md#verify-a-prog
 * Each path carries its own `relation.smtlib` declarations and definitions.
   Assert `relation.predicate` in that scope before querying terms in the
   path. Use `relation.inputs` for the logical input names and
-  `relation.registers` for the final `x0` through `x31` and `PC`.
+  `relation.registers` for the final valid GPRs and `PC`. A caller-clobbered
+  register is absent until a valid write, including on unresolved prefixes.
 * `steps` records the PC, successor expression, Isla fork guards and
   ordered mutable GPR accesses during the instruction. The optional
   `access` is the architectural data request. A faulting request has
   `completed: false`. The separate `helper_read` records the lookup key
   read through the helper ABI. `helper` includes the argument and stack
-  snapshot. Ordered `observations` use original file offsets and omit
+  snapshot. Bit i of `dirty_gprs` marks register xi invalid after the
+  step. The entry mask is zero. Use the preceding mask for instruction
+  reads. The optional `helper.invalid_arguments` lists zero-based argument
+  slots invalid at the call. Register and snapshot values in invalid slots
+  are diagnostic backing bits and carry no ABI guarantee.
+  Ordered `observations` use original file offsets and omit
   private stack traffic. Physical accesses remain available on the step.
 * `state` projects the final Sail packet length, writable context, map
   slots and changed packet byte terms. An omitted packet offset retains

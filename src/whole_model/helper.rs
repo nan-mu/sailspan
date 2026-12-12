@@ -44,18 +44,31 @@ impl HelperRead {
     }
 }
 
-pub(super) fn snapshot(shared: &State, frame: &Frame, pc: u64) -> Result<HelperCallSite, String> {
+pub(super) fn snapshot(
+    shared: &State,
+    before: &Frame,
+    frame: &Frame,
+    pc: u64,
+) -> Result<HelperCallSite, String> {
     let site =
         reg(frame, name(shared, "xdp_helper_site")?).ok_or("missing Sail helper call site")?;
-    snapshot_value(shared, site, pc)
+    snapshot_value(shared, before, site, pc)
 }
 
 pub(super) fn snapshot_value(
     shared: &State,
+    before: &Frame,
     site: &Value,
     pc: u64,
 ) -> Result<HelperCallSite, String> {
-    render(&native_snapshot(shared, site, None)?, pc)
+    let mut call = render(&native_snapshot(shared, site, None)?, pc)?;
+    // A dispatcher link writes ra only. Read argument validity before
+    // the call, since the returned frame clobbers all five slots again.
+    if shared.symtab.get("zrv32_dirty_gprs").is_some() {
+        let dirty = super::rv32::dirty_gprs(shared, before)?;
+        call.invalid_arguments = (0..5).filter(|i| dirty & (1 << (11 + i)) != 0).collect();
+    }
+    Ok(call)
 }
 
 pub(super) fn render(site: &HelperSnapshot, pc: u64) -> Result<HelperCallSite, String> {
@@ -63,6 +76,7 @@ pub(super) fn render(site: &HelperSnapshot, pc: u64) -> Result<HelperCallSite, S
         pc,
         id: site.id,
         arg_width: site.arg_width,
+        invalid_arguments: Vec::new(),
         arguments: site
             .arguments
             .iter()
