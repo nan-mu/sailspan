@@ -6,9 +6,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use isla_lib::{bitvector::b129::B129, smt::Checkpoint};
-use object::{Object, ObjectSection, SectionIndex};
 
-use super::image::Image;
+use super::image::{Image, map_relocations};
 use super::{
     Binding, Frame, Isa, Limits, MapBinding, MapContract, MapKind, State, Value, as_u64, bv, name,
     reg,
@@ -39,55 +38,39 @@ pub fn xdp_binding(machine: &[u8]) -> Result<(Binding, Option<MapContract>), Str
     };
     let mut binding = Binding::new(Isa::Ebpf, entry);
     binding.packet_base = 0x10000;
-    let mut map = None;
-    for relocation in program
-        .instructions
-        .iter()
-        .flat_map(|inst| &inst.relocations)
-    {
-        let Some(section) = relocation
-            .symbol_section
-            .and_then(|index| elf.section_by_index(SectionIndex(index)).ok())
-            .and_then(|section| section.name().ok())
-        else {
-            continue;
-        };
-        if !matches!(section, ".maps" | "maps") {
-            continue;
+    // Use the lowest referenced symbol ID as the logical ID for aliases.
+    let mut symbols = map_relocations(&elf, &program)?.into_iter();
+    let Some((id, relocation)) = symbols.next() else {
+        return Ok((binding, None));
+    };
+    let shape = |reloc| program::elf_map_shape(machine, reloc).map_err(|e| format!("{e:#}"));
+    let fields = shape(relocation)?;
+    for (_, alias) in symbols {
+        if shape(alias)? != fields {
+            return Err("ELF map aliases disagree on the map declaration".into());
         }
-        let id = relocation
-            .symbol_index
-            .ok_or("map relocation has no ELF symbol ID")? as u64;
-        if let Some(contract) = &map {
-            let contract: &MapContract = contract;
-            if contract.id != id {
-                return Err("the XDP model supports one bound map".into());
-            }
-            continue;
-        }
-        let [kind, key, value, entries] =
-            program::elf_map_shape(machine, relocation).map_err(|error| format!("{error:#}"))?;
-        let kind = match kind {
-            1 => MapKind::Hash,
-            2 => MapKind::Array,
-            _ => return Err("XDP map must be an array or hash".into()),
-        };
-        if key != 4 {
-            return Err("XDP map keys must be 32 bits".into());
-        }
-        binding.map = Some(MapBinding {
-            symbol: Some(relocation.symbol.clone()),
-            handle: 0x8000,
-            values_base: 0x9000,
-        });
-        map = Some(MapContract {
-            id,
-            kind,
-            entries: entries as usize,
-            value_bytes: value,
-        });
     }
-    Ok((binding, map))
+    let [kind, key, value, entries] = fields;
+    let kind = match kind {
+        1 => MapKind::Hash,
+        2 => MapKind::Array,
+        _ => return Err("XDP map must be an array or hash".into()),
+    };
+    if key != 4 {
+        return Err("XDP map keys must be 32 bits".into());
+    }
+    binding.map = Some(MapBinding {
+        symbol: Some(relocation.symbol.clone()),
+        handle: 0x8000,
+        values_base: 0x9000,
+    });
+    let map = MapContract {
+        id: id as u64,
+        kind,
+        entries: entries as usize,
+        value_bytes: value,
+    };
+    Ok((binding, Some(map)))
 }
 
 /// Run the typed Sail model on an ELF XDP entry. Map identity and shape come
