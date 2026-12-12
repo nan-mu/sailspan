@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use object::{Object, ObjectSection, SectionFlags, SectionIndex};
+use object::{Object, ObjectSection, ObjectSymbol, SectionFlags, SectionIndex, SymbolIndex};
 
 use super::{Binding, Isa, MAX_PACKET_LENGTH, MapContract, portable};
 use crate::program;
+
+#[cfg(test)]
+mod tests;
 
 pub(crate) struct Instruction {
     pub word: u64,
@@ -25,6 +28,46 @@ pub(crate) struct Image {
     pub rodata: Option<(u64, Vec<u8>)>,
     pub(super) jit_frame: bool,
     pub(super) zero_helper_calls: BTreeSet<u64>,
+}
+
+/// One handle can represent only one map extent in the ELF. Local names can
+/// repeat, and multiple symbol IDs can alias that extent. Only symbols used by
+/// instruction relocations participate in the binding.
+pub(super) fn map_relocations<'a>(
+    elf: &object::File<'_>,
+    program: &'a program::Program,
+) -> Result<BTreeMap<usize, &'a program::ElfRelocation>, String> {
+    let mut symbols = BTreeMap::new();
+    let mut declaration = None;
+    for reloc in program
+        .instructions
+        .iter()
+        .flat_map(|inst| &inst.relocations)
+    {
+        let Some(section) = reloc
+            .symbol_section
+            .and_then(|index| elf.section_by_index(SectionIndex(index)).ok())
+            .filter(|section| matches!(section.name(), Ok(".maps" | "maps")))
+        else {
+            continue;
+        };
+        let id = reloc
+            .symbol_index
+            .ok_or("map relocation has no ELF symbol ID")?;
+        let symbol = elf
+            .symbol_by_index(SymbolIndex(id))
+            .map_err(|e| e.to_string())?;
+        let extent = (section.index().0, symbol.address(), symbol.size());
+        let first = *declaration.get_or_insert(extent);
+        if first != extent {
+            return Err(format!(
+                "the XDP model supports one bound map but found distinct ELF declarations \
+                 (section, address, size) {first:?} and {extent:?}"
+            ));
+        }
+        symbols.insert(id, reloc);
+    }
+    Ok(symbols)
 }
 
 fn read_only_base(binding: &Binding, size: u64) -> Result<u64, String> {
@@ -117,6 +160,12 @@ impl Image {
             .collect();
         let mut instructions = BTreeMap::new();
         let mut read_only = None;
+        let map_symbols = map_relocations(&elf, &object)?;
+        let bound_map = binding.map.as_ref().filter(|map| {
+            map_symbols
+                .values()
+                .any(|reloc| map.symbol.as_deref() == Some(&reloc.symbol))
+        });
         for inst in &object.instructions {
             let pc = address(inst);
             let mut word = u64::from_le_bytes(inst.bytes[..8].try_into().unwrap());
@@ -156,8 +205,10 @@ impl Image {
                 _ => unresolved = Some("unresolved CO-RE binding".into()),
             }
             if let [reloc] = inst.relocations.as_slice()
-                && let Some(map) = &binding.map
-                && map.symbol.as_deref() == Some(&reloc.symbol)
+                && let Some(map) = bound_map
+                && reloc
+                    .symbol_index
+                    .is_some_and(|id| map_symbols.contains_key(&id))
                 && reloc.kind == object::elf::R_BPF_64_64
                 && reloc.offset == inst.slot as u64 * 8
                 && reloc.addend == 0
@@ -166,11 +217,6 @@ impl Image {
                 && word & 0xffff_0000 == 0
                 && word >> 32 == 0
                 && extra == 0
-                && reloc
-                    .symbol_section
-                    .and_then(|index| elf.section_by_index(SectionIndex(index)).ok())
-                    .and_then(|section| section.name().ok())
-                    .is_some_and(|name| matches!(name, ".maps" | "maps"))
             {
                 if let Some(contract) = contract {
                     let kind = match contract.kind {
