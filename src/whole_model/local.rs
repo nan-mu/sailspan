@@ -99,13 +99,27 @@ enum Transfer<'a> {
 struct LocalOutput<'a> {
     transfer: Transfer<'a>,
     observations: Vec<Observation>,
-    native_observations: Vec<Arc<LocalObservation>>,
-    helper_keys: Vec<Arc<LocalHelperKey>>,
+    records: Vec<LocalRecord>,
     helper_calls: Vec<HelperCallSite>,
     accesses: Vec<BoundAccess>,
     factors: Vec<native::FactorChoice>,
     consumed_steps: usize,
     location: u64,
+}
+
+#[derive(Clone)]
+enum LocalRecord {
+    Observation(Arc<LocalObservation>),
+    HelperKey(Arc<LocalHelperKey>),
+}
+
+impl LocalRecord {
+    fn identity(&self) -> *const () {
+        match self {
+            Self::Observation(observation) => Arc::as_ptr(observation).cast(),
+            Self::HelperKey(key) => Arc::as_ptr(key).cast(),
+        }
+    }
 }
 
 struct LocalObservation {
@@ -133,8 +147,7 @@ struct ObservationPrefixes {
 
 #[derive(Default)]
 struct ObservationTrace {
-    observations: Vec<Arc<LocalObservation>>,
-    keys: Vec<Arc<LocalHelperKey>>,
+    records: Vec<LocalRecord>,
     last: Option<Arc<ObservationState>>,
     unknown: Option<usize>,
 }
@@ -307,21 +320,17 @@ impl<'a> Evaluator<'a, '_> {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            Vec::new(),
             0,
         )];
         let mut steps = steps.peekable();
         while let Some((step, relation)) = steps.next() {
             let next_address = steps.peek().map(|&((pc, _, _), _)| pc);
             let mut next = Vec::new();
-            for (input, prefix, native, keys, calls, accesses, factors, steps) in frontier {
+            for (input, prefix, records, calls, accesses, factors, steps) in frontier {
                 let remaining = input.remaining_steps;
                 for mut output in self.instruction_step(step, relation, input, |_, _| Ok(()))? {
                     output.observations.splice(..0, prefix.iter().cloned());
-                    output
-                        .native_observations
-                        .splice(..0, native.iter().cloned());
-                    output.helper_keys.splice(..0, keys.iter().cloned());
+                    output.records.splice(..0, records.iter().cloned());
                     output.helper_calls.splice(..0, calls.iter().cloned());
                     output.accesses.splice(..0, accesses.iter().cloned());
                     output.factors.splice(..0, factors.iter().copied());
@@ -338,8 +347,7 @@ impl<'a> Evaluator<'a, '_> {
                                     remaining_steps: remaining - consumed_in_instruction,
                                 },
                                 output.observations,
-                                output.native_observations,
-                                output.helper_keys,
+                                output.records,
                                 output.helper_calls,
                                 output.accesses,
                                 output.factors,
@@ -405,8 +413,7 @@ impl<'a> Evaluator<'a, '_> {
                 }),
             },
             observations: Vec::new(),
-            native_observations: Vec::new(),
-            helper_keys: Vec::new(),
+            records: Vec::new(),
             helper_calls: Vec::new(),
             accesses: Vec::new(),
             factors: Vec::new(),
@@ -505,8 +512,7 @@ impl<'a> Evaluator<'a, '_> {
             };
             let fail = |detail, checkpoint, state: &MachineState<'a>| {
                 let mut output = fail(detail, checkpoint, state);
-                output.native_observations = trace.observations.clone();
-                output.helper_keys = trace.keys.clone();
+                output.records = trace.records.clone();
                 output
             };
             if status == SmtResult::Unknown {
@@ -656,8 +662,7 @@ impl<'a> Evaluator<'a, '_> {
             Ok(Some(LocalOutput {
                 transfer,
                 observations,
-                native_observations: trace.observations,
-                helper_keys: trace.keys,
+                records: trace.records,
                 helper_calls,
                 accesses: access.into_iter().collect(),
                 factors: Vec::new(),
@@ -707,13 +712,9 @@ impl<'a> Evaluator<'a, '_> {
         if let Some((case, checkpoints)) = replay
             && !checkpoints.is_empty()
         {
-            let mut seen_observations = exits
+            let mut seen = exits
                 .iter()
-                .flat_map(|exit| exit.native_observations.iter().map(Arc::as_ptr))
-                .collect::<HashSet<_>>();
-            let mut seen_keys = exits
-                .iter()
-                .flat_map(|exit| exit.helper_keys.iter().map(Arc::as_ptr))
+                .flat_map(|exit| exit.records.iter().map(LocalRecord::identity))
                 .collect::<HashSet<_>>();
             let mut seen_unknown = HashSet::new();
             for native in &case.exits {
@@ -726,11 +727,8 @@ impl<'a> Evaluator<'a, '_> {
                     &mut observation_prefixes,
                 )?;
                 let mut orphaned = false;
-                for observation in &trace.observations {
-                    orphaned |= seen_observations.insert(Arc::as_ptr(observation));
-                }
-                for key in &trace.keys {
-                    orphaned |= seen_keys.insert(Arc::as_ptr(key));
+                for record in &trace.records {
+                    orphaned |= seen.insert(record.identity());
                 }
                 let unknown = trace
                     .unknown
@@ -747,8 +745,7 @@ impl<'a> Evaluator<'a, '_> {
                     if let Transfer::Unresolved { prefix, .. } = &mut output.transfer {
                         *prefix = Some(Box::new(last.state.clone()));
                     }
-                    output.native_observations = trace.observations;
-                    output.helper_keys = trace.keys;
+                    output.records = trace.records;
                     exits.push(output);
                 }
             }
@@ -793,14 +790,18 @@ impl<'a> Evaluator<'a, '_> {
             if let Some(projection) = shared.keys.get(&identity) {
                 helper_read = Some(projection.read.clone());
                 trace.last = Some(Arc::clone(&projection.snapshot));
-                trace.keys.push(Arc::clone(projection));
+                trace
+                    .records
+                    .push(LocalRecord::HelperKey(Arc::clone(projection)));
             }
             if let Some(observation) = shared.observations.get(&identity) {
                 if observation.helper.is_some() {
                     call = Some(Arc::clone(observation));
                 }
                 trace.last = Some(Arc::clone(&observation.snapshot));
-                trace.observations.push(Arc::clone(observation));
+                trace
+                    .records
+                    .push(LocalRecord::Observation(Arc::clone(observation)));
                 continue;
             }
             if shared.keys.contains_key(&identity) {
@@ -885,7 +886,7 @@ impl<'a> Evaluator<'a, '_> {
                         snapshot: Arc::clone(&snapshot),
                     });
                     shared.keys.insert(identity, Arc::clone(&projection));
-                    trace.keys.push(projection);
+                    trace.records.push(LocalRecord::HelperKey(projection));
                 }
                 helper_read = Some(read);
             }
@@ -953,7 +954,7 @@ impl<'a> Evaluator<'a, '_> {
             shared
                 .observations
                 .insert(identity, Arc::clone(&observation));
-            trace.observations.push(observation);
+            trace.records.push(LocalRecord::Observation(observation));
         }
         Ok(trace)
     }

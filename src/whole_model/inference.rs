@@ -8,8 +8,8 @@ use isla_lib::{executor::TaskState, smt::SmtResult};
 use serde::Serialize;
 
 use super::{
-    Evaluator, Frame, LocalHelperKey, LocalInput, LocalObservation, LocalOutput, MachineState,
-    ObservationState, Transfer, fresh_domains,
+    Evaluator, Frame, LocalHelperKey, LocalInput, LocalObservation, LocalOutput, LocalRecord,
+    MachineState, ObservationState, Transfer, fresh_domains,
 };
 use crate::{
     model::comparison_taken_in,
@@ -724,7 +724,50 @@ fn bind_exit<'a>(
     let mut observations = Vec::new();
     let mut failed_prefix = None;
     let relation = (|| {
-        for local in exit.native_observations {
+        for record in exit.records {
+            let local = match record {
+                LocalRecord::Observation(local) => local,
+                LocalRecord::HelperKey(local) => {
+                    let prefix = Arc::as_ptr(&local);
+                    if bindings.helper_prefixes.contains_key(&prefix) {
+                        continue;
+                    }
+                    let (_, call) = bindings
+                        .observations
+                        .get(&Arc::as_ptr(&local.call))
+                        .ok_or_else(|| {
+                            failed_prefix = Some((
+                                Arc::clone(&local.snapshot),
+                                local.call.pc,
+                                local.call.event.file_offset,
+                            ));
+                            "helper key read lacks its bound call"
+                        })?;
+                    let relation = bind_prefix(
+                        *scope,
+                        &mut bindings.definitions,
+                        input,
+                        &local.snapshot,
+                        [&local.map_id, &local.read.key.start, &local.read.value],
+                    )
+                    .map_err(|detail| {
+                        failed_prefix =
+                            Some((Arc::clone(&local.snapshot), call.pc, call.event.file_offset));
+                        format!("helper key read at {:#x}: {detail}", call.pc)
+                    })?;
+                    bindings
+                        .helper_keys
+                        .entry(call.reference)
+                        .or_default()
+                        .push(HelperKeyProjection {
+                            map_id: local.map_id.clone(),
+                            read: local.read.clone(),
+                            relation,
+                        });
+                    bindings.helper_prefixes.insert(prefix, local);
+                    continue;
+                }
+            };
             let key = Arc::as_ptr(&local);
             if let Some((_, occurrence)) = bindings.observations.get(&key) {
                 observations.push(Arc::clone(occurrence));
@@ -738,7 +781,11 @@ fn bind_exit<'a>(
                 local.event.fields.values(),
             )
             .map_err(|detail| {
-                failed_prefix = Some((Arc::clone(&local.snapshot), local.event.file_offset));
+                failed_prefix = Some((
+                    Arc::clone(&local.snapshot),
+                    local.pc,
+                    local.event.file_offset,
+                ));
                 format!("{} at {:#x}: {detail}", local.event.kind, local.pc)
             })?;
             let occurrence = Arc::new(Occurrence {
@@ -759,37 +806,6 @@ fn bind_exit<'a>(
                 .insert(key, (local, Arc::clone(&occurrence)));
             observations.push(occurrence);
         }
-        for local in exit.helper_keys {
-            let prefix = Arc::as_ptr(&local);
-            if bindings.helper_prefixes.contains_key(&prefix) {
-                continue;
-            }
-            let (_, call) = bindings
-                .observations
-                .get(&Arc::as_ptr(&local.call))
-                .ok_or("helper key read lacks its bound call")?;
-            let relation = bind_prefix(
-                *scope,
-                &mut bindings.definitions,
-                input,
-                &local.snapshot,
-                [&local.map_id, &local.read.key.start, &local.read.value],
-            )
-            .map_err(|detail| {
-                failed_prefix = Some((Arc::clone(&local.snapshot), call.event.file_offset));
-                format!("helper key read at {:#x}: {detail}", call.pc)
-            })?;
-            bindings
-                .helper_keys
-                .entry(call.reference)
-                .or_default()
-                .push(HelperKeyProjection {
-                    map_id: local.map_id.clone(),
-                    read: local.read.clone(),
-                    relation,
-                });
-            bindings.helper_prefixes.insert(prefix, local);
-        }
         OutputRelation::compose(
             *scope,
             &mut bindings.definitions,
@@ -803,11 +819,11 @@ fn bind_exit<'a>(
             &exit.accesses,
         )
     })();
-    let (transfer, relation, accesses) = match relation {
+    let (transfer, relation, mut accesses) = match relation {
         Ok(relation) => (exit.transfer, relation, exit.accesses),
         Err(detail) => {
             let (checkpoint, state_values, provenance) = match &failed_prefix {
-                Some((snapshot, _)) => (
+                Some((snapshot, _, _)) => (
                     &snapshot.checkpoint,
                     &snapshot.state.entities,
                     snapshot.state.provenance.as_ref(),
@@ -836,18 +852,25 @@ fn bind_exit<'a>(
                     helper_attempt: None,
                 },
                 relation,
-                Vec::new(),
+                exit.accesses,
             )
         }
     };
+    let mut factors = exit.factors;
+    let mut location = exit.location;
+    if let Some((_, pc, file_offset)) = failed_prefix {
+        factors.retain(|factor| factor.pc < pc);
+        accesses.retain(|access| access.instruction < pc);
+        location = file_offset;
+    }
     Ok(Evaluated {
         transfer,
         relation,
         observations,
         accesses,
-        factors: exit.factors,
+        factors,
         remaining: remaining - exit.consumed_steps,
-        location: failed_prefix.map_or(exit.location, |(_, location)| location),
+        location,
     })
 }
 
