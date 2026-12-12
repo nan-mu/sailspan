@@ -1,7 +1,10 @@
 //! Source graph, feasible instance forest and observation history for linked eBPF.
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque, hash_map::Entry},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use isla_lib::{executor::TaskState, smt::SmtResult};
@@ -860,8 +863,15 @@ fn bind_prefix<'value>(
     )
 }
 
+// Entry and exit definitions share one process-wide namespace. Only uniqueness
+// matters here, so the counter need not synchronize any other memory.
+fn fresh_scope() -> Result<usize, String> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .map_err(|_| "global symbol scopes exhausted".to_owned())
+}
+
 fn bind_exit<'a>(
-    scope: &mut usize,
     bindings: &mut LocalBindings,
     id: InstanceId,
     entities: &Entities,
@@ -869,7 +879,7 @@ fn bind_exit<'a>(
     exit: LocalOutput<'a>,
     remaining: usize,
 ) -> Result<Evaluated<'a>, String> {
-    *scope += 1;
+    let scope = fresh_scope()?;
     let (state_values, checkpoint, provenance) = match &exit.transfer {
         Transfer::Continue { state, .. } => (
             entities.snapshot(&state.frame),
@@ -917,7 +927,7 @@ fn bind_exit<'a>(
                             "helper key read lacks its bound call"
                         })?;
                     let relation = bind_prefix(
-                        *scope,
+                        scope,
                         &mut bindings.definitions,
                         input,
                         &local.snapshot,
@@ -947,7 +957,7 @@ fn bind_exit<'a>(
                 continue;
             }
             let relation = bind_prefix(
-                *scope,
+                scope,
                 &mut bindings.definitions,
                 input,
                 &local.snapshot,
@@ -985,7 +995,7 @@ fn bind_exit<'a>(
             observations.push(occurrence);
         }
         OutputRelation::compose(
-            *scope,
+            scope,
             &mut bindings.definitions,
             input,
             checkpoint,
@@ -1021,7 +1031,7 @@ fn bind_exit<'a>(
             };
             let checkpoint = checkpoint.clone();
             let relation = OutputRelation::pending_prefix(
-                *scope,
+                scope,
                 &mut bindings.definitions,
                 input,
                 &checkpoint,
@@ -1072,7 +1082,12 @@ fn evaluate<'a>(
     original: BTreeMap<String, Value>,
     limits: &Limits,
 ) -> Result<Forest, String> {
-    let global = Arc::new(GlobalRelation::initial(original, &initial, entities));
+    let global = Arc::new(GlobalRelation::initial(
+        fresh_scope()?,
+        original,
+        &initial,
+        entities,
+    ));
     let mut forest = Forest {
         program: LocalProgram::compile(graph, &evaluator, &initial.frame)?,
         entry: Some(Arc::clone(&global)),
@@ -1107,7 +1122,6 @@ fn evaluate<'a>(
         incoming: None,
         migrations: None,
     }]);
-    let mut scope = 0;
     while let Some(WorkItem {
         pc,
         history,
@@ -1158,7 +1172,6 @@ fn evaluate<'a>(
                     location,
                     ..
                 } = bind_exit(
-                    &mut scope,
                     &mut bindings,
                     forest.instances.len(),
                     entities,
@@ -1330,15 +1343,7 @@ fn evaluate<'a>(
                 remaining,
                 location,
                 ..
-            } = bind_exit(
-                &mut scope,
-                &mut bindings,
-                id,
-                entities,
-                &input,
-                exit,
-                remaining,
-            )?;
+            } = bind_exit(&mut bindings, id, entities, &input, exit, remaining)?;
             if let Some(inlet) = &incoming {
                 forest.instances[inlet.predecessor].successors.push(id);
             }
