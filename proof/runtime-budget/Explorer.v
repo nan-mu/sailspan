@@ -200,4 +200,92 @@ Proof.
     pose proof (run_progress _ _ _ _ _ _ _ R). intuition lia.
 Qed.
 
+(* For a total machine, any unresolved record witnesses a missing complete
+   history. A coarse observation could already coincide with another exit. *)
+Theorem closed_iff (E : enabled next) d i f p :
+  (forall h j s r, ~ In (h, Pending j s r) (explore d i f p)) <->
+  (forall h o, In (h, Finished o) (explore d i f p) <-> machine i f p h o).
+Proof.
+  split.
+  - intros N h o. rewrite (history_decomposition d). split; [auto|].
+    intros [D|[u [j [s [r [k [P _]]]]]]]; [exact D|].
+    contradiction (N _ _ _ _ P).
+  - intros C h j s r P.
+    destruct (pending_extends E _ _ _ _ _ _ _ _ P) as [a [k [o R]]].
+    apply C in R. apply finished_iff in R as [_ B].
+    apply pending_iff in P as [_ [_ [L _]]]. rewrite length_app in B. simpl in B. lia.
+Qed.
+
+(* Finite branching and nonempty choices ensure that even a zero-depth
+   verification produces a report for every input. *)
+Theorem report_exists (E : enabled next) d i f p :
+  exists h l, In (h,l) (explore d i f p).
+Proof.
+  destruct (run_exists next extra E f i p) as [h [o R]].
+  apply (history_decomposition d) in R as [F|[u [j [s [r [k [P _]]]]]]]; eauto.
+Qed.
+
+Theorem minimum_progress d i f p h l bound :
+  (forall s, cost i s <= bound) ->
+  In (h,l) (explore d i f p) ->
+  length h <= Nat.min d f /\
+  ((exists s v, l = Finished (Normal s v)) \/ Nat.min d (f / bound) <= length h).
+Proof.
+  intros M. destruct l as [[s v|s]|j t r].
+  - rewrite finished_iff. intros [R D]. pose proof (run_progress _ _ _ _ _ _ _ R).
+    split; [lia|left; eauto].
+  - rewrite finished_iff. intros [R D]. pose proof (run_progress _ _ _ _ _ _ _ R).
+    pose proof (forced_minimum _ _ _ _ _ _ _ _ M R) as L.
+    assert (f / bound < S (length h)).
+    { apply Nat.Div0.div_lt_upper_bound. rewrite Nat.mul_comm. exact L. }
+    split; [lia|right; lia].
+  - rewrite pending_iff. intros [_ [P [D [C _]]]].
+    pose proof (path_progress _ _ _ _ _ _ P). split; [lia|right; lia].
+Qed.
+
+Corollary unit_progress (unit_cost : forall i s, extra i s = 0) d i f p h l :
+  In (h,l) (explore d i f p) ->
+  (exists s v, l = Finished (Normal s v)) \/ length h = Nat.min d f.
+Proof.
+  intros R. assert (M : forall s, cost i s <= 1) by
+    (intros s; unfold price; rewrite unit_cost; lia).
+  destruct (minimum_progress _ _ _ _ _ _ 1 M R) as [B [N|A]].
+  - now left.
+  - rewrite Nat.div_1_r in A. right. lia.
+Qed.
+
+(* Executable resumption keeps completed reports in place and only
+   expands the concrete states saved at unresolved leaves. *)
+Definition extend (d : nat) (r : report) : list report :=
+  match snd r with
+  | Finished _ => [r]
+  | Pending j t remaining =>
+      map (fun w => (fst r ++ fst w, snd w)) (explore d j remaining (Live t))
+  end.
+
+Lemma extend_prepend d a rs :
+  flat_map (extend d) (map (prepend a) rs) = map (prepend a) (flat_map (extend d) rs).
+Proof.
+  induction rs as [|[h [o|j s r]] rs IH]; [reflexivity| |].
+  - cbn [map flat_map extend prepend fst snd app]. now rewrite IH.
+  - cbn [map flat_map extend prepend fst snd]. rewrite map_app, map_map, IH. reflexivity.
+Qed.
+
+Theorem resume_exact d n i f p :
+  flat_map (extend n) (explore d i f p) = explore (d + n) i f p.
+Proof.
+  revert f p. induction d as [|d IH]; intros f [s|s v].
+  - cbn [explore Nat.add]. destruct (cost i s <=? f) eqn:B.
+    + cbn [flat_map extend fst snd]. rewrite app_nil_r.
+      generalize (explore n i f (Live s)). intros rs. induction rs as [|[h l] rs IHrs].
+      * reflexivity.
+      * cbn [map fst snd app] in *. now rewrite IHrs.
+    + destruct n; cbn [explore]; rewrite B; reflexivity.
+  - destruct n; reflexivity.
+  - cbn [explore Nat.add]. destruct (cost i s <=? f); [|reflexivity].
+    induction (step i s) as [|a xs K]; [reflexivity|].
+    cbn [flat_map]. rewrite flat_map_app, extend_prepend, IH, K. reflexivity.
+  - reflexivity.
+Qed.
+
 End Explorer.

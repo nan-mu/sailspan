@@ -148,7 +148,8 @@ Lemma safe_iff i f p :
 Proof.
   split.
   - intros A h s R. apply forced_iff in R as [P [_ L]]. specialize (A h s P). lia.
-  - intros A h s P. remember (Live s) as r eqn:E in P. revert f A. induction P as [p|t a h q C P IH]; intros f A; subst.
+  - intros A h s P. remember (Live s) as r eqn:E in P. revert f A.
+    induction P as [p|t a h q C P IH]; intros f A; subst.
     + simpl. apply Nat.nlt_ge. intros L. eapply A. now constructor.
     + assert (B : price i t <= f).
       { apply Nat.nlt_ge. intros L. apply (A [] t). now constructor. }
@@ -226,15 +227,20 @@ Proof.
   - exists [], (Normal s v). constructor.
 Qed.
 
+Lemma path_upper_bound i p h q bound :
+  (forall t, price i t <= bound) -> path i p h q -> spent h <= length h * bound.
+Proof.
+  intros M P. induction P; simpl; [lia|].
+  rewrite (chosen_price _ _ _ H). specialize (M s). lia.
+Qed.
+
 (* A forced run has paid for as many whole steps as this branch permits. *)
 Theorem forced_minimum i f p h s bound :
   (forall t, price i t <= bound) -> run i f p h (Forced s) ->
   f < S (length h) * bound.
 Proof.
   intros M R. apply forced_iff in R as [P [_ L]].
-  assert (B : spent h <= length h * bound).
-  { clear L. induction P; simpl; [lia|].
-    rewrite (chosen_price _ _ _ H). specialize (M s0). lia. }
+  pose proof (path_upper_bound _ _ _ _ _ M P) as B.
   simpl. specialize (M s). lia.
 Qed.
 
@@ -255,6 +261,51 @@ Proof.
   - intros o R. inversion R; subst. rewrite T in *. match goal with
     | H : run _ _ (Halt _ _) _ _ |- _ => now inversion H
     end.
+Qed.
+
+(* An a priori depth bound must cover every live prefix. *)
+Corollary depth_suffices i f p depth bound :
+  (forall s, price i s <= bound) ->
+  (forall h s, path i p h (Live s) -> length h < depth) ->
+  depth * bound <= f -> sufficient i f p.
+Proof.
+  intros M D F h s P. specialize (D _ _ P).
+  pose proof (path_upper_bound _ _ _ _ _ M P) as B.
+  specialize (M s). pose proof (Nat.mul_le_mono_r _ _ bound D). simpl in *. lia.
+Qed.
+
+(* Increasing fuel can change an exit, but the same branch can always
+   retain its entire committed prefix. Normal exits persist unchanged. *)
+Theorem extend_budget (E : enabled) i f g p h o :
+  f <= g -> run i f p h o ->
+  exists k u, run i g p (h ++ k) u /\ effects (h ++ k) = effects h ++ effects k /\
+    ((exists s, o = Forced s) \/ (k = [] /\ u = o)).
+Proof.
+  intros B R. destruct o as [s v|s].
+  - apply normal_iff in R as [P C]. exists [], (Normal s v).
+    split; [rewrite app_nil_r; apply normal_iff; split; [exact P|lia]|].
+    split; [apply effects_app|auto].
+  - apply forced_iff in R as [P [C L]].
+    destruct (run_exists E (g - spent h) i (Live s)) as [k [u K]].
+    exists k, u. split; [eapply resume; [exact P|lia|exact K]|].
+    split; [apply effects_app|left; eauto].
+Qed.
+
+(* Bounding just returning histories is enough if every live prefix
+   admits some terminating continuation. The loop example tests this
+   extra premise separately from the bound. *)
+Theorem returning_bound i f p :
+  (forall u s, path i p u (Live s) ->
+     exists k t v, path i (Live s) k (Halt t v)) ->
+  (sufficient i f p <->
+   forall h t v, path i p h (Halt t v) -> spent h <= f).
+Proof.
+  intros completes. split.
+  - intros A h t v P. eapply safe_path; eauto.
+  - intros B u s P. destruct (completes u s P) as [k [t [v K]]].
+    specialize (B _ _ _ (path_app _ _ _ _ _ _ P K)). rewrite spent_app in B.
+    inversion K as [|s' a h q C T]; subst. simpl in B.
+    rewrite (chosen_price _ _ _ C) in B. lia.
 Qed.
 
 End Machine.

@@ -118,3 +118,21 @@ Qed.
 Compute search 1 2.
 Compute search 1 1.
 Compute search 2 2.
+
+Example restart_frontier :
+  flat_map (extend branch unit_cost 1) (search 1 2) = search 2 2.
+Proof. reflexivity. Qed.
+
+Example normal_bound_all_branches : sufficient branch unit_cost 9 2 (Live Start).
+Proof.
+  apply safe_iff. intros h s F.
+  apply (proj2 (enough_depth branch unit_cost 2 9 2 (Live Start) (le_n _))) in F.
+  change (In (h, Finished (Forced s)) (search 2 2)) in F.
+  rewrite exact_on_return in F. destruct F as [E|[E|[]]]; discriminate.
+Qed.
+
+Example same_input_must_resume :
+  flat_map (extend branch unit_cost 1) (search 1 2) <>
+  flat_map (extend branch unit_cost 1)
+    [([fast], Finished (Normal Done Fast)); ([write], Pending 8 AfterWrite 1)].
+Proof. discriminate. Qed.
