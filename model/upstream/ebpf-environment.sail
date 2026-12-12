@@ -42,9 +42,11 @@ register xdp_fault_width : bits(8) = 0x00
 register xdp_call_id : bits(64) = 0x0000000000000000
 register xdp_status : bits(8) = 0x00
 
-// Abort the instruction before a refused request can return a load value
-// or change the architectural destination.
-union exception = { Xdp_stop : bits(8) }
+// Check the upstream sum before its conversion to the machine address.
+function xdp_check_address(address : int) -> unit = {
+  if ebpf_dirty_read then throw(Xdp_stop(0x11));
+  if address < 0 | address > unsigned(0xffffffffffffffff) then throw(Xdp_stop(0x27))
+}
 
 function xdp_stack_can_read(offset : int, n : range(1,8)) -> bool = {
   var initialized : bool = true;
@@ -63,12 +65,13 @@ function xdp_stack_index(addr : bits(64)) -> int =
   unsigned(sub_bits(addr, sub_bits(xdp_stack_top, 0x0000000000000400)))
 
 function xdp_check_request(addr : bits(64), n : int, writing : bool, supported : bool) -> unit = {
-  if not_bool(supported) | n < 1 | n > 8 then throw(Xdp_stop(0x05));
+  if ebpf_dirty_read then throw(Xdp_stop(0x11));
+  if not_bool(supported) | n < 1 | n > 8 then throw(Xdp_stop(0x20));
   let obj = xdp_ebpf_object;
   if obj == 0x01 then {
     let p = sub_bits(addr,xdp_packet_base);
     xdp_object_offset = p;
-    if unsigned(p) >= unsigned(xdp_packet_extent) then throw(Xdp_stop(0x05));
+    if unsigned(p) >= unsigned(xdp_packet_extent) then throw(Xdp_stop(0x22));
     if unsigned(p) + n > unsigned(xdp_len) | unsigned(p) + n > unsigned(xdp_packet_extent) then {
       xdp_fault_width = get_slice_int(8,n,0);
       throw(Xdp_stop(0x04))
@@ -76,11 +79,11 @@ function xdp_check_request(addr : bits(64), n : int, writing : bool, supported :
   } else if obj == 0x02 then {
     let c = sub_bits(addr,xdp_ctx_base);
     xdp_object_offset = c;
-    if unsigned(c) + n > 16 | (writing & unsigned(c) < 8) then throw(Xdp_stop(0x05))
+    if unsigned(c) + n > 16 | (writing & unsigned(c) < 8) then throw(Xdp_stop(0x23))
   } else if obj == 0x03 then {
     let s = xdp_stack_index(addr);
     xdp_object_offset = sub_bits(addr,xdp_stack_top);
-    if xdp_regs[10] != xdp_stack_top | s < 512 | s + n > 1024 then throw(Xdp_stop(0x05));
+    if xdp_regs[10] != xdp_stack_top | s < 512 | s + n > 1024 then throw(Xdp_stop(0x24));
     if not_bool(writing) & xdp_check_stack_initialization & not_bool(xdp_stack_can_read(s,n)) then {
       xdp_fault_width = get_slice_int(8,n,0);
       throw(Xdp_stop(0x0a))
@@ -88,7 +91,7 @@ function xdp_check_request(addr : bits(64), n : int, writing : bool, supported :
   } else if obj == 0x04 then {
     let ro = sub_bits(addr,xdp_rodata_base);
     xdp_object_offset = ro;
-    if writing | unsigned(ro) + n > unsigned(xdp_rodata_len) then throw(Xdp_stop(0x05))
+    if writing | unsigned(ro) + n > unsigned(xdp_rodata_len) then throw(Xdp_stop(0x25))
   } else if obj == 0x05 then {
     let ptr = xdp_ebpf_map_pointer;
     let slot = sub_bits(ptr,xdp_map_values_base);
@@ -96,8 +99,8 @@ function xdp_check_request(addr : bits(64), n : int, writing : bool, supported :
     xdp_object_offset = off;
     if xdp_map_base == sail_zeros(64) | ptr == sail_zeros(64) | slot[2..0] != 0b000
       | unsigned(slot[63..3]) >= unsigned(xdp_map_entries)
-      | unsigned(off) + n > unsigned(xdp_map_value_width) then throw(Xdp_stop(0x05))
-  } else throw(Xdp_stop(0x05))
+      | unsigned(off) + n > unsigned(xdp_map_value_width) then throw(Xdp_stop(0x26))
+  } else throw(Xdp_stop(0x21))
 }
 
 function xdp_commit_stack(addr : bits(64), n : int) -> unit =

@@ -35,13 +35,13 @@ function execute_ebpf_word(word : ebpf_insn, extra : ebpf_insn) -> ExecutionResu
 
 function invoke_ebpf_helper(kind : call_type, id : bits(64)) -> unit = {
   xdp_call_id = id;
-  if kind != CallByStaticID | xdp_call_id != 0x0000000000000001 then throw(Xdp_stop(0x05));
-  if (ebpf_dirty_gprs & 0x0006) != 0x0000 then throw(Xdp_stop(0x05));
-  if xdp_map_base == sail_zeros(64) | r1 != xdp_map_base then throw(Xdp_stop(0x05));
+  if kind != CallByStaticID | xdp_call_id != 0x0000000000000001 then throw(Xdp_stop(0x14));
+  if (ebpf_dirty_gprs & 0x0006) != 0x0000 then throw(Xdp_stop(0x15));
+  if xdp_map_base == sail_zeros(64) | r1 != xdp_map_base then throw(Xdp_stop(0x16));
   // The XPost lookup signature consumes a four-byte little-endian key.
   // A short packet fails argument validation before the helper dereference.
   if xdp_ebpf_object == 0x01 & unsigned(sub_bits(r2,xdp_packet_base)) + 4 > unsigned(xdp_len)
-    then throw(Xdp_stop(0x05));
+    then throw(Xdp_stop(0x17));
   let key = ebpf_read_mem_bytes(Read_plain, r2, 4);
   r0 = xdp_lookup(key);
   ebpf_dirty_gprs = (ebpf_dirty_gprs & 0x03c0) | 0x003e
@@ -51,7 +51,7 @@ function handle_ebpf_result(result : ExecutionResult) -> unit =
   match result {
     Retire_Success() => (),
     Program_Exit() =>
-      if (ebpf_dirty_gprs & 0x0001) != 0x0000 then throw(Xdp_stop(0x05))
+      if (ebpf_dirty_gprs & 0x0001) != 0x0000 then throw(Xdp_stop(0x13))
       else xdp_status = 0x01,
     Call_Request(kind, id) => invoke_ebpf_helper(kind,zero_extend(id)),
     _ => throw(Xdp_stop(0x05)),
@@ -69,13 +69,13 @@ function xdp_initialize_ebpf(isa : bits(8)) -> bool = {
 function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
   xdp_status = 0x00;
   try {
-    if isa != 0x00 then throw(Xdp_stop(0x05));
+    if isa != 0x00 then throw(Xdp_stop(0x10));
     load_ebpf_state();
     ebpf_dirty_read = false;
     ebpf_observe_gprs = true;
     let result = execute_ebpf_word(word,extra);
     ebpf_observe_gprs = false;
-    if ebpf_dirty_read then throw(Xdp_stop(0x05));
+    if ebpf_dirty_read then throw(Xdp_stop(0x11));
     handle_ebpf_result(result);
     save_ebpf_state()
   } catch {
