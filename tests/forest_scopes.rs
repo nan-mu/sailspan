@@ -113,3 +113,21 @@ fn repeated_analyses_cannot_share_exit_definitions() {
         .check_scoped(&returns_seven(foreign))
         .expect_err("foreign exit action accepted");
 }
+
+#[test]
+fn repeated_analyses_cannot_reuse_observation_references() {
+    let other = std::thread::spawn(|| run(None).query("finish"));
+    let forest = run(None);
+    let tree = forest.query("finish");
+    let previous = other.join().unwrap();
+    let local = tree.leaves[0];
+    let foreign = previous.leaves[0];
+    assert_eq!(
+        (local.instance, local.event),
+        (foreign.instance, foreign.event)
+    );
+    assert_ne!(local, foreign);
+    assert!(forest.occurrence(foreign).is_none());
+    assert!(tree.matching_cases(foreign).is_none());
+    assert_eq!(previous.matching_cases(foreign).unwrap(), &[foreign]);
+}

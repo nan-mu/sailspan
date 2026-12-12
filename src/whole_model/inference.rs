@@ -30,6 +30,9 @@ mod graph;
 #[path = "inference/origins.rs"]
 mod origins;
 pub use origins::{ByteSource, ReadHistory};
+#[path = "inference/references.rs"]
+mod references;
+pub use references::{InstanceRef, ObservationRef};
 #[path = "inference/relations.rs"]
 mod relations;
 #[cfg(test)]
@@ -71,6 +74,8 @@ pub struct Inference {
 
 #[derive(Default)]
 pub struct Forest {
+    // An empty, uninitialized forest owns no references.
+    scope: Option<usize>,
     pub program: LocalProgram,
     pub entry: Option<Arc<GlobalRelation>>,
     /// First segments reached from the single program entry, possibly after jumps.
@@ -485,6 +490,7 @@ pub struct Pending {
 }
 
 /// The event and its relation at the Sail prefix that emitted it.
+#[derive(Clone)]
 pub struct Occurrence {
     pub reference: ObservationRef,
     pub pc: Address,
@@ -509,16 +515,11 @@ impl HelperKeyProjection {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub struct ObservationRef {
-    pub instance: InstanceId,
-    pub event: usize,
-}
-
 /// An acyclic reference view into the existing forest. Every event is at
 /// its original instance and index, including occurrences before a leaf.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ObservationTree {
+    scope: Option<usize>,
     /// Logical segment references shared across queries, including all ancestors.
     pub arrivals: BTreeSet<ArrivalId>,
     pub instances: BTreeSet<InstanceId>,
@@ -530,9 +531,15 @@ pub struct ObservationTree {
 }
 
 impl ObservationTree {
+    /// Only leaves of this tree and cases from its source forest are valid.
     pub fn matching_cases(&self, leaf: ObservationRef) -> Option<&[ObservationRef]> {
+        if self.scope? != leaf.scope {
+            return None;
+        }
         let index = self.leaves.binary_search(&leaf).ok()?;
-        self.cases.get(index).map(Vec::as_slice)
+        let cases = self.cases.get(index)?;
+        (cases.contains(&leaf) && cases.iter().all(|case| case.scope == leaf.scope))
+            .then_some(cases)
     }
 }
 
@@ -565,22 +572,19 @@ impl Occurrence {
 impl Forest {
     /// Key reads from the same helper call, with each read's own guard and state.
     /// Any instance slot sharing the request resolves to the same projections.
-    pub fn helper_key_projections(&self, call: ObservationRef) -> &[HelperKeyProjection] {
-        self.occurrence(call)
-            .and_then(|request| self.helper_keys.get(&request.reference))
-            .map_or(&[], Vec::as_slice)
+    /// A valid slot without a key returns an empty slice. Invalid or foreign
+    /// slots return `None`.
+    pub fn helper_key_projections(&self, call: ObservationRef) -> Option<&[HelperKeyProjection]> {
+        let request = self.occurrence(call)?;
+        Some(
+            self.helper_keys
+                .get(&request.reference)
+                .map_or(&[], Vec::as_slice),
+        )
     }
 
     pub fn observation(&self, reference: ObservationRef) -> Option<&NativeObservation> {
         Some(&self.occurrence(reference)?.event)
-    }
-
-    pub fn occurrence(&self, reference: ObservationRef) -> Option<&Occurrence> {
-        self.instances
-            .get(reference.instance)?
-            .observations
-            .get(reference.event)
-            .map(Arc::as_ref)
     }
 
     /// Each symbolic case represented by the same logical leaf.
@@ -611,7 +615,7 @@ impl Forest {
             occurrence: self.occurrence(reference)?,
             history: self.history(reference)?,
             migrations: self.migration_history(reference)?,
-            helper_keys: self.helper_key_projections(reference),
+            helper_keys: self.helper_key_projections(reference)?,
         })
     }
 
@@ -648,6 +652,7 @@ impl Forest {
 
     fn empty_tree(&self) -> ObservationTree {
         ObservationTree {
+            scope: self.scope,
             arrivals: BTreeSet::new(),
             instances: BTreeSet::new(),
             leaves: Vec::new(),
@@ -708,7 +713,12 @@ impl Forest {
             } else {
                 node.observations.len()
             };
-            history.extend(node.observations[..count].iter().rev().map(|o| o.reference));
+            for observation in node.observations[..count].iter().rev() {
+                if observation.reference.scope != leaf.scope {
+                    return None;
+                }
+                history.push(observation.reference);
+            }
             current = node.predecessor.as_ref().map(|inlet| inlet.predecessor);
         }
         history.reverse();
@@ -862,7 +872,7 @@ fn fresh_scope() -> Result<usize, String> {
 
 fn bind_exit<'a>(
     bindings: &mut LocalBindings,
-    id: InstanceId,
+    id: InstanceRef,
     entities: &Entities,
     input: &InputRelation,
     exit: LocalOutput<'a>,
@@ -966,10 +976,7 @@ fn bind_exit<'a>(
                 format!("{} at {:#x}: {detail}", local.event.kind, local.pc)
             })?;
             let occurrence = Arc::new(Occurrence {
-                reference: ObservationRef {
-                    instance: id,
-                    event: observations.len(),
-                },
+                reference: id.observation(observations.len()),
                 pc: local.pc,
                 ordinal: local.ordinal,
                 event: local.event.clone(),
@@ -1084,13 +1091,11 @@ fn evaluate(
         original,
         limits,
     } = execution;
-    let global = Arc::new(GlobalRelation::initial(
-        fresh_scope()?,
-        original,
-        &initial,
-        entities,
-    ));
+    let scope = fresh_scope()?;
+    let instance_ref = |index| InstanceRef { scope, index };
+    let global = Arc::new(GlobalRelation::initial(scope, original, &initial, entities));
     let mut forest = Forest {
+        scope: Some(scope),
         program,
         entry: Some(Arc::clone(&global)),
         ..Forest::default()
@@ -1175,7 +1180,7 @@ fn evaluate(
                     ..
                 } = bind_exit(
                     &mut bindings,
-                    forest.instances.len(),
+                    instance_ref(forest.instances.len()),
                     entities,
                     &input,
                     exit,
@@ -1345,7 +1350,14 @@ fn evaluate(
                 remaining,
                 location,
                 ..
-            } = bind_exit(&mut bindings, id, entities, &input, exit, remaining)?;
+            } = bind_exit(
+                &mut bindings,
+                instance_ref(id),
+                entities,
+                &input,
+                exit,
+                remaining,
+            )?;
             if let Some(inlet) = &incoming {
                 forest.instances[inlet.predecessor].successors.push(id);
             }

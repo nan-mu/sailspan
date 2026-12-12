@@ -678,7 +678,7 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                 }
                 prove(at, &path, hit, facts);
                 if o.event.kind == "helper_call" {
-                    let [projection] = f.helper_key_projections(o.reference) else {
+                    let [projection] = f.helper_key_projections(o.reference).unwrap() else {
                         panic!("{label} missing or ambiguous helper read")
                     };
                     check_binding(

@@ -3,7 +3,7 @@
 use isla_lib::smt::smtlib::{Exp, bits64};
 
 use super::{
-    Address, BoundAccess, Expression, Forest, GlobalRelation, InstanceId, MemoryKey,
+    Address, BoundAccess, Expression, Forest, GlobalRelation, InstanceId, InstanceRef, MemoryKey,
     ObservationRef, Value,
     ebpf::{Direction, LogicalObject},
 };
@@ -47,7 +47,7 @@ impl Forest {
         };
         if observation.helper.is_some() {
             return self
-                .helper_key_projections(reference)
+                .helper_key_projections(reference)?
                 .iter()
                 .map(|key| history(&key.read.key, &key.read.value, &key.relation.global))
                 .collect();
@@ -67,14 +67,14 @@ impl Forest {
 
     /// Inspect a completed path's operands, including private stack loads.
     /// This view is conditioned on the selected result of the segment.
-    pub fn access_history(&self, instance: InstanceId, index: usize) -> Option<ReadHistory<'_>> {
-        let node = self.instances.get(instance)?;
+    pub fn access_history(&self, instance: InstanceRef, index: usize) -> Option<ReadHistory<'_>> {
+        let node = self.resolve_instance(instance)?;
         let access = node.accesses.get(index)?;
         if access.rule.direction == Direction::Write {
             return None;
         }
         self.read_before(
-            instance,
+            instance.index,
             access.instruction,
             access.memory_key()?,
             access.data.as_ref()?,
