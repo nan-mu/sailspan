@@ -71,7 +71,7 @@ pub(super) static XDP_INTERFACE: SailInterface = SailInterface {
     ],
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Arm {
     Sequential,
@@ -81,7 +81,7 @@ pub enum Arm {
     Unresolved,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize)]
 pub struct Edge {
     pub source: Address,
     pub arm: Arm,

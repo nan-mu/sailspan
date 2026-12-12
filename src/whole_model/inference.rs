@@ -1,6 +1,6 @@
 //! Source graph, feasible instance forest and observation history for linked eBPF.
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
@@ -317,6 +317,61 @@ pub struct ObservationTree {
     pub pending: Vec<usize>,
 }
 
+pub struct ObservationCase<'a> {
+    pub occurrence: &'a Occurrence,
+    pub history: Vec<ObservationRef>,
+    pub migrations: Vec<&'a MigrationStep>,
+    pub helper_keys: &'a [HelperKeyProjection],
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct ObservationSite {
+    history: Option<usize>,
+    source: Address,
+    pc: Address,
+    ordinal: usize,
+    kind: &'static str,
+}
+
+#[derive(Default)]
+struct MigrationHistories {
+    edges: HashMap<(Option<usize>, Edge), usize>,
+    steps: HashMap<*const MigrationStep, usize>,
+}
+
+impl MigrationHistories {
+    fn site(&mut self, instance: &Instance, occurrence: &Occurrence) -> ObservationSite {
+        ObservationSite {
+            history: self.identify(instance.migrations.as_deref()),
+            source: instance.source,
+            pc: occurrence.pc,
+            ordinal: occurrence.ordinal,
+            kind: occurrence.event.kind,
+        }
+    }
+
+    fn identify(&mut self, mut step: Option<&MigrationStep>) -> Option<usize> {
+        let mut suffix = Vec::new();
+        let mut history = loop {
+            let Some(migration) = step else {
+                break None;
+            };
+            if let Some(&id) = self.steps.get(&std::ptr::from_ref(migration)) {
+                break Some(id);
+            }
+            suffix.push(migration);
+            step = migration.previous.as_deref();
+        };
+        for step in suffix.into_iter().rev() {
+            let next = self.edges.len();
+            let id = *self.edges.entry((history, step.edge)).or_insert(next);
+            self.steps.insert(std::ptr::from_ref(step), id);
+            history = Some(id);
+        }
+        history
+    }
+}
+
 impl Forest {
     /// Key reads from the same helper call, with each read's own guard and state.
     pub fn helper_key_projections(&self, call: ObservationRef) -> &[HelperKeyProjection] {
@@ -333,6 +388,28 @@ impl Forest {
             .observations
             .get(reference.event)
             .map(Arc::as_ref)
+    }
+
+    /// Each symbolic case represented by the same logical leaf.
+    pub fn occurrence_cases(&self, leaf: ObservationRef) -> Option<Vec<ObservationCase<'_>>> {
+        let leaf = self.occurrence(leaf)?;
+        let mut migrations = MigrationHistories::default();
+        let site = migrations.site(&self.instances[leaf.reference.instance], leaf);
+        let mut cases = Vec::new();
+        for (id, instance) in self.instances.iter().enumerate() {
+            for occurrence in &instance.observations {
+                let reference = occurrence.reference;
+                if id == reference.instance && migrations.site(instance, occurrence) == site {
+                    cases.push(ObservationCase {
+                        occurrence,
+                        history: self.history(reference)?,
+                        migrations: self.migration_history(reference)?,
+                        helper_keys: self.helper_key_projections(reference),
+                    });
+                }
+            }
+        }
+        Some(cases)
     }
 
     pub fn migration_history(&self, leaf: ObservationRef) -> Option<Vec<&MigrationStep>> {
@@ -360,13 +437,16 @@ impl Forest {
             leaves: Vec::new(),
             pending: (0..self.pending.len()).collect(),
         };
-        let mut selected = BTreeSet::new();
+        let mut selected = HashSet::new();
+        let mut migrations = MigrationHistories::default();
         for (id, instance) in self.instances.iter().enumerate() {
             for native in &instance.observations {
                 if id != native.reference.instance || !select(instance, native) {
                     continue;
                 }
-                selected.insert(native.reference);
+                if selected.insert(migrations.site(instance, native)) {
+                    tree.leaves.push(native.reference);
+                }
                 let mut current = Some(native.reference.instance);
                 while let Some(id) = current {
                     if !tree.instances.insert(id) {
@@ -379,7 +459,6 @@ impl Forest {
                 }
             }
         }
-        tree.leaves.extend(selected);
         tree
     }
 
