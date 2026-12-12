@@ -17,9 +17,10 @@ use object::{Object, ObjectSection, SectionIndex};
 
 use super::image::Image;
 use super::{
-    Binding, Frame, Isa, Limits, MapBinding, MapContract, MapKind, State, Value, bv, name, reg,
+    Binding, Frame, Isa, Limits, MapBinding, MapContract, MapKind, State, Value, as_u64, bv, name,
+    reg,
 };
-use crate::{equivalence::Execution, program};
+use crate::{equivalence::Execution, program, relation::value_smt};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -297,10 +298,20 @@ pub enum Register {
     Pointer(Pointer),
 }
 
+/// A committed stack write on one path. Its offset is relative to R10 and
+/// uses the symbols of that path's relation. Links preserve execution order.
+pub struct StackWrite {
+    pub instruction: u64,
+    pub offset: Value,
+    pub width: u8,
+    pub binding: Option<Register>,
+    previous: Option<Arc<StackWrite>>,
+}
+
 #[derive(Clone)]
 pub(super) struct Registers {
     gpr: [Register; 11],
-    stack_spills: BTreeMap<i64, Register>,
+    stack_writes: Option<Arc<StackWrite>>,
     map: Option<(u64, u64)>,
     rules: Arc<BTreeMap<u64, AccessRule>>,
     read_only_loads: Arc<BTreeMap<u64, u64>>,
@@ -325,6 +336,76 @@ impl Registers {
         self.gpr.get(register)
     }
 
+    pub(super) fn stack_writes(&self) -> impl Iterator<Item = &StackWrite> {
+        std::iter::successors(self.stack_writes.as_deref(), |write| {
+            write.previous.as_deref()
+        })
+    }
+
+    fn stack_binding(
+        &self,
+        offset: &Value,
+        solver: &mut Solver<B129>,
+    ) -> Result<Option<&Register>, String> {
+        let start = value_smt(offset)?;
+        let end = Exp::Bvadd(Box::new(start.clone()), Box::new(bits64(8, 64)));
+        let mut uncovered = Exp::Bool(true);
+        let loc = SourceLoc::unknown();
+        for write in self.stack_writes() {
+            if uncovered == Exp::Bool(false) {
+                break;
+            }
+            // Signed offsets lie in the active frame on this successful path.
+            let (same_start, disjoint) = if offset == &write.offset {
+                (Exp::Bool(true), Exp::Bool(false))
+            } else if let (Some(start), Some(write_start)) = (as_u64(offset), as_u64(&write.offset))
+            {
+                let start = start as i64;
+                let write_start = write_start as i64;
+                (
+                    Exp::Bool(false),
+                    Exp::Bool(
+                        start + 8 <= write_start || write_start + i64::from(write.width) <= start,
+                    ),
+                )
+            } else {
+                let write_start = value_smt(&write.offset)?;
+                let write_end = Exp::Bvadd(
+                    Box::new(write_start.clone()),
+                    Box::new(bits64(write.width.into(), 64)),
+                );
+                (
+                    Exp::Eq(Box::new(start.clone()), Box::new(write_start.clone())),
+                    Exp::Or(
+                        Box::new(Exp::Bvsle(Box::new(end.clone()), Box::new(write_start))),
+                        Box::new(Exp::Bvsle(Box::new(write_end), Box::new(start.clone()))),
+                    ),
+                )
+            };
+            if let Some(binding) = &write.binding {
+                let reaches = Exp::And(Box::new(uncovered.clone()), Box::new(same_start)).eval();
+                if reaches != Exp::Bool(false) {
+                    let excluded = Exp::Not(Box::new(reaches.clone()));
+                    if reaches == Exp::Bool(true)
+                        || solver.check_sat_with(&excluded, loc) == SmtResult::Unsat
+                    {
+                        return Ok(Some(binding));
+                    }
+                    if !matches!(binding, Register::Scalar(_))
+                        && solver.check_sat_with(&reaches, loc) != SmtResult::Unsat
+                    {
+                        return Err(format!(
+                            "stack load might recover the binding written at {:#x}",
+                            write.instruction
+                        ));
+                    }
+                }
+            }
+            uncovered = Exp::And(Box::new(uncovered), Box::new(disjoint)).eval();
+        }
+        Ok(None)
+    }
+
     pub(super) fn entry(image: &Image, binding: &Binding, map: Option<&MapContract>) -> Self {
         let mut gpr = std::array::from_fn(|_| Register::Scalar(None));
         for (index, object) in [(1, ObjectId::Context), (10, ObjectId::Stack)] {
@@ -333,7 +414,7 @@ impl Registers {
         }
         Self {
             gpr,
-            stack_spills: BTreeMap::new(),
+            stack_writes: None,
             rules: Arc::new(
                 image
                     .instructions
@@ -493,41 +574,22 @@ impl Registers {
                             p.packet_end = offset == 4;
                             Register::Pointer(p)
                         }
-                        ObjectId::Stack if fixed && rule.width == 8 => {
-                            self.stack_spills.get(&offset).cloned().unwrap_or(scalar)
-                        }
+                        ObjectId::Stack if rule.width == 8 => self
+                            .stack_binding(&effective_offset, solver)?
+                            .cloned()
+                            .unwrap_or(scalar),
                         _ => scalar,
                     };
                 }
                 Direction::Write if pointer.object == ObjectId::Stack => {
-                    let end = offset.saturating_add(i64::from(rule.width));
-                    if fixed {
-                        next.stack_spills
-                            .retain(|slot, _| *slot + 8 <= offset || *slot >= end);
-                    } else if !next.stack_spills.is_empty() {
-                        let start = crate::relation::value_smt(&effective_offset)?;
-                        let end = Exp::Bvadd(
-                            Box::new(start.clone()),
-                            Box::new(bits64(rule.width.into(), 64)),
-                        );
-                        next.stack_spills.retain(|&slot, _| {
-                            let overlap = Exp::And(
-                                Box::new(Exp::Bvslt(
-                                    Box::new(start.clone()),
-                                    Box::new(bits64((slot + 8) as u64, 64)),
-                                )),
-                                Box::new(Exp::Bvslt(
-                                    Box::new(bits64(slot as u64, 64)),
-                                    Box::new(end.clone()),
-                                )),
-                            );
-                            solver.check_sat_with(&overlap, SourceLoc::unknown())
-                                == SmtResult::Unsat
-                        });
-                    }
-                    if fixed && rule.width == 8 && opcode & 7 == 3 {
-                        next.stack_spills.insert(offset, self.gpr[src].clone());
-                    }
+                    next.stack_writes = Some(Arc::new(StackWrite {
+                        instruction: step.address,
+                        offset: effective_offset,
+                        width: rule.width,
+                        binding: (rule.width == 8 && opcode & 7 == 3)
+                            .then(|| self.gpr[src].clone()),
+                        previous: self.stack_writes.clone(),
+                    }));
                 }
                 Direction::Write => {}
                 Direction::LookupKey => {
