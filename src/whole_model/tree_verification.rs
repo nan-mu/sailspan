@@ -1,12 +1,14 @@
 //! Symbolic correspondence of static observation trees. The two inputs are
 //! completed inference results. Only their indices and saved prefixes are read.
 //!
-//! A case guard includes all assertions up to that event. We prove that the
-//! guards of the next observations partition each prefix, starting at entry.
-//! Thus one legal input picks a single chain of cases, including a return.
-//! A static tree must occur at most once on this chain. Its value is an option
-//! (absent or a typed payload), so comparing only co-occurring events would
-//! lose part of the refinement obligation.
+//! Implementation proposal for bounded, complete histories. Each producer
+//! supplies canonical occurrences with exact predecessor links and all stops.
+//! From entry to finish, we prove that the next guards partition each prefix
+//! and the chosen cases and payloads depend only on the shared legal input.
+//! Thus each static site projects to a finite ordered word (possibly empty).
+//! A fixed candidate must agree at every prefix, including where the word
+//! ends. Only mutually unique matches participate in the joint order check.
+//! An unproved premise leaves the affected comparison unknown.
 
 mod compare;
 mod native;

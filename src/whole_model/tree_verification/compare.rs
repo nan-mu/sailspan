@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use super::{
     Candidate, Counts, Directory, ObservationIndex, Percentages, Refutation, Report, TreeResult,
     Verdict, Witness,
-    proof::{CaseProof, ProofIndex, Tree},
+    proof::{CaseProof, ProofIndex},
     solver::{Engine, and, combine, eq, not},
 };
 use Verdict::{Different, Equivalent, Unknown};
@@ -139,6 +139,10 @@ struct Check<'a, 'ctx> {
     witnesses: &'a mut Vec<Witness>,
 }
 
+fn present(cases: &[CaseProof]) -> E {
+    combine(cases.iter().map(|case| case.guard.clone()).collect(), false)
+}
+
 impl Check<'_, '_> {
     fn witness(&mut self, left: &[usize], right: &[usize]) -> Result<usize, String> {
         let mut model = self.engine.model();
@@ -148,7 +152,7 @@ impl Check<'_, '_> {
             Refutation::MissingKind
         } else if left.len() > 1 {
             Refutation::ConflictingOrder
-        } else if lhs.is_empty() || rhs.is_empty() {
+        } else if lhs.len() != rhs.len() {
             Refutation::OccurrenceCondition
         } else {
             Refutation::Payload
@@ -166,28 +170,32 @@ impl Check<'_, '_> {
         Ok(id)
     }
 
-    // Given total deterministic histories, failure of either refinement is
-    // exactly Some vs None in either direction, or two unequal Some values.
+    // Fix a static candidate for the whole word. Advance only after
+    // proving equal presence and payload at this position for every
+    // input. A shorter index has an implicitly absent suffix.
     fn refine(&mut self, i: usize, j: usize) -> Result<Option<usize>, String> {
-        let a = &self.left.trees[i];
-        let b = &self.right.trees[j];
-        let mut differences = vec![not(eq(a.guard.clone(), b.guard.clone()))];
-        for x in &a.cases {
-            for y in &b.cases {
-                let same = x.same_payload(self.engine, y, true)?;
-                differences.push(and(and(x.guard.clone(), y.guard.clone()), not(same)));
+        let a = &self.left.trees[i].word;
+        let b = &self.right.trees[j].word;
+        for rank in 0..a.len().max(b.len()) {
+            let left = a.get(rank).map(Vec::as_slice).unwrap_or_default();
+            let right = b.get(rank).map(Vec::as_slice).unwrap_or_default();
+            let mut differences = vec![not(eq(present(left), present(right)))];
+            for x in left {
+                for y in right {
+                    let same = x.same_payload(self.engine, y, true)?;
+                    differences.push(and(and(x.guard.clone(), y.guard.clone()), not(same)));
+                }
+            }
+            if self.engine.sat(&combine(differences, false))? {
+                return Ok(Some(self.witness(&[i], &[j])?));
             }
         }
-        if self.engine.sat(&combine(differences, false))? {
-            Ok(Some(self.witness(&[i], &[j])?))
-        } else {
-            Ok(None)
-        }
+        Ok(None)
     }
 
     fn missing(&mut self, left: bool, index: usize) -> Result<usize, String> {
         let program = if left { self.left } else { self.right };
-        if !self.engine.sat(&program.trees[index].guard)? {
+        if !self.engine.sat(&present(&program.trees[index].word[0]))? {
             return Err("no reachable case and no opposite tree".into());
         }
         if left {
@@ -209,33 +217,39 @@ impl Check<'_, '_> {
         let b = &self.left.trees[k];
         let right_a = &self.right.trees[j];
         let right_b = &self.right.trees[l];
-        let after = |x: &Tree, y: &Tree| {
-            combine(
-                x.cases
-                    .iter()
-                    .filter(|c| c.prior.contains(&y.site))
-                    .map(|c| c.guard.clone())
-                    .collect(),
-                false,
-            )
-        };
-        let changed = not(eq(after(a, b), after(right_a, right_b)));
-        if !self.engine.sat(&changed)? {
-            return Ok(None);
-        }
+        // Both complete words already agree. At each visit to A the
+        // number of earlier visits to B determines its exact position
+        // in the two-tree projection. Unmatched suffixes are unreachable.
+        let may_conflict = family(a.site.kind) == family(b.site.kind)
+            && (a.site.kind.ends_with("_write") || b.site.kind.ends_with("_write"));
+        let mut changes = Vec::new();
         let mut conflicts = Vec::new();
-        if family(a.site.kind) == family(b.site.kind)
-            && (a.site.kind.ends_with("_write") || b.site.kind.ends_with("_write"))
-        {
-            for x in &a.cases {
-                for y in &b.cases {
-                    if let Some(alias) = overlap(x, y) {
-                        conflicts.push(and(and(x.guard.clone(), y.guard.clone()), alias));
+        for (left, right) in a.word.iter().zip(&right_a.word) {
+            for x in left {
+                for other in right {
+                    let p = x.before(b.site);
+                    let q = other.before(right_b.site);
+                    if p == q {
+                        continue;
                     }
+                    let changed = and(x.guard.clone(), other.guard.clone());
+                    if may_conflict {
+                        // Only B visits between these two counts crossed X.
+                        // Keep the same input for the crossing and the alias.
+                        for y in b.word.iter().take(p.max(q)).skip(p.min(q)).flatten() {
+                            if let Some(alias) = overlap(x, y) {
+                                conflicts.push(and(changed.clone(), and(y.guard.clone(), alias)));
+                            }
+                        }
+                    }
+                    changes.push(changed);
                 }
             }
         }
-        if self.engine.sat(&and(changed, combine(conflicts, false)))? {
+        if changes.is_empty() || !self.engine.sat(&combine(changes, false))? {
+            return Ok(None);
+        }
+        if !conflicts.is_empty() && self.engine.sat(&combine(conflicts, false))? {
             Ok(Some(self.witness(&[i, k], &[j, l])?))
         } else {
             Err("changed observation order without a proof of independence".into())
@@ -275,7 +289,7 @@ impl TreeResult {
             Ok(None) => (Equivalent, "both guarded refinements proved".into(), None),
             Ok(Some(id)) => {
                 let witness = &witnesses[*id];
-                let reason = if witness.left.is_empty() || witness.right.is_empty() {
+                let reason = if witness.refutation == Refutation::OccurrenceCondition {
                     "different occurrence conditions"
                 } else {
                     "different observed fields"
