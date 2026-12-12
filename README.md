@@ -27,6 +27,42 @@ and eight lookup requests, each with hit and miss outcomes.
 These checks concern execution under the eBPF XDP model. Linux verifier
 acceptance, comparisons across architectures and Rocq proofs are separate.
 
+## Compare existing XDP forests on a finite domain
+
+The opt-in [Rust API](src/whole_model/inference/finite.rs) compares two
+`analyze_xdp` forests without loading either machine again. For example,
+given forests `a` and `b` inferred with `packet_capacity: 1` and packet
+length pinned to one, compare all 256 packets with context bytes 8–15
+explicitly fixed to zero.
+
+```rust
+use sailspan::whole_model::inference::finite::{Contract, Projection, verify};
+
+let domain = Contract::one_byte([0; 8], Projection::Exit);
+let verdict = verify(&a, &b, &domain);
+```
+
+`Exit` compares actions. `Ordered` also compares every visible read and
+write in execution order. To reuse a projection, call
+`Evidence::from_forest` on each side and compare the results with
+`left.compare(&right)`. Each history retains the original input and local
+observation references. A difference carries both histories at one input.
+
+This finite prototype trusts the supplied inference results. Its claim
+covers exactly the listed assignments, all with the same length and no
+unbound packet suffix, parameters, maps or helpers. It requires one
+complete, deterministic history per assignment. Pending paths, faults,
+incompatible bindings and ambiguous tree matches leave equivalence
+unknown. The existing pair verifier and T01 checks are independent.
+
+The optional [source-based test](tests/finite_xdp.rs) needs a BPF-capable
+Clang and PREVAIL. Set `CLANG` and `PREVAIL` to their executable paths if
+they are outside PATH.
+
+```sh
+cargo test --locked --test finite_xdp -- --ignored --nocapture
+```
+
 ## Verify a program pair
 
 Set `pair` to the path of your JSON pair manifest. The verifier needs the `z3` executable on PATH. Paths in the manifest are relative to the manifest file. The two sides can use different instruction sets, entry points, addresses and model revisions.

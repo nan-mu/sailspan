@@ -101,3 +101,58 @@ fn repeated_analyses_cannot_share_exit_definitions() {
         .check_scoped(&returns_seven(foreign))
         .expect_err("foreign exit action accepted");
 }
+
+#[test]
+fn finite_verification_closes_each_history_over_the_same_logical_bytes() {
+    use sailspan::whole_model::inference::finite::{
+        Contract, Event, Evidence, Input, Projection, Verdict, verify,
+    };
+
+    let mut free = run(None);
+    let mut pinned = run(Some(&BTreeMap::from([("ctx_8".into(), 5)])));
+    let input = |byte| Input {
+        packet: vec![],
+        context: [byte, 9, 0, 0, 0, 0, 0, 0],
+    };
+    let mut contract = Contract {
+        inputs: [input(5)].into(),
+        projection: Projection::Ordered,
+    };
+    assert!(matches!(
+        verify(&free, &pinned, &contract),
+        Verdict::Equivalent { .. }
+    ));
+
+    // A pin that covers only a subset cannot restrict the other forest.
+    contract.inputs.insert(input(7));
+    let all = Evidence::from_forest(&free, &contract).unwrap();
+    for byte in [5, 7] {
+        let row = &all.histories()[&input(byte)];
+        assert_eq!(row.len(), 2);
+        assert!(matches!(row[0].event, Event::Access {value, ..} if value == u64::from(byte)));
+        assert_eq!(row[1].event, Event::Exit(byte.into()));
+    }
+    assert!(matches!(
+        verify(&free, &pinned, &contract),
+        Verdict::Unknown { .. }
+    ));
+
+    // An untrusted family label must agree with the object binding.
+    contract.inputs.remove(&input(7));
+    std::sync::Arc::get_mut(&mut pinned.instances[0].observations[0])
+        .unwrap()
+        .event
+        .kind = "packet_read";
+    assert!(matches!(
+        verify(&pinned, &pinned, &contract),
+        Verdict::Unknown { .. }
+    ));
+
+    // Foreign evidence from a run with identical native symbol numbers.
+    let other = run(None);
+    free.instances[0].observations[1] = other.instances[0].observations[1].clone();
+    assert!(matches!(
+        verify(&free, &other, &contract),
+        Verdict::Unknown { .. }
+    ));
+}

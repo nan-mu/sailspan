@@ -25,6 +25,8 @@ use crate::{
     },
 };
 
+#[path = "inference/finite.rs"]
+pub mod finite;
 #[path = "inference/graph.rs"]
 mod graph;
 #[path = "inference/origins.rs"]
