@@ -8,6 +8,8 @@ use super::{
     smt::{and, or},
 };
 use serde::Serialize;
+mod formula;
+use formula::{Closure, Formula};
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub enum Decision {
@@ -82,21 +84,78 @@ fn word_eq(a: &[Observation], b: &[Observation]) -> String {
 
 type Inputs = BTreeMap<String, String>;
 
+struct JointPath {
+    raw: PreparedPath,
+    formula: Formula,
+}
+
+struct Candidate<'a> {
+    guard: &'a str,
+    closure: &'a Closure,
+    equal: String,
+}
+
+// For each input (and arbitrary source assignment), any target satisfying
+// the pinned query is also an unrestricted match. Thus only UNSAT can
+// discharge the gap. Keep both attempts in the report on fallback.
+fn gap(
+    report: &mut Report,
+    purpose: &str,
+    prefix: String,
+    candidates: &[Candidate<'_>],
+) -> Result<Option<String>, String> {
+    let query = |restrict| {
+        let mut script = prefix.clone();
+        let mut cases = Vec::new();
+        for c in candidates {
+            if restrict {
+                script.push_str(&c.closure.pins);
+            }
+            cases.push(c.closure.close(c.guard, &c.equal, restrict));
+        }
+        script.push_str(&format!("(assert (not {}))\n", or(&cases)));
+        script
+    };
+    if candidates.iter().any(|c| !c.closure.pins.is_empty()) {
+        let result = report.run(
+            &format!("{purpose} (zero-array witnesses)"),
+            query(true),
+            &[],
+        )?;
+        match result.trim() {
+            "unsat" => return Ok(None),
+            "sat" | "unknown" => {}
+            other => return Err(format!("{purpose}: {other}")),
+        }
+    }
+    let full = query(false);
+    Ok(report.query(purpose, full.clone())?.then_some(full))
+}
+
 fn checked_paths(
     report: &mut Report,
     base: &str,
     inputs: &Inputs,
     side: &str,
     execution: &Execution,
-) -> Result<Vec<PreparedPath>, String> {
+) -> Result<Vec<JointPath>, String> {
     check_obligations(base, execution, side, inputs, report);
     if !report.obligations.is_empty() {
         return Err(format!("{side} has unresolved execution prefixes"));
     }
     let paths = prepare(execution, &format!("__{side}"), inputs)?;
+    let paths = paths
+        .into_iter()
+        .map(|raw| {
+            Ok(JointPath {
+                formula: Formula::new(&raw)?,
+                raw,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let mut query = base.to_owned();
     let mut domains = Vec::new();
-    for p in &paths {
+    for JointPath { raw: p, formula } in &paths {
         let Some((last, prefix)) = p.observations.split_last() else {
             return Err(format!("{side} completed path lacks a terminal event"));
         };
@@ -112,14 +171,24 @@ fn checked_paths(
         {
             return Err(format!("{side} invalid or missing terminal event"));
         }
-        query.push_str(&p.relation.commands);
+        query.push_str(&formula.commands);
         for term in p.observations.iter().flat_map(|o| o.fields.values()) {
             query.push_str(&format!("(assert (= {term} {term}))\n"));
         }
-        domains.push(p.relation.coverage.clone());
+        domains.push(Candidate {
+            guard: &p.relation.predicate,
+            closure: &formula.guard,
+            equal: "true".into(),
+        });
     }
-    query.push_str(&format!("(assert (not {}))\n", or(&domains)));
-    if report.query(&format!("{side} completed input coverage gap"), query)? {
+    if gap(
+        report,
+        &format!("{side} completed input coverage gap"),
+        query,
+        &domains,
+    )?
+    .is_some()
+    {
         return Err(format!("{side} has uncovered legal inputs"));
     }
     Ok(paths)
@@ -138,31 +207,30 @@ fn residual(
     base: &str,
     inputs: &Inputs,
     label: &str,
-    source: &[PreparedPath],
-    target: &[PreparedPath],
+    source: &[JointPath],
+    target: &[JointPath],
 ) -> Result<Option<Witness>, String> {
-    let mut target_declarations = String::new();
-    for t in target {
-        target_declarations.push_str(&t.relation.commands);
-    }
-    for (index, s) in source.iter().enumerate() {
+    for (index, JointPath { raw: s, formula }) in source.iter().enumerate() {
+        let mut prefix = format!(
+            "{base}{}(assert {})\n",
+            formula.commands, s.relation.predicate
+        );
         let mut matches = Vec::new();
-        for t in target {
-            let eq = word_eq(&s.observations, &t.observations);
-            if eq != "false" {
-                matches.push(t.relation.exists_joint(&eq)?);
+        for JointPath { raw: t, formula } in target {
+            let equal = word_eq(&s.observations, &t.observations);
+            if equal != "false" {
+                prefix.push_str(&formula.commands);
+                matches.push(Candidate {
+                    guard: &t.relation.predicate,
+                    closure: &formula.word,
+                    equal,
+                });
             }
         }
-        let query = format!(
-            "{base}{target_declarations}{}(assert {})\n(assert (not {}))\n",
-            s.relation.commands,
-            s.relation.predicate,
-            or(&matches)
-        );
         let purpose = format!("{label} residual for path {index}");
-        if !report.query(&purpose, query.clone())? {
+        let Some(query) = gap(report, &purpose, prefix, &matches)? else {
             continue;
-        }
+        };
         let mut terms: Vec<_> = inputs.keys().cloned().collect();
         terms.extend(
             s.observations
@@ -195,14 +263,14 @@ fn residual(
 fn contains(
     report: &mut Report,
     pinned: &str,
-    paths: &[PreparedPath],
+    paths: &[JointPath],
     word: &[Observation],
     purpose: &str,
     same_sites: bool,
 ) -> Result<bool, String> {
     let mut query = pinned.to_owned();
     let mut cases = Vec::new();
-    for p in paths {
+    for JointPath { raw: p, .. } in paths {
         if same_sites
             && p.observations
                 .iter()
@@ -224,9 +292,9 @@ fn contains(
 fn sample(
     report: &mut Report,
     pinned: &str,
-    paths: &[PreparedPath],
+    paths: &[JointPath],
 ) -> Result<Vec<Observation>, String> {
-    for p in paths {
+    for JointPath { raw: p, .. } in paths {
         let query = format!(
             "{pinned}{}(assert {})\n",
             p.relation.commands, p.relation.predicate
@@ -241,8 +309,8 @@ fn sample(
 fn check_pair(
     report: &mut Report,
     witness: &Witness,
-    source: &[PreparedPath],
-    target: &[PreparedPath],
+    source: &[JointPath],
+    target: &[JointPath],
     other: &[Observation],
     label: &str,
 ) -> Result<(), String> {
