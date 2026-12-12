@@ -721,6 +721,7 @@ struct Evaluated<'a> {
     observations: Vec<Arc<Occurrence>>,
     accesses: Vec<BoundAccess>,
     factors: Vec<FactorChoice>,
+    attempted_factor: Option<FactorChoice>,
     remaining: usize,
     location: u64,
 }
@@ -894,6 +895,17 @@ fn bind_exit<'a>(
     let (transfer, relation, mut accesses) = match relation {
         Ok(relation) => (exit.transfer, relation, exit.accesses),
         Err(detail) => {
+            let (detail, helper_attempt) = match &exit.transfer {
+                Transfer::Unresolved {
+                    detail: cause,
+                    helper_attempt,
+                    ..
+                } if failed_prefix.is_none() => (
+                    format!("{cause}. Output binding failed with {detail}"),
+                    helper_attempt.clone(),
+                ),
+                _ => (detail, None),
+            };
             let (checkpoint, state_values, provenance) = match &failed_prefix {
                 Some((snapshot, _, _)) => (
                     &snapshot.checkpoint,
@@ -921,7 +933,7 @@ fn bind_exit<'a>(
                         entities: state_values.clone(),
                         provenance: provenance.cloned(),
                     })),
-                    helper_attempt: None,
+                    helper_attempt,
                 },
                 relation,
                 exit.accesses,
@@ -941,6 +953,7 @@ fn bind_exit<'a>(
         observations,
         accesses,
         factors,
+        attempted_factor: exit.attempted_factor,
         remaining: remaining - exit.consumed_steps,
         location,
     })
@@ -1021,6 +1034,7 @@ fn evaluate<'a>(
                     transfer,
                     relation,
                     factors,
+                    attempted_factor,
                     observations,
                     remaining,
                     location,
@@ -1049,15 +1063,19 @@ fn evaluate<'a>(
                         *target,
                     )?,
                     Transfer::Unresolved { .. } => {
-                        let native = factors.first().and_then(|factor| {
-                            operation
-                                .relation
-                                .as_ref()?
-                                .cases
-                                .get(&factor.case)?
-                                .exits
-                                .get(factor.exit)
-                        });
+                        let native =
+                            factors
+                                .first()
+                                .or(attempted_factor.as_ref())
+                                .and_then(|factor| {
+                                    operation
+                                        .relation
+                                        .as_ref()?
+                                        .cases
+                                        .get(&factor.case)?
+                                        .exits
+                                        .get(factor.exit)
+                                });
                         native.and_then(|exit| unresolved_edge(&migration.edges, exit))
                     }
                     Transfer::Terminate { .. } => None,
@@ -1162,6 +1180,7 @@ fn evaluate<'a>(
                 factors,
                 remaining,
                 location,
+                ..
             } = bind_exit(
                 &mut scope,
                 &mut bindings,

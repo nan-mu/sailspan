@@ -110,6 +110,7 @@ struct LocalOutput<'a> {
     helper_calls: Vec<HelperCallSite>,
     accesses: Vec<BoundAccess>,
     factors: Vec<native::FactorChoice>,
+    attempted_factor: Option<native::FactorChoice>,
     consumed_steps: usize,
     location: u64,
 }
@@ -446,6 +447,7 @@ impl<'a> Evaluator<'a, '_> {
             helper_calls: Vec::new(),
             accesses: Vec::new(),
             factors: Vec::new(),
+            attempted_factor: None,
             consumed_steps: 0,
             location,
         };
@@ -549,34 +551,40 @@ impl<'a> Evaluator<'a, '_> {
             } else {
                 ObservationTrace::default()
             };
-            let fail = |detail, checkpoint, state: &MachineState<'a>| {
-                let mut output = fail(detail, checkpoint, state);
+            let fail = |detail, checkpoint: Checkpoint<B129>, state: &MachineState<'a>| {
+                let mut output = fail(detail, checkpoint.clone(), state);
                 output.records = trace.records.clone();
-                output
+                if formal.is_some()
+                    && let Transfer::Unresolved { prefix, .. } = &mut output.transfer
+                {
+                    let events = inference::suffix(state.checkpoint(), &checkpoint)?;
+                    *prefix = Some(Box::new(self.relation_state(state, &events)));
+                }
+                Ok(Some(output))
             };
             if status == SmtResult::Unknown {
-                return Ok(Some(fail(
-                    "Isla solver returned unknown".into(),
-                    checkpoint,
-                    &input.state,
-                )));
+                let detail = outcome.as_ref().err().map_or_else(
+                    || "Isla solver returned unknown".into(),
+                    |detail| format!("Isla solver returned unknown at unresolved exit: {detail}"),
+                );
+                return fail(detail, checkpoint, &input.state);
             }
             observe(&input.state, solver)?;
             let (ret, frame) = match outcome {
                 Ok(pair) => pair,
                 Err(detail) => {
-                    return Ok(Some(fail(detail, smt::checkpoint(solver), &input.state)));
+                    return fail(detail, smt::checkpoint(solver), &input.state);
                 }
             };
             if !matches!(ret, Value::Unit) {
                 return Err("xdp_step did not return unit".into());
             }
             if let Some((value, loc)) = frame.get_exception() {
-                return Ok(Some(fail(
+                return fail(
                     format!("model exception at {loc}: {}", value.to_string(self.shared)),
                     smt::checkpoint(solver),
                     &input.state,
-                )));
+                );
             }
             let events = self
                 .events
@@ -587,7 +595,7 @@ impl<'a> Evaluator<'a, '_> {
             let mut native = match events {
                 Ok(events) => events,
                 Err(detail) => {
-                    return Ok(Some(fail(detail, smt::checkpoint(solver), &input.state)));
+                    return fail(detail, smt::checkpoint(solver), &input.state);
                 }
             };
             let valid = match native.as_mut_slice() {
@@ -618,11 +626,11 @@ impl<'a> Evaluator<'a, '_> {
                 _ => false,
             };
             if !valid {
-                return Ok(Some(fail(
+                return fail(
                     "invalid Sail observation sequence".into(),
                     smt::checkpoint(solver),
                     &input.state,
-                )));
+                );
             }
             let mut helper_calls = Vec::new();
             if let Some((event, _)) = native.first_mut()
@@ -646,7 +654,7 @@ impl<'a> Evaluator<'a, '_> {
                 match snapshot {
                     Ok(site) => helper_calls.push(site),
                     Err(detail) => {
-                        return Ok(Some(fail(detail, smt::checkpoint(solver), &input.state)));
+                        return fail(detail, smt::checkpoint(solver), &input.state);
                     }
                 }
             }
@@ -665,7 +673,7 @@ impl<'a> Evaluator<'a, '_> {
                     solver,
                 ) {
                     Ok((next, access)) => (Some(next), access),
-                    Err(detail) => return Ok(Some(fail(detail, checkpoint, &input.state))),
+                    Err(detail) => return fail(detail, checkpoint, &input.state),
                 },
                 None => (None, None),
             };
@@ -678,7 +686,7 @@ impl<'a> Evaluator<'a, '_> {
                 let packet_exit = match &self.packet {
                     Some(packet) => match packet.capture(&frame) {
                         Ok(exit) => Some(exit),
-                        Err(error) => return Ok(Some(fail(error, checkpoint, &input.state))),
+                        Err(error) => return fail(error, checkpoint, &input.state),
                     },
                     _ => None,
                 };
@@ -705,6 +713,7 @@ impl<'a> Evaluator<'a, '_> {
                 helper_calls,
                 accesses: access.into_iter().collect(),
                 factors: Vec::new(),
+                attempted_factor: None,
                 consumed_steps: 1,
                 location,
             }))
@@ -721,9 +730,23 @@ impl<'a> Evaluator<'a, '_> {
                     &input.state,
                     reaching,
                     |factor, outcome, exit, checkpoints, solver| {
+                        let (outcome, finished) = match outcome {
+                            native::ReplayedExit::Finished(outcome) => (outcome, true),
+                            native::ReplayedExit::Incomplete(detail) => (
+                                Err(format!(
+                                    "Sail case {} exit {} stopped during application: {detail}",
+                                    factor.case, factor.exit
+                                )),
+                                false,
+                            ),
+                        };
                         consume(outcome, solver, Some((exit, checkpoints))).map(|mut output| {
                             if let Some(output) = &mut output {
-                                output.factors.push(factor);
+                                if finished {
+                                    output.factors.push(factor);
+                                } else {
+                                    output.attempted_factor = Some(factor);
+                                }
                             }
                             output
                         })
@@ -800,6 +823,22 @@ impl<'a> Evaluator<'a, '_> {
         Ok(exits)
     }
 
+    fn relation_state(&self, input: &MachineState<'a>, events: &[&Event<B129>]) -> RelationState {
+        let entities = self.inference_interface.expect("compiled relation state");
+        let mut state = entities.snapshot(&input.frame);
+        for &event in events.iter().rev() {
+            if let Event::WriteReg(register, path, value) = event
+                && path.is_empty()
+            {
+                entities.apply_write(&mut state, *register, value);
+            }
+        }
+        RelationState {
+            entities: state,
+            provenance: input.provenance.clone(),
+        }
+    }
+
     fn record_observations(
         &self,
         (pc, location): (u64, u64),
@@ -809,7 +848,6 @@ impl<'a> Evaluator<'a, '_> {
         known_sat: bool,
         shared: &mut ObservationPrefixes,
     ) -> Result<ObservationTrace, String> {
-        let entities = self.inference_interface.expect("compiled observation");
         let offset_reg = name(self.shared, "xdp_object_offset")?;
         let mut trace = ObservationTrace::default();
         let mut call = None;
@@ -858,24 +896,9 @@ impl<'a> Evaluator<'a, '_> {
             if status == SmtResult::Unsat {
                 break;
             }
-            let mut state = entities.snapshot(&input.frame);
-            let mut offset = None;
-            for &event in events.iter().rev() {
-                if let Event::WriteReg(register, path, value) = event
-                    && path.is_empty()
-                {
-                    entities.apply_write(&mut state, *register, value);
-                    if *register == offset_reg {
-                        offset = Some(value);
-                    }
-                }
-            }
             let snapshot = Arc::new(ObservationState {
                 checkpoint: checkpoint.clone(),
-                state: RelationState {
-                    entities: state,
-                    provenance: input.provenance.clone(),
-                },
+                state: self.relation_state(input, &events),
             });
             trace.last = Some(Arc::clone(&snapshot));
             if status != SmtResult::Sat {
@@ -901,7 +924,16 @@ impl<'a> Evaluator<'a, '_> {
                     };
                     Ok(MemoryKey {
                         object,
-                        start: offset
+                        start: events
+                            .iter()
+                            .find_map(|&event| match event {
+                                Event::WriteReg(register, path, value)
+                                    if *register == offset_reg && path.is_empty() =>
+                                {
+                                    Some(value)
+                                }
+                                _ => None,
+                            })
                             .ok_or("bound observation lacks its Sail offset")?
                             .clone(),
                         width: key.width,

@@ -68,6 +68,11 @@ pub(super) struct NativeReplay<'a, T> {
     pub checkpoints: PrefixCheckpoints,
 }
 
+pub(super) enum ReplayedExit<'a> {
+    Finished(Result<(Value, Frame<'a>), String>),
+    Incomplete(String),
+}
+
 /// A successful access to a logical interval, under the exit's native guard.
 pub struct NativeMemory {
     pub key: MemoryKey,
@@ -221,7 +226,7 @@ impl NativeRelation {
         reaching: Option<ReachingInputs<'_>>,
         mut consume: impl FnMut(
             FactorChoice,
-            Result<(Value, Frame<'a>), String>,
+            ReplayedExit<'a>,
             &NativeExit,
             &PrefixCheckpoints,
             &mut Solver<B129>,
@@ -394,6 +399,11 @@ impl NativeCase {
                 for &event in trace.iter().rev() {
                     match event {
                         Event::Smt(definition, ..) => {
+                            if matches!(definition, Def::DeclareFun(..)) {
+                                return Err(
+                                    "unexpected function declaration in fixed XDP relation".into(),
+                                );
+                            }
                             if let Def::Assert(expression) | Def::DefineConst(_, expression) =
                                 definition
                             {
@@ -737,12 +747,7 @@ impl NativeCase {
         shared: &State<'a>,
         input: &MachineState<'a>,
         reaching: Option<ReachingInputs<'_>>,
-        mut consume: impl FnMut(
-            usize,
-            Result<(Value, Frame<'a>), String>,
-            &PrefixCheckpoints,
-            &mut Solver<B129>,
-        ) -> T,
+        mut consume: impl FnMut(usize, ReplayedExit<'a>, &PrefixCheckpoints, &mut Solver<B129>) -> T,
     ) -> Result<(Vec<T>, PrefixCheckpoints), String> {
         let bindings = self
             .inputs
@@ -774,7 +779,7 @@ impl NativeCase {
         let mut results = Vec::new();
         let mut prefixes = HashMap::new();
         let mut checkpoints = PrefixCheckpoints::new();
-        'exit: for (exit_index, exit) in self.exits.iter().enumerate() {
+        for (exit_index, exit) in self.exits.iter().enumerate() {
             let (skip, start, mut values) = exit
                 .events
                 .iter()
@@ -791,56 +796,48 @@ impl NativeCase {
             let ctx = smt::Context::new(smt::Config::new());
             let mut solver = Solver::from_checkpoint(&ctx, start);
             let mut frame = unfreeze_frame(&input);
-            for &id in &exit.events[skip..] {
-                let event = &self.events[id];
-                match event {
-                    Event::Smt(Def::DeclareConst(symbol, ty), _, loc) => {
-                        let fresh = solver.declare_const(ty.clone(), *loc);
-                        values.insert(*symbol, Value::Symbolic(fresh));
-                    }
-                    Event::Smt(Def::DefineConst(symbol, expr), _, loc) => {
-                        let value = match evaluate(expr, &values, &mut solver, &mut frame, *loc) {
-                            Ok(value) => value,
-                            Err(_) if solver.check_sat(*loc) == SmtResult::Unsat => {
-                                continue 'exit;
-                            }
-                            Err(error) => return Err(error),
-                        };
-                        values.insert(*symbol, value);
-                    }
-                    Event::Smt(Def::Assert(guard), _, loc) => {
-                        let guard = substitute(guard, &values)?;
-                        if guard == Exp::Bool(false) {
-                            continue 'exit;
+            let outcome = (|| -> Result<Option<ReplayedExit<'a>>, String> {
+                for &id in &exit.events[skip..] {
+                    let event = &self.events[id];
+                    match event {
+                        Event::Smt(Def::DeclareConst(symbol, ty), _, loc) => {
+                            let fresh = solver.declare_const(ty.clone(), *loc);
+                            values.insert(*symbol, Value::Symbolic(fresh));
                         }
-                        solver.add_with_location(Def::Assert(guard), *loc);
+                        Event::Smt(Def::DefineConst(symbol, expr), _, loc) => {
+                            let value = evaluate(expr, &values, &mut solver, &mut frame, *loc)?;
+                            values.insert(*symbol, value);
+                        }
+                        Event::Smt(Def::Assert(guard), _, loc) => {
+                            let guard = substitute(guard, &values)?;
+                            if guard == Exp::Bool(false) {
+                                return Ok(None);
+                            }
+                            solver.add_with_location(Def::Assert(guard), *loc);
+                        }
+                        Event::Smt(Def::DefineEnum(..), ..) => {}
+                        Event::WriteReg(register, accessors, value) => {
+                            solver.add_event(Event::WriteReg(
+                                *register,
+                                accessors.clone(),
+                                substitute_value(value, &values)?,
+                            ))
+                        }
+                        Event::Function { .. } => solver.add_event(event.clone()),
+                        _ => unreachable!("invalid event in compiled XDP trace"),
                     }
-                    Event::Smt(Def::DefineEnum(..), ..) => {}
-                    Event::Smt(Def::DeclareFun(..), ..) => {
-                        return Err("unexpected function declaration in fixed XDP relation".into());
+                    if self.shared_prefixes.contains(&id) {
+                        prefixes.insert(id, (smt::checkpoint(&mut solver), values.clone()));
                     }
-                    Event::WriteReg(register, accessors, value) => {
-                        solver.add_event(Event::WriteReg(
-                            *register,
-                            accessors.clone(),
-                            substitute_value(value, &values)?,
-                        ))
+                    if exit.markers.iter().any(|marker| marker.event == id) {
+                        checkpoints
+                            .entry(id)
+                            .or_insert_with(|| smt::checkpoint(&mut solver));
                     }
-                    Event::Function { .. } => solver.add_event(event.clone()),
-                    _ => unreachable!(),
                 }
-                if self.shared_prefixes.contains(&id) {
-                    prefixes.insert(id, (smt::checkpoint(&mut solver), values.clone()));
+                if let Some(detail) = &exit.fault {
+                    return Ok(Some(ReplayedExit::Finished(Err(detail.clone()))));
                 }
-                if exit.markers.iter().any(|marker| marker.event == id) {
-                    checkpoints
-                        .entry(id)
-                        .or_insert_with(|| smt::checkpoint(&mut solver));
-                }
-            }
-            let outcome = if let Some(detail) = &exit.fault {
-                Err(detail.clone())
-            } else {
                 for (&register, value) in &exit.frame_writes {
                     frame
                         .regs_mut()
@@ -852,13 +849,21 @@ impl NativeCase {
                         else {
                             return Err("missing vector for Sail output".into());
                         };
-                        vector[index] = substitute_value(value, &values)?;
+                        let target = vector
+                            .get_mut(index)
+                            .ok_or("short vector for Sail output")?;
+                        *target = substitute_value(value, &values)?;
                         frame
                             .regs_mut()
                             .assign(slot.register, Value::Vector(vector), shared);
                     }
                 }
-                Ok((Value::Unit, frame))
+                Ok(Some(ReplayedExit::Finished(Ok((Value::Unit, frame)))))
+            })();
+            let outcome = match outcome {
+                Ok(Some(outcome)) => outcome,
+                Ok(None) => continue,
+                Err(detail) => ReplayedExit::Incomplete(detail),
             };
             results.push(consume(exit_index, outcome, &checkpoints, &mut solver));
         }
