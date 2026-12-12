@@ -394,14 +394,18 @@ pub fn check(manifest: &Path, saved: &Path, support: &Path, generated: &Path) ->
                 "terminal_trace":[[1,0,0,action,0,0]], "postcondition":"entry_objects_preserved"})
             })
             .collect::<Vec<_>>();
+        // GENERATED belongs to the archived Rocq adapter, see
+        // docs/sail-rocq-bridge.md. Never attribute its proof to the
+        // independently rebuilt native XDP inference adapter.
         let dependencies = json!({"generated":GENERATED, "stdlib_sources_sha256":STDLIB,
             "support_sources":SUPPORT_SOURCES.lines().collect::<Vec<_>>(), "theories":expected["rules"],
             "sail_version":"0.20.3", "sail_commit":"3df54034910b31a1e00d948ee965b2e9603d68e0",
-            "upstream_ebpf":expected["upstream_ebpf"], "environment_sources": {
-                "ebpf-project.patch":digest(include_bytes!("../../../model/upstream/ebpf-project.patch")),
-                "ebpf-memory.sail":digest(include_bytes!("../../../model/upstream/ebpf-memory.sail")),
-                "xdp-environment.sail":digest(include_bytes!("../../../model/upstream/xdp-environment.sail")),
-                "ebpf-adapter.sail":digest(include_bytes!("../../../model/upstream/ebpf-adapter.sail"))}});
+            "upstream_ebpf":expected["upstream_ebpf"], "environment_revision":"be6b773ea648df80261091ff51d13f8140af2f1c",
+            "environment_sources": {
+                "ebpf-project.patch":"75d3f3d3557cfa4a9599b242b4d2896675f55f2f53a7c5a5459fd5683c664118",
+                "ebpf-memory.sail":"eb97709cc91551cd80cf58d7d0064b1d11d0d9bd6a72afda715d7f1b1b8fd58d",
+                "xdp-environment.sail":"83a6684539846f5bd76f8739edbfcc52abebc4927c2064bc79f406e736f6d2ea",
+                "ebpf-adapter.sail":"4a601428482a08c437ff3c987d797e1f55177850130b0248eed6d86920dec299"}});
         (
             json!({"kind":"whole_program_rocq", "schema":"sailspan.first-finish.v1", "sides":sides,
                 "paired_claims":["WholeImage.same_complete_trace","WholeImage.same_delivered_packet"],
