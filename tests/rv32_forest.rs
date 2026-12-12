@@ -336,6 +336,7 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
     assert!(!request.event.fields.contains_key("key"));
     let key = &request.helper_keys[0];
     assert_eq!(key.read, Some(read));
+    native::validate_key(key, &forest.occurrences[read]);
     assert_eq!(forest.key_sources(call, 0, 2).unwrap(), [ByteSource::Entry]);
     let input = &request.prefix.relation.inputs;
     let valid = format!("(= {} (_ bv4 64))", input["packet_length"]);
@@ -353,6 +354,7 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
     let pending = &forest.migrations[forest.pending[0]];
     assert_eq!(pending.observations, [call]);
     entails(&pending.output, &format!("(not {valid})"));
+    native::validate_rejection(&pending.output);
     for &id in &lookups.leaves[0].cases {
         let lookup = &forest.occurrences[id];
         let hit = &lookup.event.fields["hit"];
@@ -604,6 +606,7 @@ fn symbolic_alias_guard_explains_the_selected_byte() {
         add t1, t0, t1
         li t2, 7
         sb t2, 0(t1)
+        lbu t3, 0(t1)
         lbu a0, 0(t0)
         ret
     ",
@@ -624,7 +627,12 @@ fn symbolic_alias_guard_explains_the_selected_byte() {
             .map(|&id| &forest.migrations[id].exit)
             .collect::<Vec<_>>()
     );
-    let reads = forest.query(24, "packet_read");
+    let indexed = forest.query(24, "packet_read");
+    assert_eq!(indexed.leaves.len(), 1);
+    for &id in &indexed.leaves[0].cases {
+        native::validate_offset(&forest.occurrences[id]);
+    }
+    let reads = forest.query(28, "packet_read");
     assert_eq!(reads.leaves.len(), 1);
     let byte = &forest.entry.relation.inputs["packet_0"];
     let same = format!("(= ((_ extract 0 0) {byte}) #b0)");
@@ -641,5 +649,162 @@ fn symbolic_alias_guard_explains_the_selected_byte() {
                 "(and (= {matches} {same}) (= {value} ((_ zero_extend 56) (ite {same} #x07 {byte}))))"
             ),
         );
+    }
+}
+
+// Consume the in-process handles after inference. There is no program,
+// instruction decoder or executor in this query.
+mod native {
+    use super::*;
+    use isla_lib::{
+        bitvector::b129::B129,
+        ir::Val,
+        primop_util::smt_value,
+        smt::{
+            self, SmtResult, Solver, Sym,
+            smtlib::{Def, Exp, bits64},
+        },
+        source_loc::SourceLoc,
+    };
+
+    fn term(value: &Val<B129>) -> Exp<Sym> {
+        smt_value(value, SourceLoc::unknown()).unwrap()
+    }
+
+    pub(super) fn prove(prefix: &Snapshot, claim: Exp<Sym>) {
+        let ctx = smt::Context::new(smt::Config::new());
+        let mut solver = Solver::<B129>::new(&ctx);
+        let native = prefix.native();
+        for def in native.definitions() {
+            match def {
+                Def::DeclareConst(id, _) | Def::DeclareFun(id, ..) | Def::DefineConst(id, _) => {
+                    assert!(native.symbol_scope(*id).is_some());
+                }
+                _ => (),
+            }
+            solver.add(def.clone());
+        }
+        let loc = SourceLoc::unknown();
+        assert_eq!(solver.check_sat(loc), SmtResult::Sat);
+        assert_eq!(
+            solver.check_sat_with(&Exp::Not(Box::new(claim)), loc),
+            SmtResult::Unsat
+        );
+    }
+
+    pub(super) fn validate_offset(read: &rv32::Occurrence) {
+        let byte = term(&read.prefix.native().inputs()["packet_0"]);
+        let index = Exp::Bvand(Box::new(byte), Box::new(bits64(1, 8)));
+        let offset = term(&read.native_fields()["offset"]);
+        prove(
+            &read.prefix,
+            Exp::Eq(
+                Box::new(offset),
+                Box::new(Exp::ZeroExtend(56, Box::new(index))),
+            ),
+        );
+    }
+
+    pub(super) fn validate_rejection(prefix: &Snapshot) {
+        let length = term(&prefix.native().inputs()["packet_length"]);
+        prove(
+            prefix,
+            Exp::Bvult(Box::new(length), Box::new(bits64(4, 64))),
+        );
+    }
+
+    pub(super) fn validate_key(key: &rv32::HelperKey, read: &rv32::Occurrence) {
+        let key_term = term(&key.native_fields()["key"]);
+        let scope = read.prefix.native();
+        for sym in key_term.variables() {
+            assert_eq!(
+                scope.symbol_scope(sym),
+                key.prefix.native().symbol_scope(sym)
+            );
+        }
+        let [Def::DefineConst(alias, _)] = &scope.definitions()[scope.prefix_definitions().len()..]
+        else {
+            panic!("expected one local definition for the extended key");
+        };
+        assert_eq!(scope.symbol_scope(*alias), Some(scope.id()));
+        assert_eq!(read.native_fields()["value"], Val::Symbolic(*alias));
+        prove(
+            &read.prefix,
+            Exp::Eq(
+                Box::new(term(&read.native_fields()["value"])),
+                Box::new(Exp::ZeroExtend(32, Box::new(key_term))),
+            ),
+        );
+        prove(
+            &key.prefix,
+            Exp::Eq(
+                Box::new(term(&key.native_fields()["map_id"])),
+                Box::new(bits64(1, 64)),
+            ),
+        );
+    }
+
+    #[test]
+    fn branch_private_declarations_are_distinct_and_input_bindings_are_shared() {
+        let machine = assemble(
+            "
+            beqz a1, join
+        join:
+            addi a0, a1, 1
+            ret
+        ",
+        );
+        let mut binding = Binding::new(Isa::Rv32, "0".into());
+        binding.parameter_registers.insert("flag".into(), 11);
+        let limits = Limits {
+            packet_capacity: 0,
+            parameters: BTreeMap::from([("flag".into(), 8)]),
+            ..Limits::default()
+        };
+        let pins = BTreeMap::from([("ctx_8".into(), 17)]);
+        let (_, forest) = rv32::analyze(&machine, None, &binding, &limits, &pins).unwrap();
+        drop(machine);
+        let returns = forest.query(8, "finish");
+        assert_eq!(returns.leaves.len(), 2);
+        let entry = forest.entry.native();
+        let Val::Symbolic(input) = entry.inputs()["arg_flag"] else {
+            panic!()
+        };
+        assert_eq!(term(&entry.inputs()["ctx_8"]), bits64(17, 8));
+        let mut actions = Vec::new();
+        for leaf in &returns.leaves {
+            let id = leaf.cases[0];
+            let event = &forest.occurrences[id];
+            let scope = event.prefix.native();
+            assert_ne!(scope.id(), entry.id());
+            assert!(std::ptr::eq(entry.inputs(), scope.inputs()));
+            assert_eq!(scope.symbol_scope(input), entry.symbol_scope(input));
+            let Val::Symbolic(action) = event.native_fields()["action"] else {
+                panic!()
+            };
+            let namespace = scope.symbol_scope(action).unwrap();
+            actions.push((action, namespace));
+            let branch = &forest.migrations[forest.migration_history(id).unwrap()[0]];
+            let taken = branch.step.as_ref().unwrap().redirected;
+            let is_zero = Exp::Eq(Box::new(Exp::Var(input)), Box::new(bits64(0, 8)));
+            let value = Exp::Bvadd(
+                Box::new(Exp::ZeroExtend(56, Box::new(Exp::Var(input)))),
+                Box::new(bits64(1, 64)),
+            );
+            prove(
+                &event.prefix,
+                Exp::And(
+                    Box::new(Exp::Eq(Box::new(is_zero), Box::new(Exp::Bool(taken)))),
+                    Box::new(Exp::Eq(Box::new(Exp::Var(action)), Box::new(value))),
+                ),
+            );
+            let end = forest.arrivals[event.arrival].results[0];
+            assert_eq!(
+                forest.migrations[end].output.native().symbol_scope(action),
+                Some(namespace)
+            );
+        }
+        assert_eq!(actions[0].0, actions[1].0);
+        assert_ne!(actions[0].1, actions[1].1);
     }
 }

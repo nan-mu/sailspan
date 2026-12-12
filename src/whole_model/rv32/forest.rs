@@ -4,6 +4,10 @@
 use super::*;
 use std::collections::BTreeSet;
 
+mod native;
+use native::Origins;
+pub use native::{NativeScope, ScopeId};
+
 pub type ArrivalId = usize;
 pub type MigrationId = usize;
 pub type ObservationRef = usize;
@@ -73,6 +77,8 @@ pub struct Inference {
 /// Symbol numbers on different arms can denote different definitions.
 #[derive(Debug, Serialize)]
 pub struct Snapshot {
+    #[serde(skip)]
+    native: NativeScope,
     pub relation: Relation,
     pub state: PacketExit,
     pub dirty_gprs: u32,
@@ -135,6 +141,8 @@ pub enum Exit {
 
 #[derive(Debug, Serialize)]
 pub struct Occurrence {
+    #[serde(skip)]
+    native_fields: BTreeMap<String, Value>,
     pub arrival: ArrivalId,
     pub ordinal: usize,
     pub event: Observation,
@@ -150,6 +158,8 @@ pub struct Occurrence {
 
 #[derive(Debug, Serialize)]
 pub struct HelperKey {
+    #[serde(skip)]
+    native_fields: BTreeMap<String, Value>,
     pub map_id: String,
     pub key: String,
     pub access: Access,
@@ -312,7 +322,14 @@ pub fn analyze(
     limits: &Limits,
     pins: &BTreeMap<String, u64>,
 ) -> Result<(SourceGraph, Forest), String> {
-    let ((graph, mut forest), bindings) = execute(machine, layout, binding, limits, pins, expand)?;
+    let ((graph, mut forest), bindings) = execute(
+        machine,
+        layout,
+        binding,
+        limits,
+        pins,
+        |engine, frame, checkpoint| expand(engine, frame, checkpoint, pins),
+    )?;
     bind_pins(&mut forest.entry.relation, &bindings);
     for migration in &mut forest.migrations {
         bind_pins(&mut migration.output.relation, &bindings);
@@ -327,7 +344,12 @@ pub fn analyze(
 }
 
 impl Engine<'_, '_> {
-    fn snapshot(&self, frame: &Frame, solver: &Solver<B129>) -> Result<Snapshot, String> {
+    fn snapshot(
+        &self,
+        frame: &Frame,
+        solver: &Solver<B129>,
+        origins: &Origins,
+    ) -> Result<Snapshot, String> {
         let shared = self.shared;
         let Value::Vector(bytes) = field(shared, frame, "xdp_stack")? else {
             return Err("missing RV32 stack".into());
@@ -338,8 +360,10 @@ impl Engine<'_, '_> {
             .filter(|(_, byte)| as_u64(byte) != Some(0))
             .map(|(i, byte)| Ok((i, value_expr(byte)?)))
             .collect::<Result<_, String>>()?;
+        let registers = registers(shared, frame)?;
         Ok(Snapshot {
-            relation: relation::capture(shared, solver, self.inputs, &registers(shared, frame)?)?,
+            relation: relation::capture(shared, solver, self.inputs, &registers)?,
+            native: NativeScope::capture(solver, origins, registers)?,
             state: self.packet.capture(frame)?,
             dirty_gprs: dirty_gprs(shared, frame)?,
             stack,
@@ -351,9 +375,14 @@ impl Engine<'_, '_> {
         &self,
         frame: &Frame,
         checkpoint: &Checkpoint<B129>,
+        origins: &Origins,
     ) -> Result<Snapshot, String> {
         let ctx = smt::Context::new(smt::Config::new());
-        self.snapshot(frame, &Solver::from_checkpoint(&ctx, checkpoint.clone()))
+        self.snapshot(
+            frame,
+            &Solver::from_checkpoint(&ctx, checkpoint.clone()),
+            origins,
+        )
     }
 }
 
@@ -361,10 +390,11 @@ fn expand<'ir>(
     engine: &Engine<'_, 'ir>,
     frame: Frame<'ir>,
     checkpoint: Checkpoint<B129>,
+    pins: &BTreeMap<String, u64>,
 ) -> Result<(SourceGraph, Forest), String> {
     let graph = SourceGraph::build(engine.image);
     let mut forest = Forest {
-        entry: engine.at_checkpoint(&frame, &checkpoint)?,
+        entry: engine.at_checkpoint(&frame, &checkpoint, &Origins::entry(engine, pins))?,
         arrivals: vec![Arrival {
             pc: graph.entry,
             history: 0,
@@ -381,14 +411,25 @@ fn expand<'ir>(
     let mut ready = vec![(0, frame, checkpoint, 0, None)];
     while let Some((from, mut frame, checkpoint, depth, previous)) = ready.pop() {
         let pc = forest.arrivals[from].pc;
+        let incoming = forest
+            .input(from)
+            .ok_or("missing RV32 arrival")?
+            .native
+            .origins
+            .clone();
         let stop = |reason: String| Exit::Stop(Outcome::Unresolved { pc, reason });
         let mut results = Vec::new();
         let issue = match engine.fetch(pc, depth) {
             Err(detail) => Some(detail),
             Ok(insn) => {
                 forest.machine_steps += 1;
-                let mut recorder =
-                    Recorder::new(&mut forest.occurrences, from, previous, insn.file_offset);
+                let mut recorder = Recorder::new(
+                    &mut forest.occurrences,
+                    from,
+                    previous,
+                    insn.file_offset,
+                    &incoming,
+                );
                 results = engine.step(
                     pc,
                     insn,
@@ -407,7 +448,7 @@ fn expand<'ir>(
                 step: None,
                 attempt: None,
                 observations: vec![],
-                output: engine.at_checkpoint(&frame, &checkpoint)?,
+                output: engine.at_checkpoint(&frame, &checkpoint, &incoming)?,
                 exit: stop(detail.into()),
             });
             continue;
@@ -421,17 +462,32 @@ fn expand<'ir>(
             result,
             checkpoint,
             attempt,
-            events,
+            events: Captured {
+                ids: events,
+                origins,
+            },
         } in results
         {
             let (step, output, exit) = match result {
                 Err(reason) => (
                     None,
-                    engine.at_checkpoint(&frame, &checkpoint)?,
+                    engine.at_checkpoint(&frame, &checkpoint, &origins)?,
                     stop(reason),
                 ),
                 Ok((next, step, outcome)) => {
-                    let output = engine.at_checkpoint(&next, &checkpoint)?;
+                    // Check coverage against the independent completed-step
+                    // projection. Never reconstruct missing events at its later cutoff.
+                    let observed = events.iter().map(|&id| &forest.occurrences[id].event.kind);
+                    let expected = step.observations.iter().map(|event| &event.kind);
+                    let outcome = if observed.eq(expected) {
+                        outcome
+                    } else {
+                        Some(Outcome::Unresolved {
+                            pc,
+                            reason: "RV32 observation markers disagree with completed step".into(),
+                        })
+                    };
+                    let output = engine.at_checkpoint(&next, &checkpoint, &origins)?;
                     let Value::Bool(redirected) = *field(engine.shared, &next, "rv32_redirected")?
                     else {
                         return Err("symbolic RV32 redirect".into());
@@ -503,7 +559,14 @@ impl Forest {
     }
 }
 
-type MarkerPosition = (usize, Vec<(u32, u32)>);
+type Choices = Vec<(u32, u32)>;
+type MarkerPosition = (usize, Choices);
+
+#[derive(Default)]
+struct Captured {
+    ids: Vec<ObservationRef>,
+    origins: Origins,
+}
 
 /// Local to one expansion. A fork after a marker repeats the same trace
 /// prefix in several Isla results. Its id depends only on earlier choices.
@@ -513,12 +576,14 @@ struct Recorder<'a> {
     previous: Option<ObservationRef>,
     offset: u64,
     seen: BTreeMap<MarkerPosition, Option<ObservationRef>>,
+    incoming: &'a Origins,
+    scopes: BTreeMap<Choices, ScopeId>,
 }
 
 enum Marker<'a> {
     Request(&'a Value),
     Key(&'a Value),
-    Event(Observation),
+    Event(crate::whole_model::NativeObservation),
     Load,
 }
 
@@ -528,6 +593,7 @@ impl<'a> Recorder<'a> {
         arrival: ArrivalId,
         previous: Option<ObservationRef>,
         offset: u64,
+        incoming: &'a Origins,
     ) -> Self {
         Self {
             occurrences,
@@ -535,7 +601,18 @@ impl<'a> Recorder<'a> {
             previous,
             offset,
             seen: BTreeMap::new(),
+            incoming,
+            scopes: BTreeMap::new(),
         }
+    }
+
+    fn scope(&mut self, choices: &Choices) -> Result<ScopeId, String> {
+        if let Some(&scope) = self.scopes.get(choices) {
+            return Ok(scope);
+        }
+        let id = ScopeId::fresh()?;
+        self.scopes.insert(choices.clone(), id);
+        Ok(id)
     }
 
     fn capture<'ir>(
@@ -544,18 +621,25 @@ impl<'a> Recorder<'a> {
         before: &Frame<'ir>,
         solver: &Solver<B129>,
         prefix: usize,
-        ids: &mut Vec<ObservationRef>,
+        captured: &mut Captured,
     ) -> Result<(), String> {
+        captured.origins.clone_from(self.incoming);
         let shared = engine.shared;
         let trace = solver.trace().to_vec();
         let n = trace.len().checked_sub(prefix).ok_or("short Isla trace")?;
         let mut choices = Vec::new();
+        let mut scope = self.scope(&choices)?;
         let mut load = false;
-        let mut fragment = false;
+        let mut cleared = false;
         for i in (0..n).rev() {
             let (id, value) = match trace[i] {
                 Event::Fork(fork, _, arm, _) => {
                     choices.push((*fork, *arm));
+                    scope = self.scope(&choices)?;
+                    continue;
+                }
+                Event::Smt(def, ..) => {
+                    captured.origins.observe(scope, def);
                     continue;
                 }
                 Event::WriteReg(id, _, value) => (*id, value),
@@ -584,7 +668,7 @@ impl<'a> Recorder<'a> {
                     };
                     // A keyed map read or fault already has its own marker.
                     load = false;
-                    Marker::Event(event.render()?)
+                    Marker::Event(event)
                 }
                 "zrv32_request_kind_reg" => {
                     let Value::Enum(kind) = value else {
@@ -592,15 +676,17 @@ impl<'a> Recorder<'a> {
                     };
                     let member = shared.type_info.enums[&kind.enum_id.to_name()][kind.member];
                     load = member == name(shared, "RV32_Load")?;
+                    cleared = false;
                     continue;
                 }
-                "zrv32_request_mask" => {
-                    fragment = as_u64(value).is_some_and(|mask| mask != 0);
-                    continue;
-                }
-                // The first non-fetch fragment reads the entire request
-                // before upstream writes the destination register.
-                "zrv32_request_data" if load && fragment => {
+                // rv32_begin_request clears data. The next assignment is
+                // xdp_access's whole load, before the destination write.
+                // The fragment mask itself can be symbolic.
+                "zrv32_request_data" if load => {
+                    if !cleared {
+                        cleared = true;
+                        continue;
+                    }
                     load = false;
                     Marker::Load
                 }
@@ -610,11 +696,11 @@ impl<'a> Recorder<'a> {
             let reference = if let Some(&id) = self.seen.get(&key) {
                 id
             } else {
-                let id = self.record(engine, before, &trace[i..], n - i, marker, ids)?;
+                let id = self.record(engine, before, &trace[i..], n - i, marker, captured)?;
                 self.seen.insert(key, id);
                 id
             };
-            ids.extend(reference);
+            captured.ids.extend(reference);
         }
         Ok(())
     }
@@ -626,8 +712,9 @@ impl<'a> Recorder<'a> {
         trace: &[&Event<B129>],
         count: usize,
         marker: Marker<'_>,
-        ids: &[ObservationRef],
+        captured: &Captured,
     ) -> Result<Option<ObservationRef>, String> {
+        let ids = &captured.ids;
         // Isla records each whole register value on assignment. Reconstruct
         // only writes through this marker, including memory vectors. Never
         // read the returning frame or consult the rest of this step's solver.
@@ -654,50 +741,70 @@ impl<'a> Recorder<'a> {
         if solver.check_sat(SourceLoc::unknown()) != SmtResult::Sat {
             return Err("unconfirmed RV32 observation prefix".into());
         }
+        let mut prefix = engine.snapshot(&at, &solver, &captured.origins)?;
         let mut helper = None;
         let mut access = None;
-        let event = match marker {
+        let (event, native_fields) = match marker {
             Marker::Request(site) => {
                 let snapshot = helper::snapshot_value(shared, before, site, self.offset)?;
+                let Value::Struct(site) = site else {
+                    return Err("missing RV32 helper site".into());
+                };
+                let id = site
+                    .get(&name(shared, "id")?)
+                    .ok_or("missing RV32 helper id")?;
                 let event = Observation {
                     pc: self.offset,
                     kind: "helper_call".into(),
-                    fields: BTreeMap::from([(
-                        "helper_id".into(),
-                        value_expr(&bv(snapshot.id, 64))?,
-                    )]),
+                    fields: BTreeMap::from([("helper_id".into(), value_expr(id)?)]),
                 };
+                let fields = BTreeMap::from([("helper_id".into(), id.clone())]);
                 helper = Some(snapshot);
-                event
+                (event, fields)
             }
             Marker::Key(value) => {
                 let key = value_expr(value)?;
+                let map_id = field(shared, &at, "xdp_map_id")?;
                 let read = memory::lookup_key(shared, &at, &mut solver, &key)?;
                 let request = *ids.last().ok_or("RV32 key without request")?;
                 let public = read.observation(self.offset);
+                let public = public
+                    .map(|event| {
+                        prefix
+                            .native
+                            .read(shared, &at, &read, Some(value))
+                            .map(|fields| (event, fields))
+                    })
+                    .transpose()?;
                 let reference = public.as_ref().map(|_| self.occurrences.len());
                 self.occurrences[request].helper_keys.push(HelperKey {
                     read: reference,
-                    map_id: value_expr(field(shared, &at, "xdp_map_id")?)?,
+                    native_fields: BTreeMap::from([
+                        ("map_id".into(), map_id.clone()),
+                        ("key".into(), value.clone()),
+                    ]),
+                    map_id: value_expr(map_id)?,
                     key,
                     access: read.clone(),
-                    prefix: engine.snapshot(&at, &solver)?,
+                    prefix: engine.snapshot(&at, &solver, &captured.origins)?,
                 });
-                let Some(event) = public else {
+                let Some(projection) = public else {
                     return Ok(None);
                 };
                 access = Some(read);
-                event
+                projection
             }
             Marker::Load => {
                 let read = memory::request(shared, &at, &mut solver, &[])?.ok_or("missing load")?;
                 let Some(event) = read.observation(self.offset) else {
                     return Ok(None);
                 };
+                let fields = prefix.native.read(shared, &at, &read, None)?;
                 access = Some(read);
-                event
+                (event, fields)
             }
-            Marker::Event(event) => {
+            Marker::Event(native) => {
+                let event = native.render()?;
                 access = memory::request(shared, &at, &mut solver, std::slice::from_ref(&event))?;
                 if event.kind == "map_read"
                     && let Some(read) = &mut access
@@ -705,7 +812,7 @@ impl<'a> Recorder<'a> {
                     // The data register receives this value after xdp_access returns.
                     read.value = event.fields["value"].clone();
                 }
-                event
+                (event, native.fields)
             }
         };
         let id = self.occurrences.len();
@@ -713,7 +820,8 @@ impl<'a> Recorder<'a> {
             arrival: self.arrival,
             ordinal: ids.len(),
             event,
-            prefix: engine.snapshot(&at, &solver)?,
+            native_fields,
+            prefix,
             access,
             helper,
             helper_keys: Vec::new(),
