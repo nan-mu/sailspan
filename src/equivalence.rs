@@ -61,8 +61,8 @@ pub(crate) struct CompletedPath {
 }
 
 /// Values exported from the actual terminating Sail frame.
-#[derive(Debug, Clone)]
-pub(crate) struct PacketExit {
+#[derive(Debug, Clone, Serialize)]
+pub struct PacketExit {
     pub length: String,
     pub capacity: usize,
     pub changed_bytes: BTreeMap<usize, String>,

@@ -47,6 +47,14 @@ impl HelperRead {
 pub(super) fn snapshot(shared: &State, frame: &Frame, pc: u64) -> Result<HelperCallSite, String> {
     let site =
         reg(frame, name(shared, "xdp_helper_site")?).ok_or("missing Sail helper call site")?;
+    snapshot_value(shared, site, pc)
+}
+
+pub(super) fn snapshot_value(
+    shared: &State,
+    site: &Value,
+    pc: u64,
+) -> Result<HelperCallSite, String> {
     render(&native_snapshot(shared, site, None)?, pc)
 }
 

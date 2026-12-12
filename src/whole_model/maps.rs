@@ -242,7 +242,7 @@ pub(super) fn hash_index_type() -> Ty {
 
 /// Present slots are indexed by their business key. An absent slot's unique
 /// index lies in the other half of the domain and ignores its unused key.
-fn hash_address(slot: usize, key: &Value, present: &Value) -> Result<Exp<Sym>, String> {
+pub(super) fn hash_address(slot: usize, key: &Value, present: &Value) -> Result<Exp<Sym>, String> {
     let loc = SourceLoc::unknown();
     let key = smt_value(key, loc).map_err(|err| err.to_string())?;
     let present = smt_value(present, loc).map_err(|err| err.to_string())?;
