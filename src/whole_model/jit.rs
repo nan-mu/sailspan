@@ -1026,8 +1026,11 @@ fn compare_access(
             Err("extra native access to a shared object".into())
         };
     };
-    if left.write && right.len() > 1 && !data_stack {
-        return Err("split packet or context store changes the ordered observations".into());
+    if right.len() > 1 && !data_stack {
+        let operation = if left.write { "store" } else { "load" };
+        return Err(format!(
+            "split packet or context {operation} changes the ordered observations"
+        ));
     }
     let mut offset = 0;
     for access in right {
