@@ -510,6 +510,7 @@ fn with_initial<T>(
     if array_packet && concrete.is_some() {
         return Err("the ranked packet array requires unpinned inputs".into());
     }
+    let lookup_key = zencode::encode(ebpf::LOOKUP_KEY);
     let mut symbols = Symtab::new();
     let mut defs = IrParser::new()
         .parse(&mut symbols, new_ir_lexer(ir))
@@ -522,6 +523,7 @@ fn with_initial<T>(
         &storage,
     );
     if matches!(mode, InitialMode::VectorBranches) {
+        symbols.intern(&lookup_key);
         vector::install_hash_lookup(&mut defs, &symbols)?;
     }
     pmp::install(&mut defs, &symbols);

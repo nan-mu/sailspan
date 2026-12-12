@@ -36,7 +36,7 @@ register xdp_last_map_ptr : bits(64) = 0x0000000000000000
 // lookup result carried by a map pointer. Tag zero has no authority.
 register xdp_ebpf_object : bits(8) = 0x00
 register xdp_ebpf_map_pointer : bits(64) = 0x0000000000000000
-register xdp_ebpf_map_key : bits(32) = 0x00000000
+// The lookup business key stays on the reference in the Isla projection.
 register xdp_object_offset : bits(64) = 0x0000000000000000
 register xdp_fault_width : bits(8) = 0x00
 register xdp_call_id : bits(64) = 0x0000000000000000

@@ -390,7 +390,7 @@ impl NativeCase {
         }
         let scalars: &[(&str, u32)] = match tag {
             1 => &[("xdp_len", 64)],
-            5 => &[("xdp_ebpf_map_pointer", 64), ("xdp_ebpf_map_key", 32)],
+            5 => &[("xdp_ebpf_map_pointer", 64)],
             _ => &[],
         };
         for &(register, width) in scalars {
@@ -401,6 +401,18 @@ impl NativeCase {
                 shared,
             );
         }
+        // The pointer is an input to Sail's bounds check. The business
+        // key is a projection operand bound from that same lookup.
+        let business_key = if tag == 5 {
+            Some(declare(
+                name(shared, ebpf::LOOKUP_KEY)?,
+                None,
+                32,
+                Ty::BitVec(32),
+            ))
+        } else {
+            None
+        };
         crate::model::memory::install_xdp(shared, &mut frame, tag)?;
         let start = smt::checkpoint(&mut solver);
         let mut trace_events = Vec::new();
@@ -427,7 +439,7 @@ impl NativeCase {
                 let mut events = Vec::new();
                 let mut used_inputs = Default::default();
                 let mut frame_writes = BTreeMap::new();
-                let mut actions = trace::Actions::default();
+                let mut actions = trace::Actions::new(business_key.clone());
                 for &raw in trace.iter().rev() {
                     let Some(event) = callbacks.normalize(raw)? else {
                         continue;
@@ -666,7 +678,7 @@ impl NativeCase {
                 .base_register;
             for (entity, field) in [
                 ("xdp_ebpf_map_pointer", LookupField::Result),
-                ("xdp_ebpf_map_key", LookupField::BusinessKey),
+                (ebpf::LOOKUP_KEY, LookupField::BusinessKey),
             ] {
                 let entity = name(shared, entity)?;
                 if let Some(&slot) = inputs.keys().find(|slot| slot.register == entity) {

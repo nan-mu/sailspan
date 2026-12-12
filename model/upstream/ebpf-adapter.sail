@@ -1,7 +1,7 @@
 // The executor carries a byte address and a register vector between Nodes.
 // The upstream decoder and all execution rules use the architectural
 // register file and its slot PC.
-register ebpf_saved_gprs : bits(16) = 0x0000
+
 function load_ebpf_state() -> unit = {
   PC = unsigned(xdp_pc[63..3]);
   foreach (index from 0 to 10) {

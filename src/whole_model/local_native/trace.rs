@@ -71,9 +71,17 @@ pub(super) struct Actions {
     pub(super) call: bool,
     offset: Option<Value>,
     lookup_hit: Option<bool>,
+    business_key: Option<Value>,
 }
 
 impl Actions {
+    pub(super) fn new(business_key: Option<Value>) -> Self {
+        Self {
+            business_key,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn record(
         &mut self,
         id: usize,
@@ -165,9 +173,10 @@ impl Actions {
                     5 => (
                         LogicalObject::MapValue {
                             id: map_id()?,
-                            business_key: reg(frame, name(shared, "xdp_ebpf_map_key")?)
-                                .ok_or("missing captured map key")?
-                                .clone(),
+                            business_key: self
+                                .business_key
+                                .clone()
+                                .ok_or("missing captured map key")?,
                         },
                         Some(if write { "map_write" } else { "map_read" }),
                     ),

@@ -70,7 +70,6 @@ pub(super) static XDP_INTERFACE: SailInterface = SailInterface {
         "tail_call_map_max_entries",
         "probe_load_active",
         "ebpf_dirty_gprs",
-        "ebpf_saved_gprs",
     ],
 };
 

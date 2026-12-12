@@ -20,6 +20,10 @@ mod bindings;
 #[cfg(test)]
 pub(crate) mod tests;
 
+/// Formal name for the business key carried by a lookup reference. It has
+/// no address in the ISA register file and is never written by Sail.
+pub(super) const LOOKUP_KEY: &str = "sailspan_lookup_key";
+
 pub(super) const IR: &str = include_str!("../../model/ebpf-typed-xdp.ir");
 
 pub fn xdp_binding(machine: &[u8]) -> Result<(Binding, Option<MapContract>), String> {
@@ -476,13 +480,13 @@ impl Registers {
             .regs_mut()
             .assign(name(shared, "xdp_ebpf_object")?, bv(tag, 8), shared);
         if let Some((_, pointer, _)) = &access
-            && let PointerOrigin::Lookup { key, result, .. } = pointer.origin.as_ref()
+            && let PointerOrigin::Lookup { result, .. } = pointer.origin.as_ref()
         {
-            for (register, value) in [("xdp_ebpf_map_pointer", result), ("xdp_ebpf_map_key", key)] {
-                frame
-                    .regs_mut()
-                    .assign(name(shared, register)?, value.clone(), shared);
-            }
+            frame.regs_mut().assign(
+                name(shared, "xdp_ebpf_map_pointer")?,
+                result.clone(),
+                shared,
+            );
         }
         Ok(Prepared {
             address,
