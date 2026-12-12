@@ -1,5 +1,0 @@
-[1/1] "target/debug/node-evaluate" ".work/firewall/firewall_bpf.o" ".work/firewall/generation/disassembly.json" ".work/firewall/generation/nodes.json" ".work/firewall/evaluation" "third_party/isla/target/debug/isla-footprint" ".work/firewall/ebpf.ir" "evaluation/ebpf.toml" "evaluation/_build/default/compose.exe" ".work/firewall/z3"
-FAILED: [code=1] .work/firewall/evaluation/summaries.json
-"target/debug/node-evaluate" ".work/firewall/firewall_bpf.o" ".work/firewall/generation/disassembly.json" ".work/firewall/generation/nodes.json" ".work/firewall/evaluation" "third_party/isla/target/debug/isla-footprint" ".work/firewall/ebpf.ir" "evaluation/ebpf.toml" "evaluation/_build/default/compose.exe" ".work/firewall/z3"
-Error: node artifact does not match the instruction table's partition or references
-ninja: build stopped: subcommand failed.

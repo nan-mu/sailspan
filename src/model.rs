@@ -18,9 +18,6 @@ use crate::relation::{self, Inputs, Relation};
 
 pub(crate) mod memory;
 
-#[cfg(test)]
-mod tests;
-
 pub struct Item {
     pub steps: Vec<Step>,
     pub boundary: bool,

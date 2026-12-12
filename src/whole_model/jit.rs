@@ -61,14 +61,6 @@ const PAIRS: [(usize, usize); 11] = [
 ];
 
 /// Local rule evidence alone does not establish program equivalence.
-///
-/// ```compile_fail
-/// use sailspan::whole_model::{JitMemory, JitValidation};
-/// fn forge(jit: &JitValidation) {
-///     let memory = JitMemory::default();
-///     jit.compose(&Default::default(), Some(&memory));
-/// }
-/// ```
 #[derive(Serialize)]
 pub struct JitValidation {
     pub model: &'static str,
@@ -1293,48 +1285,4 @@ fn validate(
         stack_relocation: stack,
         entry_queries,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_actual_split_stores_require_the_data_stack() {
-        let store = |width, address, value| Access {
-            address: bv(address, 64),
-            width,
-            write: true,
-            value: bv(value, 64),
-        };
-        let source = store(4, 0x20000, 0xa1b2c3d4);
-        let split = [store(2, 0x20000, 0xc3d4), store(2, 0x20002, 0xa1b2)];
-        let address = term(&source.address).unwrap();
-        let check = |fragment: &[Access], stack| {
-            let mut checks = Vec::new();
-            compare_access(
-                Some((&source, address.clone())),
-                fragment,
-                stack,
-                &mut checks,
-            )?;
-            let ctx = context();
-            let mut solver = Solver::<B129>::new(&ctx);
-            for (label, equality) in checks {
-                assert_eq!(
-                    solver.check_sat_with(&Exp::Not(Box::new(equality)), SourceLoc::unknown()),
-                    SmtResult::Unsat,
-                    "{label}"
-                );
-            }
-            Ok::<(), String>(())
-        };
-        check(std::slice::from_ref(&source), false).unwrap();
-        assert!(
-            check(&split, false)
-                .unwrap_err()
-                .contains("ordered observations")
-        );
-        check(&split, true).unwrap();
-    }
 }

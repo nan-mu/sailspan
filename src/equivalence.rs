@@ -289,12 +289,6 @@ fn check_obligations(
 type Replay<'a> =
     dyn FnMut(&BTreeMap<String, String>) -> Result<(Execution, Execution), String> + 'a;
 
-/// Compare the model relations, and replay a witness by pinning every input.
-#[cfg(test)]
-fn verify(contract: &Contract, left: &Execution, right: &Execution) -> Report {
-    verify_inner(contract, left, right, None, None)
-}
-
 /// Repeat both model executions for a candidate witness, then verify that its
 /// pinned traces reproduce the difference.
 pub(crate) fn verify_with_replay(
@@ -358,15 +352,6 @@ fn declarations(contract: &Contract) -> Result<BTreeMap<String, String>, String>
 }
 
 /// Check the domain without drawing a conclusion about machine behavior.
-///
-/// The former contract-only API could return equivalence for a satisfiable
-/// predicate without taking any machine inputs.
-///
-/// ```compile_fail
-/// use sailspan::equivalence::{Contract, verify_lockstep_contract};
-/// let contract = Contract { inputs: vec![], predicate: "true".into() };
-/// verify_lockstep_contract(&contract, &[]);
-/// ```
 pub(crate) fn check_contract_only(contract: &Contract) -> Report {
     let mut report = Report {
         verdict: Verdict::Undecided,
@@ -875,6 +860,3 @@ fn confirm_trace(
         Err(format!("{side} replay found no feasible completed path"))
     }
 }
-
-#[cfg(test)]
-mod tests;

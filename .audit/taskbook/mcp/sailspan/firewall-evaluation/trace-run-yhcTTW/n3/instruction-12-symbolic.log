@@ -1,4 +1,0 @@
-"third_party/isla/target/debug/isla-footprint" "--threads" "1" "--arch" ".work/firewall/ebpf.ir" "--config" "evaluation/ebpf.toml" "--no-model-reg-init" "--pessimistic" "--tree" "--timeout" "20" "--partial" "--function" "sailspan_wide_footprint" "--instruction" "reloc_hi:32 00000000000000000000000000000000 reloc_lo:32 00000000000000000000000100011000"
-exit status: 0
-No primop emulator_read_tag (Name { id: 568 })
-No primop emulator_write_tag (Name { id: 569 })

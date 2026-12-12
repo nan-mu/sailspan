@@ -339,7 +339,3 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "main/tests.rs"]
-mod tests;

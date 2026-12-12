@@ -35,15 +35,10 @@ source locations, and all operations intact.
 
 ```sh
 ./model/rebuild-ebpf-xdp.sh
-cargo test --locked --test upstream_xdp
 ```
 
-The public `verify` tests cover an internal stack round trip,
-conditional packet writes and their order, logical packet identity
-at different bindings, LDDW and the first map helper call, and
-rejection of a mismatched ISA. This is the eBPF entry milestone. The
-PR4 model and reports remain the baseline while RV32 and the new
-whole-program induction obligations are being prepared.
+The [T01 checks](../../README.md#run-the-t01-checks) use the resulting
+`model/ebpf-typed-xdp.ir`.
 
 # Upstream RV32IMC XDP model
 
@@ -98,10 +93,7 @@ slot offset zero follows the native code at that offset.
 ```sh
 ./model/rebuild-rv32-xdp.sh
 ./model/rebuild-rv32-xdp-probe.sh
-cargo test --locked --test upstream_xdp
 ```
 
 Packet length bounds, fixed bytes, and map shapes and initial-value constraints
-live in the pair manifest. The upstream XDP configuration controls exercise
-an empty packet, a variable length range, a full-sized EXB2 packet, an array
-map and a hash map. [Example manifests](../../tests/fixtures/upstream_xdp/configs)
+live in the pair manifest.

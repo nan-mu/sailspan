@@ -1,7 +1,0 @@
-Baseline summary executable matches the 8f880d7 tool hash.
-B read replaced by its entry byte / original consumer: exit 0, summary present
-B read replaced by its entry byte / repaired consumer: exit 1, summary absent
-Failure("read lane differs from sequential memory")
-n5 retired events with omitted halt / original consumer: exit 0, summary present
-n5 retired events with omitted halt / repaired consumer: exit 1, summary absent
-Failure("store outcome is missing its fork")

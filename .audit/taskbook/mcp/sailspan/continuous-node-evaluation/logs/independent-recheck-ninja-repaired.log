@@ -1,4 +1,0 @@
-[1/2] rm -f ".work/firewall/continuous/n0/summary.json" .work/firewall/continuous/n0/node.itl && "./alternate-executor" .work/firewall/continuous/n0/input.json .work/firewall/node-model.ir evaluation/ebpf.toml .work/firewall/continuous/n0/node.itl
-No primop emulator_read_tag (Name { id: 569 })
-No primop emulator_write_tag (Name { id: 570 })
-[2/2] rm -f .work/firewall/continuous/n0/summary.json && "evaluation/_build/default/summary.exe" .work/firewall/continuous/n0/input.json .work/firewall/continuous/n0/node.itl .work/firewall/continuous/n0/summary.json

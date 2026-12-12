@@ -17,9 +17,6 @@ use crate::{equivalence::Execution, program};
 
 mod bindings;
 
-#[cfg(test)]
-pub(crate) mod tests;
-
 /// Formal name for the business key carried by a lookup reference. It has
 /// no address in the ISA register file and is never written by Sail.
 pub(super) const LOOKUP_KEY: &str = "sailspan_lookup_key";

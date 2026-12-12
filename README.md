@@ -2,19 +2,43 @@
 
 Sailspan analyzes little-endian ELF64 eBPF relocatable objects. It partitions executable sections into ordinary instruction sequences (nodes) and individual control-flow instructions (boundaries). For each item it executes the Sail model through the Rust `isla-lib` library with fresh symbolic inputs. The resulting JSON contains the disassembly, partition, path predicates, model outcomes and state changes.
 
-## Verify a program pair
+## Run the T01 checks
 
-Run `verify` with a JSON pair manifest. Paths in the manifest are relative to the manifest file. The two sides can use different instruction sets, entry points, addresses and model revisions.
+Use Rust 1.100 with the Z3 native library. Install `libz3-dev` and `z3` on
+Debian or `z3` with Homebrew on macOS. The checked-in
+[upstream XDP model](model/upstream/README.md) and Cargo lockfile pin the
+Sail input and Isla revision. No model rebuild or eBPF compiler is needed.
 
 ```sh
-cargo run --locked -- verify tests/fixtures/upstream_xdp/configs/packet-range.json > difference.json
-cargo run --locked -- replay tests/fixtures/upstream_xdp/configs/packet-range.json difference.json > replay.json
-cargo run --locked -- check-certificate tests/fixtures/upstream_xdp/configs/packet-range.json difference.json > checked.json
+cargo test --locked -- --nocapture
+```
+
+All seven checks share [T01](tests/common/mod.rs), a little-endian eBPF
+ELF built in memory. It has 36 instructions in 37 slots, a bounded loop,
+a store targeting either the packet or the private stack, and a lookup
+in a single-entry hash map. The [six unit checks](src/whole_model/inference/t01.rs)
+cover partitioning, the reverse graph, symbolic histories, queries over
+an independently constructed forest, native I/O and operand mapping.
+The [integration check](tests/t01.rs) calls
+`sailspan::whole_model::inference::analyze_xdp` through the public API.
+With packet lengths from 0 through 32 bytes, expect 17 exit histories
+and eight lookup requests, each with hit and miss outcomes.
+
+These checks concern execution under the eBPF XDP model. Linux verifier
+acceptance, comparisons across architectures and Rocq proofs are separate.
+
+## Verify a program pair
+
+Set `pair` to the path of your JSON pair manifest. The verifier needs the `z3` executable on PATH. Paths in the manifest are relative to the manifest file. The two sides can use different instruction sets, entry points, addresses and model revisions.
+
+```sh
+cargo run --locked -- verify "$pair" > difference.json
+cargo run --locked -- replay "$pair" difference.json > replay.json
+cargo run --locked -- check-certificate "$pair" difference.json > checked.json
 ```
 
 The [upstream XDP models](model/upstream/README.md) execute the eBPF ELF
-and the chip-independent RV32IMC image. The [example manifests](tests/fixtures/upstream_xdp/configs)
-vary packet length, map kind and map capacity. For a portable RV32 image,
+and the chip-independent RV32IMC image. For a portable RV32 image,
 `code_base: 0` binds the image slot. With a verified helper relocation,
 `lookup_target: 0` binds the dispatcher symbol separately.
 
@@ -22,9 +46,9 @@ Read `result.verdict`. The ordinary path comparison establishes equivalence thro
 
 The `load_time` field separately records the eBPF abstract checker's transitions and verdict for its Linux v6.12 XDP fragment. Runtime comparisons describe the supplied machine code under the bound initial state. The optional `checker` path selects a checker IR for an individual side. [Checker semantics and scope](model/checker.md)
 
-Each side supplies `program`, `model` and `binding`. eBPF accepts a little-endian relocatable ELF and a function or section name. A published map-indexed eBPF image instead uses its interpreter layout and decimal byte entry offset. The load-time checker applies to ELF inputs. The [v0.1.3 release matrix](tests/fixtures/xdp/v0.1.3/README.md) covers all three image formats. RV32 accepts a little-endian image and a byte entry offset (a decimal or hexadecimal string). Supply `layout` for a portable release image so the loader resolves its code regions, data, map symbols and helper fixups. Each result identifies the original image, runtime model, checker and supplied layout by SHA-256. [Release manifest with map bindings](tests/fixtures/xdp/v0.1.3/just_tx/llvm-aot.pair.json)
+Each side supplies `program`, `model` and `binding`. eBPF accepts a little-endian relocatable ELF and a function or section name. A published map-indexed eBPF image instead uses its interpreter layout and decimal byte entry offset. The load-time checker applies to ELF inputs. RV32 accepts a little-endian image and a byte entry offset (a decimal or hexadecimal string). Supply `layout` for a portable release image so the loader resolves its code regions, data, map symbols and helper fixups. Each result identifies the original image, runtime model, checker and supplied layout by SHA-256.
 
-For nested loops, `ranked_certificate` names a JSON file with cutpoints keyed by linked eBPF byte PC. Each cut supplies an invariant and a tuple of bounded unsigned integers. The checker verifies the invariant at entry to each cut and strict lexicographic decrease between cuts. Any reachable cycle outside the proposed cuts leaves an obligation. Each side exports its segment coverage and SMT queries. The release audit includes a [two-cut certificate and a failing rank control](.audit/taskbook/mcp/sailspan/pr4/ranked/README.md).
+For nested loops, `ranked_certificate` names a JSON file with cutpoints keyed by linked eBPF byte PC. Each cut supplies an invariant and a tuple of bounded unsigned integers. The checker verifies the invariant at entry to each cut and strict lexicographic decrease between cuts. Any reachable cycle outside the proposed cuts leaves an obligation. Each side exports its segment coverage and SMT queries.
 
 The common contract includes:
 
@@ -36,13 +60,7 @@ The common contract includes:
 
 The default entry binding places the packet at 0x1000, the context at 0x2000 and the stack top at 0x4000. The runtime initializes unbound registers and stack bytes to zero, binds the context and stack registers according to the ISA, and supplies a top-level RV32 return address. The proof applies to this entry ABI. The context's first two little-endian words describe data and data_end. Offsets 8 through 15 are symbolic context bytes. Packet and context writes retain their order, logical byte offset, width and value. Helper and map operations retain logical identities across distinct physical bases. Each access is one event at its architectural width.
 
-`max_steps` bounds executed instructions per path and `max_paths` bounds the total number of instruction states expanded per side. Reaching either budget with a feasible continuation yields an obligation. Cycles execute as long as the budgets permit. Rebuild both models before running the regression suite:
-
-```sh
-./model/rebuild-xdp.sh
-./model/rebuild-checker.sh
-cargo test --locked
-```
+`max_steps` bounds executed instructions per path and `max_paths` bounds the total number of instruction states expanded per side. Reaching either budget with a feasible continuation yields an obligation. Cycles execute as long as the budgets permit.
 
 The checked-in models implement a documented instruction and helper subset. [Sail model entries, observations and limits](model/README.md)
 
@@ -54,15 +72,10 @@ from the actual Sail state. It records the raw ordered trace separately for
 a difference witness and authenticates both views during replay and certificate
 checking. The [profile and packet memory rules](docs/xdp-packet-delivery.md)
 describe the precise scope and the paths that retain proof obligations.
-The release matrix runner and strict checker both accept `--packet-delivery`
-to rebuild and check manifests for this profile over their original domains.
-The strict packet-delivery checker requires a whole-program Rocq verdict.
-Use `--legacy-verdicts` on the checker to audit the historical Isla/SMT
-verdicts, which plain `verify` identifies as `result_basis: isla_smt`.
 
 ### Representative packet lengths
 
-Run `sailspan coverage tests/fixtures/upstream_xdp/configs/length-coverage.json`.
+Run `sailspan coverage MANIFEST.json` with your coverage manifest.
 The manifest names one machine object and its model, binding, and optional
 layout using the same fields as a paired side. The full `contract` remains in
 force. Each sample sets a `length`, with optional `fixed_bytes` and
@@ -84,11 +97,10 @@ a coverage proof.
 
 ## Run the analysis
 
-Install a Rust toolchain supporting edition 2024 and let chains (tested with Rust 1.100) and the Z3 native library. The tests also use the `z3` executable on PATH. On Debian, install `libz3-dev` and `z3`. On Apple Silicon with Homebrew, install `z3`. The Cargo lockfile pins the Rust dependencies, including Isla at `e9b5d945394277656593a0d429466d7fa0a2b4b3`.
+Set `object` to the path of your ELF file.
 
 ```sh
-cargo run --locked -- tests/fixtures/firewall_bpf.o model/ebpf.ir firewall.json
-cargo test --locked
+cargo run --locked -- "$object" model/ebpf.ir report.json
 ```
 
 The three arguments are the object, compiled model and destination JSON. The command replaces the destination atomically after evaluation. Object or model setup errors produce a diagnostic and a nonzero exit. When an individual item cannot be analyzed, inspect the item error or path error in the report. A modeled failure such as a rejected store is itself an execution outcome. That path ends at the failing instruction.
@@ -97,7 +109,6 @@ The three arguments are the object, compiled model and destination JSON. The com
 
 ```sh
 cargo run --locked --example virtual_memory
-cargo test --locked --test virtual_memory
 ```
 
 The example consumes a supplied stack, map entry, context and packet. It
@@ -157,13 +168,13 @@ Single-slot instructions use model-provided `ext_decode`. Double-slot instructio
 
 Each node and boundary result refers back to its static item by ID. A path records the executed Instruction IDs, model result, payload, and a local relation. Load `relation.smtlib` into a solver and assert `relation.predicate`. The inputs map identifies the terms for entry registers, byte memory and external bindings. Registers and memory on the output side name the resulting SMT terms. Access records identify the instruction, address, width and value, plus the success flag for a write. Declarations belong to that path. When composing separately analyzed items, rename their private symbols and equate the successor inputs with the predecessor outputs.
 
-For this fixture the boundary at slot 17 has two destinations, slots 22 and 18. Substituting the output of slots 15–16 into that predicate makes the decision depend on the predecessor's entry `r0`. At slot 14 the model reports a helper request. Its destination denotes where execution may resume after the host services the request. A top-level exit carries the final `r0`. The same instruction with an internal caller yields the restored caller state and a stack-free request.
+A top-level exit carries the final `r0`. The same instruction with an internal caller yields the restored caller state and a stack-free request.
 
-The analysis assumes little-endian execution. `core_encoded_operands` lists Instruction IDs evaluated with the object's encoded CO-RE operands. An LDDW relocation uses the symbolic input `binding.<symbol_index>.<name>`. The ELF symbol index distinguishes local symbols with the same spelling. A call path preserves the model request kind. Its `call` field records the callee Instruction ID when known, the continuation ID, and whether the immediate awaits link-time resolution. The output describes local execution, including possible model exceptions. The program does not execute helpers or enumerate whole-program paths.
+The analysis assumes little-endian execution. `core_encoded_operands` lists Instruction IDs evaluated with the object's encoded CO-RE operands. An LDDW relocation uses the symbolic input `binding.<symbol_index>.<name>`. The ELF symbol index distinguishes local symbols with the same spelling. A call path preserves the model request kind. Its `call` field records the callee Instruction ID when known, the continuation ID, and whether the immediate awaits link-time resolution. The output describes local execution, including possible model exceptions. This local analysis command does not execute helpers or enumerate whole-program paths.
 
 ## Rebuild the model
 
-The checked-in Jib IR lets analysis and tests run from a clean checkout. To regenerate it, extract the model from the pinned upstream commit into a temporary directory. Run the two pinned Wolfi compiler packages against that unmodified model. This command uses Docker only for regeneration.
+The local analysis command uses the checked-in `model/ebpf.ir`. The T01 checks use [the XDP adapter build](model/upstream/README.md) in `model/ebpf-typed-xdp.ir`. To regenerate it, extract the model from the pinned upstream commit into a temporary directory. Run the two pinned Wolfi compiler packages against that unmodified model. This command uses Docker only for regeneration.
 
 ```sh
 model_tmp=$(mktemp -d)
@@ -179,7 +190,7 @@ docker run --rm -v "$model_tmp/model:/model" -w /model \
 cp "$model_tmp/model/ebpf.ir" model/ebpf.ir
 ```
 
-Compiler-generated local identifiers can change on regeneration. Run the semantic tests against the generated file. The included IR has SHA-256 `0b600ba1150c13b5090a8ce96b3094b18007cb12e2cb86965615582114918217`. [Upstream Sail model](https://github.com/OpenSourceVerif/sail-ebpf/tree/767a79b954aeec91464303220a65f92008cbdb8f/model)
+Compiler-generated local identifiers can change on regeneration. The included IR has SHA-256 `0b600ba1150c13b5090a8ce96b3094b18007cb12e2cb86965615582114918217`. [Upstream Sail model](https://github.com/OpenSourceVerif/sail-ebpf/tree/767a79b954aeec91464303220a65f92008cbdb8f/model)
 
 ### Checking a Sail summary
 
@@ -204,9 +215,8 @@ in a fresh directory using Rocq 9.2. It then runs the recursive compiled-library
 check. The [model build instructions](docs/sail-rocq-bridge.md) identify the
 source and toolchain versions.
 
-The release manifest `just_drop-ebpf.pair.json` exercises the constant-return
-rule on the ELF and portable image. For a two-instruction image consisting of
-`mov32 r0, imm; exit`, the rule checks both adapter event records after each
+For a two-instruction image consisting of `mov32 r0, imm; exit`,
+the constant-return rule checks both adapter event records after each
 step. From the actual entry it proves, for every additional execution budget,
 that the first terminal event occurs on the second fetch and that the packet,
 length, context, map arrays, stack and read-only data are unchanged. The pair
@@ -226,8 +236,3 @@ when both whole-image theorems prove the same observable constant return.
 A loop-prefix result reports its checked local components with an `undecided`
 verdict. Model identity, image loading and the common-input encoding are part
 of the trusted boundary. Altering a saved claim invalidates its receipt.
-
-The CLI regression `release_drop_has_a_complete_kernel_checked_verdict` runs
-with `cargo test --test checked_summary -- --ignored`. Set `SAILSPAN_RELEASE_DIR`
-to the reconstructed packet-delivery matrix and `SAILSPAN_ROCQ_SUPPORT` and
-`SAILSPAN_ROCQ_GENERATED` to the same source directories as the CLI command.

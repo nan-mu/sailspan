@@ -140,4 +140,3 @@ The separate `jit_steps.validation` field records each checked rule and its
 memory premises. The proof is independent of how many times a related
 boundary is visited. A full-domain comparison additionally needs the entry
 binding, memory premises and termination established on reachable states.
-[EXB2 evidence and recheck commands](../.audit/taskbook/mcp/sailspan/pr4/exb2-jit-refinement/README.md)

@@ -1,4 +1,0 @@
-disassembly.json: direct invocation and Ninja byte-identical, PR1 reference differs only in schema_version, source
-nodes.json: direct invocation and Ninja byte-identical, PR1 reference differs only in instruction_table_sha256, schema_version
-All six direct Node Summaries match Ninja after normalizing memory-request field order and dropping each run's directory name.
-All seven SMT relations match byte for byte.

@@ -1,0 +1,309 @@
+//! Compare a factor with the T01 equation over fresh formal operands. In
+//! particular, no successor assumption can make a reversed arm pass.
+use super::*;
+use Exp::*;
+
+fn b(t: Expression) -> Box<Expression> {
+    Box::new(t)
+}
+fn u(n: u64) -> Expression {
+    bits64(n, 64)
+}
+fn add(x: Expression, n: u64) -> Expression {
+    Bvadd(b(x), b(u(n)))
+}
+fn sub(x: Expression, n: u64) -> Expression {
+    Bvsub(b(x), b(u(n)))
+}
+fn mask(x: Expression, n: u64) -> Expression {
+    Bvand(b(x), b(u(n)))
+}
+fn low(width: u32, x: Expression) -> Expression {
+    Extract(width - 1, 0, b(x))
+}
+fn eq(x: Expression, y: Expression) -> Expression {
+    Eq(b(x), b(y))
+}
+fn index(offset: Expression) -> Expression {
+    ZeroExtend(64, b(offset))
+}
+fn all(guards: Vec<Expression>) -> Expression {
+    guards
+        .into_iter()
+        .reduce(|x, y| And(b(x), b(y)))
+        .unwrap_or(Bool(true))
+}
+
+fn ty(field: Field) -> Ty {
+    let value = Ty::BitVec(field.2);
+    if field.3 {
+        let width = if matches!(field, BASE | FILLED) {
+            33
+        } else {
+            128
+        };
+        Ty::Array(Box::new(Ty::BitVec(width)), Box::new(value))
+    } else {
+        value
+    }
+}
+
+fn equivalent(
+    solver: &mut Solver<B129>,
+    label: &str,
+    value: &str,
+    actual: Expression,
+    expected: Expression,
+) {
+    let diff = Neq(b(actual.clone()), b(expected.clone()));
+    match solver.check_sat_with(&diff, SourceLoc::unknown()) {
+        SmtResult::Unsat => (),
+        SmtResult::Sat => panic!(
+            "{label} {value} expected {expected:?}, got {actual:?}, witness {:?}",
+            smt::Model::new(solver)
+        ),
+        SmtResult::Unknown => panic!("{label} {value} indeterminate {diff:?}"),
+    }
+}
+
+pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
+    let label = format!(
+        "{issue} slot {} tag {} target {:?} taken {:?}",
+        row.slot, row.tag, exit.target, exit.taken
+    );
+    let ctx = smt::Context::new(smt::Config::new());
+    let mut solver = Solver::<B129>::new(&ctx);
+    let mut actual = vec![];
+    for &field in row.reads {
+        solver.add(Def::DeclareConst(exit.reads[&slots[&field]], ty(field)));
+    }
+    for def in &exit.definitions {
+        match def {
+            Def::Assert(guard) => actual.push(guard.clone()),
+            _ => solver.add(def.clone()),
+        }
+    }
+    let input = |field| Var(exit.reads[&slots[&field]]);
+    let g = |i| input(r(i));
+    // R10 in a stack range check and the unused call evidence are raw
+    // frame fields. Only actual X() operands contribute dirty-read checks.
+    let read_mask = match row.slot {
+        15 => 1 << 9,
+        26 => 6,
+        _ => row
+            .reads
+            .iter()
+            .filter_map(|f| f.1)
+            .fold(0, |mask, i| mask | (1 << i)),
+    };
+    let mut guards = vec![];
+    if read_mask != 0 {
+        guards.push(eq(
+            Bvand(b(input(D)), b(bits64(read_mask, 16))),
+            bits64(0, 16),
+        ));
+    }
+    let condition = match row.slot {
+        3 => Some(Bvult(b(g(7)), b(u(16)))),
+        9 => Some(eq(g(8), u(0))),
+        17 => Some(Bvuge(b(g(9)), b(g(7)))),
+        20 => Some(Bvult(b(g(9)), b(g(7)))),
+        27 => Some(eq(g(0), u(0))),
+        _ => None,
+    };
+    if let Some(condition) = condition {
+        guards.push(if exit.taken.unwrap() {
+            condition
+        } else {
+            Not(b(condition))
+        });
+    } else {
+        assert_eq!(exit.taken, None, "{label}");
+    }
+
+    let mut expected = BTreeMap::new();
+    let mut data = None;
+    let mut memory_checks = vec![];
+    if let Some(rule) = row.access() {
+        let memory = exit
+            .memory
+            .as_ref()
+            .unwrap_or_else(|| panic!("{label} missing memory"));
+        assert_eq!(memory.rule, rule, "{label}");
+        assert_eq!(memory.key.width, rule.width, "{label}");
+        assert_eq!(memory.lookup_map, (row.slot == 26).then_some(1), "{label}");
+        let addr = add(g(rule.base_register), rule.displacement as u64);
+        let (object, offset, array, at) = match row.tag {
+            1 => {
+                let off = sub(addr.clone(), 0x10000);
+                guards.push(Bvule(b(off.clone()), b(u(4096 - u64::from(rule.width)))));
+                guards.push(Bvule(
+                    b(add(off.clone(), u64::from(rule.width))),
+                    b(input(L)),
+                ));
+                (LogicalObject::Packet, off.clone(), P, off)
+            }
+            2 => {
+                let off = sub(addr.clone(), 0x2000);
+                guards.push(Bvule(b(off.clone()), b(u(12))));
+                (LogicalObject::Context, off.clone(), CTX, off)
+            }
+            3 => {
+                guards.push(eq(g(10), u(0x4000)));
+                guards.push(Bvuge(b(addr.clone()), b(u(0x3e00))));
+                guards.push(Bvult(b(addr.clone()), b(u(0x4000))));
+                (
+                    LogicalObject::Stack,
+                    sub(addr.clone(), 0x4000),
+                    STACK,
+                    sub(addr.clone(), 0x3c00),
+                )
+            }
+            5 => {
+                // Single map slot, four-byte element, exactly one legal start.
+                guards.push(eq(input(RESULT), u(0x9000)));
+                guards.push(eq(addr.clone(), u(0x9000)));
+                let key = Value::Symbolic(exit.reads[&slots[&BUSINESS]]);
+                let lane = Bvlshr(b(sub(addr.clone(), 0x9000)), b(u(3)));
+                (
+                    LogicalObject::MapValue {
+                        id: 1,
+                        business_key: key,
+                    },
+                    Bvsub(b(addr.clone()), b(input(RESULT))),
+                    VALUES,
+                    lane,
+                )
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(memory.key.object, object, "{label}");
+        memory_checks.push(("address", value_smt(&memory.address).unwrap(), addr));
+        memory_checks.push((
+            "logical offset",
+            value_smt(&memory.key.start).unwrap(),
+            offset,
+        ));
+        let cell = |i| Select(b(input(array)), b(index(add(at.clone(), i))));
+        let value = match row.slot {
+            8 => bits64(0x33, 8),
+            15 => bits64(7, 8),
+            18 => low(8, g(9)),
+            28 => low(32, cell(0)),
+            30 => low(32, g(1)),
+            _ => (0..u64::from(rule.width))
+                .map(cell)
+                .reduce(|l, h| Concat(b(h), b(l)))
+                .unwrap(),
+        };
+        memory_checks.push(("data", value_smt(&memory.value).unwrap(), value.clone()));
+        if rule.direction == Direction::Write {
+            let write = if array == VALUES {
+                Concat(b(Extract(63, 32, b(cell(0)))), b(value.clone()))
+            } else {
+                value.clone()
+            };
+            expected.insert(
+                array,
+                Store(b(input(array)), b(index(at.clone())), b(write)),
+            );
+            if array == STACK {
+                expected.insert(INIT, Store(b(input(INIT)), b(index(at)), b(bits64(1, 1))));
+                assert!(exit.candidates.is_empty(), "{label} private stack exposed");
+            }
+        }
+        data = Some(value);
+    } else {
+        assert!(exit.memory.is_none(), "{label} spurious memory action");
+    }
+    if let Some(dst) = row.writes.iter().find_map(|f| f.1) {
+        let clear = bits64(0xffff ^ (1 << dst), 16);
+        let dirty = if row.slot == 26 {
+            Bvor(
+                b(Bvand(b(input(D)), b(bits64(0x3c0, 16)))),
+                b(bits64(0x3e, 16)),
+            )
+        } else {
+            Bvand(b(input(D)), b(clear))
+        };
+        expected.insert(D, dirty);
+        let result = match row.slot {
+            0 | 1 | 28 => ZeroExtend(32, b(data.unwrap())),
+            2 => Bvsub(b(g(7)), b(g(6))),
+            4 | 5 | 22 => ZeroExtend(56, b(data.unwrap())),
+            6 => mask(g(7), 3),
+            7 => mask(g(8), 1),
+            10 | 23 => g(6),
+            11 => add(g(9), 2),
+            13 => g(10),
+            14 => sub(g(9), 1),
+            16 => u(0),
+            19 => add(g(9), 1),
+            21 => Bvadd(b(g(8)), b(g(6))),
+            24 => u(0x8000),
+            26 => {
+                guards.push(eq(g(1), u(0x8000)));
+                let key = data.unwrap();
+                let at = b(Concat(b(bits64(1, 1)), b(key.clone())));
+                let ptr = Bvxor(
+                    b(Select(b(input(BASE)), at.clone())),
+                    b(Select(b(input(FILLED)), at)),
+                );
+                let hit = exit.candidates.last().unwrap().hit.unwrap();
+                guards.push(eq(Neq(b(ptr.clone()), b(u(0))), Bool(hit)));
+                let result = if hit { ptr } else { u(0) };
+                expected.insert(KEY, key);
+                expected.insert(HIT, Bool(hit));
+                expected.insert(PTR, result.clone());
+                result
+            }
+            29 => ZeroExtend(32, b(low(32, add(g(1), 1)))),
+            31 => g(8),
+            32 => mask(g(0), 1),
+            33 => add(g(0), 2),
+            35 => u(2),
+            _ => unreachable!("{label}"),
+        };
+        expected.insert(r(dst), result);
+    }
+    let guard = all(guards);
+    equivalent(&mut solver, &label, "guard", all(actual), guard.clone());
+    solver.assert(guard);
+    assert_eq!(
+        solver.check_sat(SourceLoc::unknown()),
+        SmtResult::Sat,
+        "{label} unreachable"
+    );
+    for (what, actual, expected) in memory_checks {
+        equivalent(&mut solver, &label, what, actual, expected);
+    }
+    if row.slot == 36 {
+        let finish = &exit.candidates[0];
+        equivalent(
+            &mut solver,
+            &label,
+            "finish",
+            value_smt(&finish.payload).unwrap(),
+            ZeroExtend(32, b(low(32, g(0)))),
+        );
+    }
+    for &field in row.writes {
+        let expr = exit
+            .output_expression(slots[&field])
+            .unwrap_or_else(|| panic!("{label} missing {field:?}"));
+        let want = expected.remove(&field).unwrap();
+        let symbols = want.variables();
+        let deps = exit
+            .reads
+            .iter()
+            .filter_map(|(&slot, s)| symbols.contains(s).then_some(slot))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            exit.free_inputs(&expr),
+            Some(deps),
+            "{label} {field:?} free inputs"
+        );
+        equivalent(&mut solver, &label, field.0, expr, want);
+    }
+    assert!(expected.is_empty(), "{label} missing outputs {expected:?}");
+}

@@ -112,22 +112,3 @@ pub(crate) fn elf_map_shape(machine: &[u8], reloc: &ElfRelocation) -> Result<[u3
         field("max_entries")?,
     ])
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolves_the_released_btf_array_declaration() {
-        let machine =
-            include_bytes!("../../../tests/fixtures/xdp/v0.1.3/just_tx/objects/just_tx_bpf.o");
-        let program = inspect(machine).unwrap();
-        let relocation = program
-            .instructions
-            .iter()
-            .flat_map(|i| &i.relocations)
-            .find(|reloc| reloc.symbol == "rxcnt")
-            .unwrap();
-        assert_eq!(elf_map_shape(machine, relocation).unwrap(), [2, 4, 4, 256]);
-    }
-}

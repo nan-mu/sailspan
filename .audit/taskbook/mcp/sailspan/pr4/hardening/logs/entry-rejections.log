@@ -1,3 +1,0 @@
-missing original row exit 1 row set differs: missing ['bsort-jit'], unexpected []
-duplicate row name exit 1 /var/folders/sx/y9r434kd5g7gld19gj1wz1kc0000gn/T/tmpxt0syap8/results.json: duplicate JSON key: bsort-jit
-substituted short manifest exit 1 pinned input differs: bsort-jit.pair.json

@@ -30,8 +30,8 @@ pub use origins::{ByteSource, ReadHistory};
 #[path = "inference/relations.rs"]
 mod relations;
 #[cfg(test)]
-#[path = "inference/tests.rs"]
-mod tests;
+#[path = "inference/t01.rs"]
+mod t01;
 pub use super::native::{
     FactorChoice, InputOperand, LookupField, LookupOperand, NativeCandidate, NativeCase,
     NativeExit, NativeMemory, NativeRelation, Slot,

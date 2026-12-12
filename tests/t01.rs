@@ -1,0 +1,398 @@
+//! #64. Run the unpinned object once, then use public queries only.
+use api::whole_model::{Limits, ebpf::LogicalObject, inference::*};
+use isla_lib::smt::SmtResult;
+use object::{Object, ObjectSection};
+use sailspan as api;
+use std::collections::{BTreeMap, BTreeSet};
+mod common;
+use common::{elf, pc};
+#[path = "common/oracle.rs"]
+mod oracle;
+use Expression as E;
+use oracle::*;
+
+fn hit(o: &Occurrence) -> bool {
+    let value = expr(&o.event.fields["hit"]);
+    assert!(
+        value == u(0, 8) || value == u(1, 8),
+        "#64 invalid lookup outcome {value:?}"
+    );
+    value == u(1, 8)
+}
+
+fn read_sources(f: &Forest, o: &Occurrence, path: &[usize]) {
+    // The helper's key does not exist in the earlier call-request scope.
+    // Compare byte origins under the checkpoint that actually read them.
+    let mut facts = Vec::new();
+    let reads = f
+        .read_history(o.reference)
+        .expect("#64 missing read history");
+    let [read] = reads.as_slice() else {
+        panic!("#64 {path:?} expected one physical read")
+    };
+    assert!(std::ptr::eq(read.entry, f.entry.as_deref().unwrap()));
+    if o.pc == pc(26) {
+        assert_eq!(
+            (&read.key.object, read.key.width),
+            (&LogicalObject::Packet, 4)
+        );
+        facts.push(eq(expr(&read.key.start), u(0, 64)));
+        facts.push(eq(expr(read.value), key(read.prefix, path)));
+    } else {
+        assert_eq!(Some(&read.key), o.key.as_ref());
+        facts.push(eq(expr(read.value), expr(&o.event.fields["value"])));
+    }
+    for byte in 0..read.key.width {
+        let writer = match (o.pc / 8, byte) {
+            (26, 2) if path.contains(&10) => Some(15),
+            (26, 3) if rounds(path) > 0 => Some(18),
+            _ => None,
+        };
+        let mut found = false;
+        for source in read.byte_sources(byte).unwrap() {
+            match source {
+                ByteSource::Entry => {
+                    assert_eq!(writer, None, "#64 {path:?} byte {byte}");
+                    found = true;
+                    break;
+                }
+                ByteSource::Write {
+                    instance,
+                    access,
+                    byte: index,
+                    matches,
+                } => {
+                    if Some(access.instruction) != writer.map(pc) {
+                        facts.push(neg(matches));
+                        continue;
+                    }
+                    let mut id = o.reference.instance;
+                    while f.instances[id].source != pc(writer.unwrap()) {
+                        id = f.instances[id].predecessor.as_ref().unwrap().predecessor;
+                    }
+                    assert_eq!(
+                        (instance, index),
+                        (id, 0),
+                        "#64 {path:?} byte {byte} last writer"
+                    );
+                    facts.push(matches);
+                    found = true;
+                    break;
+                }
+            }
+        }
+        assert!(found, "#64 {path:?} byte {byte} missing source");
+    }
+    assert_eq!(
+        read.prefix.check(&E::Bool(true)).unwrap(),
+        SmtResult::Sat,
+        "#64 {path:?} unreachable read"
+    );
+    assert_eq!(
+        read.prefix.check(&neg(all(facts))).unwrap(),
+        SmtResult::Unsat,
+        "#64 {path:?} pc {} incorrect byte sources",
+        o.pc
+    );
+}
+
+fn check_event(f: &Forest, o: &Occurrence, path: &[usize], outcome: Option<bool>, site: Site) {
+    let (slot, ordinal, kind) = site;
+    let g = &o.relation.global;
+    let label = format!("#64 {path:?} {outcome:?} slot {slot}.{ordinal} {kind}");
+    let expected = condition(g, path, outcome);
+    assert_eq!(
+        g.check(&expected).unwrap(),
+        SmtResult::Sat,
+        "{label} unreachable"
+    );
+    let constraints = g.constraints().cloned().collect::<Vec<_>>();
+    assert!(!constraints.is_empty(), "{label} missing constraints");
+    let mut facts = vec![expected, all(constraints)];
+    let mut fields = BTreeMap::new();
+    let z = 8 + usize::from(path.contains(&10));
+    match kind {
+        "helper_call" => {
+            fields.insert("helper_id", u(1, 64));
+            let snapshot = o.helper.as_ref().unwrap();
+            assert_eq!(
+                (snapshot.id, snapshot.arg_width, snapshot.frame_bytes.len()),
+                (1, 64, 512)
+            );
+            facts.push(eq(expr(&snapshot.arguments[0]), u(0x8000, 64)));
+            facts.push(eq(expr(&snapshot.arguments[1]), u(0x10000, 64)));
+            let [arguments] = f.helper_key_projections(o.reference) else {
+                panic!("{label} expected one key")
+            };
+            let (map, k) = arguments.logical_arguments();
+            assert_eq!(
+                arguments
+                    .relation
+                    .global
+                    .check(&neg(all([
+                        eq(expr(map), u(1, 64)),
+                        eq(expr(k), key(g, path))
+                    ])))
+                    .unwrap(),
+                SmtResult::Unsat,
+                "{label} logical arguments"
+            );
+            read_sources(f, o, path);
+        }
+        "map_lookup" => {
+            fields.insert("key", key(g, path));
+            fields.insert("map_id", u(1, 64));
+            fields.insert("hit", u(outcome.unwrap() as u64, 8));
+            read_sources(f, o, path);
+        }
+        "finish" => {
+            fields.insert("action", result(g, path));
+        }
+        _ => {
+            let (offset, width, value) = match slot {
+                0 => (0, 4, u(0x10000, 32)),
+                1 => (
+                    4,
+                    4,
+                    E::Extract(
+                        31,
+                        0,
+                        plus(u(0x10000, 64), input(g, "packet_length")).into(),
+                    ),
+                ),
+                4 | 5 => (slot - 4, 1, x(g, slot - 4)),
+                8 => (4, 1, u(0x33, 8)),
+                15 => (2, 1, u(7, 8)),
+                18 => (3, 1, u(rounds(path) as u64 - 1, 8)),
+                22 => (z, 1, x(g, z)),
+                26 => (0, 4, key(g, path)),
+                28 => (0, 4, input(g, "map_value_0")),
+                30 => (0, 4, plus(input(g, "map_value_0"), u(1, 32))),
+                _ => panic!("{label} unexpected access"),
+            };
+            let interval = o.key.as_ref().unwrap();
+            assert_eq!(interval.width, width, "{label}");
+            match (slot, &interval.object) {
+                (0 | 1, LogicalObject::Context)
+                | (4 | 5 | 8 | 15 | 18 | 22 | 26, LogicalObject::Packet) => (),
+                (
+                    28 | 30,
+                    LogicalObject::MapValue {
+                        id: 1,
+                        business_key,
+                    },
+                ) => {
+                    facts.push(eq(expr(business_key), key(g, path)));
+                    fields.insert("map_id", u(1, 64));
+                    fields.insert("key", key(g, path));
+                }
+                _ => panic!("{label} unexpected object {:?}", interval.object),
+            }
+            facts.push(eq(expr(&interval.start), u(offset as u64, 64)));
+            fields.insert("offset", u(offset as u64, 64));
+            fields.insert("width", u(width.into(), 8));
+            fields.insert("value", value);
+            if kind.ends_with("_read") {
+                read_sources(f, o, path);
+            }
+        }
+    }
+    assert_eq!(
+        o.event
+            .fields
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        fields.keys().copied().collect::<Vec<_>>(),
+        "{label}"
+    );
+    for (name, want) in fields {
+        facts.push(eq(expr(&o.event.fields[name]), want));
+    }
+    if g.check(&neg(all(facts.clone()))).unwrap() != SmtResult::Unsat {
+        for fact in facts {
+            assert_eq!(
+                g.check(&neg(fact.clone())).unwrap(),
+                SmtResult::Unsat,
+                "{label} expected {fact:?}, actual {:?}",
+                o.event.fields
+            );
+        }
+        panic!("{label} unknown joint effect");
+    }
+}
+
+#[test]
+fn t01_end_to_end() {
+    let bytes = elf();
+    let obj = object::File::parse(bytes.as_slice()).unwrap();
+    let start = obj.section_by_name("xdp").unwrap().file_range().unwrap().0;
+    let inference = analyze_xdp(
+        &bytes,
+        &Limits {
+            packet_capacity: 32,
+            ..Limits::default()
+        },
+        None,
+    )
+    .unwrap();
+    let f = &inference.forest;
+    assert!(
+        f.pending.is_empty(),
+        "#64 pending {:?}",
+        f.pending.iter().map(|p| &p.detail).collect::<Vec<_>>()
+    );
+    assert!(f.instances.iter().all(|node| node.fault.is_none()));
+    let mut expected = BTreeMap::<_, BTreeSet<_>>::new();
+    for path in exits() {
+        for j in 1..=path.len() {
+            for site in sites(&path[..j]) {
+                expected
+                    .entry(site.2)
+                    .or_default()
+                    .insert((path[..j].to_vec(), site));
+            }
+        }
+    }
+    let mut queried = BTreeSet::new();
+    let mut complete = BTreeSet::new();
+    for (kind, count, results) in [
+        ("context_read", 2, 2),
+        ("packet_write", 8, 8),
+        ("packet_read", 18, 18),
+        ("helper_call", 8, 8),
+        ("map_lookup", 8, 16),
+        ("map_read", 8, 8),
+        ("map_write", 8, 8),
+        ("finish", 17, 17),
+    ] {
+        let tree = f.query(kind);
+        assert!(tree.pending.is_empty());
+        let mut wanted = expected.remove(kind).unwrap();
+        assert_eq!(
+            (tree.leaves.len(), tree.cases.len()),
+            (count, count),
+            "{kind}"
+        );
+        let mut total = 0;
+        for &leaf in &tree.leaves {
+            let matches = tree.matching_cases(leaf).unwrap();
+            assert!(matches.contains(&leaf));
+            let mut outcomes = BTreeSet::new();
+            let mut identity = None;
+            for &case in matches {
+                assert!(queried.insert(case), "#64 repeated occurrence {case:?}");
+                let o = f.occurrence(case).unwrap();
+                assert_eq!(o.reference, case);
+                assert_eq!(o.event.kind, kind);
+                assert_eq!(o.event.file_offset, start + o.pc);
+                let mut path = vec![0];
+                for step in f.migration_history(case).unwrap() {
+                    let next = (step.edge.target.unwrap() / 8) as usize;
+                    assert_eq!(step.edge, direction(*path.last().unwrap(), next));
+                    path.push(next);
+                }
+                let site = ((o.pc / 8) as usize, o.ordinal, kind);
+                assert_eq!(pc(site.0), o.pc);
+                let id = (path.clone(), site);
+                assert_eq!(identity.get_or_insert(id.clone()), &id);
+                let history = f.history(case).unwrap();
+                // Distinct instances may have identical values and static sites.
+                // Link every history reference to this chain's own event,
+                // including canonical shared request/key prefixes at H.
+                let mut chain = vec![case.instance];
+                while let Some(inlet) = &f.instances[*chain.last().unwrap()].predecessor {
+                    assert!(chain.len() < path.len(), "#64 cyclic history {id:?}");
+                    chain.push(inlet.predecessor);
+                }
+                chain.reverse();
+                assert_eq!(
+                    chain
+                        .iter()
+                        .map(|&i| f.instances[i].source)
+                        .collect::<Vec<_>>(),
+                    path.iter().copied().map(pc).collect::<Vec<_>>(),
+                    "#64 {id:?} predecessor chain"
+                );
+                if kind == "finish" {
+                    assert!(f.instances[case.instance].terminated);
+                    complete.extend(chain.iter().copied());
+                }
+                let mut want_history = vec![];
+                for j in 1..=path.len() {
+                    for (index, s) in sites(&path[..j]).into_iter().enumerate() {
+                        let own = &f.instances[chain[j - 1]].observations[index];
+                        assert_eq!(
+                            history[want_history.len()],
+                            own.reference,
+                            "#64 {id:?} wrong occurrence version"
+                        );
+                        want_history.push((pc(path[j - 1]), pc(s.0), s.1, s.2));
+                        if j == path.len() && s == site {
+                            break;
+                        }
+                    }
+                }
+                assert_eq!(history.last(), Some(&case));
+                assert_eq!(
+                    history
+                        .iter()
+                        .map(|&r| {
+                            let e = f.occurrence(r).unwrap();
+                            (
+                                f.instances[r.instance].source,
+                                e.pc,
+                                e.ordinal,
+                                e.event.kind,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                    want_history,
+                    "#64 {id:?}"
+                );
+                let outcome = if kind == "map_lookup" {
+                    Some(hit(o))
+                } else if path.contains(&21) && path.last() != Some(&21) {
+                    Some(path.contains(&28))
+                } else {
+                    None
+                };
+                for &r in &history {
+                    let e = f.occurrence(r).unwrap();
+                    if e.event.kind == "map_lookup" {
+                        assert_eq!(Some(hit(e)), outcome, "#64 {id:?}");
+                    }
+                }
+                check_event(f, o, &path, outcome, site);
+                assert!(outcomes.insert(outcome));
+                total += 1;
+            }
+            if kind == "map_lookup" {
+                assert_eq!(outcomes, BTreeSet::from([Some(false), Some(true)]));
+            } else {
+                assert_eq!(matches.len(), 1);
+            }
+            assert!(
+                wanted.remove(&identity.unwrap()),
+                "#64 duplicate or extra {kind} {leaf:?}"
+            );
+        }
+        assert!(wanted.is_empty(), "#64 missing {wanted:?}");
+        assert_eq!(total, results);
+        println!("T01 {kind} leaves={} cases={total}", tree.leaves.len());
+    }
+    assert!(expected.is_empty());
+    assert_eq!(
+        complete,
+        (0..f.instances.len()).collect(),
+        "#64 result outside all finish histories"
+    );
+    assert_eq!(
+        queried,
+        f.instances
+            .iter()
+            .flat_map(|n| n.observations.iter().map(|o| o.reference))
+            .collect(),
+        "#64 observations not accounted for by public queries"
+    );
+}

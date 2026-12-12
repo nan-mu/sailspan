@@ -198,7 +198,3 @@ pub fn capture(
         accesses,
     })
 }
-
-#[cfg(test)]
-#[path = "relation/tests.rs"]
-pub(crate) mod tests;

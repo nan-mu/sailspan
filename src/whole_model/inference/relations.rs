@@ -551,3 +551,7 @@ impl Entities {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "t01/query.rs"]
+mod query;
