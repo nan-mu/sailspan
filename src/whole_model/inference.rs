@@ -44,7 +44,9 @@ pub use graph::{
 use relations::Definitions;
 pub(super) use relations::Entities;
 pub(super) use relations::suffix;
-pub use relations::{Expression, GlobalRelation, GlobalSymbol, InputRelation, OutputRelation};
+pub use relations::{
+    BoundOperand, Expression, GlobalRelation, GlobalSymbol, InputRelation, OutputRelation,
+};
 
 // This ABI derives observations from the native trace and needs no slot pair.
 type Evaluator<'a, 'b> = super::Evaluator<'a, 'b, Option<[isla_lib::ir::Name; 2]>>;
@@ -163,6 +165,7 @@ impl OperandInterface {
             .into_iter()
             .flat_map(|relation| relation.cases.values())
             .flat_map(|case| case.inputs.keys().map(|&slot| case.input_operand(slot)))
+            .chain([InputOperand::Provenance])
             .collect();
         let selectors = selector
             .into_iter()
@@ -235,13 +238,17 @@ pub struct ProjectedFactor<'a> {
     pub choice: FactorChoice,
     pub native: &'a NativeExit,
     pub bindings: BTreeMap<Slot, ReachingDefinition>,
+    /// The prior instruction advances the binding environment even when
+    /// there is no new scalar symbol for a copied pointer.
+    pub provenance_from: Option<FactorChoice>,
 }
 
 /// P is an ordered set of native definitions and applicability conditions.
 /// Each factor's private Isla names are scoped by its choice.
 pub struct SourceProjection<'a> {
-    pub i: BTreeSet<Slot>,
-    pub entry_operands: BTreeSet<InputOperand>,
+    /// Complete segment input, including the provenance carried by register
+    /// copies and spills. A numeric Sail slot alone cannot encode authority.
+    pub i: BTreeSet<InputOperand>,
     pub o: BTreeMap<Slot, FactorChoice>,
     pub p: Vec<ProjectedFactor<'a>>,
 }
@@ -296,8 +303,8 @@ impl SourceRelation {
         if path.len() > self.factors.len() {
             return None;
         }
-        let mut i = BTreeSet::new();
-        let mut entry_operands = BTreeSet::new();
+        let mut i = BTreeSet::from([InputOperand::Provenance]);
+        let mut provenance_from = None;
         let mut o: BTreeMap<Slot, FactorChoice> = BTreeMap::new();
         let mut p = Vec::new();
         for (step, &choice) in self.factors.iter().zip(path) {
@@ -317,8 +324,7 @@ impl SourceRelation {
                         (slot.index == Some(operand.register)).then_some(choice)
                     });
                     if pointer_write.is_none() {
-                        i.insert(slot);
-                        entry_operands.insert(input_operand);
+                        i.insert(input_operand);
                     }
                     ReachingDefinition::Lookup {
                         operand,
@@ -327,8 +333,7 @@ impl SourceRelation {
                 } else if let Some(&write) = o.get(&slot) {
                     ReachingDefinition::Write(write)
                 } else {
-                    i.insert(slot);
-                    entry_operands.insert(input_operand);
+                    i.insert(input_operand);
                     ReachingDefinition::Entry
                 };
                 bindings.insert(slot, producer);
@@ -338,22 +343,20 @@ impl SourceRelation {
                 choice,
                 native,
                 bindings,
+                provenance_from,
             });
+            provenance_from = Some(choice);
         }
-        Some(SourceProjection {
-            i,
-            entry_operands,
-            o,
-            p,
-        })
+        Some(SourceProjection { i, o, p })
     }
 
     fn apply<'a>(
         &self,
         evaluator: &mut Evaluator<'a, '_>,
-        input: LocalInput<'a>,
+        mut input: LocalInput<'a>,
         bound: &InputRelation,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
+        input.state.provenance = Some(bound.bindings().ok_or("missing segment bindings")?.clone());
         evaluator.node_steps(
             self.factors
                 .iter()
@@ -1124,6 +1127,13 @@ fn evaluate<'a>(
             forest.composition.boundary_evaluations += 1;
             let operation = &forest.program.migrations[&pc];
             let input = InputRelation::bind_operands(global, &operation.operands, entities)?;
+            let mut local = local;
+            local.state.provenance = Some(
+                input
+                    .bindings()
+                    .ok_or("missing migration bindings")?
+                    .clone(),
+            );
             let written = BTreeSet::new();
             let mut bindings = LocalBindings::default();
             for exit in evaluator.instruction_step(

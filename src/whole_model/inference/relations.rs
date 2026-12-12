@@ -136,18 +136,38 @@ impl GlobalRelation {
     }
 }
 
+/// Values and authority are jointly bound under one global checkpoint.
+pub enum BoundOperand {
+    Value(Arc<Value>),
+    Provenance(Arc<Registers>),
+    /// This potential map operand is inapplicable at entry.
+    NoLookup,
+}
+
 /// One input interface is shared by all exits from the same evaluation. In
 /// particular a source and an observation do not allocate independent inputs.
 pub struct InputRelation {
     pub i: HashSet<Sym>,
     pub global: Arc<GlobalRelation>,
     pub mapping: HashMap<Sym, GlobalSymbol>,
-    /// Operand values on the same global checkpoint. A lookup operand can
-    /// be absent when its base register has no lookup provenance at entry.
-    pub operands: BTreeMap<InputOperand, Option<Arc<Value>>>,
+    pub operands: BTreeMap<InputOperand, BoundOperand>,
 }
 
 impl InputRelation {
+    pub fn operand_value(&self, operand: InputOperand) -> Option<&Value> {
+        match self.operands.get(&operand)? {
+            BoundOperand::Value(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn bindings(&self) -> Option<&Registers> {
+        match self.operands.get(&InputOperand::Provenance)? {
+            BoundOperand::Provenance(bindings) => Some(bindings),
+            _ => None,
+        }
+    }
+
     pub(super) fn bind(global: Arc<GlobalRelation>) -> Arc<Self> {
         Self::with_operands(global, BTreeMap::new())
     }
@@ -162,6 +182,12 @@ impl InputRelation {
             .iter()
             .map(|&operand| {
                 let value = match operand {
+                    InputOperand::Provenance => BoundOperand::Provenance(Arc::clone(
+                        global
+                            .provenance
+                            .as_ref()
+                            .ok_or("missing XDP entry bindings")?,
+                    )),
                     InputOperand::Frame(slot) => {
                         let value = entities
                             .registers
@@ -171,14 +197,15 @@ impl InputRelation {
                             })
                             .and_then(|entity| global.state.get(entity))
                             .ok_or("source operand is absent from its global frame")?;
-                        Some(match slot.index {
+                        BoundOperand::Value(match slot.index {
                             None => Arc::clone(value),
                             Some(_) => Arc::new(slot.select(value)?.clone()),
                         })
                     }
                     InputOperand::Lookup { pointer, .. } => pointer
                         .value(global.provenance.as_deref())
-                        .map(|value| Arc::new(value.clone())),
+                        .map(|value| BoundOperand::Value(Arc::new(value.clone())))
+                        .unwrap_or(BoundOperand::NoLookup),
                 };
                 Ok((operand, value))
             })
@@ -188,7 +215,7 @@ impl InputRelation {
 
     fn with_operands(
         global: Arc<GlobalRelation>,
-        operands: BTreeMap<InputOperand, Option<Arc<Value>>>,
+        operands: BTreeMap<InputOperand, BoundOperand>,
     ) -> Arc<Self> {
         let mapping = global.symbols.clone();
         Arc::new(Self {
@@ -520,7 +547,7 @@ impl Entities {
             }
         }
         state.checkpoint = global.checkpoint.clone();
-        state.provenance = global.provenance.as_deref().cloned();
+        // The source or migration binds provenance through InputRelation.
         Ok(())
     }
 }

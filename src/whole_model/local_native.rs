@@ -183,19 +183,27 @@ impl LookupOperand {
 /// An instruction input's source in a frame version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum InputOperand {
+    /// All register bindings and the persistent stack spill chain at entry.
+    /// This is a structured environment operand, independent of the GPR bits.
+    Provenance,
     Frame(Slot),
-    Lookup { slot: Slot, pointer: LookupOperand },
+    Lookup {
+        slot: Slot,
+        pointer: LookupOperand,
+    },
 }
 
 impl InputOperand {
-    pub fn slot(self) -> Slot {
+    pub fn slot(self) -> Option<Slot> {
         match self {
-            Self::Frame(slot) | Self::Lookup { slot, .. } => slot,
+            Self::Provenance => None,
+            Self::Frame(slot) | Self::Lookup { slot, .. } => Some(slot),
         }
     }
 
     fn inherited(self, written: &BTreeSet<Slot>) -> bool {
         match self {
+            Self::Provenance => false,
             Self::Frame(slot) => !written.contains(&slot),
             Self::Lookup { pointer, .. } => !written
                 .iter()
@@ -718,12 +726,13 @@ impl NativeCase {
                 {
                     reaching
                         .entry
-                        .operands
-                        .get(&operand)
-                        .and_then(Option::as_deref)
+                        .operand_value(operand)
                         .ok_or("selected instruction operand has no reaching entry value")?
                 } else {
                     match operand {
+                        InputOperand::Provenance => {
+                            return Err("structured binding used as a Sail value".into());
+                        }
                         InputOperand::Frame(slot) => slot.read(&input.frame)?,
                         InputOperand::Lookup { pointer, .. } => pointer
                             .value(input.provenance.as_ref())

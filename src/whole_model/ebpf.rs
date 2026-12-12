@@ -315,7 +315,10 @@ pub struct StackWrite {
 }
 
 #[derive(Clone)]
-pub(super) struct Registers {
+/// Joint object bindings at an instruction boundary. A pointer carries its
+/// original lookup key and result through moves, arithmetic and intact spills.
+/// The linked map and read-only relocation identities are fixed for this image.
+pub struct Registers {
     gpr: [Register; 11],
     stack_writes: Option<Arc<StackWrite>>,
     map: Option<(u64, u64)>,
@@ -389,11 +392,11 @@ fn gprs<'a>(shared: &State<'_>, frame: &'a Frame<'_>) -> Result<&'a [Value], Str
 }
 
 impl Registers {
-    pub(super) fn binding(&self, register: usize) -> Option<&Register> {
+    pub fn binding(&self, register: usize) -> Option<&Register> {
         self.gpr.get(register)
     }
 
-    pub(super) fn stack_writes(&self) -> impl Iterator<Item = &StackWrite> {
+    pub fn stack_writes(&self) -> impl Iterator<Item = &StackWrite> {
         std::iter::successors(self.stack_writes.as_deref(), |write| {
             write.previous.as_deref()
         })
