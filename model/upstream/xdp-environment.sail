@@ -15,6 +15,9 @@ register xdp_event2 : xdp_observation
 register xdp_map_keys : vector(256,bits(32))
 register xdp_map_values : vector(256,bits(64))
 register xdp_map_present : vector(256,bits(1))
+// The static Isla adapter binds these vector slots as 33-bit indexed arrays.
+register xdp_hash_base : vector(1,bits(64)) = [0x0000000000000000]
+register xdp_hash_filled : vector(1,bits(64)) = [0x0000000000000000]
 register xdp_map_base : bits(64)
 register xdp_map_values_base : bits(64)
 register xdp_map_id : bits(64)
@@ -202,6 +205,23 @@ function xdp_access_object(addr : bits(64), n : range(1,8), writing : bool,
 function xdp_access(addr : bits(64), n : range(1,8), writing : bool, input : bits(64), word : bits(64)) -> bits(64) =
   xdp_access_object(addr,n,writing,input,word,0x00)
 
+function xdp_lookup_hash(key : bits(32), _base : vector(1,bits(64)), _filled : vector(1,bits(64))) -> bits(64) = {
+  var slot : bits(8) = 0x00;
+  var found : bits(1) = 0b0;
+  foreach (i from 0 to 255) {
+    if i < unsigned(xdp_map_entries) then {
+      let delta : bits(32) = xor_vec(xdp_map_keys[i],key);
+      let nonzero : bits(32) = delta | sub_bits(0x00000000,delta);
+      let hit = xdp_map_present[i] & not_vec(nonzero[31..31]);
+      let mask : bits(8) = sub_bits(0x00,zero_extend(hit));
+      slot = slot | (get_slice_int(8,i,0) & mask);
+      found = found | hit
+    }
+  };
+  if found == 0b1 then xdp_map_values_base + (zero_extend(slot) << 3)
+  else sail_zeros(64)
+}
+
 function xdp_lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
   let handle = site.args[0];
   let key_addr = site.args[1];
@@ -233,25 +253,11 @@ function xdp_lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
   } else key = xdp_access_object(key_addr,4,false,sail_zeros(64),word,obj)[31..0];
   if xdp_event.kind != 0x00 then return(sail_zeros(64));
   xdp_helper_key = key;
-  var ptr : bits(64) = sail_zeros(64);
-  if xdp_map_is_array then {
+  let ptr : bits(64) = if xdp_map_is_array then {
     if unsigned(key) < unsigned(xdp_map_entries) then
-      ptr = xdp_map_values_base + (zero_extend(key) << 3)
-  } else {
-    var slot : bits(8) = 0x00;
-    var found : bits(1) = 0b0;
-    foreach (i from 0 to 255) {
-      if i < unsigned(xdp_map_entries) then {
-        let delta : bits(32) = xor_vec(xdp_map_keys[i],key);
-        let nonzero : bits(32) = delta | sub_bits(0x00000000,delta);
-        let hit = xdp_map_present[i] & not_vec(nonzero[31..31]);
-        let mask : bits(8) = sub_bits(0x00,zero_extend(hit));
-        slot = slot | (get_slice_int(8,i,0) & mask);
-        found = found | hit
-      }
-    };
-    if found == 0b1 then ptr = xdp_map_values_base + (zero_extend(slot) << 3)
-  };
+      xdp_map_values_base + (zero_extend(key) << 3)
+    else sail_zeros(64)
+  } else xdp_lookup_hash(key,xdp_hash_base,xdp_hash_filled);
   xdp_last_map_ptr = ptr;
   xdp_last_map_key = key;
   xdp_event2 = struct {kind = 0x07, offset = sail_zeros(64),

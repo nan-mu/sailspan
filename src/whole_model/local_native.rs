@@ -14,7 +14,7 @@ use isla_lib::{
 };
 
 use super::*;
-use crate::whole_model::{ebpf, storage};
+use crate::whole_model::{ebpf, maps, storage};
 
 /// One formal location in the Sail register ABI. Arrays describe storage
 /// values before or after their guarded native Select/Store operations.
@@ -262,7 +262,6 @@ impl NativeCase {
             if tag != 3 {
                 arrays.extend([("xdp_stack", 8), ("xdp_stack_initialized", 1)]);
             }
-            arrays.extend([("xdp_map_keys", 32), ("xdp_map_present", 1)]);
         }
         for (register, width) in arrays {
             let register = name(shared, register)?;
@@ -270,6 +269,18 @@ impl NativeCase {
             frame
                 .regs_mut()
                 .assign(register, declare(register, None, width, ty), shared);
+        }
+        if word as u8 == 0x85
+            && reg(template, name(shared, "xdp_map_is_array")?) == Some(&Value::Bool(false))
+            && reg(template, name(shared, "xdp_map_entries")?)
+                .and_then(as_u64)
+                .is_some_and(|size| size != 0)
+        {
+            for register in ["xdp_hash_base", "xdp_hash_filled"] {
+                let register = name(shared, register)?;
+                let array = declare(register, None, 64, maps::hash_index_type());
+                frame.regs_mut().assign(register, array, shared);
+            }
         }
         let scalars: &[(&str, u32)] = match tag {
             1 | 2 => &[("xdp_len", 64)],

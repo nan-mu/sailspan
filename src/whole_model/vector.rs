@@ -5,7 +5,7 @@ use isla_lib::{
     bitvector::b129::B129,
     error::ExecError,
     executor::LocalFrame,
-    ir::{Def, Instr, Name, Ty, Val},
+    ir::{Def, Instr, Name, Symtab, Ty, Val},
     primop::vector_update,
     primop_util::{smt_i128, smt_value},
     smt::{
@@ -100,6 +100,54 @@ pub(super) fn install(
             }
         }
     }
+}
+
+/// Only the fixed XDP relation uses the entry's business-key index. The
+/// unmodified Sail call remains the physical lookup for direct execution.
+pub(super) fn install_hash_lookup(
+    defs: &mut [Def<Name, B129>],
+    symbols: &Symtab<'_>,
+) -> Result<(), String> {
+    let lookup = symbols
+        .get("zxdp_lookup_hash")
+        .ok_or("model lacks xdp_lookup_hash")?;
+    for def in defs {
+        if let Def::Fn(_, _, instructions) = def {
+            for instruction in instructions {
+                if let Instr::Call(dst, _, id, args, loc) = instruction
+                    && *id == lookup
+                    && args.len() == 3
+                {
+                    *instruction =
+                        Instr::PrimopVariadic(dst.clone(), hash_lookup, args.clone(), *loc);
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Err("model lacks the XDP hash lookup call".into())
+}
+
+fn hash_lookup(
+    args: Vec<Val<B129>>,
+    solver: &mut Solver<B129>,
+    _frame: &mut LocalFrame<B129>,
+    loc: SourceLoc,
+) -> Result<Val<B129>, ExecError> {
+    let [key, Val::Symbolic(base), Val::Symbolic(filled)] = args.as_slice() else {
+        return Err(ExecError::Type(
+            "expected the XDP hash index and key".into(),
+            loc,
+        ));
+    };
+    let key = crate::relation::value_smt(key).map_err(|err| ExecError::Type(err, loc))?;
+    let index = Box::new(Exp::Concat(Box::new(bits64(1, 1)), Box::new(key)));
+    let original = Exp::Select(Box::new(Exp::Var(*base)), index.clone());
+    let updated = Exp::Select(Box::new(Exp::Var(*filled)), index);
+    Ok(Val::Symbolic(solver.define_const(
+        Exp::Bvxor(Box::new(updated), Box::new(original)),
+        loc,
+    )))
 }
 
 fn formal_index(index: &Val<B129>, loc: SourceLoc) -> Result<Box<Exp<Sym>>, ExecError> {

@@ -49,6 +49,8 @@ pub(super) static XDP_INTERFACE: SailInterface = SailInterface {
         "xdp_map_keys",
         "xdp_map_values",
         "xdp_map_present",
+        "xdp_hash_base",
+        "xdp_hash_filled",
         "xdp_map_base",
         "xdp_map_values_base",
         "xdp_map_entries",

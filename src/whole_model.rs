@@ -508,6 +508,9 @@ fn with_initial<T>(
         matches!(mode, InitialMode::VectorBranches),
         &storage,
     );
+    if matches!(mode, InitialMode::VectorBranches) {
+        vector::install_hash_lookup(&mut defs, &symbols)?;
+    }
     pmp::install(&mut defs, &symbols);
     if matches!(mode, InitialMode::VectorJit | InitialMode::RankedJit) {
         jit::install_access_trace(&mut defs, &mut symbols)?;
