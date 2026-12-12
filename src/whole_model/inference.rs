@@ -24,6 +24,9 @@ use crate::{
 
 #[path = "inference/graph.rs"]
 mod graph;
+#[path = "inference/origins.rs"]
+mod origins;
+pub use origins::{ByteSource, ReadHistory};
 #[path = "inference/relations.rs"]
 mod relations;
 #[cfg(test)]
@@ -932,7 +935,12 @@ fn bind_exit<'a>(
                 &mut bindings.definitions,
                 input,
                 &local.snapshot,
-                local.event.fields.values(),
+                local.event.fields.values().chain(
+                    local
+                        .helper
+                        .iter()
+                        .flat_map(|site| site.arguments.iter().chain(&site.frame_bytes)),
+                ),
             )
             .map_err(|detail| {
                 failed_prefix = Some((

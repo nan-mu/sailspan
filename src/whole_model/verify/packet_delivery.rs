@@ -57,7 +57,7 @@ fn project_path(
     let mut effects = Vec::new();
     for event in prefix {
         match event.kind.as_str() {
-            "packet_write" | "map_read" => (),
+            "packet_write" | "packet_read" | "context_read" | "rodata_read" | "map_read" => (),
             "helper_call" | "map_lookup" | "map_write" | "context_write" => {
                 effects.push(event.clone())
             }

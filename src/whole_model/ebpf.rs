@@ -464,6 +464,13 @@ impl Registers {
         lookup_hit: Option<bool>,
         checkpoint: &Checkpoint<B129>,
     ) -> Result<(Vec<Advance>, Option<BoundAccess>), String> {
+        // A single XDP frame is anchored to its entry R10 throughout.
+        if gprs(shared, before)?[10] != gprs(shared, after)?[10] {
+            return Err(format!(
+                "instruction at {:#x} changed the XDP frame pointer",
+                step.address
+            ));
+        }
         let mut next = self.clone();
         let opcode = step.word as u8;
         let dst = ((step.word >> 8) & 0xf) as usize;

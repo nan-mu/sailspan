@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use isla_lib::{
     bitvector::b129::B129,
-    executor::TaskState,
+    executor::{TaskState, freeze_frame, unfreeze_frame},
     ir::Name,
     smt::{self, Checkpoint, Event, SmtResult, Solver},
     source_loc::SourceLoc,
@@ -538,14 +538,14 @@ impl<'a> Evaluator<'a, '_> {
         let mut consume = |outcome: Result<(Value, Frame<'a>), String>,
                            solver: &mut Solver<B129>,
                            formal: Option<(&native::NativeExit, &native::PrefixCheckpoints)>|
-         -> Result<Option<LocalOutput<'a>>, String> {
+         -> Result<Vec<LocalOutput<'a>>, String> {
             let status = if fresh_domains::extends_sat(&prefix, solver.trace()) {
                 SmtResult::Sat
             } else {
                 solver.check_sat(SourceLoc::unknown())
             };
             if status == SmtResult::Unsat {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             let checkpoint = smt::checkpoint(solver);
             let trace = if let Some((exit, checkpoints)) = formal {
@@ -569,7 +569,7 @@ impl<'a> Evaluator<'a, '_> {
                     let events = inference::suffix(state.checkpoint(), &checkpoint)?;
                     *prefix = Some(Box::new(self.relation_state(state, &events)));
                 }
-                Ok(Some(output))
+                Ok(vec![output])
             };
             if status == SmtResult::Unknown {
                 let detail = outcome.as_ref().err().map_or_else(
@@ -719,58 +719,96 @@ impl<'a> Evaluator<'a, '_> {
                 };
                 (Vec::new(), Vec::new(), status != 0, fault)
             };
-            let (provenance, access) = match &prepared {
-                Some((provenance, _)) if fault.is_some() => (Some((*provenance).clone()), None),
-                Some((provenance, prepared)) => match provenance.advance(
-                    prepared,
-                    self.shared,
-                    &input.state.frame,
-                    &frame,
-                    location,
-                    trace.memory.as_ref(),
-                    trace.lookup_hit,
-                    solver,
-                ) {
-                    Ok((next, access)) => (Some(next), access),
-                    Err(detail) => return fail(detail, checkpoint, &input.state),
-                },
-                None => (None, None),
+            let (branches, access) = match &prepared {
+                Some((provenance, prepared)) if fault.is_none() => {
+                    match provenance.advance(
+                        prepared,
+                        self.shared,
+                        &input.state.frame,
+                        &frame,
+                        location,
+                        trace.memory.as_ref(),
+                        trace.lookup_hit,
+                        &checkpoint,
+                    ) {
+                        Ok((branches, access)) => (
+                            branches
+                                .into_iter()
+                                .map(|branch| {
+                                    (branch.checkpoint, Some(branch.registers), branch.unresolved)
+                                })
+                                .collect::<Vec<_>>(),
+                            access,
+                        ),
+                        Err(detail) => return fail(detail, checkpoint, &input.state),
+                    }
+                }
+                _ => (
+                    vec![(checkpoint, input.state.provenance.clone(), None)],
+                    None,
+                ),
             };
-            let transfer = if terminal {
-                let packet_exit = match &self.packet {
-                    Some(packet) => match packet.capture(&frame) {
-                        Ok(exit) => Some(exit),
-                        Err(error) => return fail(error, checkpoint, &input.state),
-                    },
-                    _ => None,
+            let mut results = Vec::with_capacity(branches.len());
+            let mut last_frame = Some(frame);
+            let count = branches.len();
+            for (index, (checkpoint, provenance, unresolved)) in branches.into_iter().enumerate() {
+                let frame = if index + 1 == count {
+                    last_frame.take().unwrap()
+                } else {
+                    unfreeze_frame(&freeze_frame(last_frame.as_ref().unwrap()))
                 };
-                Transfer::Terminate {
-                    checkpoint,
-                    frame: Box::new(frame),
-                    packet_exit,
-                    provenance,
-                    fault,
-                }
-            } else {
-                let target = reg(&frame, self.pc).and_then(as_u64);
-                let mut state = MachineState::reachable(frame, checkpoint);
-                state.provenance = provenance;
-                Transfer::Continue {
-                    state: Box::new(state),
-                    target,
-                }
-            };
-            Ok(Some(LocalOutput {
-                transfer,
-                observations,
-                records: trace.records,
-                helper_calls,
-                accesses: access.into_iter().collect(),
-                factors: Vec::new(),
-                attempted_factor: None,
-                consumed_steps: 1,
-                location,
-            }))
+                let transfer = if let Some(detail) = unresolved {
+                    // The load retired. Only the feasibility of this provenance
+                    // case is unknown. Preserve the post-load register file.
+                    Transfer::Unresolved {
+                        detail,
+                        checkpoint,
+                        prefix: Some(Box::new(RelationState {
+                            entities: self
+                                .inference_interface
+                                .ok_or("load without interface")?
+                                .snapshot(&frame),
+                            provenance,
+                        })),
+                        helper_attempt: None,
+                    }
+                } else if terminal {
+                    let packet_exit = match &self.packet {
+                        Some(packet) => match packet.capture(&frame) {
+                            Ok(exit) => Some(exit),
+                            Err(error) => return fail(error, checkpoint, &input.state),
+                        },
+                        _ => None,
+                    };
+                    Transfer::Terminate {
+                        checkpoint,
+                        frame: Box::new(frame),
+                        packet_exit,
+                        provenance,
+                        fault: fault.clone(),
+                    }
+                } else {
+                    let target = reg(&frame, self.pc).and_then(as_u64);
+                    let mut state = MachineState::reachable(frame, checkpoint);
+                    state.provenance = provenance;
+                    Transfer::Continue {
+                        state: Box::new(state),
+                        target,
+                    }
+                };
+                results.push(LocalOutput {
+                    transfer,
+                    observations: observations.clone(),
+                    records: trace.records.clone(),
+                    helper_calls: helper_calls.clone(),
+                    accesses: access.iter().cloned().collect(),
+                    factors: Vec::new(),
+                    attempted_factor: None,
+                    consumed_steps: 1,
+                    location,
+                });
+            }
+            Ok(results)
         };
         let (outcomes, replay) = match compiled {
             Some(compiled) => {
@@ -795,7 +833,7 @@ impl<'a> Evaluator<'a, '_> {
                             ),
                         };
                         consume(outcome, solver, Some((exit, checkpoints))).map(|mut output| {
-                            if let Some(output) = &mut output {
+                            for output in &mut output {
                                 if finished {
                                     output.factors.push(factor);
                                 } else {
@@ -824,8 +862,10 @@ impl<'a> Evaluator<'a, '_> {
         };
         let mut exits = outcomes
             .into_iter()
-            .filter_map(Result::transpose)
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
         if let Some((case, checkpoints)) = replay
             && !checkpoints.is_empty()
         {
@@ -1029,8 +1069,11 @@ impl<'a> Evaluator<'a, '_> {
                         value,
                     )?;
                     fields.insert("helper_id".into(), bv(site.id, 64));
-                    for (index, value) in site.arguments.iter().enumerate() {
-                        fields.insert(format!("r{}", index + 1), value.clone());
+                    // Physical argument slots stay on the snapshot. Only the
+                    // helper identity and logical arguments enter comparison.
+                    let source = (self.image.instructions[&pc].word >> 12) & 0xf;
+                    if source == 2 {
+                        fields.insert("btf".into(), bv(1, 1));
                     }
                     helper = Some(site);
                 }
@@ -1098,17 +1141,6 @@ pub(super) fn compose<'a>(
     image: &Image,
     limits: &Limits,
     inputs: &Inputs,
-    traversal: Traversal,
-    initial: MachineState<'a>,
-) -> Result<CapturedExecution, String> {
-    compose_recording(shared, image, limits, inputs, traversal, initial).map(|(capture, _)| capture)
-}
-
-pub(super) fn compose_recording<'a>(
-    shared: &State<'a>,
-    image: &Image,
-    limits: &Limits,
-    inputs: &Inputs,
     Traversal {
         isa,
         pc,
@@ -1116,8 +1148,7 @@ pub(super) fn compose_recording<'a>(
         record_regions,
     }: Traversal,
     initial: MachineState<'a>,
-) -> Result<(CapturedExecution, Vec<Vec<BoundAccess>>), String> {
-    let record_accesses = initial.provenance.is_some();
+) -> Result<CapturedExecution, String> {
     let mut evaluator = Evaluator {
         shared,
         image,
@@ -1143,14 +1174,11 @@ pub(super) fn compose_recording<'a>(
         Vec::new(),
         Vec::new(),
         Vec::new(),
-        Vec::new(),
         None,
     )]);
     let mut capture = CapturedExecution::default();
-    let mut completed_accesses = Vec::new();
     let execution = &mut capture.execution;
-    while let Some((address, input, prefix, calls, mut regions, accesses, predecessor)) =
-        pending.pop_front()
+    while let Some((address, input, prefix, calls, mut regions, predecessor)) = pending.pop_front()
     {
         if record_regions {
             regions.push(address);
@@ -1189,8 +1217,6 @@ pub(super) fn compose_recording<'a>(
             observations.extend(output.observations);
             let mut helper_calls = calls.clone();
             helper_calls.extend(output.helper_calls);
-            let mut path_accesses = accesses.clone();
-            path_accesses.extend(output.accesses);
             match output.transfer {
                 Transfer::Continue {
                     state,
@@ -1204,7 +1230,6 @@ pub(super) fn compose_recording<'a>(
                     observations,
                     helper_calls,
                     path_regions,
-                    path_accesses,
                     Some(output.location),
                 )),
                 Transfer::Continue {
@@ -1229,9 +1254,6 @@ pub(super) fn compose_recording<'a>(
                         regions: path_regions,
                         packet_exit,
                     });
-                    if record_accesses {
-                        completed_accesses.push(path_accesses);
-                    }
                 }
                 Transfer::Unresolved {
                     detail, checkpoint, ..
@@ -1244,7 +1266,7 @@ pub(super) fn compose_recording<'a>(
         }
     }
     execution.composition.machine_steps = limits.max_paths - evaluator.remaining_expansions;
-    Ok((capture, completed_accesses))
+    Ok(capture)
 }
 
 #[cfg(test)]

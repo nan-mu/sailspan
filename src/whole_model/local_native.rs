@@ -201,7 +201,9 @@ impl NativeRelation {
     ) -> Result<Arc<Self>, String> {
         use ebpf::{Direction, ObjectId::*};
         let objects: &[ebpf::ObjectId] = match selector {
-            Some(rule) if rule.direction == Direction::LookupKey => &[Packet, Stack, ReadOnly],
+            Some(rule) if rule.direction == Direction::LookupKey => {
+                &[Packet, Stack, ReadOnly, MapValue(0)]
+            }
             Some(_) => &[Packet, Context, Stack, ReadOnly, MapValue(0)],
             None => &[],
         };

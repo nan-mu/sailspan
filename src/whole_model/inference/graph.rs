@@ -147,7 +147,7 @@ fn flow(pc: Address, word: u64) -> Flow {
     match opcode {
         0x05 => Flow::Jump(relative(off)),
         0x06 => Flow::Jump(relative(i64::from((word >> 32) as i32))),
-        0x85 if (word >> 12) & 0xf == 0 => Flow::Sequential,
+        0x85 if matches!((word >> 12) & 0xf, 0 | 2) => Flow::Sequential,
         0x95 => Flow::Exit,
         _ if matches!(opcode >> 4, 1..=7 | 10..=13) => Flow::Compare(relative(off)),
         _ => Flow::Unresolved,

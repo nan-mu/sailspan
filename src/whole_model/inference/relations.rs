@@ -16,9 +16,11 @@ use isla_lib::{
 use super::{
     BoundAccess, Frame, InputOperand, MachineState, NativeObservation, OperandInterface,
     SailInterface, State, Value,
-    ebpf::{Registers, StackWrite},
-    fresh_domains, name, reg,
+    ebpf::{PointerOrigin, Registers, StackWrite},
+    fresh_domains, reg,
 };
+
+use crate::model::name;
 
 pub type Expression = Exp<Sym>;
 
@@ -198,9 +200,9 @@ impl InputRelation {
     }
 }
 
-/// Output definitions and guards are the actual Isla suffix. P expands local
-/// definitions until only input symbols remain. Constants are carried by the
-/// state update or observation value, with no artificial output variable.
+/// Each expression in P is evaluated under the ordered Isla definitions.
+/// Keep intermediate names bound once, including shared memory versions.
+/// Constants stay in the corresponding state value or observation.
 #[derive(Clone)]
 pub struct OutputRelation {
     pub o: HashSet<Sym>,
@@ -309,6 +311,7 @@ impl OutputRelation {
         let mut definitions = Vec::new();
         let mut guards = Vec::new();
         let mut expressions = HashMap::new();
+        let mut closed = HashSet::new();
         for &event in events.iter().rev() {
             let Event::Smt(def, ..) = event else { continue };
             if let Some(native) = symbol(event) {
@@ -325,7 +328,14 @@ impl OutputRelation {
             match def {
                 Def::Assert(guard) => guards.push(guard.clone()),
                 Def::DefineConst(output, expression) => {
-                    expressions.insert(*output, expression);
+                    if expression
+                        .variables()
+                        .iter()
+                        .all(|v| input.i.contains(v) || closed.contains(v))
+                    {
+                        closed.insert(*output);
+                        expressions.insert(*output, expression);
+                    }
                 }
                 _ => {}
             }
@@ -359,10 +369,12 @@ impl OutputRelation {
                 if input.i.contains(&native) {
                     continue;
                 }
+                let expression = expressions.get(&native).ok_or_else(|| {
+                    format!("Sail output {native} has no definition over the local input")
+                })?;
                 o.insert(native);
-                expand(native, &input.i, &expressions, &mut p)?;
+                p.insert(native, (*expression).clone());
             }
-            p.retain(|output, _| o.contains(output));
         }
         let global = Arc::new(GlobalRelation {
             original: Arc::clone(&input.global.original),
@@ -386,38 +398,16 @@ impl OutputRelation {
 }
 
 fn access_values(access: &BoundAccess) -> impl Iterator<Item = &Value> {
+    let lookup = match access.origin.as_ref() {
+        PointerOrigin::Lookup { key, result, .. } => Some([key, result]),
+        _ => None,
+    };
     [&access.base, &access.offset]
         .into_iter()
+        .chain(lookup.into_iter().flatten())
         .chain(access.data.iter())
         .chain(access.key.iter())
         .chain(access.variable_offset.iter().map(|term| &term.operand))
-}
-
-fn expand(
-    id: Sym,
-    inputs: &HashSet<Sym>,
-    definitions: &HashMap<Sym, &Expression>,
-    expanded: &mut HashMap<Sym, Expression>,
-) -> Result<(), String> {
-    if inputs.contains(&id) || expanded.contains_key(&id) {
-        return Ok(());
-    }
-    let mut expression = (*definitions
-        .get(&id)
-        .ok_or_else(|| format!("Sail output {id} has no definition over the local input"))?)
-    .clone();
-    for raw in expression.variables() {
-        expand(raw, inputs, definitions, expanded)?;
-    }
-    expression.modify(&mut |exp| {
-        if let Exp::Var(symbol) = exp
-            && let Some(definition) = expanded.get(symbol)
-        {
-            *exp = definition.clone();
-        }
-    });
-    expanded.insert(id, expression);
-    Ok(())
 }
 
 fn symbol(event: &Event<B129>) -> Option<Sym> {

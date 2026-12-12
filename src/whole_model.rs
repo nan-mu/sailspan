@@ -346,6 +346,17 @@ fn execute_inner(
             "model packet capacity is at most {MAX_PACKET_LENGTH} bytes"
         ));
     }
+    if ir == ebpf::IR {
+        return execute_typed_recording(
+            machine,
+            binding,
+            limits,
+            concrete,
+            layout,
+            matches!(profile, ExecutionProfile::PacketDelivery),
+        )
+        .map(|(capture, _)| capture);
+    }
     let image = checked_image(machine, binding, limits, layout)?;
     let (mut capture, pins) = with_initial(
         ir,
@@ -386,7 +397,8 @@ fn execute_typed(
     limits: &Limits,
     concrete: Option<&BTreeMap<String, u64>>,
 ) -> Result<ebpf::TypedExecution, String> {
-    let (capture, accesses) = execute_typed_recording(machine, binding, limits, concrete, false)?;
+    let (capture, accesses) =
+        execute_typed_recording(machine, binding, limits, concrete, None, false)?;
     Ok(ebpf::TypedExecution {
         execution: capture.execution,
         accesses,
@@ -398,6 +410,7 @@ fn execute_typed_recording(
     binding: &Binding,
     limits: &Limits,
     concrete: Option<&BTreeMap<String, u64>>,
+    layout: Option<&str>,
     capture_packet: bool,
 ) -> Result<(CapturedExecution, Vec<Vec<ebpf::BoundAccess>>), String> {
     std::panic::catch_unwind(|| {
@@ -406,7 +419,7 @@ fn execute_typed_recording(
                 "model packet capacity is at most {MAX_PACKET_LENGTH} bytes"
             ));
         }
-        let image = checked_image(machine, binding, limits, None)?;
+        let image = checked_image(machine, binding, limits, layout)?;
         let ((mut capture, accesses), pins) = with_initial(
             ebpf::IR,
             &image,

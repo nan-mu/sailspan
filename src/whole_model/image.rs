@@ -272,6 +272,9 @@ impl Image {
                     .collect::<Vec<_>>()
                     .join(", ");
                 unresolved = Some(format!("unresolved ELF binding for {names}"));
+            } else if word & 0xf0ff == 0x1018 {
+                // Only a linked pseudo LDDW conveys authority over this map.
+                unresolved = Some("pseudo map handle has no ELF relocation".into());
             }
             instructions.insert(
                 pc,
