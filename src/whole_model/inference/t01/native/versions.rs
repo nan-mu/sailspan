@@ -238,32 +238,17 @@ fn call(forest: &Forest, node: &Instance, label: &str, stack: bool, c: usize, wr
         ]
     );
     let global = &request.relation.global;
-    let site = request.helper.as_ref().unwrap();
-    assert_eq!(
-        (site.id, site.arg_width, site.frame_base, site.frame_top),
-        (1, 64, 0x3e00, 0x4000)
-    );
-    assert_eq!(
-        site.arguments,
-        [0x8000, 0x10000, 0, 0, 0].map(|n| bv(n, 64)),
-        "#94 {label} R1-R5"
-    );
-    assert_eq!(site.arguments.as_slice(), &regs(global)[1..6]);
-    assert_eq!(regs(global)[10], bv(0x4000, 64));
-    let [map, packet, a3, a4, a5, fp] = site.register_bindings.as_ref().unwrap();
-    assert!(matches!(map, Register::Map(1)), "#94 {label} R1");
+    assert_eq!(request.event.fields["helper_id"], bv(1, 64));
+    same(global, label, &regs(global)[1], &bv(0x8000, 64));
+    same(global, label, &regs(global)[2], &bv(0x10000, 64));
     assert!(
-        [a3, a4, a5]
-            .iter()
-            .all(|a| matches!(a, Register::Scalar(None)))
+        matches!(global.register_binding(1), Some(Register::Map(1))),
+        "#94 {label} R1"
     );
-    let (Register::Pointer(packet), Register::Pointer(fp)) = (packet, fp) else {
-        panic!("#94 {label} R2, R10")
+    let Some(Register::Pointer(packet)) = global.register_binding(2) else {
+        panic!("#94 {label} R2")
     };
-    assert_eq!(
-        (packet.object, fp.object),
-        (ObjectId::Packet, ObjectId::Stack)
-    );
+    assert_eq!(packet.object, ObjectId::Packet);
     assert!(matches!(
         packet.origin.as_ref(),
         PointerOrigin::ContextField {
@@ -271,46 +256,8 @@ fn call(forest: &Forest, node: &Instance, label: &str, stack: bool, c: usize, wr
             offset: 0
         }
     ));
-    assert!(matches!(
-        fp.origin.as_ref(),
-        PointerOrigin::EntryRegister(10)
-    ));
-    for pointer in [packet, fp] {
-        assert_eq!(pointer.constant, 0);
-        assert!(pointer.terms.is_empty() && !pointer.packet_end);
-    }
-    let init = global.stack_frame_initialized().unwrap();
-    assert_eq!((site.frame_bytes.len(), init.len()), (512, 512));
-    if let Some(snapshot) = &site.frame_initialized {
-        assert_eq!(snapshot, init);
-    }
-    for (index, byte) in site.frame_bytes.iter().enumerate() {
-        let written = stack && index == 511;
-        same(
-            global,
-            &format!("{label} stack[{index}]"),
-            byte,
-            &bv(if written { 7 } else { 0 }, 8),
-        );
-        same(
-            global,
-            &format!("{label} initialized[{index}]"),
-            &init[index],
-            &bv(u64::from(written), 1),
-        );
-    }
-    let stack_writes = global.stack_writes().collect::<Vec<_>>();
-    assert_eq!(
-        stack_writes.len(),
-        usize::from(stack),
-        "#94 {label} private history"
-    );
-    if stack {
-        let write = stack_writes[0];
-        assert_eq!((write.instruction, write.width), (pc(15), 1));
-        same(global, label, &write.offset, &bv(u64::MAX, 64));
-        same(global, label, &write.data, &bv(7, 8));
-    }
+    assert_eq!(packet.constant, 0);
+    assert!(packet.terms.is_empty() && !packet.packet_end);
     let projected = forest.helper_key_projections(request.reference).unwrap();
     let [key] = projected else {
         panic!("#94 {label} key projections")
@@ -320,11 +267,38 @@ fn call(forest: &Forest, node: &Instance, label: &str, stack: bool, c: usize, wr
     assert_eq!(key.read.key.object, LogicalObject::Packet);
     assert_eq!(key.read.key.width, 4);
     same(prefix, label, &key.read.key.start, &bv(0, 64));
-    assert!(request.helper_read.is_none());
-    for observation in [read, lookup] {
-        let actual = observation.helper_read.as_ref().unwrap();
-        assert_eq!(actual.key, key.read.key);
-        assert_eq!(actual.value, key.read.value);
+    assert_eq!(read.key.as_ref(), Some(&key.read.key));
+    assert_eq!(read.event.fields["value"], key.read.value);
+    assert_eq!(lookup.event.fields["key"], key.read.value);
+    assert_eq!(lookup.event.fields["map_id"], key.map_id);
+
+    let output = &node.output.global;
+    let result = &regs(output)[0];
+    same(output, label, result, &output.state[PTR.0]);
+    same(output, label, &output.state[KEY.0], &key.read.value);
+    if lookup.event.fields["hit"] == bv(1, 8) {
+        let Some(Register::Pointer(pointer)) = output.register_binding(0) else {
+            panic!("#94 {label} missing return binding")
+        };
+        assert_eq!(pointer.object, ObjectId::MapValue(1));
+        let PointerOrigin::Lookup {
+            instruction,
+            key: captured,
+            result: address,
+        } = pointer.origin.as_ref()
+        else {
+            panic!("#94 {label} missing lookup origin")
+        };
+        assert_eq!(*instruction, request.pc);
+        same(output, label, captured, &key.read.value);
+        same(output, label, address, result);
+        same(output, label, result, &bv(0x9000, 64));
+    } else {
+        assert!(matches!(
+            output.register_binding(0),
+            Some(Register::Scalar(Some(0)))
+        ));
+        same(output, label, result, &bv(0, 64));
     }
     let history = forest.read_history(request.reference).unwrap();
     let [history] = history.as_slice() else {
@@ -636,4 +610,108 @@ pub(super) fn check(forest: &Forest, slots: &Slots) {
     }
     assert_eq!(calls.len(), 16, "#94 call paths {calls:?}");
     assert!(calls.iter().all(|(_, n, _)| *n <= 3));
+}
+
+// On a hit, use an alias of the returned pointer as a second lookup's key
+// buffer after the value update. The buffer's identity is the first key,
+// while its new contents are the second key.
+#[test]
+fn lookup_reads_the_updated_value_through_an_alias() {
+    let (mut image, binding, limits) = loaded();
+    let load_map = image.instructions[&pc(24)].word;
+    let set = |image: &mut Image, slot, word| {
+        image.instructions.get_mut(&pc(slot)).unwrap().word = word;
+    };
+    // Redirect the miss to S. Replace R by R2 = R0, load map, lookup.
+    set(&mut image, 27, WORDS[27] + (4 << 16));
+    set(&mut image, 31, WORDS[23] & !(15 << 12));
+    set(&mut image, 32, load_map);
+    image.instructions.remove(&pc(33));
+    set(&mut image, 34, WORDS[26]);
+    let pins = BTreeMap::from([
+        ("packet_length".to_owned(), 16),
+        ("packet_0".to_owned(), 0),
+        ("packet_1".to_owned(), 1),
+    ]);
+    let graph = SourceGraph::build(&image);
+    let f = analyze_linked(&graph, &image, &binding, &limits, Some(&pins)).unwrap();
+    assert!(
+        f.pending.is_empty(),
+        "{:?}",
+        f.pending.iter().map(|p| &p.detail).collect::<Vec<_>>()
+    );
+    let calls = f.query_where(|_, o| o.pc == pc(34) && o.event.kind == "helper_call");
+    let [call] = calls.leaves[..] else {
+        panic!("second lookup requires a hit")
+    };
+    let [projection] = f.helper_key_projections(call).unwrap() else {
+        panic!("missing map-backed key")
+    };
+    let g = &projection.relation.global;
+    let LogicalObject::MapValue {
+        id: 1,
+        business_key,
+    } = &projection.read.key.object
+    else {
+        panic!("missing first lookup binding")
+    };
+    let first = oracle::key(g, &[0, 4, 10, 15, 21]);
+    let second = oracle::plus(oracle::input(g, "map_value_0"), oracle::u(1, 32));
+    let facts = oracle::all([
+        oracle::eq(oracle::expr(business_key), first.clone()),
+        oracle::eq(oracle::input(g, "map_key_0"), first.clone()),
+        oracle::eq(oracle::input(g, "map_present_0"), oracle::u(1, 1)),
+        oracle::eq(oracle::expr(&projection.read.value), second.clone()),
+    ]);
+    assert_eq!(g.check(&oracle::neg(facts)).unwrap(), SmtResult::Unsat);
+    let alias = oracle::eq(first, second.clone());
+    assert_eq!(g.check(&alias).unwrap(), SmtResult::Sat);
+    assert_eq!(
+        g.check(&oracle::neg(alias.clone())).unwrap(),
+        SmtResult::Sat
+    );
+
+    // Only the original key is present. The second lookup hits exactly
+    // when the updated contents of the buffer equal that key.
+    let results = f.query_where(|_, o| o.pc == pc(34) && o.event.kind == "map_lookup");
+    let mut outcomes = BTreeSet::new();
+    for result in results.cases.into_iter().flatten() {
+        let lookup = f.occurrence(result).unwrap();
+        let hit = lookup.event.fields["hit"] == bv(1, 8);
+        assert!(outcomes.insert(hit));
+        let facts = oracle::all([
+            oracle::eq(oracle::expr(&lookup.event.fields["key"]), second.clone()),
+            if hit {
+                alias.clone()
+            } else {
+                oracle::neg(alias.clone())
+            },
+        ]);
+        let output = &lookup.relation.global;
+        assert_eq!(output.check(&facts).unwrap(), SmtResult::Sat);
+        assert_eq!(output.check(&oracle::neg(facts)).unwrap(), SmtResult::Unsat);
+    }
+    assert_eq!(outcomes.len(), 2);
+    let reads = f.read_history(call).unwrap();
+    let [read] = reads.as_slice() else {
+        panic!("expected one dereference")
+    };
+    for i in 0..4 {
+        let sources = read.byte_sources(i).unwrap();
+        let source = sources.into_iter().find(|s| match s {
+            ByteSource::Write { matches, .. } => g.check(matches).unwrap() != SmtResult::Unsat,
+            ByteSource::Entry => true,
+        });
+        let Some(ByteSource::Write {
+            access,
+            byte,
+            matches,
+            ..
+        }) = source
+        else {
+            panic!("missing map write")
+        };
+        assert_eq!((access.instruction, byte), (pc(30), i));
+        assert_eq!(g.check(&oracle::neg(matches)).unwrap(), SmtResult::Unsat);
+    }
 }

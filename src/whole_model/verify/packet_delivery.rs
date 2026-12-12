@@ -150,7 +150,6 @@ fn project_path(
             relation
         },
         observations: effects,
-        helper_calls: path.helper_calls.clone(),
     });
     Ok(())
 }

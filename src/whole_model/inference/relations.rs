@@ -109,14 +109,6 @@ impl GlobalRelation {
         self.state.get("ebpf_dirty_gprs").map(Arc::as_ref)
     }
 
-    /// Initialization of the private eBPF frame in ascending R10-relative order.
-    pub fn stack_frame_initialized(&self) -> Option<&[Value]> {
-        let Value::Vector(initialized) = self.state.get("xdp_stack_initialized")?.as_ref() else {
-            return None;
-        };
-        initialized.get(initialized.len().checked_sub(512)?..)
-    }
-
     /// Writes preceding this relation's state, newest first.
     pub fn stack_writes(&self) -> impl Iterator<Item = &StackWrite> {
         self.provenance

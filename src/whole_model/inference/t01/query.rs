@@ -1,11 +1,11 @@
 //! #68. A hand-built projection of T01 onto the data used by the query API.
 //! No LocalProgram, instruction evaluator or stage-three traversal is involved.
-use super::super::t01::oracle::same_global;
+use super::super::t01::oracle::{self, same_global};
 use super::super::{
-    Arm, Arrival, ArrivalCase, ByteSource, Edge, Forest, HelperKeyProjection, HelperRead,
-    HelperSnapshot, Incoming, Instance, InstanceRef, MemoryKey, MigrationStep, ObservationRef,
-    ObservationTree, Occurrence, bv,
-    ebpf::{AccessRule, Direction, LogicalObject, ObjectId, OffsetTerm, Pointer, Register},
+    Arm, Arrival, ArrivalCase, ByteSource, Edge, Forest, HelperKeyProjection, HelperRead, Incoming,
+    Instance, InstanceRef, MemoryKey, MigrationStep, ObservationRef, ObservationTree, Occurrence,
+    bv,
+    ebpf::{AccessRule, Direction, LogicalObject, ObjectId, OffsetTerm},
     t01::common::{elf, pc},
 };
 use super::*;
@@ -414,6 +414,16 @@ fn check_case(
                     }
                 );
                 same_global(read.entry, f.entry.as_deref().unwrap(), "#68 read entry");
+                // The key must be queryable before either membership outcome,
+                // including when reached through a result or one of its successors.
+                let domain = oracle::all(read.prefix.constraints().cloned());
+                let before_lookup = oracle::condition(read.prefix, path, None);
+                impossible(
+                    solver,
+                    Exp::Neq(domain.into(), before_lookup.into()),
+                    path,
+                    at,
+                );
                 for (i, expected) in bytes.iter().enumerate() {
                     let low = i as u32 * 8;
                     checks.push(eq(
@@ -422,22 +432,16 @@ fn check_case(
                     ));
                 }
                 if e.event.kind == "helper_call" {
-                    let helper = e.helper.as_ref().unwrap();
-                    assert_eq!(helper.id, 1);
-                    assert_eq!(helper.frame_bytes[511], bv(if b == 0 { 7 } else { 0 }, 8));
-                    assert_eq!(
-                        e.relation.global.stack_frame_initialized().unwrap()[511],
-                        bv((b == 0) as u64, 1)
-                    );
-                    assert_eq!(helper.arguments[1], bv(0x10000, 64));
+                    let regs = vector(&e.relation.global.state, "xdp_regs");
+                    assert_eq!(fields["helper_id"], bv(1, 64));
+                    assert_eq!(regs[1], bv(0x8000, 64));
+                    assert_eq!(regs[2], bv(0x10000, 64));
                     let [projection] = f.helper_key_projections(r).unwrap() else {
                         panic!("#68 {path:?} key projection")
                     };
-                    assert_eq!(projection.map_id, bv(1, 64));
-                    assert_eq!(
-                        projection.relation.global.constraints().collect::<Vec<_>>(),
-                        e.relation.global.constraints().collect::<Vec<_>>()
-                    );
+                    let (map, actual) = projection.logical_arguments();
+                    assert_eq!(map, &bv(1, 64));
+                    checks.push(value(actual, key.clone()));
                 } else if e.event.kind == "map_lookup" {
                     assert_eq!(fields["hit"], bv(hit.unwrap() as u64, 8));
                     assert_eq!(fields["map_id"], bv(1, 64));
@@ -609,11 +613,6 @@ fn fixture(ctx: &smt::Context) -> (Forest, Solver<'_, B129>) {
         ("xdp_pc", Arc::new(bv(0, 64))),
         ("xdp_regs", Arc::new(Value::Vector(regs))),
         ("xdp_packet", Arc::new(Value::Vector(packet))),
-        ("xdp_stack", Arc::new(Value::Vector(vec![bv(0, 8); 512]))),
-        (
-            "xdp_stack_initialized",
-            Arc::new(Value::Vector(vec![bv(0, 1); 512])),
-        ),
         ("xdp_len", Arc::new(original["packet_length"].clone())),
         ("xdp_map_id", Arc::new(bv(1, 64))),
     ]);
@@ -802,22 +801,15 @@ impl Builder<'_> {
         let mut lookup = None;
         if slot == 21 {
             let request = s.observations[1].reference;
-            let key = &s.observations[2];
-            let read = key.helper_read.clone().unwrap();
-            f.helper_keys.insert(
-                request,
-                vec![HelperKeyProjection {
-                    map_id: bv(1, 64),
-                    read: read.clone(),
-                    relation: key.relation.clone(),
-                }],
-            );
-            lookup = Some(read);
+            let key = s.observations[2].helper_key.as_ref().unwrap();
+            f.helper_keys.insert(request, vec![Arc::clone(key)]);
+            lookup = Some(Arc::clone(key));
         }
         for result in 0..=usize::from(slot == 21) {
             let current = f.instances.len();
             let mut guard = None;
-            if let Some(read) = &lookup {
+            if let Some(projection) = &lookup {
+                let read = &projection.read;
                 let hit = result == 1;
                 let args = &input.global.original;
                 let found = and(
@@ -845,8 +837,6 @@ impl Builder<'_> {
                         ("hit", bv(hit as u64, 8)),
                     ],
                     None,
-                    None,
-                    Some(read.clone()),
                     guard.clone(),
                 );
             }
@@ -932,51 +922,7 @@ impl Segment<'_> {
                 self.reg(8, d.z[b].clone());
                 self.reg(2, bv(0x10000, 64));
                 self.reg(1, bv(0x8000, 64));
-                let pointer = |object, origin| {
-                    Register::Pointer(Pointer {
-                        object,
-                        origin: Arc::new(origin),
-                        constant: 0,
-                        terms: vec![],
-                        packet_end: false,
-                    })
-                };
-                let unused = Register::Scalar(None);
-                let site = HelperSnapshot {
-                    id: 1,
-                    arg_width: 64,
-                    arguments: std::array::from_fn(|i| {
-                        vector(&self.state, "xdp_regs")[i + 1].clone()
-                    }),
-                    frame_base: 0x3e00,
-                    frame_top: 0x4000,
-                    frame_bytes: vector(&self.state, "xdp_stack").to_vec(),
-                    frame_initialized: None,
-                    register_bindings: Some([
-                        Register::Map(1),
-                        pointer(
-                            ObjectId::Packet,
-                            PointerOrigin::ContextField {
-                                instruction: 0,
-                                offset: 0,
-                            },
-                        ),
-                        unused.clone(),
-                        unused.clone(),
-                        unused,
-                        pointer(ObjectId::Stack, PointerOrigin::EntryRegister(10)),
-                    ]),
-                };
-                self.emit(
-                    26,
-                    0,
-                    "helper_call",
-                    [("helper_id", bv(1, 64))],
-                    None,
-                    Some(site),
-                    None,
-                    None,
-                );
+                self.emit(26, 0, "helper_call", [("helper_id", bv(1, 64))], None, None);
                 self.memory(26, 0, d.key[b][n].clone());
                 27
             }
@@ -995,16 +941,7 @@ impl Segment<'_> {
             }
             36 => {
                 let action = vector(&self.state, "xdp_regs")[0].clone();
-                self.emit(
-                    36,
-                    0,
-                    "finish",
-                    [("action", action)],
-                    None,
-                    None,
-                    None,
-                    None,
-                );
+                self.emit(36, 0, "finish", [("action", action)], None, None);
                 36
             }
             _ => unreachable!(),
@@ -1084,8 +1021,6 @@ impl Segment<'_> {
         let interval = access.memory_key().unwrap();
         self.accesses.push(access);
         if object == Stack {
-            set(&mut self.state, "xdp_stack", 511, value);
-            set(&mut self.state, "xdp_stack_initialized", 511, bv(1, 1));
             return;
         }
         if direction == Write && object == Packet {
@@ -1096,10 +1031,6 @@ impl Segment<'_> {
                 value.clone(),
             );
         }
-        let read = (at == 26).then(|| HelperRead {
-            key: interval.clone(),
-            value: value.clone(),
-        });
         let common = [
             ("offset", interval.start.clone()),
             ("width", bv(width as u64, 8)),
@@ -1120,8 +1051,6 @@ impl Segment<'_> {
                 ],
                 Some(interval),
                 None,
-                None,
-                None,
             );
         } else {
             self.emit(
@@ -1131,13 +1060,10 @@ impl Segment<'_> {
                 common,
                 Some(interval),
                 None,
-                read,
-                None,
             );
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit<const N: usize>(
         &mut self,
         at: usize,
@@ -1145,24 +1071,37 @@ impl Segment<'_> {
         kind: &'static str,
         fields: [(&str, Value); N],
         key: Option<MemoryKey>,
-        helper: Option<HelperSnapshot>,
-        helper_read: Option<HelperRead>,
         guard: Option<Expression>,
     ) {
         self.state.insert("xdp_pc", Arc::new(bv(pc(at), 64)));
-        let relation = output(self.ctx, self.input, &self.state, guard);
+        let relation = Arc::new(output(self.ctx, self.input, &self.state, guard));
+        let fields = fields
+            .into_iter()
+            .map(|(k, v)| (k.into(), v))
+            .collect::<BTreeMap<String, _>>();
+        let helper_key = match (at, kind) {
+            (26, "packet_read") => Some(Arc::new(HelperKeyProjection {
+                map_id: bv(1, 64),
+                read: HelperRead {
+                    key: key.clone().unwrap(),
+                    value: fields["value"].clone(),
+                },
+                relation: Arc::clone(&relation),
+            })),
+            (26, "map_lookup") => self.observations.last().unwrap().helper_key.clone(),
+            _ => None,
+        };
         self.observations.push(Arc::new(Occurrence {
             reference: self.id.observation(self.observations.len()),
             pc: pc(at),
             ordinal,
             key,
-            helper,
-            helper_read,
+            helper_key,
             relation,
             event: NativeObservation {
                 kind,
                 file_offset: self.data.base + pc(at),
-                fields: fields.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+                fields,
             },
         }));
     }

@@ -85,11 +85,9 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
     }
     let input = |field| Var(exit.reads[&slots[&field]]);
     let g = |i| input(r(i));
-    // R10 in a stack range check and the unused call evidence are raw
-    // frame fields. Only actual X() operands contribute dirty-read checks.
+    // R10 in the stack range check is a raw frame field.
     let read_mask = match row.slot {
         15 => 1 << 9,
-        26 => 6,
         _ => row
             .reads
             .iter()

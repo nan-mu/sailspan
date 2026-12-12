@@ -187,8 +187,6 @@ fn state(g: &GlobalRelation, done: &[usize], hit: Option<bool>) -> Vec<(String, 
             }
             21 => {
                 regs[8] = E::ZeroExtend(56, x(g, 8 + usize::from(done.contains(&10))).into());
-                regs[2] = regs[6].clone();
-                regs[1] = u(0x8000, 64);
                 regs[0] = u(if hit.unwrap() { 0x9000 } else { 0 }, 64);
                 check(
                     "lookup key".into(),
@@ -210,7 +208,16 @@ fn state(g: &GlobalRelation, done: &[usize], hit: Option<bool>) -> Vec<(String, 
             _ => unreachable!(),
         }
     }
+    if done.contains(&21) {
+        let dirty = g.register_dirty_mask().unwrap();
+        let expected = if done.contains(&28) { 0x3c } else { 0x3e };
+        check("post-lookup dirty mask".into(), dirty, u(expected, 16));
+    }
     for (i, r) in regs.into_iter().enumerate() {
+        // Lookup invalidates argument registers. Only the hit path writes R1 again.
+        if done.contains(&21) && (1..=5).contains(&i) && !(i == 1 && done.contains(&28)) {
+            continue;
+        }
         check(format!("R{i}"), &vector(g, "xdp_regs")[i], r);
     }
     for i in 8..16 {
@@ -235,7 +242,7 @@ fn state(g: &GlobalRelation, done: &[usize], hit: Option<bool>) -> Vec<(String, 
     );
     check(
         "initialized[-1]".into(),
-        g.stack_frame_initialized().unwrap().last().unwrap(),
+        vector(g, "xdp_stack_initialized").last().unwrap(),
         u((stack != 0) as u64, 1),
     );
     for (field, k) in [

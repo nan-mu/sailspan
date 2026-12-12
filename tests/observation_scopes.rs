@@ -63,7 +63,11 @@ fn equal_slots_in_different_forests_cannot_resolve_each_other() {
     let b = run(7);
     let seven = write(&a, 7);
     let eight = write(&b, 8);
-    assert_eq!((seven.instance, seven.event), (eight.instance, eight.event));
+    // Exercise a collision even if traversal or slot allocation changes.
+    let mut collision = seven;
+    collision.instance = eight.instance;
+    collision.event = eight.event;
+    rejects(&b, collision);
     assert!(
         b.observation(seven).is_none(),
         "write 7 resolved to write 8"
@@ -109,7 +113,12 @@ fn equal_slots_in_different_forests_cannot_resolve_each_other() {
         .iter()
         .find(|r| r.instance != request.instance)
         .unwrap();
-    let alias = lookup.instance_ref().observation(request.event);
+    let index = a.instances[lookup.instance]
+        .observations
+        .iter()
+        .position(|o| o.reference == request)
+        .unwrap();
+    let alias = lookup.instance_ref().observation(index);
     let slot = &mut a.instances[alias.instance].observations[alias.event];
     *slot = Arc::new((**slot).clone());
     assert_eq!(a.occurrence(alias).unwrap().reference, request);

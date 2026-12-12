@@ -230,20 +230,6 @@ fn concrete(input: &BTreeMap<String, String>) -> Result<BTreeMap<String, u64>> {
         .collect()
 }
 
-fn helper_site_evidence(left: &Execution, right: &Execution) -> Option<Value> {
-    let sites = |execution: &Execution| {
-        execution
-            .paths
-            .iter()
-            .filter(|path| !path.helper_calls.is_empty())
-            .map(|path| json!({"relation": path.relation, "calls": path.helper_calls}))
-            .collect::<Vec<_>>()
-    };
-    let left = sites(left);
-    let right = sites(right);
-    (!left.is_empty() || !right.is_empty()).then(|| json!({"left": left, "right": right}))
-}
-
 fn raw_witness(
     contract: &Contract,
     left: &Execution,
@@ -564,11 +550,6 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         }
         if check {
             let saved = saved.context("missing certificate")?;
-            ensure!(
-                saved.get("helper_call_sites")
-                    == helper_site_evidence(&a.execution, &b.execution).as_ref(),
-                "certificate helper call sites differ from fresh execution"
-            );
             let claim: equivalence::Counterexample =
                 serde_json::from_value(saved["result"]["counterexample"].clone())?;
             let mut queries =
@@ -593,7 +574,6 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         }
         evidence["composition"] =
             json!({"left": a.execution.composition, "right": b.execution.composition});
-        let mut helper_call_sites = None;
         let mut raw_witness_evidence = None;
         let replay = |model: &BTreeMap<String, String>| {
             let input = concrete(model).map_err(|e| e.to_string())?;
@@ -610,7 +590,6 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
                     Cow::Owned(right.execute_for(&limits, Some(&input), observation.profile())),
                 )
             };
-            helper_call_sites = helper_site_evidence(&source.execution, &target.execution);
             if observation.packet_delivery() {
                 raw_witness_evidence = Some(raw_witness(
                     &contract,
@@ -651,11 +630,6 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
             evidence["raw_witness"] = events;
             report.queries.extend(queries);
         }
-        if matches!(report.verdict, Verdict::Different)
-            && let Some(sites) = helper_call_sites
-        {
-            evidence["helper_call_sites"] = sites;
-        }
         report
     };
     evidence["solver"] = String::from_utf8(
@@ -672,10 +646,6 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
         ensure!(
             old.get("raw_witness") == evidence.get("raw_witness"),
             "replay raw events differ from fresh execution"
-        );
-        ensure!(
-            old.get("helper_call_sites") == evidence.get("helper_call_sites"),
-            "replay helper call sites differ from fresh execution"
         );
         ensure!(
             evidence["result"]["verdict"] == "different"

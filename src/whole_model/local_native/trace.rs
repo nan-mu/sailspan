@@ -68,7 +68,7 @@ pub(super) struct Actions {
     pub(super) markers: Vec<NativeMarker>,
     pub(super) memory: Option<NativeMemory>,
     pub(super) finish: Option<Value>,
-    pub(super) call: bool,
+    call: bool,
     offset: Option<Value>,
     lookup_hit: Option<bool>,
     business_key: Option<Value>,

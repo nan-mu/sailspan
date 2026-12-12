@@ -41,8 +41,6 @@ pub struct Composition {
 pub struct Path {
     pub relation: Relation,
     pub observations: Vec<Observation>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub helper_calls: Vec<HelperCallSite>,
 }
 
 /// Metadata produced alongside completed paths for the corresponding
@@ -67,19 +65,6 @@ pub(crate) struct PacketExit {
     pub changed_bytes: BTreeMap<usize, String>,
     pub context: BTreeMap<usize, String>,
     pub map: BTreeMap<String, String>,
-}
-
-/// Diagnostic argument and stack values captured by Sail at a helper call.
-/// Expressions use the enclosing path relation's symbol names.
-#[derive(Debug, Clone, Serialize)]
-pub struct HelperCallSite {
-    pub pc: u64,
-    pub id: u64,
-    pub arg_width: u64,
-    pub arguments: Vec<String>,
-    pub frame_base: u64,
-    pub frame_top: u64,
-    pub frame_bytes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -184,11 +169,6 @@ fn prepare(
                 .observations
                 .iter()
                 .flat_map(|event| event.fields.values())
-                .chain(
-                    path.helper_calls
-                        .iter()
-                        .flat_map(|call| call.arguments.iter().chain(&call.frame_bytes)),
-                )
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             let relation =
