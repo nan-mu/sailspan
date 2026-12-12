@@ -3,7 +3,7 @@ use object::{
     Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
     write::{Object, Symbol, SymbolSection},
 };
-use sailspan::whole_model::compare_pair;
+use sailspan::whole_model::{FaultPolicy, compare_pair, compare_pair_with_faults};
 use serde_json::json;
 use std::fs;
 
@@ -121,6 +121,17 @@ fn cross(
     steps: usize,
     mode: &str,
 ) -> serde_json::Value {
+    cross_policy(words, rv, contract, steps, mode, FaultPolicy::Kind)
+}
+
+fn cross_policy(
+    words: &[u64],
+    rv: &[u8],
+    contract: serde_json::Value,
+    steps: usize,
+    mode: &str,
+    policy: FaultPolicy,
+) -> serde_json::Value {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let models = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model");
@@ -135,7 +146,7 @@ fn cross(
     fs::write(root.join("left.o"), elf(words)).unwrap();
     fs::write(root.join("right.bin"), rv).unwrap();
     fs::write(&path, pair.to_string()).unwrap();
-    compare_pair(&path, true).unwrap()
+    compare_pair_with_faults(&path, true, policy).unwrap()
 }
 
 fn rv32(words: &[u32]) -> Vec<u8> {
@@ -239,4 +250,109 @@ fn success_and_packet_fault_are_distinct_terminal_words() {
             ]
         );
     }
+}
+
+const DELIVERY: &str = "packet_delivery";
+const RESPONSE: &str = "in_place_response";
+
+fn packet_store(byte: u8, offset: u8, action: u8) -> Vec<u8> {
+    // lw t0,0(a0), li t1,byte, sb t1,offset(t0), li a0,action, ret
+    assert!(offset < 32);
+    rv32(&[
+        0x0005_2283,
+        0x0000_0313 | u32::from(byte) << 20,
+        0x0062_8023 | u32::from(offset) << 7,
+        0x0000_0513 | u32::from(action) << 20,
+        0x0000_8067,
+    ])
+}
+
+#[test]
+fn delivered_bytes_are_recovered_from_the_same_input() {
+    let pass = [0x1661, 0x0033_0000_0672, RET2, 0x95];
+    let domain =
+        json!({"min_packet_length":2,"max_packet_length":2,"fixed_inputs":{"packet_1":74}});
+    let report = cross(&pass, &packet_store(0x34, 0, 2), domain, 8, DELIVERY);
+    verdict(&report, "Different");
+    assert_eq!(report["packet_offsets"], json!([0]));
+    let claim = &report["result"]["counterexample"];
+    assert_eq!(claim["fresh_model_execution"], true);
+    assert_eq!(claim["first_difference"], 0);
+    for (side, byte) in [("left", "#x33"), ("right", "#x34")] {
+        assert_eq!(report["native_events"][side][0][1]["kind"], "packet_write");
+        let event = &claim[side][0];
+        assert_eq!(event["kind"], DELIVERY);
+        assert_eq!(event["fields"]["packet_0"], byte);
+        assert_eq!(event["fields"]["packet_1"], "#x4a");
+        assert_eq!(claim["input"]["packet_1"], "#x4a");
+    }
+}
+
+#[test]
+fn dropped_buffer_is_visible_only_to_an_in_place_caller() {
+    let drop = [0x1661, 0x0033_0000_0672, 0x0001_0000_00b7, 0x95];
+    let image = packet_store(0x34, 0, 1);
+    let domain = json!({"min_packet_length":1,"max_packet_length":1});
+    verdict(
+        &cross(&drop, &image, domain.clone(), 8, DELIVERY),
+        "Equivalent",
+    );
+    let report = cross(&drop, &image, domain, 8, RESPONSE);
+    verdict(&report, "Different");
+    assert_eq!(
+        report["result"]["counterexample"]["right"][0]["kind"],
+        RESPONSE
+    );
+}
+
+#[test]
+fn delivery_preserves_faulting_accesses_and_rejects_missing_outcomes() {
+    let pass = [0x1661, 0x0033_0000_0672, RET2, 0x95];
+    let image = packet_store(0x33, 0, 2);
+    let domain = json!({"max_packet_length":1});
+    let both = cross(&pass, &image, domain.clone(), 8, DELIVERY);
+    verdict(&both, "Equivalent");
+    let fault_elsewhere = packet_store(0x33, 1, 2);
+    let empty = json!({"max_packet_length":0});
+    let by_kind = cross(&pass, &fault_elsewhere, empty.clone(), 8, DELIVERY);
+    verdict(&by_kind, "Equivalent");
+    assert_eq!(by_kind["fault_policy"], "kind");
+    let report = cross_policy(
+        &pass,
+        &fault_elsewhere,
+        empty,
+        8,
+        DELIVERY,
+        FaultPolicy::Access,
+    );
+    assert_eq!(report["fault_policy"], "access");
+    verdict(&report, "Different");
+    let claim = &report["result"]["counterexample"];
+    for side in ["left", "right"] {
+        assert_eq!(claim[side][0]["kind"], "packet_fault");
+        assert_eq!(claim[side][0]["fields"]["width"], "#x01");
+    }
+    assert_ne!(
+        claim["left"][0]["fields"]["offset"],
+        claim["right"][0]["fields"]["offset"]
+    );
+    verdict(&cross(&pass, &image, domain, 2, DELIVERY), "Unknown");
+}
+
+#[test]
+fn ingress_does_not_silently_hide_unclassified_actions() {
+    let ret4 = [0x0004_0000_00b7, 0x95];
+    let rv = rv32(&[0x0040_0513, 0x0000_8067]);
+    let report = cross(&ret4, &rv, json!({"max_packet_length":0}), 4, DELIVERY);
+    verdict(&report, "Unknown");
+    assert!(
+        report["result"]["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["detail"]
+                .as_str()
+                .unwrap()
+                .contains("unclassified action"))
+    );
 }

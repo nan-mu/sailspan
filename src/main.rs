@@ -302,12 +302,21 @@ fn analyze(args: &[PathBuf]) -> Result<()> {
 fn dispatch(args: &[PathBuf]) -> Result<()> {
     match args {
         [cmd, manifest, options @ ..] if cmd == Path::new("compare") => {
-            let include_paths = match options {
-                [] => false,
-                [flag] if flag == Path::new("--expressions") => true,
-                _ => bail!("usage: sailspan compare PAIR.json [--expressions]"),
-            };
-            let result = sailspan::whole_model::compare_pair(manifest, include_paths)?;
+            use sailspan::whole_model::{FaultPolicy, compare_pair_with_faults};
+            let mut include_paths = false;
+            let mut policy = FaultPolicy::Kind;
+            for option in options {
+                if option == Path::new("--expressions") && !include_paths {
+                    include_paths = true;
+                } else if option == Path::new("--fault-access")
+                    && matches!(policy, FaultPolicy::Kind)
+                {
+                    policy = FaultPolicy::Access;
+                } else {
+                    bail!("usage: sailspan compare PAIR.json [--expressions] [--fault-access]");
+                }
+            }
+            let result = compare_pair_with_faults(manifest, include_paths, policy)?;
             serde_json::to_writer_pretty(std::io::stdout().lock(), &result)?;
             println!();
             Ok(())

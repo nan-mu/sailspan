@@ -103,12 +103,24 @@ fn checked_paths(
         let terminal = |event: &Observation| {
             matches!(
                 event.kind.as_str(),
-                "finish" | "runtime_packet_bounds" | "runtime_uninitialized_stack"
+                "finish"
+                    | "runtime_packet_bounds"
+                    | "runtime_uninitialized_stack"
+                    | "packet_delivery"
+                    | "in_place_response"
+                    | "packet_fault"
             )
         };
         if !terminal(last)
             || prefix.iter().any(terminal)
-            || (last.kind == "finish" && !last.fields.contains_key("action"))
+            || (matches!(
+                last.kind.as_str(),
+                "finish" | "packet_delivery" | "in_place_response"
+            ) && !last.fields.contains_key("action"))
+            || (matches!(
+                last.kind.as_str(),
+                "packet_delivery" | "in_place_response" | "packet_fault"
+            ) && !last.fields.contains_key("packet_length"))
         {
             return Err(format!("{side} invalid or missing terminal event"));
         }

@@ -20,6 +20,25 @@ pub(in crate::whole_model) fn project(
     in_place: bool,
     offsets: Option<&BTreeSet<usize>>,
 ) -> Execution {
+    project_with_faults(capture, in_place, offsets, FaultPolicy::Kind)
+}
+
+/// Observable fields of a failed access in a packet projection.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaultPolicy {
+    /// Preserve the fault kind and all committed effects.
+    Kind,
+    /// Also compare the failed request's logical offset and width.
+    Access,
+}
+
+pub(super) fn project_with_faults(
+    capture: &CapturedExecution,
+    in_place: bool,
+    offsets: Option<&BTreeSet<usize>>,
+    faults: FaultPolicy,
+) -> Execution {
     let execution = &capture.execution;
     let mut projected = Execution {
         composition: execution.composition.clone(),
@@ -31,7 +50,7 @@ pub(in crate::whole_model) fn project(
             .completed
             .get(i)
             .and_then(|done| done.packet_exit.as_ref());
-        if let Err(detail) = project_path(path, packet, in_place, offsets, &mut projected) {
+        if let Err(detail) = project_path(path, packet, in_place, offsets, faults, &mut projected) {
             projected.obligations.push(Obligation {
                 pc: path.observations.last().map(|event| event.pc),
                 detail,
@@ -47,6 +66,7 @@ fn project_path(
     packet: Option<&PacketExit>,
     in_place: bool,
     offsets: Option<&BTreeSet<usize>>,
+    faults: FaultPolicy,
     projected: &mut Execution,
 ) -> Result<(), String> {
     let (terminal, prefix) = path
@@ -88,6 +108,16 @@ fn project_path(
     }
     if let Some(action) = action {
         fields.insert("action".into(), action.clone());
+    } else if matches!(faults, FaultPolicy::Access) {
+        // A faulting access commits no memory event, but its interval
+        // distinguishes otherwise identical failed executions.
+        for name in ["offset", "width"] {
+            let value = terminal
+                .fields
+                .get(name)
+                .ok_or("fault lacks access interval")?;
+            fields.insert(name.into(), value.clone());
+        }
     }
     // EXB2 callers inspect the buffer on every return. Ingress exposes it
     // on PASS and TX. A fault exposes the committed prefix and fault type.
