@@ -1,0 +1,522 @@
+//! Exercise the public verifier on native Isla terms and a real indexed
+//! inference. Only the latter test creates executor tasks.
+mod common;
+
+use isla_lib::{
+    bitvector::{BV, b129::B129},
+    executor::TaskId,
+    ir::Val,
+    smt::{
+        Sym,
+        smtlib::{Def, Ty, bits64},
+    },
+};
+use sailspan::whole_model::{
+    Limits, MapContract, MapKind,
+    inference::{Expression as E, ObservationKey as Site, analyze_xdp},
+    inputs,
+    tree_verification::{InputContract, NativeScope, ObservationIndex, Verdict::*, verify},
+};
+use std::collections::BTreeMap;
+
+type Value = Val<B129>;
+type Fields = BTreeMap<String, Value>;
+
+fn bits(n: u64, w: u32) -> Value {
+    Val::Bits(B129::new(n, w))
+}
+fn site(pc: u64, kind: &'static str) -> Site {
+    Site {
+        pc,
+        ordinal: 0,
+        kind,
+    }
+}
+fn memory(offset: u64, width: u64, value: Value) -> Fields {
+    BTreeMap::from([
+        ("offset".into(), bits(offset, 64)),
+        ("width".into(), bits(width, 8)),
+        ("value".into(), value),
+    ])
+}
+fn action(n: u64) -> Fields {
+    BTreeMap::from([("action".into(), bits(n, 64))])
+}
+
+#[derive(Clone)]
+struct Cut {
+    inputs: Fields,
+    defs: Vec<Def>,
+    branch: usize,
+}
+
+impl NativeScope for Cut {
+    type Id = usize;
+    fn inputs(&self) -> &Fields {
+        &self.inputs
+    }
+    fn definitions(&self) -> impl Iterator<Item = &Def> {
+        self.defs.iter()
+    }
+    fn symbol_scope(&self, sym: Sym) -> Option<usize> {
+        // Siblings deliberately reuse the same local name.
+        Some(if sym == local() { self.branch } else { 0 })
+    }
+}
+
+fn local() -> Sym {
+    Sym::from_u32(1000)
+}
+
+impl Cut {
+    fn entry() -> Self {
+        let mut cut = Self {
+            inputs: BTreeMap::new(),
+            defs: vec![],
+            branch: 0,
+        };
+        for (i, input) in inputs(&Limits {
+            packet_capacity: 8,
+            ..Default::default()
+        })
+        .into_iter()
+        .enumerate()
+        {
+            let v = Sym::from_u32(i as u32);
+            cut.inputs.insert(input.name, Value::Symbolic(v));
+            cut.defs.push(Def::DeclareConst(v, Ty::BitVec(input.width)));
+        }
+        cut
+    }
+    fn bit(&self, n: u32) -> E {
+        let Value::Symbolic(byte) = self.inputs["packet_0"] else {
+            unreachable!()
+        };
+        E::Eq(
+            E::Extract(n, n, E::Var(byte).into()).into(),
+            bits64(1, 1).into(),
+        )
+    }
+    fn arm(&self, condition: E, yes: bool) -> Self {
+        let mut cut = self.clone();
+        cut.branch = if yes { 1 } else { 2 };
+        cut.defs.push(Def::DefineConst(
+            local(),
+            if yes {
+                condition
+            } else {
+                E::Not(condition.into())
+            },
+        ));
+        cut.defs.push(Def::Assert(E::Var(local())));
+        cut
+    }
+}
+
+struct Event {
+    site: Site,
+    previous: Option<usize>,
+    prefix: Cut,
+    fields: Fields,
+}
+
+struct Example {
+    layout: Option<(u64, u64)>,
+    entry: Cut,
+    events: Vec<Event>,
+    trees: BTreeMap<Site, Vec<[usize; 1]>>,
+}
+
+impl Example {
+    fn new() -> Self {
+        Self {
+            entry: Cut::entry(),
+            layout: None,
+            events: vec![],
+            trees: BTreeMap::new(),
+        }
+    }
+    fn push(&mut self, site: Site, previous: Option<usize>, prefix: Cut, fields: Fields) -> usize {
+        let id = self.events.len();
+        self.events.push(Event {
+            site,
+            previous,
+            prefix,
+            fields,
+        });
+        self.trees.entry(site).or_default().push([id]);
+        id
+    }
+    fn append(&mut self, site: Site, fields: Fields) {
+        self.push(
+            site,
+            self.events.len().checked_sub(1),
+            self.entry.clone(),
+            fields,
+        );
+    }
+    fn finish(&mut self) {
+        self.append(site(900, "finish"), action(1));
+    }
+}
+
+impl ObservationIndex for Example {
+    type Scope = Cut;
+    type Tree = Vec<[usize; 1]>;
+    type Ref = usize;
+    type Event = Event;
+    fn validate(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn entry(&self) -> Option<&Cut> {
+        Some(&self.entry)
+    }
+    fn xdp_layout(&self) -> Option<(u64, u64)> {
+        self.layout
+    }
+    fn stops(&self) -> impl Iterator<Item = (&Cut, String)> {
+        std::iter::empty()
+    }
+    fn trees(&self) -> impl Iterator<Item = (Site, &Self::Tree)> {
+        self.trees.iter().rev().map(|(&s, t)| (s, t))
+    }
+    fn leaves<'a>(&'a self, t: &'a Self::Tree) -> impl Iterator<Item = &'a [usize]> {
+        t.iter().map(|l| l.as_slice())
+    }
+    fn references(&self) -> impl Iterator<Item = usize> {
+        0..self.events.len()
+    }
+    fn occurrence(&self, r: usize) -> Option<&Event> {
+        self.events.get(r)
+    }
+    fn site(e: &Event) -> Site {
+        e.site
+    }
+    fn fields(e: &Event) -> &Fields {
+        &e.fields
+    }
+    fn previous(&self, r: usize) -> Result<Option<usize>, String> {
+        Ok(self.events[r].previous)
+    }
+    fn prefix(e: &Event) -> &Cut {
+        &e.prefix
+    }
+    fn helper_keys<'a>(
+        &'a self,
+        _: &'a Event,
+    ) -> impl Iterator<Item = (&'a Cut, &'a Value, &'a Value)> {
+        std::iter::empty()
+    }
+}
+
+// All inputs see the very same read and return. Only the static site
+// responsible for the read changes with the branch predicate.
+fn partitioned(bit: u32, base: u64) -> Example {
+    let mut program = Example::new();
+    for yes in [false, true] {
+        let prefix = program.entry.arm(program.entry.bit(bit), yes);
+        let value = prefix.inputs["packet_3"].clone();
+        let read = program.push(
+            site(base + u64::from(yes), "packet_read"),
+            None,
+            prefix.clone(),
+            memory(3, 1, value),
+        );
+        program.push(site(base + 5, "finish"), Some(read), prefix, action(1));
+    }
+    program
+}
+
+#[test]
+fn static_sites_retain_absence_and_sibling_scopes() {
+    let input = InputContract::fixed_length(8);
+    let a = partitioned(6, 0);
+    let b = partitioned(6, 60);
+    let c = partitioned(7, 60);
+    let report = verify(&a, &b, &input);
+    assert_eq!(report.verdict, Equivalent, "{report:?}");
+    assert!(report.witnesses.is_empty());
+    assert!(
+        report
+            .left
+            .trees
+            .iter()
+            .all(|t| t.counterpart.unwrap().pc != t.site.pc)
+    );
+    let report = verify(&a, &c, &input);
+    assert_eq!(report.verdict, Different);
+    for side in [&report.left, &report.right] {
+        assert_eq!(side.counts.total, 3);
+        assert_eq!(
+            side.trees[side.first_difference.unwrap()].site.kind,
+            "packet_read"
+        );
+        assert_eq!(side.counts.equivalent, 1);
+        assert_eq!(side.counts.different, 2);
+        for tree in side.trees.iter().filter(|t| t.site.kind == "packet_read") {
+            assert_eq!(tree.witnesses.len(), 2);
+            for &id in &tree.witnesses {
+                let w = &report.witnesses[id];
+                assert_ne!(w.left.is_empty(), w.right.is_empty());
+                let byte = w.input["packet_0"];
+                let left_site = if tree.site.pc < 60 {
+                    tree.site
+                } else {
+                    tree.candidates
+                        .iter()
+                        .find(|c| c.witness == Some(id))
+                        .unwrap()
+                        .site
+                };
+                let right_site = if tree.site.pc >= 60 {
+                    tree.site
+                } else {
+                    tree.candidates
+                        .iter()
+                        .find(|c| c.witness == Some(id))
+                        .unwrap()
+                        .site
+                };
+                assert_eq!(w.left.is_empty(), left_site.pc != (byte >> 6) & 1);
+                assert_eq!(w.right.is_empty(), right_site.pc != 60 + ((byte >> 7) & 1));
+            }
+        }
+    }
+}
+
+#[test]
+fn conditional_and_always_present_writes_are_not_ambiguous() {
+    let mut p = Example::new();
+    let bytes = memory(1, 1, bits(93, 8));
+    for yes in [true, false] {
+        let cut = p.entry.arm(p.entry.bit(2), yes);
+        let previous =
+            yes.then(|| p.push(site(1, "packet_write"), None, cut.clone(), bytes.clone()));
+        let last = p.push(
+            site(2, "packet_write"),
+            previous,
+            cut.clone(),
+            bytes.clone(),
+        );
+        p.push(site(3, "finish"), Some(last), cut, action(1));
+    }
+    let r = verify(&p, &p, &InputContract::fixed_length(8));
+    assert_eq!(r.verdict, Equivalent, "{r:?}");
+    assert_eq!(r.left.counts.equivalent, 3);
+    assert_eq!(r.left.counts.percentage(Equivalent), Some(100.0));
+}
+
+#[test]
+fn equal_effects_preserve_split_writes_and_extra_reads() {
+    let mut a = Example::new();
+    let mut b = Example::new();
+    a.append(site(8, "packet_write"), memory(0, 2, bits(0x2345, 16)));
+    b.append(site(1, "packet_write"), memory(0, 1, bits(0x45, 8)));
+    b.append(site(2, "packet_write"), memory(1, 1, bits(0x23, 8)));
+    b.append(site(4, "packet_read"), memory(1, 1, bits(0x23, 8)));
+    a.finish();
+    b.finish();
+    let r = verify(&a, &b, &InputContract::fixed_length(8));
+    assert_eq!(r.verdict, Different);
+    assert_eq!((r.left.counts.total, r.left.counts.different), (2, 1));
+    assert_eq!((r.right.counts.total, r.right.counts.different), (4, 3));
+    assert_eq!(r.right.counts.percentage(Different), Some(75.0));
+    let read = r
+        .right
+        .trees
+        .iter()
+        .find(|t| t.site.kind == "packet_read")
+        .unwrap();
+    assert!(r.witnesses[read.witnesses[0]].left.is_empty());
+}
+
+#[test]
+fn dependencies_are_checked_after_unique_matching() {
+    let writes = |reverse: bool, offset: u64| {
+        let mut p = Example::new();
+        let mut order = [(0, 3), (offset, 5)];
+        if reverse {
+            order.reverse();
+        }
+        for (at, value) in order {
+            p.append(site(value, "packet_write"), memory(at, 1, bits(value, 8)));
+        }
+        p.finish();
+        p
+    };
+    let domain = InputContract::fixed_length(8);
+    let report = verify(&writes(false, 0), &writes(true, 0), &domain);
+    assert_eq!(report.verdict, Different);
+    let row = report.left.trees.iter().find(|r| r.site.pc == 3).unwrap();
+    let w = &report.witnesses[row.witnesses[0]];
+    assert_eq!(w.left[0].fields["value"], 3);
+    assert_eq!(w.right[0].fields["value"], 5);
+    // No arbitrary classification of an unproved permutation.
+    assert_eq!(
+        verify(&writes(false, 2), &writes(true, 2), &domain).verdict,
+        Unknown
+    );
+}
+
+#[test]
+fn unresolved_domains_nondeterminism_and_non_unique_peers_stay_unknown() {
+    let domain = InputContract::fixed_length(8);
+    let mut a = Example::new();
+    let mut b = Example::new();
+    for i in 0..2 {
+        a.append(
+            site(i, "packet_read"),
+            memory(0, 1, a.entry.inputs["packet_0"].clone()),
+        );
+    }
+    b.append(
+        site(10, "packet_read"),
+        memory(0, 1, b.entry.inputs["packet_0"].clone()),
+    );
+    a.finish();
+    b.finish();
+    let r = verify(&a, &b, &domain);
+    assert_eq!(r.verdict, Unknown);
+    assert_eq!(r.left.counts.unknown, 2);
+    assert_eq!(r.right.counts.unknown, 1);
+    let mut bad = Example::new();
+    bad.entry
+        .defs
+        .push(Def::DeclareConst(local(), Ty::BitVec(64)));
+    bad.append(
+        site(1, "finish"),
+        BTreeMap::from([("action".into(), Value::Symbolic(local()))]),
+    );
+    let r = verify(&bad, &bad, &domain);
+    assert_eq!(r.verdict, Unknown);
+    assert!(r.obligations[0].contains("private symbols"));
+    let mut cut = partitioned(3, 10);
+    cut.events[0].prefix.defs.pop();
+    let r = verify(&cut, &cut, &domain);
+    assert_eq!(r.verdict, Unknown);
+    assert!(r.obligations[0].contains("non-deterministic"));
+    let empty = Example::new();
+    let r = verify(&empty, &empty, &domain);
+    assert_eq!(r.verdict, Unknown);
+    assert_eq!(r.left.counts.percentage(Unknown), None);
+    assert!(r.obligations[0].contains("coverage"));
+}
+
+#[test]
+fn a_wide_symbolic_witness_can_be_checked_again_without_execution() {
+    let mut a = Example::new();
+    let mut b = Example::new();
+    let symbol = Sym::from_u32(1200);
+    let bytes = (0..8)
+        .map(|i| {
+            let Value::Symbolic(v) = a.entry.inputs[&format!("packet_{i}")] else {
+                unreachable!()
+            };
+            E::Var(v)
+        })
+        .reduce(|a, b| E::Concat(a.into(), b.into()))
+        .unwrap();
+    let target = 0x9138_4451_24ce_29da;
+    let special = E::Eq(bytes.into(), bits64(target, 64).into());
+    a.entry.defs.push(Def::DefineConst(
+        symbol,
+        E::Ite(special.into(), bits64(4, 64).into(), bits64(1, 64).into()),
+    ));
+    a.append(
+        site(10, "finish"),
+        BTreeMap::from([("action".into(), Value::Symbolic(symbol))]),
+    );
+    b.finish();
+    let mut domain = InputContract::fixed_length(8);
+    let r = verify(&a, &b, &domain);
+    assert_eq!(r.verdict, Different);
+    let w = &r.witnesses[0];
+    assert_eq!(
+        (w.left[0].fields["action"], w.right[0].fields["action"]),
+        (4, 1)
+    );
+    assert_eq!(
+        target,
+        u64::from_be_bytes(std::array::from_fn(
+            |i| w.input[&format!("packet_{i}")] as u8
+        ))
+    );
+    domain.fixed_inputs = w.input.clone();
+    assert_eq!(verify(&a, &b, &domain).verdict, Different);
+    domain.fixed_inputs.insert("packet_0".into(), 0);
+    assert_eq!(verify(&a, &b, &domain).verdict, Equivalent);
+}
+
+#[test]
+fn existing_inference_is_consumed_without_new_isla_tasks() {
+    let limits = Limits {
+        packet_capacity: 16,
+        ..Limits::default()
+    };
+    let pins = BTreeMap::from([("packet_length".into(), 16), ("packet_0".into(), 0)]);
+    let left = analyze_xdp(&common::elf(), &limits, Some(&pins)).unwrap();
+    let mut right = analyze_xdp(&common::elf(), &limits, Some(&pins)).unwrap();
+    let mut domain = InputContract::fixed_length(16);
+    domain.fixed_inputs = pins;
+    domain.map = Some(MapContract {
+        id: 1,
+        kind: MapKind::Hash,
+        entries: 1,
+        value_bytes: 4,
+    });
+    let before = TaskId::fresh().as_usize();
+    let report = verify(&left, &right, &domain);
+    assert_eq!(report.verdict, Equivalent, "{report:?}");
+    assert!(report.witnesses.is_empty());
+    assert_eq!(report.left.counts.equivalent, left.trees.len());
+    assert!(
+        report
+            .left
+            .trees
+            .iter()
+            .any(|row| row.site.kind == "map_lookup" && row.cases > 1)
+    );
+    domain.fixed_inputs.remove("packet_0");
+    let r = verify(&left, &right, &domain);
+    assert_eq!(r.verdict, Unknown);
+    assert!(r.obligations[0].contains("entry"));
+    domain.fixed_inputs.insert("packet_0".into(), 0);
+    right.trees.pop_first();
+    let r = verify(&left, &right, &domain);
+    assert_eq!(r.verdict, Unknown);
+    assert_eq!(r.right.counts.unknown, right.trees.len());
+    assert!(r.obligations[0].contains("omits"));
+    assert_eq!(TaskId::fresh().as_usize(), before + 1);
+}
+
+#[test]
+fn complete_context_words_require_proven_roles_and_legal_layouts() {
+    let program = |base: u64, width: u32| {
+        let mut p = Example::new();
+        p.layout = Some((base, 0x8000));
+        p.append(site(0, "context_read"), memory(0, 4, bits(base, width)));
+        p.append(site(1, "context_read"), memory(4, 4, bits(base + 8, width)));
+        p.finish();
+        p
+    };
+    let a = program(0x4000, 32);
+    let mut b = program(0x6000, 64);
+    let contract = InputContract::fixed_length(8);
+    let r = verify(&a, &b, &contract);
+    assert_eq!(r.verdict, Equivalent, "{r:?}");
+    assert!(r.witnesses.is_empty());
+    for layout in [None, Some((0x6000, 0x6004)), Some((0x7000, 0x8000))] {
+        b.layout = layout;
+        let r = verify(&a, &b, &contract);
+        assert_eq!(r.verdict, Unknown);
+        assert_eq!(r.left.counts.unknown, 2);
+        assert_eq!(r.left.counts.equivalent, 1);
+    }
+    b.layout = Some((0x6000, 0x8000));
+    b.events[0]
+        .fields
+        .insert("value".into(), bits((1 << 32) + 0x6000, 64));
+    let r = verify(&a, &b, &contract);
+    assert_eq!(r.verdict, Unknown);
+    assert!(r.obligations[0].contains("payload width"));
+}

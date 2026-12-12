@@ -1,0 +1,314 @@
+//! Import native SSA into a common input vocabulary. Assertions are local
+//! guards, never unconditional facts about a sibling or the opposite side.
+use std::collections::{BTreeMap, HashMap};
+
+use isla_lib::{
+    bitvector::{BV, b129::B129},
+    smt::{
+        Context, Model, ModelVal, SmtResult, Solver, Sym,
+        smtlib::{Def, Ty, bits64},
+    },
+    source_loc::SourceLoc,
+};
+
+use super::{InputContract, NativeScope};
+use crate::{
+    relation::value_smt,
+    whole_model::{Limits, MAX_PACKET_LENGTH, MapKind, Value, inference::Expression as E, inputs},
+};
+
+pub(super) fn and(a: E, b: E) -> E {
+    E::And(a.into(), b.into())
+}
+pub(super) fn or(a: E, b: E) -> E {
+    E::Or(a.into(), b.into())
+}
+pub(super) fn not(a: E) -> E {
+    E::Not(a.into())
+}
+pub(super) fn eq(a: E, b: E) -> E {
+    E::Eq(a.into(), b.into())
+}
+
+// Bound recursion depth when a native checkpoint contains many assertions.
+pub(super) fn combine(mut terms: Vec<E>, conjunction: bool) -> E {
+    while terms.len() > 1 {
+        let mut next = Vec::with_capacity(terms.len().div_ceil(2));
+        let mut iter = terms.into_iter();
+        while let Some(a) = iter.next() {
+            next.push(match iter.next() {
+                None => a,
+                Some(b) if conjunction => and(a, b),
+                Some(b) => or(a, b),
+            });
+        }
+        terms = next;
+    }
+    terms.pop().unwrap_or(E::Bool(conjunction))
+}
+
+pub(super) struct Engine<'ctx> {
+    solver: Solver<'ctx, B129>,
+    pub packet_capacity: u64,
+    inputs: BTreeMap<String, (Sym, u32)>,
+}
+
+impl<'ctx> Engine<'ctx> {
+    pub fn new(context: &'ctx Context, contract: &InputContract) -> Result<Self, String> {
+        let mut solver = Solver::new(context);
+        let limits = Limits {
+            packet_capacity: contract.packet_capacity,
+            parameters: contract.parameters.clone(),
+            map: contract.map.clone(),
+            ..Default::default()
+        };
+        if limits.packet_capacity > MAX_PACKET_LENGTH
+            || contract.min_packet_length > limits.packet_capacity
+        {
+            return Err("invalid packet length range".into());
+        }
+        if let Some(map) = &limits.map
+            && (!(1..=256).contains(&map.entries) || !matches!(map.value_bytes, 4 | 8))
+        {
+            return Err("unsupported map contract".into());
+        }
+        let mut declarations = BTreeMap::new();
+        for input in inputs(&limits) {
+            if !(1..=64).contains(&input.width) {
+                return Err(format!("unsupported input width for {}", input.name));
+            }
+            let v = solver.declare_const(Ty::BitVec(input.width), SourceLoc::unknown());
+            declarations.insert(input.name, (v, input.width));
+        }
+        let var = |name: &str| E::Var(declarations[name].0);
+        solver.assert(E::Bvule(
+            bits64(contract.min_packet_length as u64, 64).into(),
+            var("packet_length").into(),
+        ));
+        solver.assert(E::Bvule(
+            var("packet_length").into(),
+            bits64(limits.packet_capacity as u64, 64).into(),
+        ));
+        for (name, &value) in &contract.fixed_inputs {
+            let &(v, width) = declarations
+                .get(name)
+                .ok_or_else(|| format!("unknown contract input {name}"))?;
+            if width < 64 && value >= 1 << width {
+                return Err(format!("out of range pin for {name}"));
+            }
+            solver.assert_eq(E::Var(v), bits64(value, width));
+        }
+        if let Some(map) = &limits.map
+            && matches!(map.kind, MapKind::Hash)
+            && map.entries > 1
+        {
+            let tags = (0..map.entries)
+                .map(|i| {
+                    E::Ite(
+                        eq(var(&format!("map_present_{i}")), bits64(1, 1)).into(),
+                        E::ZeroExtend(1, var(&format!("map_key_{i}")).into()).into(),
+                        bits64((1 << 32) + i as u64, 33).into(),
+                    )
+                })
+                .collect();
+            solver.assert(E::Distinct(tags));
+        }
+        let mut engine = Self {
+            solver,
+            inputs: declarations,
+            packet_capacity: limits.packet_capacity as u64,
+        };
+        if !engine.sat(&E::Bool(true))? {
+            return Err("empty legal input domain".into());
+        }
+        Ok(engine)
+    }
+
+    pub fn packet_length(&self) -> E {
+        E::Var(self.inputs["packet_length"].0)
+    }
+
+    pub fn bind(&mut self, term: E) -> E {
+        E::Var(self.solver.define_const(term, SourceLoc::unknown()))
+    }
+
+    pub fn width(&mut self, value: &E) -> Result<u32, String> {
+        let E::Var(sym) = value else {
+            return Err("unbound scalar".into());
+        };
+        self.solver
+            .length(*sym)
+            .filter(|n| (1..=64).contains(n))
+            .ok_or_else(|| "unsupported observation sort".into())
+    }
+
+    pub fn sat(&mut self, term: &E) -> Result<bool, String> {
+        match self.solver.check_sat_with(term, SourceLoc::unknown()) {
+            SmtResult::Sat => Ok(true),
+            SmtResult::Unsat => Ok(false),
+            SmtResult::Unknown => Err("solver returned unknown".into()),
+        }
+    }
+
+    pub fn exclude(&mut self, bad: E, reason: &str) -> Result<(), String> {
+        match self.sat(&bad) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(reason.to_owned()),
+            Err(e) => Err(format!("{reason} ({e})")),
+        }
+    }
+
+    /// Called immediately after a SAT query. Model completion supplies all
+    /// unused bytes so the same input can be pinned in an independent check.
+    pub fn model(&self) -> Values<'_> {
+        let mut model = Model::new(&self.solver);
+        model.set_complete_model(true);
+        Values {
+            model,
+            inputs: &self.inputs,
+        }
+    }
+}
+
+pub(super) struct Values<'a> {
+    model: Model<'a, B129>,
+    inputs: &'a BTreeMap<String, (Sym, u32)>,
+}
+
+impl Values<'_> {
+    pub fn scalar(&mut self, exp: &E) -> Result<u64, String> {
+        match self.model.get_exp(exp).map_err(|e| e.to_string())? {
+            ModelVal::Exp(E::Bits64(v)) => Ok(v.lower_u64()),
+            ModelVal::Exp(E::Bool(b)) => Ok(u64::from(b)),
+            _ => Err("incomplete scalar witness".into()),
+        }
+    }
+
+    pub fn input(&mut self) -> Result<BTreeMap<String, u64>, String> {
+        self.inputs
+            .iter()
+            .map(|(name, &(sym, _))| Ok((name.clone(), self.scalar(&E::Var(sym))?)))
+            .collect()
+    }
+}
+
+/// An independent namespace for each side and each determinacy check.
+/// Retain common definitions within a forest, including across siblings.
+pub(super) struct Scope<Id> {
+    definitions: HashMap<(Id, Sym), (Sym, Option<E>)>,
+    pub private: bool,
+}
+
+pub(super) struct Imported {
+    pub guard: E,
+    names: HashMap<Sym, Sym>,
+}
+
+impl Imported {
+    fn rename(&self, term: &E) -> Result<E, String> {
+        term.map_var(&mut |v| {
+            self.names
+                .get(v)
+                .copied()
+                .map(E::Var)
+                .ok_or_else(|| format!("symbol {v} outside the selected prefix"))
+        })
+    }
+
+    pub fn value(&self, engine: &mut Engine<'_>, value: &Value) -> Result<E, String> {
+        let term = engine.bind(self.rename(&value_smt(value)?)?);
+        engine.width(&term)?;
+        Ok(term)
+    }
+}
+
+impl<Id: Copy + Eq + std::hash::Hash + std::fmt::Debug> Scope<Id> {
+    pub fn new() -> Self {
+        Self {
+            definitions: HashMap::new(),
+            private: false,
+        }
+    }
+    pub fn import(
+        &mut self,
+        engine: &mut Engine<'_>,
+        prefix: &impl NativeScope<Id = Id>,
+    ) -> Result<Imported, String> {
+        if !prefix.inputs().keys().eq(engine.inputs.keys()) {
+            return Err("logical input vocabulary differs from the contract".into());
+        }
+        let mut inputs = HashMap::new();
+        let mut guards = Vec::new();
+        for (name, value) in prefix.inputs() {
+            let (shared, width) = engine.inputs[name];
+            match value {
+                Value::Symbolic(native) => {
+                    if inputs.insert(*native, (shared, width)).is_some() {
+                        return Err(format!("aliased original input {name}"));
+                    }
+                }
+                Value::Bits(bits) if bits.len() == width => {
+                    guards.push(eq(E::Var(shared), value_smt(value)?))
+                }
+                _ => return Err(format!("invalid original input {name}")),
+            }
+        }
+        let mut imported = Imported {
+            guard: E::Bool(true),
+            names: HashMap::new(),
+        };
+        for def in prefix.definitions() {
+            let (name, body) = match def {
+                Def::Assert(term) => {
+                    guards.push(imported.rename(term)?);
+                    continue;
+                }
+                Def::DefineEnum(name, size) => {
+                    engine.solver.get_enum(*name, *size);
+                    continue;
+                }
+                Def::DeclareFun(..) => return Err("unsupported native function declaration".into()),
+                Def::DeclareConst(name, _) => (*name, None),
+                Def::DefineConst(name, term) => (*name, Some(imported.rename(term)?)),
+            };
+            let scope = prefix
+                .symbol_scope(name)
+                .ok_or_else(|| format!("missing scope for native symbol {name}"))?;
+            let symbol = (scope, name);
+            let shared = inputs.remove(&name);
+            let fresh = if let Some((v, old)) = self.definitions.get(&symbol) {
+                if *old != body || shared.is_some_and(|(id, _)| id != *v) {
+                    return Err(format!("inconsistent shared definition of {symbol:?}"));
+                }
+                *v
+            } else {
+                let v = match (def, shared) {
+                    (Def::DeclareConst(_, Ty::BitVec(w)), Some((v, width))) if *w == width => v,
+                    (_, Some(_)) => {
+                        return Err(format!("wrong native declaration of input {name}"));
+                    }
+                    (Def::DeclareConst(_, ty), None) => {
+                        self.private = true;
+                        engine
+                            .solver
+                            .declare_const(ty.clone(), SourceLoc::unknown())
+                    }
+                    (_, None) => engine.solver.define_const(
+                        body.clone().ok_or("missing definition")?,
+                        SourceLoc::unknown(),
+                    ),
+                };
+                self.definitions.insert(symbol, (v, body));
+                v
+            };
+            if imported.names.insert(name, fresh).is_some() {
+                return Err(format!("rebound native symbol {name}"));
+            }
+        }
+        if !inputs.is_empty() {
+            return Err("incomplete native scope".into());
+        }
+        imported.guard = engine.bind(combine(guards, true));
+        Ok(imported)
+    }
+}
