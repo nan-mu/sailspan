@@ -27,7 +27,8 @@ fn linked() -> SourceGraph {
 }
 
 // Compile the local relations without creating a single arrival.
-fn compiled() -> LocalProgram {
+type Markers = BTreeMap<&'static str, isla_lib::ir::Name>;
+fn compiled() -> (LocalProgram, Markers) {
     let (image, binding, limits) = loaded();
     let graph = SourceGraph::build(&image);
     with_initial(
@@ -50,7 +51,18 @@ fn compiled() -> LocalProgram {
                 task: TaskState::new().with_zero_announce_exit(false),
                 remaining_expansions: limits.max_paths,
             };
-            LocalProgram::compile(&graph, &evaluator, &state.frame)
+            let markers = Markers::from([
+                ("helper_call", crate::model::name(shared, "xdp_call_id")?),
+                (
+                    "map_lookup",
+                    crate::model::name(shared, "xdp_last_map_ptr")?,
+                ),
+                ("finish", crate::model::name(shared, "xdp_status")?),
+            ]);
+            Ok((
+                LocalProgram::compile(&graph, &evaluator, &state.frame)?,
+                markers,
+            ))
         },
     )
     .unwrap()

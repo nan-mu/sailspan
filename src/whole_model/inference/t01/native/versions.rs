@@ -107,6 +107,10 @@ fn migration(forest: &Forest, slots: &Slots, node: &Instance, label: &str) {
         .unwrap();
     assert!(Arc::ptr_eq(relation, step.relation.as_ref().unwrap()));
     let e = &relation.cases[&0].exits[choice.exit];
+    assert!(
+        e.fault.is_none() && e.disposition == Some(0),
+        "#94 {label} migration did not retire"
+    );
     assert_eq!(e.target, Some(node.source), "#94 {label} successor");
     assert_eq!(
         e.taken,
@@ -510,8 +514,53 @@ pub(super) fn check(forest: &Forest, slots: &Slots) {
             .iter()
             .map(|&s| source_row(s, stack))
             .collect::<Vec<_>>();
+        // Derive the selected exit from the actual successor and the hand
+        // table. The hit and miss exits have identical operand shapes.
+        let hit = if node.source == pc(21) {
+            let [next] = node.successors.as_slice() else {
+                panic!("#94 {label} expected one H successor")
+            };
+            let hit = match forest.instances[*next].source / 8 {
+                28 => true,
+                31 => false,
+                _ => panic!("#94 {label} invalid lookup continuation"),
+            };
+            assert_eq!(
+                node.observations.last().unwrap().event.fields["hit"],
+                bv(u64::from(hit), 8),
+                "#94 {label} lookup continuation"
+            );
+            Some(hit)
+        } else {
+            None
+        };
+        let expected = rows
+            .iter()
+            .zip(&src.factors)
+            .map(|(row, step)| {
+                let case = &step.relation.as_ref().unwrap().cases[&row.tag];
+                let mut matches =
+                    retired(case).filter(|(_, e)| row.slot != 26 || e.candidates[2].hit == hit);
+                let (exit, _) = matches
+                    .next()
+                    .unwrap_or_else(|| panic!("#94 {label} {row:?} no matching exit"));
+                assert!(
+                    matches.next().is_none(),
+                    "#94 {label} {row:?} ambiguous exit"
+                );
+                FactorChoice {
+                    pc: pc(row.slot),
+                    case: row.tag,
+                    exit,
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            node.factors, expected,
+            "#94 {label} local exit for outcome {hit:?}"
+        );
         let projection = src.project(&node.factors).unwrap();
-        verify_projection("#94", slots, src, &rows, &node.factors, &projection);
+        verify_projection("#94", slots, src, &rows, &expected, &projection);
         for row in &rows {
             visited.insert((row.slot, row.tag));
             for &field in row.reads {
@@ -562,7 +611,7 @@ pub(super) fn check(forest: &Forest, slots: &Slots) {
                     .find(|&i| forest.instances[i].source == pc(15))
                     .unwrap();
                 call(forest, node, &label, stack, c, &writes);
-                let hit = node.observations.last().unwrap().event.fields["hit"] == bv(1, 8);
+                let hit = hit.unwrap();
                 assert!(
                     calls.insert((stack, writes.len(), hit)),
                     "#94 duplicate {label}"

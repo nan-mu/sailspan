@@ -12,7 +12,7 @@ fn site(c: &Candidate) -> (u64, Option<ebpf::AccessRule>, bool, bool) {
 
 // At a source the object tag is a formal operand. In particular both bindings
 // of the single store at C must exist, before any arrival selects one.
-fn actions(source: &SourceRelation, start: u64) {
+fn actions(source: &SourceRelation, start: u64, markers: &Markers) {
     let candidates = source.observation_candidates().collect::<Vec<_>>();
     let mut previous = None;
     for action in &candidates {
@@ -71,6 +71,16 @@ fn actions(source: &SourceRelation, start: u64) {
                 }
                 for (ordinal, (action, own)) in path.iter().zip(&native.candidates).enumerate() {
                     let c = action.observation;
+                    assert_eq!(
+                        c.marker,
+                        markers.get(expected[ordinal]).copied(),
+                        "#66 slot {slot} marker {ordinal}"
+                    );
+                    assert_eq!(
+                        c.hit.is_some(),
+                        expected[ordinal] == "map_lookup",
+                        "#66 slot {slot} premature or missing outcome"
+                    );
                     assert_eq!(
                         (c.ordinal, own.ordinal, own.kind),
                         (ordinal, ordinal, expected[ordinal]),
@@ -252,7 +262,7 @@ fn stage1_partition_and_native_actions() {
     assert_eq!(image.instructions[&0].file_offset, offset, "#66 ELF origin");
     let (expected_sources, expected_migrations) = hand_parts(&image);
     let actual = linked();
-    let program = compiled();
+    let (program, markers) = compiled();
     assert_eq!(actual.entry, pc(0), "#66 entry");
     assert_eq!((actual.sources.len(), actual.migrations.len()), (11, 7));
     assert_eq!((program.sources.len(), program.migrations.len()), (11, 7));
@@ -288,7 +298,7 @@ fn stage1_partition_and_native_actions() {
         );
         assert_eq!(got.exits, want.exits, "#66 source exits at {start}");
         assert_eq!(compiled.exits, want.exits, "#66 compiled exits at {start}");
-        actions(compiled, start);
+        actions(compiled, start, &markers);
     }
     for (&at, want) in &expected_migrations {
         let got = &actual.migrations[&at];

@@ -285,7 +285,7 @@ fn source_row(slot: usize, stack: bool) -> Row {
 /// to each choice. ReachingDefinition links them across writes in the segment.
 #[test]
 fn native_io_table() {
-    let program = compiled();
+    let (program, _) = compiled();
     let slots = sail_slots();
     for &segment in SEGMENTS {
         let src = &program.sources[&pc(segment[0])];

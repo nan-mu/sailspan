@@ -275,6 +275,29 @@ fn check_binding(input: &InputRelation, output: &OutputRelation, label: &str) {
         output.p.keys().copied().collect(),
         "{label} output definitions"
     );
+    let changes = output
+        .global
+        .state
+        .iter()
+        .filter(|(name, value)| input.global.state.get(**name) != Some(*value))
+        .map(|(&name, value)| (name, Arc::clone(value)))
+        .collect::<BTreeMap<_, _>>();
+    assert!(
+        input
+            .global
+            .state
+            .keys()
+            .all(|name| output.global.state.contains_key(name)),
+        "{label} dropped persistent entity"
+    );
+    assert_eq!(
+        output.updates.keys().collect::<Vec<_>>(),
+        changes.keys().collect::<Vec<_>>(),
+        "{label} local update set"
+    );
+    for (name, value) in changes {
+        assert_eq!(output.updates[name], value, "{label} local update {name}");
+    }
     let mut used = Default::default();
     for value in output.updates.values() {
         value.collect_symbolic_variables(&mut used);
@@ -480,6 +503,22 @@ fn check_forest(f: &Forest, budget: bool) {
                 before
             };
             assert!(cases.remove(&outcome), "{label} extra case {outcome:?}");
+            if a.source == pc(21) {
+                // Require the local helper alternative, the concrete occurrence
+                // and the independently checked global predicate to agree.
+                let local = f.program.sources[&a.source].project(&node.factors).unwrap();
+                let helper = local.p.last().unwrap();
+                assert_eq!(helper.choice.pc, pc(26), "{label} helper");
+                assert_eq!(
+                    helper.native.candidates[2].hit, outcome,
+                    "{label} local lookup branch"
+                );
+                assert_eq!(
+                    node.observations[3].event.fields["hit"],
+                    bv(u64::from(outcome.unwrap()), 8),
+                    "{label} lookup event"
+                );
+            }
             check_binding(&case.input, &node.output, &label);
             let out = &node.output.global;
             assert!(
