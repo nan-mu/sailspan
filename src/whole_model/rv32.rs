@@ -31,7 +31,9 @@ use crate::{
 };
 
 mod checkpoint;
+mod forest;
 mod memory;
+pub use forest::*;
 pub use memory::{Access, Object};
 
 const IR: &str = include_str!("../../model/rv32-xdp.ir");
@@ -120,51 +122,10 @@ pub fn run(
     limits: &Limits,
     pins: &BTreeMap<String, u64>,
 ) -> Result<Trace, String> {
-    if !matches!(binding.isa, Isa::Rv32) {
-        return Err("RV32 execution requires an RV32 binding".into());
-    }
-    if limits.packet_capacity > super::MAX_PACKET_LENGTH {
-        return Err("packet capacity exceeds the Sail model".into());
-    }
-    let image = checked_image(machine, binding, limits, layout)?;
-
-    let ((instructions, mut paths), (pinned, declarations, conditions)) =
-        std::panic::catch_unwind(|| {
-            with_initial(
-                IR,
-                &image,
-                binding,
-                limits,
-                Some(pins),
-                InitialMode::UpstreamVector,
-                |shared, inputs, _, _, state| {
-                    let checkpoint = entry_constraints(
-                        shared,
-                        &state.frame,
-                        state.checkpoint().clone(),
-                        limits,
-                    )?;
-                    let packet = PacketRegisters::new(shared, limits, inputs, Some(pins))?;
-                    walk(
-                        shared,
-                        inputs,
-                        &image,
-                        limits,
-                        &packet,
-                        state.frame,
-                        checkpoint,
-                    )
-                },
-            )
-        })
-        .map_err(panic_detail)??;
-    if !pinned.is_empty() {
-        for path in &mut paths {
-            let relation = &mut path.relation;
-            relation.inputs.extend(pinned.clone());
-            relation.smtlib.push_str(&declarations);
-            relation.predicate = format!("(and {}{conditions})", relation.predicate);
-        }
+    let ((instructions, mut paths), bindings) =
+        execute(machine, layout, binding, limits, pins, walk)?;
+    for path in &mut paths {
+        bind_pins(&mut path.relation, &bindings);
     }
     let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
     Ok(Trace {
@@ -176,6 +137,72 @@ pub fn run(
         instructions,
         paths,
     })
+}
+
+fn bind_pins(relation: &mut Relation, (pinned, declarations, conditions): &super::Pins) {
+    if !pinned.is_empty() {
+        relation.inputs.extend(pinned.clone());
+        relation.smtlib.push_str(declarations);
+        relation.predicate = format!("(and {}{conditions})", relation.predicate);
+    }
+}
+
+struct Engine<'s, 'ir> {
+    shared: &'s State<'ir>,
+    image: &'s Image,
+    limits: &'s Limits,
+    inputs: &'s Inputs,
+    packet: PacketRegisters,
+}
+
+fn load(
+    machine: &[u8],
+    layout: Option<&str>,
+    binding: &Binding,
+    limits: &Limits,
+) -> Result<Image, String> {
+    if !matches!(binding.isa, Isa::Rv32) {
+        return Err("RV32 execution requires an RV32 binding".into());
+    }
+    if limits.packet_capacity > super::MAX_PACKET_LENGTH {
+        return Err("packet capacity exceeds the Sail model".into());
+    }
+    checked_image(machine, binding, limits, layout)
+}
+
+fn execute<T>(
+    machine: &[u8],
+    layout: Option<&str>,
+    binding: &Binding,
+    limits: &Limits,
+    pins: &BTreeMap<String, u64>,
+    evaluate: impl for<'ir> FnOnce(&Engine<'_, 'ir>, Frame<'ir>, Checkpoint<B129>) -> Result<T, String>
+    + std::panic::UnwindSafe,
+) -> Result<(T, super::Pins), String> {
+    let image = load(machine, layout, binding, limits)?;
+    std::panic::catch_unwind(|| {
+        with_initial(
+            IR,
+            &image,
+            binding,
+            limits,
+            Some(pins),
+            InitialMode::UpstreamVector,
+            |shared, inputs, _, _, state| {
+                let checkpoint =
+                    entry_constraints(shared, &state.frame, state.checkpoint().clone(), limits)?;
+                let engine = Engine {
+                    shared,
+                    inputs,
+                    image: &image,
+                    limits,
+                    packet: PacketRegisters::new(shared, limits, inputs, Some(pins))?,
+                };
+                evaluate(&engine, state.frame, checkpoint)
+            },
+        )
+    })
+    .map_err(panic_detail)?
 }
 
 fn field<'a>(shared: &State, frame: &'a Frame, id: &str) -> Result<&'a Value, String> {
@@ -268,17 +295,7 @@ fn project(
     ))
 }
 
-fn finish(
-    packet: &PacketRegisters,
-    shared: &State,
-    inputs: &Inputs,
-    frame: &Frame,
-    checkpoint: Checkpoint<B129>,
-    steps: Vec<Step>,
-    outcome: Outcome,
-) -> Result<Path, String> {
-    let ctx = smt::Context::new(smt::Config::new());
-    let solver = Solver::from_checkpoint(&ctx, checkpoint);
+fn registers(shared: &State, frame: &Frame) -> Result<BTreeMap<String, Value>, String> {
     // The upstream register file represents x0 by a Sail let binding.
     let Some(UVal::Init(zero)) = frame.lets().get(&name(shared, "zero_reg")?) else {
         return Err("missing RV32 zero register".into());
@@ -294,6 +311,21 @@ fn finish(
     {
         outputs.insert(register.clone(), field(shared, frame, &register)?.clone());
     }
+    Ok(outputs)
+}
+
+fn finish(
+    packet: &PacketRegisters,
+    shared: &State,
+    inputs: &Inputs,
+    frame: &Frame,
+    checkpoint: Checkpoint<B129>,
+    steps: Vec<Step>,
+    outcome: Outcome,
+) -> Result<Path, String> {
+    let ctx = smt::Context::new(smt::Config::new());
+    let solver = Solver::from_checkpoint(&ctx, checkpoint);
+    let outputs = registers(shared, frame)?;
     let relation = relation::capture(shared, &solver, inputs, &outputs)?;
     Ok(Path {
         state: packet.capture(frame)?,
@@ -304,49 +336,42 @@ fn finish(
     })
 }
 
-fn walk<'a>(
-    shared: &State<'a>,
-    inputs: &Inputs,
-    image: &Image,
-    limits: &Limits,
-    packet: &PacketRegisters,
-    frame: Frame<'a>,
+struct NativeStep<'ir, T> {
+    result: Result<(Frame<'ir>, Step, Option<Outcome>), String>,
     checkpoint: Checkpoint<B129>,
-) -> Result<(BTreeMap<u64, Instruction>, Vec<Path>), String> {
-    let mut instructions = BTreeMap::new();
-    let mut paths = Vec::new();
-    let mut pending = vec![(frame, checkpoint, Vec::new())];
-    while let Some((mut frame, checkpoint, steps)) = pending.pop() {
-        let pc = as_u64(field(shared, &frame, "xdp_pc")?).ok_or("non-concrete fetch PC")?;
-        let unresolved = |reason: String| Outcome::Unresolved { pc, reason };
-        let instruction = image.instructions.get(&pc);
-        let issue = if steps.len() >= limits.max_steps {
-            Some("instruction budget exhausted")
-        } else if limits.max_paths == 0 {
-            Some("path budget exhausted")
-        } else if let Some(insn) = instruction {
-            insn.unresolved.as_deref()
-        } else {
-            Some("PC outside executable code")
-        };
-        if let Some(reason) = issue {
-            paths.push(finish(
-                packet,
-                shared,
-                inputs,
-                &frame,
-                checkpoint,
-                steps,
-                unresolved(reason.into()),
-            )?);
-            continue;
+    attempt: Option<Attempt>,
+    events: T,
+}
+
+impl<'ir> Engine<'_, 'ir> {
+    fn fetch(&self, pc: u64, depth: usize) -> Result<&super::image::Instruction, &str> {
+        if depth >= self.limits.max_steps {
+            return Err("instruction budget exhausted");
         }
-        let insn = instruction.unwrap();
-        instructions.entry(pc).or_insert(Instruction {
-            file_offset: insn.file_offset,
-            width: insn.extra,
-            word: insn.word,
-        });
+        if self.limits.max_paths == 0 {
+            return Err("path budget exhausted");
+        }
+        let insn = self
+            .image
+            .instructions
+            .get(&pc)
+            .ok_or("PC outside executable code")?;
+        match &insn.unresolved {
+            Some(reason) => Err(reason),
+            None => Ok(insn),
+        }
+    }
+
+    /// Inspect each native result before compaction discards instruction-local events.
+    fn step<T: Default>(
+        &self,
+        pc: u64,
+        insn: &super::image::Instruction,
+        frame: &mut Frame<'ir>,
+        checkpoint: Checkpoint<B129>,
+        mut observe: impl FnMut(&Frame<'ir>, &Solver<B129>, usize, &mut T) -> Result<(), String>,
+    ) -> Result<Vec<NativeStep<'ir, T>>, String> {
+        let (shared, image, inputs) = (self.shared, self.image, self.inputs);
         if !image.zero_helper_calls.is_empty() {
             for (id, at) in [
                 ("rv32_zero_helper_site", pc),
@@ -360,11 +385,11 @@ fn walk<'a>(
             }
         }
         let prefix = checkpoint.trace().as_ref().map_or(0, |t| t.to_vec().len());
-        let results = collect_model(
+        Ok(collect_model(
             shared,
-            &frame,
+            frame,
             &TaskState::new(),
-            checkpoint.clone(),
+            checkpoint,
             "xdp_step",
             &[bv(1, 8), bv(insn.word, 64), bv(insn.extra, 64)],
             |result, solver| {
@@ -373,9 +398,12 @@ fn walk<'a>(
                     SmtResult::Unknown => Err("Isla solver returned unknown".into()),
                     SmtResult::Sat => result,
                 };
+                let mut events = T::default();
+                let captured = observe(frame, solver, prefix, &mut events);
                 let mut attempt = None;
                 let result = (|| {
-                    attempt = Some(effects(shared, &frame, solver, prefix, insn.file_offset)?);
+                    attempt = Some(effects(shared, frame, solver, prefix, insn.file_offset)?);
+                    captured?;
                     let (ret, next) = result?;
                     if let Some((value, loc)) = next.get_exception() {
                         return Err(format!(
@@ -394,12 +422,60 @@ fn walk<'a>(
                     Ok((next, ..)) => checkpoint::compact(shared, inputs, next, solver),
                     Err(_) => smt::checkpoint(solver),
                 };
-                Some((result, checkpoint, attempt))
+                Some(NativeStep {
+                    result,
+                    checkpoint,
+                    attempt,
+                    events,
+                })
             },
         )?
         .into_iter()
         .flatten()
-        .collect::<Vec<_>>();
+        .collect())
+    }
+}
+
+fn walk<'a>(
+    engine: &Engine<'_, 'a>,
+    frame: Frame<'a>,
+    checkpoint: Checkpoint<B129>,
+) -> Result<(BTreeMap<u64, Instruction>, Vec<Path>), String> {
+    let (packet, shared, inputs, limits) =
+        (&engine.packet, engine.shared, engine.inputs, engine.limits);
+    let mut instructions = BTreeMap::new();
+    let mut paths = Vec::new();
+    let mut pending = vec![(frame, checkpoint, Vec::new())];
+    while let Some((mut frame, checkpoint, steps)) = pending.pop() {
+        let pc = as_u64(field(shared, &frame, "xdp_pc")?).ok_or("non-concrete fetch PC")?;
+        let unresolved = |reason: String| Outcome::Unresolved { pc, reason };
+        let insn = match engine.fetch(pc, steps.len()) {
+            Ok(insn) => insn,
+            Err(reason) => {
+                paths.push(finish(
+                    packet,
+                    shared,
+                    inputs,
+                    &frame,
+                    checkpoint,
+                    steps,
+                    unresolved(reason.into()),
+                )?);
+                continue;
+            }
+        };
+        instructions.entry(pc).or_insert(Instruction {
+            file_offset: insn.file_offset,
+            width: insn.extra,
+            word: insn.word,
+        });
+        let results = engine.step(
+            pc,
+            insn,
+            &mut frame,
+            checkpoint.clone(),
+            |_, _, _, _: &mut ()| Ok(()),
+        )?;
         if results.is_empty() || results.len() + paths.len() + pending.len() > limits.max_paths {
             let reason = if results.is_empty() {
                 "no feasible Sail successor"
@@ -419,7 +495,16 @@ fn walk<'a>(
         }
         let mut prefix = Some(steps);
         let n = results.len();
-        for (i, (result, checkpoint, attempt)) in results.into_iter().enumerate() {
+        for (
+            i,
+            NativeStep {
+                result,
+                checkpoint,
+                attempt,
+                ..
+            },
+        ) in results.into_iter().enumerate()
+        {
             let mut steps = if i + 1 == n {
                 prefix.take().unwrap()
             } else {

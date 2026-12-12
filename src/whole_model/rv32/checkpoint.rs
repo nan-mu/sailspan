@@ -39,7 +39,26 @@ pub(super) fn compact(
     solver: &mut Solver<B129>,
 ) -> Checkpoint<B129> {
     let next = solver.fresh();
-    let mut events = solver.trace().to_vec();
+    let events = live_events(shared, inputs, frame, solver.trace().to_vec());
+    let ctx = smt::Context::new(smt::Config::new());
+    let mut reduced = Solver::new(&ctx);
+    for event in events.into_iter().rev() {
+        reduced.add_event(event.clone());
+    }
+    // Replaying enum declarations consumes a subset of the old symbol IDs.
+    // Preserve the original allocation frontier, including gaps left by DCE.
+    while reduced.fresh() != next {}
+    smt::checkpoint(&mut reduced)
+}
+
+/// Newest first, ending at the original entry. The frame must be the
+/// version at the cut, before any later writes or assumptions.
+pub(super) fn live_events<'a>(
+    shared: &State,
+    inputs: &Inputs,
+    frame: &Frame,
+    mut events: Vec<&'a Event<B129>>,
+) -> Vec<&'a Event<B129>> {
     let mut live = Default::default();
     frame.collect_symbolic_variables(&mut live);
     live.extend(inputs.values().copied());
@@ -84,15 +103,7 @@ pub(super) fn compact(
         Event::Smt(..) => true,
         _ => projected(shared, event),
     });
-    let ctx = smt::Context::new(smt::Config::new());
-    let mut reduced = Solver::new(&ctx);
-    for event in events.into_iter().rev() {
-        reduced.add_event(event.clone());
-    }
-    // Replaying enum declarations consumes a subset of the old symbol IDs.
-    // Preserve the original allocation frontier, including gaps left by DCE.
-    while reduced.fresh() != next {}
-    smt::checkpoint(&mut reduced)
+    events
 }
 
 #[cfg(test)]
