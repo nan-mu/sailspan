@@ -81,6 +81,25 @@ struct ReachingInputs<'a> {
     entry: &'a inference::InputRelation,
     interface: &'a inference::OperandInterface,
     written: &'a BTreeSet<native::Slot>,
+    deferred: Option<&'a inference::Entities>,
+}
+
+impl ReachingInputs<'_> {
+    fn value(&self, operand: native::InputOperand) -> Result<Value, String> {
+        // A just-compiled factor inherits the very same segment entry as a
+        // precompiled one. Only the time at which we bind its operand differs.
+        let bound;
+        let binding = if let Some(entities) = self.deferred {
+            bound = inference::InputRelation::bind_operand(&self.entry.global, operand, entities)?;
+            Some(&bound)
+        } else {
+            self.entry.operands.get(&operand)
+        };
+        match binding {
+            Some(inference::BoundOperand::Value(value)) => Ok(value.as_ref().clone()),
+            _ => Err("selected instruction operand has no reaching entry value".into()),
+        }
+    }
 }
 
 enum Transfer<'a> {
@@ -322,6 +341,7 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
             }),
             input,
             None,
+            None,
         )
     }
 
@@ -330,6 +350,7 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
         steps: impl Iterator<Item = ((u64, u64, u64), Option<&'r native::NativeRelation>)>,
         input: LocalInput<'a>,
         entry: Option<(&inference::InputRelation, &inference::OperandInterface)>,
+        mut cache: Option<&mut native::RelationCache<'a>>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
         let mut completed = Vec::new();
         let mut frontier = vec![(
@@ -352,12 +373,21 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                     entry,
                     interface,
                     written: &written,
+                    deferred: cache.as_ref().and(self.inference_interface),
                 });
-                for mut output in
-                    self.instruction_step(step, relation, input, reaching, |_, _| Ok(()))?
-                {
+                for mut output in self.instruction_step(
+                    step,
+                    relation,
+                    cache.as_deref_mut(),
+                    input,
+                    reaching,
+                    |_, _| Ok(()),
+                )? {
                     let mut written = written.clone();
-                    if let (Some(relation), Some(choice)) = (relation, output.factors.last()) {
+                    if let Some(choice) = output.factors.last() {
+                        let relation = relation
+                            .or_else(|| cache.as_ref()?.get(choice).map(Arc::as_ref))
+                            .ok_or("missing compiled factor")?;
                         written.extend(
                             relation.cases[&choice.case].exits[choice.exit]
                                 .writes
@@ -418,6 +448,7 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
         self.instruction_step(
             (address, instruction.word, instruction.extra),
             None,
+            None,
             input,
             None,
             observe,
@@ -428,6 +459,7 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
         &mut self,
         (address, word, extra): (u64, u64, u64),
         compiled: Option<&native::NativeRelation>,
+        cache: Option<&mut native::RelationCache<'a>>,
         mut input: LocalInput<'a>,
         reaching: Option<ReachingInputs<'_>>,
         mut observe: impl FnMut(&MachineState<'a>, &Solver<B129>) -> Result<(), String>,
@@ -536,6 +568,21 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
         let prefix = fresh_domains::sat_prefix(&input.state.checkpoint);
         let mut observation_prefixes = ObservationPrefixes::default();
         let arguments = [bv(self.isa, 8), bv(word, 64), bv(extra, 64)];
+        // Resolve only after reachability, budgets, linkage and object preparation.
+        let compiled = match cache {
+            Some(cache) => Some(cache.resolve(
+                self.shared,
+                &self.task,
+                &input.state,
+                address,
+                word,
+                &arguments,
+            )?),
+            None if reaching.is_some() && compiled.is_none() => {
+                return Err("typed instruction lacks its native relation".into());
+            }
+            None => compiled,
+        };
         let mut consume = |outcome: Result<(Value, Frame<'a>), String>,
                            solver: &mut Solver<B129>,
                            formal: Option<(&native::NativeExit, &native::PrefixCheckpoints)>|

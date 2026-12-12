@@ -170,6 +170,7 @@ impl AccessRule {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub enum PointerOrigin {
     EntryRegister(usize),
     ContextField {
@@ -187,6 +188,7 @@ pub enum PointerOrigin {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub struct OffsetTerm {
     pub instruction: u64,
     pub register: usize,
@@ -195,6 +197,7 @@ pub struct OffsetTerm {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub struct BoundAccess {
     pub instruction: u64,
     pub file_offset: u64,
