@@ -35,8 +35,11 @@ function rv32_dispatch_helper(link : bits(64), word : bits(64)) -> unit = {
     if xdp_jit_frame then zero_extend(X(Regno(21)))
     else if rv32_frame_return == sail_zeros(64) then xdp_stack_top else rv32_frame_top;
   let frame_base = if xdp_jit_frame then sub_bits(frame_top,0x0000000000000200) else sp;
+
+  // The only supported helper is lookup. It consumes a0 (ID), a1 (handle)
+  // and a2 (key pointer). Snapshotting a3-a5 does not consume them.
   if not(rv32_frame_known) | sp[3..0] != 0x0 | unsigned(frame_base) < unsigned(rv32_dirty_stack_top) |
-     ((rv32_dirty_gprs & 0x0000fc00) != 0x00000000) |
+     rv32_dirty_gprs[12..10] != 0b000 |
      (xdp_jit_frame & (frame_top != sub_bits(xdp_stack_top,0x0000000000000050) | frame_base != sp)) then {
     xdp_unsupported(word);
     return(())
@@ -44,13 +47,10 @@ function rv32_dispatch_helper(link : bits(64), word : bits(64)) -> unit = {
   let args : vector(5,bits(64)) = [
     zero_extend(X(Regno(15))), zero_extend(X(Regno(14))), zero_extend(X(Regno(13))),
     zero_extend(X(Regno(12))), zero_extend(X(Regno(11)))];
-  let backing_base = sub_bits(xdp_stack_top,0x0000000000000400);
-  foreach (i from 0 to 4) {
-    if unsigned(args[i]) >= unsigned(backing_base) & unsigned(args[i]) < unsigned(rv32_dirty_stack_top) then {
-      xdp_unsupported(word);
-      return(())
-    }
-  };
+
+  // xdp_lookup validates the handle and requires the entire four-byte key
+  // to fit in the caller frame, packet or read-only data. The frame bound
+  // above keeps the dispatcher's private stack out of the caller frame.
   let id : bits(64) = zero_extend(X(Regno(10)));
   let result = invoke_helper(id,args,frame_base,frame_top,0x20,word);
   X(Regno(10)) = trunc(result);
