@@ -3,8 +3,8 @@
 use super::super::t01::oracle::same_global;
 use super::super::{
     Arm, Arrival, ArrivalCase, ByteSource, Edge, Forest, HelperKeyProjection, HelperRead,
-    HelperSnapshot, Incoming, Instance, MemoryKey, MigrationStep, ObservationRef, ObservationTree,
-    Occurrence, bv,
+    HelperSnapshot, Incoming, Instance, InstanceRef, MemoryKey, MigrationStep, ObservationRef,
+    ObservationTree, Occurrence, bv,
     ebpf::{AccessRule, Direction, LogicalObject, ObjectId, OffsetTerm, Pointer, Register},
     t01::common::{elf, pc},
 };
@@ -430,7 +430,7 @@ fn check_case(
                         bv((b == 0) as u64, 1)
                     );
                     assert_eq!(helper.arguments[1], bv(0x10000, 64));
-                    let [projection] = f.helper_key_projections(r) else {
+                    let [projection] = f.helper_key_projections(r).unwrap() else {
                         panic!("#68 {path:?} key projection")
                     };
                     assert_eq!(projection.map_id, bv(1, 64));
@@ -628,6 +628,7 @@ fn fixture(ctx: &smt::Context) -> (Forest, Solver<'_, B129>) {
         ctx,
         data,
         forest: Forest {
+            scope: Some(super::super::fresh_scope().unwrap()),
             entry: Some(entry),
             ..Forest::default()
         },
@@ -789,7 +790,10 @@ impl Builder<'_> {
             data: &self.data,
             input: &input,
             state: input.global.state.clone(),
-            id,
+            id: InstanceRef {
+                scope: f.scope.unwrap(),
+                index: id,
+            },
             accesses: vec![],
             observations: vec![],
         };
@@ -822,7 +826,7 @@ impl Builder<'_> {
                 );
                 guard = Some(if hit { found } else { Exp::Not(found.into()) });
                 s.observations.truncate(shared);
-                s.id = current;
+                s.id.index = current;
                 s.state.insert("xdp_pc", Arc::new(bv(pc(26), 64)));
                 s.state
                     .insert("xdp_last_map_key", Arc::new(read.value.clone()));
@@ -877,7 +881,7 @@ struct Segment<'a> {
     data: &'a Data,
     input: &'a InputRelation,
     state: StateView,
-    id: usize,
+    id: InstanceRef,
     accesses: Vec<BoundAccess>,
     observations: Vec<Arc<Occurrence>>,
 }
@@ -1148,10 +1152,7 @@ impl Segment<'_> {
         self.state.insert("xdp_pc", Arc::new(bv(pc(at), 64)));
         let relation = output(self.ctx, self.input, &self.state, guard);
         self.observations.push(Arc::new(Occurrence {
-            reference: ObservationRef {
-                instance: self.id,
-                event: self.observations.len(),
-            },
+            reference: self.id.observation(self.observations.len()),
             pc: pc(at),
             ordinal,
             key,

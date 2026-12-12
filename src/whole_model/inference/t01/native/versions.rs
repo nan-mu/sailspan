@@ -311,7 +311,7 @@ fn call(forest: &Forest, node: &Instance, label: &str, stack: bool, c: usize, wr
         same(global, label, &write.offset, &bv(u64::MAX, 64));
         same(global, label, &write.data, &bv(7, 8));
     }
-    let projected = forest.helper_key_projections(request.reference);
+    let projected = forest.helper_key_projections(request.reference).unwrap();
     let [key] = projected else {
         panic!("#94 {label} key projections")
     };
@@ -480,7 +480,10 @@ fn scopes<'a>(forest: &'a Forest) {
         }
         for observation in &node.observations {
             inspect(&observation.relation.global, &label);
-            for projection in forest.helper_key_projections(observation.reference) {
+            for projection in forest
+                .helper_key_projections(observation.reference)
+                .unwrap()
+            {
                 inspect(&projection.relation.global, &label);
             }
         }

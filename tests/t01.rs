@@ -125,7 +125,7 @@ fn check_event(f: &Forest, o: &Occurrence, path: &[usize], outcome: Option<bool>
             );
             facts.push(eq(expr(&snapshot.arguments[0]), u(0x8000, 64)));
             facts.push(eq(expr(&snapshot.arguments[1]), u(0x10000, 64)));
-            let [arguments] = f.helper_key_projections(o.reference) else {
+            let [arguments] = f.helper_key_projections(o.reference).unwrap() else {
                 panic!("{label} expected one key")
             };
             let (map, k) = arguments.logical_arguments();

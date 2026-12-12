@@ -362,7 +362,7 @@ fn operand_value_preserves_joint_successor_inputs() {
         let Value::Vector(initialized) = operand(&node.input, abi.initialized) else {
             panic!("missing stack validity")
         };
-        let history = f.access_history(id, 0).unwrap();
+        let history = f.access_history(f.instance_ref(id).unwrap(), 0).unwrap();
         assert_eq!(history.key.object, ebpf::LogicalObject::Stack);
         assert_eq!(history.key.width, 4);
         assert_eq!(history.key.start, bv((-8i64) as u64, 64));

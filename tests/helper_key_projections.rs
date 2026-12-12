@@ -12,7 +12,7 @@ use object::{
 use sailspan::whole_model::{
     Limits,
     ebpf::LogicalObject,
-    inference::{Arm, Expression as E, ObservationRef, analyze_xdp},
+    inference::{Arm, Expression as E, analyze_xdp},
 };
 use std::ptr;
 
@@ -91,19 +91,19 @@ fn helper_key_projections_follow_the_shared_request() {
         // Both results have the same helper request at event zero. Only one
         // owns the occurrence, independently of which result was visited first.
         let [first, second] = [a, b].map(|lookup| {
-            assert!(f.helper_key_projections(lookup).is_empty());
-            ObservationRef { event: 0, ..lookup }
+            assert!(f.helper_key_projections(lookup).unwrap().is_empty());
+            lookup.instance_ref().observation(0)
         });
         let call = f.occurrence(first).unwrap();
         assert!(ptr::eq(call, f.occurrence(second).unwrap()));
         assert!(requests.leaves.contains(&call.reference));
-        let projections = f.helper_key_projections(call.reference);
+        let projections = f.helper_key_projections(call.reference).unwrap();
         let [projection] = projections else {
             panic!("expected one key read")
         };
         for slot in [first, second] {
             assert!(
-                ptr::eq(f.helper_key_projections(slot), projections),
+                ptr::eq(f.helper_key_projections(slot).unwrap(), projections),
                 "{slot:?}"
             );
             let reads = f.read_history(slot).unwrap();
@@ -142,11 +142,7 @@ fn helper_key_projections_follow_the_shared_request() {
     }
     keys.sort_unstable();
     assert_eq!(keys, [0x1122_aa44, 0x5566_aa88]);
-    assert!(
-        f.helper_key_projections(ObservationRef {
-            instance: f.instances.len(),
-            event: 0
-        })
-        .is_empty()
-    );
+    let mut invalid = requests.leaves[0];
+    invalid.instance = f.instances.len();
+    assert!(f.helper_key_projections(invalid).is_none());
 }
