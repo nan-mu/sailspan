@@ -82,3 +82,34 @@ fn compare_complete_machine_words() {
             .contains("step budget")
     );
 }
+
+#[test]
+fn access_width_discriminates_payload_sorts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let model = concat!(env!("CARGO_MANIFEST_DIR"), "/model/ebpf-typed-xdp.ir");
+    let side =
+        |name: &str| json!({"model":model,"program":name,"binding":{"isa":"ebpf","entry":"xdp"}});
+    // Each side reads ctx[8] once and returns 2. The loaded data is dead,
+    // and all bytes are zero, but the access intervals differ.
+    for (file, load) in [("byte.o", 0x0008_1671), ("half.o", 0x0008_1669)] {
+        fs::write(root.join(file), elf(&[load, 0x0002_0000_00b7, 0x95])).unwrap();
+    }
+    let manifest = root.join("pair.json");
+    fs::write(
+        &manifest,
+        json!({"left":side("byte.o"),"right":side("half.o"),
+        "contract":{"max_packet_length":0,"fixed_inputs":{"ctx_8":0,"ctx_9":0}}})
+        .to_string(),
+    )
+    .unwrap();
+    let result = &compare_pair(&manifest, false).unwrap()["result"];
+    assert_eq!(result["verdict"], "Different", "{}", result["obligations"]);
+    let example = &result["counterexample"];
+    assert_eq!(example["fresh_model_execution"], true);
+    assert_eq!(example["first_difference"], 0);
+    for (side, width) in [("left", "#x01"), ("right", "#x02")] {
+        assert_eq!(example[side][0]["kind"], "context_read");
+        assert_eq!(example[side][0]["fields"]["width"], width);
+    }
+}
