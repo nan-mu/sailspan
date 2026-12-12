@@ -1,7 +1,9 @@
 //! File-oriented entry points for paired execution and concrete witness replay.
 mod coverage;
 mod joint;
-pub use joint::{FaultPolicy, compare_pair, compare_pair_with_faults};
+pub use joint::{
+    CompareOptions, FaultPolicy, compare_pair, compare_pair_with_faults, compare_pair_with_options,
+};
 pub(super) mod packet_delivery;
 pub mod summary;
 pub use coverage::run as run_coverage;

@@ -41,6 +41,14 @@ cargo test --locked --release --test rv32
 The [RV32 trace guide](docs/rv32-trace.md) shows how to load published
 XPost images, inspect each step and check a path predicate with Z3.
 
+## Compare complete behaviors
+
+The [joint comparison guide](docs/joint-comparison.md) describes
+`sailspan compare PAIR.json`, including the explicit
+[`--independent-packet-writes` option](docs/joint-comparison.md#independent-writes-to-a-private-packet)
+for contracts that allow disjoint writes to a private packet to commute.
+Ordered traces preserve write order by default.
+
 ## Verify a program pair
 
 Set `pair` to the path of your JSON pair manifest. The verifier needs the `z3` executable on PATH. Paths in the manifest are relative to the manifest file. The two sides can use different instruction sets, entry points, addresses and model revisions.

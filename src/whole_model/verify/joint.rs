@@ -1,5 +1,6 @@
 //! Machine-only entry point for two-sided inclusion. Never accept path
 //! expressions, proof flags or solver responses from a previous run.
+mod packet_writes;
 mod rv;
 pub use super::packet_delivery::FaultPolicy;
 use super::{Loaded, ObservationMode, Pair, concrete, contract, packet_delivery};
@@ -13,6 +14,26 @@ use crate::{
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
+
+/// Observation choices for the joint comparator. The default keeps native order.
+#[derive(Clone, Copy)]
+pub struct CompareOptions {
+    pub include_paths: bool,
+    pub faults: FaultPolicy,
+    /// The caller permits adjacent disjoint writes to one private packet to commute.
+    /// Only valid for ordered_trace.
+    pub independent_packet_writes: bool,
+}
+
+impl Default for CompareOptions {
+    fn default() -> Self {
+        Self {
+            include_paths: false,
+            faults: FaultPolicy::Kind,
+            independent_packet_writes: false,
+        }
+    }
+}
 
 fn execute(
     side: &Loaded<'_>,
@@ -44,10 +65,12 @@ fn evaluate(
     right: &Loaded<'_>,
     limits: &Limits,
     evidence: &mut Value,
-    include_paths: bool,
-    faults: FaultPolicy,
+    options: CompareOptions,
 ) -> Result<Comparison, String> {
     let mode = pair.observation.unwrap_or(ObservationMode::OrderedTrace);
+    if options.independent_packet_writes && !matches!(mode, ObservationMode::OrderedTrace) {
+        return Err("--independent-packet-writes requires ordered_trace".into());
+    }
     if pair.witness_inputs.is_some()
         || pair.jit_boundaries.is_some()
         || pair.loop_invariant.is_some()
@@ -82,31 +105,38 @@ fn evaluate(
     let offsets = mode
         .packet_delivery()
         .then(|| packet_delivery::changed_offsets(&left_capture, &right_capture));
-    let project = |capture: CapturedExecution| -> Execution {
-        match &offsets {
+    let project = |side: &str, capture: CapturedExecution| -> Result<Execution, String> {
+        if options.independent_packet_writes {
+            return packet_writes::project(capture.execution, limits.packet_capacity)
+                .map_err(|e| format!("{side} {e}"));
+        }
+        Ok(match &offsets {
             None => capture.execution,
             Some(offsets) => packet_delivery::project_with_faults(
                 &capture,
                 matches!(mode, ObservationMode::InPlaceResponse),
                 Some(offsets),
-                faults,
+                options.faults,
             ),
-        }
+        })
     };
     if let Some(indices) = &offsets {
         evidence["packet_offsets"] = json!(indices);
-        if include_paths {
-            evidence["native_events"] = json!({
-                "left": left_capture.execution.paths.iter().map(|path|&path.observations).collect::<Vec<_>>(),
-                "right": right_capture.execution.paths.iter().map(|path|&path.observations).collect::<Vec<_>>(),
-            });
-        }
     }
-    let (l, r) = (project(left_capture), project(right_capture));
+    if options.include_paths && (offsets.is_some() || options.independent_packet_writes) {
+        evidence["native_events"] = json!({
+            "left": left_capture.execution.paths.iter().map(|path|&path.observations).collect::<Vec<_>>(),
+            "right": right_capture.execution.paths.iter().map(|path|&path.observations).collect::<Vec<_>>(),
+        });
+    }
+    let (l, r) = (
+        project("left", left_capture)?,
+        project("right", right_capture)?,
+    );
     evidence["logical_inputs"] = json!(contract);
     evidence["composition"] = json!({"left":l.composition,"right":r.composition});
     evidence["completed_paths"] = json!({"left":l.paths.len(),"right":r.paths.len()});
-    if include_paths {
+    if options.include_paths {
         evidence["expressions"] = json!({"left":l,"right":r});
     }
     let mut comparison = joint::compare(&contract, &l, &r, |x| {
@@ -116,7 +146,7 @@ fn evaluate(
         {
             return Err("replay changed a byte absent from both symbolic projections".into());
         }
-        Ok((project(a), project(b)))
+        Ok((project("left", a)?, project("right", b)?))
     });
     if mode.packet_delivery()
         && let Some(claim) = &mut comparison.counterexample
@@ -140,6 +170,18 @@ pub fn compare_pair_with_faults(
     include_paths: bool,
     faults: FaultPolicy,
 ) -> Result<Value> {
+    compare_pair_with_options(
+        manifest,
+        CompareOptions {
+            include_paths,
+            faults,
+            ..Default::default()
+        },
+    )
+}
+
+/// Compare the two machine executions under explicitly selected observations.
+pub fn compare_pair_with_options(manifest: &Path, options: CompareOptions) -> Result<Value> {
     let pair: Pair = serde_json::from_slice(&fs::read(manifest)?)?;
     let dir = manifest.parent().unwrap_or(Path::new("."));
     let left = Loaded::read(dir, &pair.left)?;
@@ -158,21 +200,16 @@ pub fn compare_pair_with_faults(
         .observation
         .is_some_and(ObservationMode::packet_delivery)
     {
-        faults
+        options.faults
     } else {
         FaultPolicy::Access
     };
     evidence["fault_policy"] = json!(policy);
-    let result = evaluate(
-        &pair,
-        &left,
-        &right,
-        &limits,
-        &mut evidence,
-        include_paths,
-        policy,
-    )
-    .unwrap_or_else(Comparison::unknown);
+    if options.independent_packet_writes {
+        evidence["independent_packet_writes"] = json!(true);
+    }
+    let result = evaluate(&pair, &left, &right, &limits, &mut evidence, options)
+        .unwrap_or_else(Comparison::unknown);
     evidence["result"] = serde_json::to_value(result)?;
     Ok(evidence)
 }

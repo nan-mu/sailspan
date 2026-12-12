@@ -47,6 +47,66 @@ The result concerns executions in the supplied XDP environment. Native
 hardware, compiler correctness and correspondence between the implementation
 and an abstract proof require independent justification.
 
+## Independent writes to a private packet
+
+```sh
+cargo run --locked -j2 -- compare pair.json --independent-packet-writes --expressions
+```
+
+Use this flag only when the observation contract permits swapping adjacent
+successful writes to disjoint byte ranges of the same private packet. The
+caller must rule out additional external order dependencies, including
+concurrent observers, shared buffers and devices that can see individual
+stores. The comparison operates on events after execution. It grants no
+permission to reorder ISA instructions or to change which requests fault.
+
+The flag applies only to `ordered_trace` (also the manifest default). The
+other observation modes yield `Unknown` with this flag. Omitting it preserves
+the original comparison. Library callers opt in through
+`compare_pair_with_options` and `CompareOptions::independent_packet_writes`.
+An opted-in report records `"independent_packet_writes": true`. With
+`--expressions`, `native_events` holds the original words and `expressions`
+holds the projected paths. Counterexample indices refer to projected words.
+
+The projection sorts each maximal run of `packet_write` events separately.
+Every other observed event is a barrier, including reads, context and map
+writes, helper calls and results, faults and returns. The pinned adapters
+emit a successful packet write only for the invocation's single packet.
+Each such event must have a literal unsigned 64-bit offset and a literal
+8-bit width of 1, 2, 4 or 8 bytes. The half-open interval
+`[offset, offset + width)` must fit in the packet capacity without wrap.
+The machine enforces the live length on each path. An unproved interval,
+even on a lone write, gives `Unknown`. Payloads may remain symbolic.
+
+### Why the normal form is exact
+
+For each run start with zero at every byte. Give a write one plus the
+maximum current layer over all its bytes, then set those bytes to that
+layer. Sort the run by increasing `(layer, offset)`. Each occurrence keeps
+its full label, payload and diagnostic PC. For example, writes to bytes
+`1, 1, 0` get layers `1, 2, 1` and appear at offsets `0, 1, 1` in the
+result. Both writes to byte 1 survive, even with identical values.
+
+* Swapping adjacent disjoint writes preserves their layers. Each reads and
+  updates separate entries in the byte table, leaving the same table for
+  the suffix. Thus every sequence of allowed swaps preserves the normal form.
+* Layers increase strictly at each touched byte. Overlapping occurrences
+  retain their relative order, and equal-layer writes have distinct offsets
+  because widths are positive. Sorting by adjacent inversions therefore
+  exchanges only disjoint pairs. Each word reaches its normal form by legal
+  swaps. If two normal forms have equal logical labels, reverse the second
+  sequence of swaps to connect the words. Barriers remain fixed throughout.
+
+The argument holds for each valuation of the payloads. The sort keys are
+fixed on each path, so the same projection feeds both inclusion directions
+and fresh replay. The comparator still checks every field jointly, with
+PCs used for diagnostics and replay as before.
+
+The [exhaustive test](../src/whole_model/verify/joint/packet_writes/tests.rs)
+enumerates all 19,608 words of length zero through five over six write labels
+and one read. It finds connected components by swapping adjacent labels with
+disjoint hand-assigned byte masks and checks that the projection gives one
+reachable representative per component.
 
 ## Different instruction sets
 

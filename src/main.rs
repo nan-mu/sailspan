@@ -302,21 +302,26 @@ fn analyze(args: &[PathBuf]) -> Result<()> {
 fn dispatch(args: &[PathBuf]) -> Result<()> {
     match args {
         [cmd, manifest, options @ ..] if cmd == Path::new("compare") => {
-            use sailspan::whole_model::{FaultPolicy, compare_pair_with_faults};
-            let mut include_paths = false;
-            let mut policy = FaultPolicy::Kind;
+            use sailspan::whole_model::{CompareOptions, FaultPolicy, compare_pair_with_options};
+            let mut config = CompareOptions::default();
             for option in options {
-                if option == Path::new("--expressions") && !include_paths {
-                    include_paths = true;
-                } else if option == Path::new("--fault-access")
-                    && matches!(policy, FaultPolicy::Kind)
+                if option == Path::new("--expressions") && !config.include_paths {
+                    config.include_paths = true;
+                } else if option == Path::new("--independent-packet-writes")
+                    && !config.independent_packet_writes
                 {
-                    policy = FaultPolicy::Access;
+                    config.independent_packet_writes = true;
+                } else if option == Path::new("--fault-access")
+                    && matches!(config.faults, FaultPolicy::Kind)
+                {
+                    config.faults = FaultPolicy::Access;
                 } else {
-                    bail!("usage: sailspan compare PAIR.json [--expressions] [--fault-access]");
+                    bail!(
+                        "usage: sailspan compare PAIR.json [--expressions] [--fault-access] [--independent-packet-writes]"
+                    );
                 }
             }
-            let result = compare_pair_with_faults(manifest, include_paths, policy)?;
+            let result = compare_pair_with_options(manifest, config)?;
             serde_json::to_writer_pretty(std::io::stdout().lock(), &result)?;
             println!();
             Ok(())

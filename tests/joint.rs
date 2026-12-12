@@ -3,9 +3,15 @@ use object::{
     Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
     write::{Object, Symbol, SymbolSection},
 };
-use sailspan::whole_model::{FaultPolicy, compare_pair, compare_pair_with_faults};
+use sailspan::whole_model::{
+    CompareOptions, FaultPolicy, compare_pair, compare_pair_with_faults, compare_pair_with_options,
+};
 use serde_json::json;
-use std::fs;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn elf(words: &[u64]) -> Vec<u8> {
     let mut obj = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::Little);
@@ -133,8 +139,19 @@ fn cross_policy(
     policy: FaultPolicy,
 ) -> serde_json::Value {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let models = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model");
+    let path = cross_manifest(dir.path(), words, rv, contract, steps, mode);
+    compare_pair_with_faults(&path, true, policy).unwrap()
+}
+
+fn cross_manifest(
+    root: &Path,
+    words: &[u64],
+    rv: &[u8],
+    contract: serde_json::Value,
+    steps: usize,
+    mode: &str,
+) -> PathBuf {
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("model");
     let path = root.join("pair.json");
     let pair = json!({
         "left":{"program":"left.o","model":models.join("ebpf-typed-xdp.ir"),
@@ -146,7 +163,7 @@ fn cross_policy(
     fs::write(root.join("left.o"), elf(words)).unwrap();
     fs::write(root.join("right.bin"), rv).unwrap();
     fs::write(&path, pair.to_string()).unwrap();
-    compare_pair_with_faults(&path, true, policy).unwrap()
+    path
 }
 
 fn rv32(words: &[u32]) -> Vec<u8> {
@@ -355,4 +372,207 @@ fn ingress_does_not_silently_hide_unclassified_actions() {
                 .unwrap()
                 .contains("unclassified action"))
     );
+}
+
+const INDEPENDENT: &str = "--independent-packet-writes";
+const BYTE0: u64 = 0x0033_0000_0672;
+const BYTE1: u64 = 0x0044_0001_0672;
+
+fn write_pair(root: &Path, left: &[u64], right: &[u64], mode: &str) -> PathBuf {
+    let model = concat!(env!("CARGO_MANIFEST_DIR"), "/model/ebpf-typed-xdp.ir");
+    let side = |file: &str, stores: &[u64]| {
+        let words = [&[0x1661][..], stores, &[RET2, 0x95]].concat();
+        fs::write(root.join(file), elf(&words)).unwrap();
+        json!({"model":model,"program":file,"binding":{"isa":"ebpf","entry":"xdp"}})
+    };
+    let path = root.join("pair.json");
+    let pair = json!({"left":side("left.o",left),"right":side("right.o",right),
+        "contract":{"min_packet_length":2,"max_packet_length":2},"observation":mode});
+    fs::write(&path, pair.to_string()).unwrap();
+    path
+}
+
+fn independent(path: &Path) -> serde_json::Value {
+    compare_pair_with_options(
+        path,
+        CompareOptions {
+            independent_packet_writes: true,
+            include_paths: true,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn independent_writes_require_opt_in_and_keep_native_sites() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_pair(dir.path(), &[BYTE1, BYTE0], &[BYTE0, BYTE1], ORDERED);
+    let run = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_sailspan"))
+            .arg("compare")
+            .arg(&path)
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let cli = |flags: &[&str]| {
+        let output = run(flags);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let strict = cli(&["--expressions"]);
+    verdict(&strict, "Different");
+    assert!(strict.get("independent_packet_writes").is_none());
+    let report = cli(&[INDEPENDENT, "--expressions"]);
+    verdict(&report, "Equivalent");
+    assert_eq!(report["independent_packet_writes"], true);
+    let raw = &report["native_events"]["left"][0];
+    assert_eq!(
+        *raw,
+        strict["expressions"]["left"]["paths"][0]["observations"]
+    );
+    let projected = &report["expressions"]["left"]["paths"][0]["observations"];
+    assert_eq!(*projected, json!([raw[0], raw[2], raw[1], raw[3]]));
+    assert_eq!(
+        report["result"]["queries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(
+                |q| q["purpose"].as_str().unwrap().contains("residual") && q["result"] == "unsat"
+            )
+            .count(),
+        2
+    );
+    assert!(!run(&[INDEPENDENT, INDEPENDENT]).status.success());
+    for mode in [DELIVERY, RESPONSE] {
+        let path = write_pair(dir.path(), &[BYTE1, BYTE0], &[BYTE0, BYTE1], mode);
+        let declined = independent(&path);
+        verdict(&declined, "Unknown");
+        assert!(
+            declined["result"]["obligations"][0]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("ordered_trace")
+        );
+    }
+}
+
+#[test]
+fn independent_writes_reject_symbolic_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    // r6 = ctx.data + (ctx[8] & 1). Both possible stores are in bounds.
+    let dynamic = [0x0008_1271, 0x0001_0000_0257, 0x260f, BYTE0];
+    let path = write_pair(dir.path(), &dynamic, &dynamic, ORDERED);
+    let report = independent(&path);
+    verdict(&report, "Unknown");
+    assert!(
+        report["result"]["obligations"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("fixed offset"),
+        "{}",
+        report["result"]["obligations"]
+    );
+    assert!(report["result"]["counterexample"].is_null());
+}
+
+#[test]
+fn independent_writes_keep_overlap_multiplicity_and_read_barriers() {
+    let dir = tempfile::tempdir().unwrap();
+    // The half-word writes exactly the same byte at offset one as BYTE1.
+    let half = 0x4433_0000_066a;
+    let read = 0x0008_1271;
+    for (left, right) in [
+        (&[BYTE1, half][..], &[half, BYTE1][..]),
+        (&[BYTE0, BYTE0], &[BYTE0]),
+        (&[BYTE1, read, BYTE0], &[BYTE0, read, BYTE1]),
+    ] {
+        let path = write_pair(dir.path(), left, right, ORDERED);
+        let report = independent(&path);
+        verdict(&report, "Different");
+        assert_eq!(
+            report["result"]["counterexample"]["fresh_model_execution"],
+            true
+        );
+    }
+}
+
+#[test]
+fn independent_writes_preserve_symbolic_data_and_its_input() {
+    let dir = tempfile::tempdir().unwrap();
+    // Copy ctx[8] into the second byte, before or after writing the first.
+    let read = 0x0008_1271;
+    let copy = 0x0001_2673;
+    let left = [read, copy, BYTE0];
+    let same = write_pair(dir.path(), &left, &[read, BYTE0, copy], ORDERED);
+    verdict(&independent(&same), "Equivalent");
+
+    let constant = write_pair(dir.path(), &left, &[read, BYTE0, BYTE1], ORDERED);
+    let changed = independent(&constant);
+    verdict(&changed, "Different");
+    let claim = &changed["result"]["counterexample"];
+    assert_eq!(claim["fresh_model_execution"], true);
+    assert_eq!(claim["first_difference"], 3);
+    assert_eq!(claim["left"][3]["fields"]["value"], claim["input"]["ctx_8"]);
+    assert_ne!(claim["input"]["ctx_8"], "#x44");
+}
+
+#[test]
+fn independent_writes_cannot_move_a_store_across_a_fault() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = 0x0033_0002_0672;
+    let path = write_pair(dir.path(), &[BYTE0, outside], &[outside, BYTE0], ORDERED);
+    let report = independent(&path);
+    verdict(&report, "Different");
+    let claim = &report["result"]["counterexample"];
+    assert_eq!(claim["left"][1]["kind"], "packet_write");
+    assert_eq!(claim["left"][2]["kind"], "runtime_packet_bounds");
+    assert_eq!(claim["right"][1]["kind"], "runtime_packet_bounds");
+    assert_eq!(claim["right"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn independent_writes_replay_sorted_prefix_before_a_fault() {
+    let dir = tempfile::tempdir().unwrap();
+    // eBPF writes byte 1 then byte 0. RV32 stores in ascending order.
+    // Both attempt a third store outside the two-byte packet.
+    let words = [0x1661, BYTE1, BYTE0, 0x0033_0002_0672, RET2, 0x95];
+    for (offset, expected) in [(2, "Equivalent"), (3, "Different")] {
+        let image = rv32(&[
+            0x0005_2283,
+            0x0330_0313,
+            0x0062_8023,
+            0x0440_0313,
+            0x0062_80a3,
+            0x0062_8023 | (offset << 7),
+            0x0020_0513,
+            0x0000_8067,
+        ]);
+        let path = cross_manifest(
+            dir.path(),
+            &words,
+            &image,
+            json!({"min_packet_length":2,"max_packet_length":2}),
+            10,
+            ORDERED,
+        );
+        let report = independent(&path);
+        verdict(&report, expected);
+        if expected == "Different" {
+            let claim = &report["result"]["counterexample"];
+            assert_eq!(claim["fresh_model_execution"], true);
+            assert_eq!(claim["first_difference"], 3);
+            for side in ["left", "right"] {
+                assert_eq!(claim[side][3]["kind"], "runtime_packet_bounds");
+                assert_eq!(claim[side][1]["fields"]["value"], "#x33");
+                assert_eq!(claim[side][2]["fields"]["value"], "#x44");
+            }
+        }
+    }
 }
