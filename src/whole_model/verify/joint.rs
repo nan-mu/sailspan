@@ -1,5 +1,6 @@
 //! Machine-only entry point for two-sided inclusion. Never accept path
 //! expressions, proof flags or solver responses from a previous run.
+mod rv;
 use super::{Loaded, ObservationMode, Pair, concrete, contract};
 use crate::{
     equivalence::{
@@ -18,7 +19,10 @@ fn execute(
     pins: &BTreeMap<String, u64>,
 ) -> Result<Execution, String> {
     let binding = &side.side.binding;
-    if !matches!(binding.isa, Isa::Ebpf) || side.model != ebpf::IR {
+    if matches!(binding.isa, Isa::Rv32) {
+        return rv::capture(side, limits, pins).map(|capture| capture.execution);
+    }
+    if side.model != ebpf::IR {
         return Err("ordered reads and effects require the pinned typed eBPF model".into());
     }
     whole_model::execute_with_pins(

@@ -113,3 +113,130 @@ fn access_width_discriminates_payload_sorts() {
         assert_eq!(example[side][0]["fields"]["width"], width);
     }
 }
+
+fn cross(
+    words: &[u64],
+    rv: &[u8],
+    contract: serde_json::Value,
+    steps: usize,
+    mode: &str,
+) -> serde_json::Value {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let models = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("model");
+    let path = root.join("pair.json");
+    let pair = json!({
+        "left":{"program":"left.o","model":models.join("ebpf-typed-xdp.ir"),
+            "binding":{"entry":"xdp","isa":"ebpf"}},
+        "right":{"program":"right.bin","model":models.join("rv32-xdp.ir"),
+            "binding":{"entry":"0","isa":"rv32","ctx_base":196608,"stack_top":262144}},
+        "contract":contract,"max_steps":steps,"observation":mode
+    });
+    fs::write(root.join("left.o"), elf(words)).unwrap();
+    fs::write(root.join("right.bin"), rv).unwrap();
+    fs::write(&path, pair.to_string()).unwrap();
+    compare_pair(&path, true).unwrap()
+}
+
+fn rv32(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+fn verdict(report: &serde_json::Value, expected: &str) {
+    assert_eq!(
+        report["result"]["verdict"], expected,
+        "{}",
+        report["result"]["obligations"]
+    );
+}
+
+const RET2: u64 = 0x0002_0000_00b7;
+const ORDERED: &str = "ordered_trace";
+
+#[test]
+fn compressed_returns_and_discarded_context_reads() {
+    let domain = json!({"max_packet_length":1});
+    // c.li a0,2 and c.jr ra.
+    let compressed = [0x09, 0x45, 0x82, 0x80];
+    let same = cross(&[RET2, 0x95], &compressed, domain.clone(), 5, ORDERED);
+    verdict(&same, "Equivalent");
+    // lw t0,0(a0), li a0,2, ret. A dead load still observes the context.
+    let read = rv32(&[0x0005_2283, 0x0020_0513, 0x0000_8067]);
+    let extra = cross(&[RET2, 0x95], &read, domain.clone(), 5, ORDERED);
+    verdict(&extra, "Different");
+    let w = &extra["result"]["counterexample"];
+    assert_eq!(w["fresh_model_execution"], true);
+    assert_eq!(w["first_difference"], 0);
+    assert_eq!(w["right"][0]["kind"], "context_read");
+    assert_eq!(w["right"][0]["fields"]["value"], "#x00001000");
+    verdict(
+        &cross(&[0x1661, RET2, 0x95], &read, domain.clone(), 5, ORDERED),
+        "Equivalent",
+    );
+    let pending = cross(&[RET2, 0x95], &read, domain, 2, ORDERED);
+    verdict(&pending, "Unknown");
+    assert!(
+        pending["result"]["obligations"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("budget")
+    );
+}
+
+#[test]
+fn branch_and_branchless_programs_share_the_original_byte() {
+    // eBPF branches on ctx[8]. RV32 computes 2 + (ctx[8] != 0) with SLTU.
+    let words = [0x0008_1271, RET2, 0x0001_0215, 0x0003_0000_00b7, 0x95];
+    let image = rv32(&[0x0085_4283, 0x0050_3533, 0x0025_0513, 0x0000_8067]);
+    let report = cross(&words, &image, json!({"max_packet_length":0}), 8, ORDERED);
+    verdict(&report, "Equivalent");
+    assert_eq!(report["completed_paths"]["left"], 2);
+    // Reversing just the source condition preserves its set of actions
+    // across inputs, but changes which action follows each byte.
+    let mut inverse = words;
+    inverse[2] = 0x0001_0255;
+    let changed = cross(&inverse, &image, json!({"max_packet_length":0}), 8, ORDERED);
+    verdict(&changed, "Different");
+    let w = &changed["result"]["counterexample"];
+    assert_eq!(w["first_difference"], 1);
+    assert_eq!(w["left"][0]["fields"], w["right"][0]["fields"]);
+    assert_eq!(w["input"]["ctx_8"], w["left"][0]["fields"]["value"]);
+}
+
+#[test]
+fn success_and_packet_fault_are_distinct_terminal_words() {
+    // Load ctx.data, store 0x33 to the first packet byte, and return 2.
+    // The same request faults on a zero-length packet.
+    let words = [0x1661, 0x0033_0000_0672, RET2, 0x95];
+    let image = rv32(&[
+        0x0005_2283,
+        0x0330_0313,
+        0x0062_8023,
+        0x0020_0513,
+        0x0000_8067,
+    ]);
+    let report = cross(&words, &image, json!({"max_packet_length":1}), 8, ORDERED);
+    verdict(&report, "Equivalent");
+    for side in ["left", "right"] {
+        let paths = report["expressions"][side]["paths"].as_array().unwrap();
+        let mut words = paths
+            .iter()
+            .map(|p| {
+                p["observations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|o| o["kind"].as_str().unwrap())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        words.sort();
+        assert_eq!(
+            words,
+            [
+                vec!["context_read", "packet_write", "finish"],
+                vec!["context_read", "runtime_packet_bounds"]
+            ]
+        );
+    }
+}

@@ -1,7 +1,9 @@
 # Comparing complete behaviors
 
-Use the [pair manifest](../README.md#verify-a-program-pair) and the pinned
-`model/ebpf-typed-xdp.ir` on both sides. Install the Z3 executable as well as
+Use the [pair manifest](../README.md#verify-a-program-pair) with the pinned
+`model/ebpf-typed-xdp.ir` for each eBPF side and `model/rv32-xdp.ir` for
+each RV32 side. RV32 takes raw bytes or an XPost image and layout as in the
+[trace example](rv32-trace.md). Install the Z3 executable as well as
 the library. Run the ELF example with `cargo test --locked --test joint`.
 
 ```sh
@@ -45,3 +47,31 @@ rule out a second unfinished branch at a covered input.
 The result concerns executions in the supplied XDP environment. Native
 hardware, compiler correctness and correspondence between the implementation
 and an abstract proof require independent justification.
+
+
+## Different instruction sets
+
+The RV32 adapter consumes completed Sail requests in execution order. It
+checks the projected kinds against the requests, including a separate
+helper key dereference. A private stack transfer has no public memory
+event. A failing transfer contributes its terminal fault and no successful
+access. Unresolved steps produce obligations and cannot certify coverage.
+
+Both sides share the same logical packet bytes and length, optional context
+bytes, argument values and initial map. Physical register assignments,
+context addresses and stack layouts can differ. Map identity and business
+keys come from the bound environment. RV32 memory data is extracted from
+the low bytes of the 64-bit XDP carrier at the actual request width. This
+keeps a single four-byte load distinct from four separate one-byte loads.
+The ordered contract in this command compares returns and runtime faults
+as well as the prefix of actual events. Faulting attempt registers are
+diagnostics and are outside this contract.
+
+The machine tests include an eBPF branch matched to a branchless RV32
+computation of the same function of a symbolic context byte, a mixed-width
+return, a discarded context load, and a packet store that faults precisely
+on the empty packet. Run them with the following command.
+
+```sh
+cargo test --release --locked --test joint -- --nocapture
+```
