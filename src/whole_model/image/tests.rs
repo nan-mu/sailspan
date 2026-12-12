@@ -69,21 +69,29 @@ fn manual() -> (Binding, MapContract) {
 }
 
 #[test]
-fn distinct_referenced_map_extents_cannot_share_a_handle() {
+fn a_single_handle_requires_both_loader_name_and_elf_extent() {
     let (binding, contract) = manual();
     for second in [
         ("maps", "M", 20, 20),
         (".maps", "M", 0, 20),
         ("maps", "M", 0, 16),
         ("maps", "N", 20, 20),
+        // The loader assigns different indices to M and N even if
+        // the ELF symbol table advertises exactly the same storage.
+        ("maps", "N", 0, 20),
     ] {
-        let machine = elf(&[("maps", "M", 0, 20), second], [0, 1]);
-        for result in [
-            Image::load_with_layout(&machine, &binding, None, Some(&contract)).map(|_| ()),
-            Image::load(&machine, &binding).map(|_| ()),
-            xdp_binding(&machine).map(|_| ()),
-        ] {
-            assert!(result.unwrap_err().contains("one bound map"), "{second:?}");
+        for loads in [[0, 1], [1, 0]] {
+            let machine = elf(&[("maps", "M", 0, 20), second], loads);
+            for result in [
+                Image::load_with_layout(&machine, &binding, None, Some(&contract)).map(|_| ()),
+                Image::load(&machine, &binding).map(|_| ()),
+                xdp_binding(&machine).map(|_| ()),
+            ] {
+                assert!(
+                    result.unwrap_err().contains("one bound map"),
+                    "{second:?} {loads:?}"
+                );
+            }
         }
     }
 }
@@ -97,7 +105,6 @@ fn repeated_loads_and_aliases_bind_only_the_referenced_map() {
         elf(&[first, second], [0, 0]),
         elf(&[first, second], [1, 1]),
         elf(&[second, second], [0, 1]),
-        elf(&[first, ("maps", "alias", 0, 20)], [1, 0]),
     ] {
         let (binding, map) = xdp_binding(&machine).unwrap();
         for (binding, map) in [manual(), (binding, map.unwrap())] {

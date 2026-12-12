@@ -30,9 +30,10 @@ pub(crate) struct Image {
     pub(super) zero_helper_calls: BTreeSet<u64>,
 }
 
-/// One handle can represent only one map extent in the ELF. Local names can
-/// repeat, and multiple symbol IDs can alias that extent. Only symbols used by
-/// instruction relocations participate in the binding.
+/// One handle represents a single named map at a single ELF extent. Local
+/// names can repeat at different offsets. Conversely, loaders that index by
+/// map name allocate different maps even for symbols at identical offsets.
+/// Only symbols used by instruction relocations participate in the binding.
 pub(super) fn map_relocations<'a>(
     elf: &object::File<'_>,
     program: &'a program::Program,
@@ -57,12 +58,16 @@ pub(super) fn map_relocations<'a>(
         let symbol = elf
             .symbol_by_index(SymbolIndex(id))
             .map_err(|e| e.to_string())?;
-        let extent = (section.index().0, symbol.address(), symbol.size());
-        let first = *declaration.get_or_insert(extent);
-        if first != extent {
+        let name = symbol.name().map_err(|e| e.to_string())?;
+        if name.is_empty() || name != reloc.symbol {
+            return Err("map relocation lacks a consistent loader name".into());
+        }
+        let identity = (name, section.index().0, symbol.address(), symbol.size());
+        let first = *declaration.get_or_insert(identity);
+        if first != identity {
             return Err(format!(
                 "the XDP model supports one bound map but found distinct ELF declarations \
-                 (section, address, size) {first:?} and {extent:?}"
+                 (name, section, address, size) {first:?} and {identity:?}"
             ));
         }
         symbols.insert(id, reloc);
