@@ -299,6 +299,8 @@ impl SourceRelation {
         })
     }
 
+    /// Project a structural prefix. Its guards still determine feasibility,
+    /// but only a successful step to the next PC can have a continuation.
     pub fn project(&self, path: &[FactorChoice]) -> Option<SourceProjection<'_>> {
         if path.len() > self.factors.len() {
             return None;
@@ -307,12 +309,19 @@ impl SourceRelation {
         let mut provenance_from = None;
         let mut o: BTreeMap<Slot, FactorChoice> = BTreeMap::new();
         let mut p = Vec::new();
-        for (step, &choice) in self.factors.iter().zip(path) {
+        for (index, (step, &choice)) in self.factors.iter().zip(path).enumerate() {
             if step.instruction.pc != choice.pc {
                 return None;
             }
             let case = step.relation.as_ref()?.cases.get(&choice.case)?;
             let native = case.exits.get(choice.exit)?;
+            if let Some(next) = path.get(index + 1)
+                && (native.fault.is_some()
+                    || native.disposition != Some(0)
+                    || native.target != Some(next.pc))
+            {
+                return None;
+            }
             let mut bindings = BTreeMap::new();
             for &slot in native.reads.keys() {
                 let input_operand = case.input_operand(slot);
@@ -984,6 +993,12 @@ fn bind_exit<'a>(
                 .insert(key, (local, Arc::clone(&occurrence)));
             observations.push(occurrence);
         }
+        // A failed request has no successful access or observation. Its
+        // terminal fields still need definitions in the output projection.
+        let fault = match &exit.transfer {
+            Transfer::Terminate { fault, .. } => fault.as_ref(),
+            _ => None,
+        };
         OutputRelation::compose(
             *scope,
             &mut bindings.definitions,
@@ -993,7 +1008,10 @@ fn bind_exit<'a>(
                 .iter()
                 .map(|(&name, value)| (name, Arc::clone(value))),
             provenance,
-            observations.iter().map(|occurrence| &occurrence.event),
+            observations
+                .iter()
+                .map(|occurrence| &occurrence.event)
+                .chain(fault),
             &exit.accesses,
         )
     })();
