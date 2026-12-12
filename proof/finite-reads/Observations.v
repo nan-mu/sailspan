@@ -1,5 +1,6 @@
 From Stdlib Require Import List.
 From FiniteReads Require Import Reconstruction ReadOverWrite.
+Set Universe Polymorphism.
 
 Record Observation (Event Exit : Type) := {
   guard : Prop;

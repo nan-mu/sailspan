@@ -1,6 +1,7 @@
 From Stdlib Require Import List.
 From FiniteReads Require Import Reconstruction.
 Import ListNotations.
+Set Universe Polymorphism.
 
 (* Writes are in execution order. The result field of the request names
    the proposed value of the final select, including on a store hit. *)
@@ -39,7 +40,8 @@ Section Reduction.
       match forward rho ws q with Some v => v | None => m q end.
   Proof.
     revert m. induction ws as [|w ws IH]; intro m; [reflexivity |].
-    unfold apply_writes in *. simpl. rewrite IH. destruct (forward rho ws q); [reflexivity |].
+    unfold apply_writes in *. simpl. rewrite IH.
+    destruct (forward rho ws q); [reflexivity |].
     unfold store. now destruct (key_dec array_dec addr_dec q (fst (w rho))).
   Qed.
 
@@ -50,6 +52,11 @@ Section Reduction.
 
   Definition hit (rho : Env) (p : Query) :=
     forward rho (writes p) (key rho (request p)).
+
+  Lemma actual_forward rho m p :
+    actual rho m p =
+      match hit rho p with Some v => v | None => m (key rho (request p)) end.
+  Proof. apply read_over_write. Qed.
 
   Definition misses (ps : list Query) (rho : Env) :=
     flat_map (fun p => match hit rho p with
@@ -78,13 +85,11 @@ Section Reduction.
     rewrite map_ext_in_iff. split.
     - intro H. split.
       + intros p v Hp Hv. specialize (H p Hp).
-        unfold actual in H. rewrite read_over_write in H.
-        unfold hit in Hv. now rewrite Hv in H.
+        now rewrite actual_forward, Hv in H.
       + intros r Hr. apply in_misses in Hr. destruct Hr as [p [Hp [Hnone <-]]].
-        specialize (H p Hp). unfold actual in H.
-        rewrite read_over_write in H. unfold hit in Hnone. now rewrite Hnone in H.
-    - intros [Hhits Hbase] p Hp. unfold actual. rewrite read_over_write.
-      fold (hit rho p). destruct (hit rho p) eqn:H.
+        specialize (H p Hp). now rewrite actual_forward, Hnone in H.
+    - intros [Hhits Hbase] p Hp. rewrite actual_forward.
+      destruct (hit rho p) eqn:H.
       + symmetry. now apply Hhits.
       + apply Hbase. apply in_misses. now exists p.
   Qed.

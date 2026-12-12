@@ -8,7 +8,7 @@ cd "$build"
 rocq --version
 set --
 for module in Reconstruction ReadOverWrite Observations Counterexamples; do
-    rocq compile -q -Q . FiniteReads "$module.v"
+    rocq compile -q -w +all -Q . FiniteReads "$module.v"
     set -- "$@" "FiniteReads.$module"
 done
 # Check all dependencies recursively and fail even on a well-typed axiom.

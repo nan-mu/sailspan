@@ -1,6 +1,7 @@
 From Stdlib Require Import List.
 From FiniteReads Require Import Reconstruction ReadOverWrite Observations.
 Import ListNotations.
+Set Universe Polymorphism.
 
 (* Two independently proposed Boolean results. The second address is
    symbolic and aliases the first exactly when the first result is false. *)
@@ -26,7 +27,8 @@ Proof.
   intros [m H].
   pose proof (H (request first) (or_introl eq_refl)) as H1.
   pose proof (H (request (second false)) (or_intror (or_introl eq_refl))) as H2.
-  simpl in H1, H2. unfold key in H1, H2. simpl in H1, H2. congruence.
+  change (m (false, false) = false) in H1.
+  change (m (false, false) = true) in H2. congruence.
 Qed.
 
 (* A satisfiable free formula can be infeasible with a total array. *)
@@ -92,6 +94,17 @@ Proof.
   split; [intros r [<- | []]; reflexivity |].
   intro H. pose proof (f_equal (fun f : Base => f (false, true)) H).
   discriminate.
+Qed.
+
+(* No observation of this assignment alone can even decide equality
+   of the private array with a fixed reference array. *)
+Example whole_array_equality_not_scalar :
+  ~ exists P : Choices -> Prop, forall rho m,
+      realizes observed rho m -> (P rho <-> m = original).
+Proof.
+  intros [P H]. destruct whole_array_escape as [Ho [Hr Hne]].
+  apply Hne. symmetry. apply (H choice rebuilt Hr).
+  apply (H choice original Ho). reflexivity.
 Qed.
 
 (* A branch asking for [false; true] on the two aliased reads. *)

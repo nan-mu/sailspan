@@ -1,5 +1,6 @@
 From Stdlib Require Import List.
 Import ListNotations.
+Set Universe Polymorphism.
 
 (* A branch assignment may contain inputs, private choices and the proposed
    read results themselves. All occurrences use exactly the same assignment. *)
@@ -113,8 +114,10 @@ Section FiniteReads.
     (exists rho, consistent rs rho /\ P rho).
   Proof.
     split.
-    - intros [rho [m [H HP]]]. exists rho. split; [apply (finite_reads_iff rs rho); now exists m | exact HP].
-    - intros [rho [H HP]]. exists rho, (rebuild rs rho). split; [now apply rebuild_realizes | exact HP].
+    - intros [rho [m [H HP]]]. exists rho.
+      split; [exact (realized_consistent rs rho m H) | exact HP].
+    - intros [rho [H HP]]. exists rho, (rebuild rs rho).
+      split; [now apply rebuild_realizes | exact HP].
   Qed.
 
   Corollary free_unsat_sound rs (P : Env -> Prop) :
