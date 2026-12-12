@@ -1,9 +1,5 @@
 //! #64. Run the unpinned object once, then use public queries only.
-use api::whole_model::{
-    Limits,
-    ebpf::{LogicalObject, MemoryKey},
-    inference::*,
-};
+use api::whole_model::{Limits, ebpf::LogicalObject, inference::*};
 use isla_lib::smt::SmtResult;
 use object::{Object, ObjectSection};
 use sailspan as api;
@@ -42,6 +38,14 @@ fn read_sources(f: &Forest, o: &Occurrence, path: &[usize]) {
         );
         facts.push(eq(expr(&read.key.start), u(0, 64)));
         facts.push(eq(expr(read.value), key(read.prefix, path)));
+        let member = membership(read.prefix, path);
+        for outcome in [member.clone(), neg(member)] {
+            assert_eq!(
+                read.prefix.check(&outcome).unwrap(),
+                SmtResult::Sat,
+                "#64 {path:?} membership was decided before the key read"
+            );
+        }
     } else {
         assert_eq!(Some(&read.key), o.key.as_ref());
         facts.push(eq(expr(read.value), expr(&o.event.fields["value"])));
@@ -118,13 +122,11 @@ fn check_event(f: &Forest, o: &Occurrence, path: &[usize], outcome: Option<bool>
     match kind {
         "helper_call" => {
             fields.insert("helper_id", u(1, 64));
-            let snapshot = o.helper.as_ref().unwrap();
-            assert_eq!(
-                (snapshot.id, snapshot.arg_width, snapshot.frame_bytes.len()),
-                (1, 64, 512)
-            );
-            facts.push(eq(expr(&snapshot.arguments[0]), u(0x8000, 64)));
-            facts.push(eq(expr(&snapshot.arguments[1]), u(0x10000, 64)));
+            let isla_lib::ir::Val::Vector(registers) = g.state["xdp_regs"].as_ref() else {
+                panic!("{label} missing request registers")
+            };
+            facts.push(eq(expr(&registers[1]), u(0x8000, 64)));
+            facts.push(eq(expr(&registers[2]), u(0x10000, 64)));
             let [arguments] = f.helper_key_projections(o.reference) else {
                 panic!("{label} expected one key")
             };
@@ -135,7 +137,7 @@ fn check_event(f: &Forest, o: &Occurrence, path: &[usize], outcome: Option<bool>
                     .global
                     .check(&neg(all([
                         eq(expr(map), u(1, 64)),
-                        eq(expr(k), key(g, path))
+                        eq(expr(k), key(&arguments.relation.global, path))
                     ])))
                     .unwrap(),
                 SmtResult::Unsat,
@@ -239,37 +241,36 @@ fn same_occurrence(own: &Occurrence, canonical: &Occurrence, offset: u64, label:
         "{label} event fields"
     );
     assert_eq!(own.key, canonical.key, "{label} memory key");
-    fn read(r: &HelperRead) -> (&MemoryKey, &Scalar) {
-        (&r.key, &r.value)
-    }
-    assert_eq!(
-        own.helper_read.as_ref().map(read),
-        canonical.helper_read.as_ref().map(read),
-        "{label} helper read"
-    );
-    match (&own.helper, &canonical.helper) {
-        (None, None) => (),
-        (Some(x), Some(y)) => {
-            assert_eq!(
-                (x.id, x.arg_width, &x.arguments, x.frame_base, x.frame_top),
-                (y.id, y.arg_width, &y.arguments, y.frame_base, y.frame_top),
-                "{label} helper arguments"
-            );
-            assert_eq!(x.frame_bytes, y.frame_bytes, "{label} helper frame");
-            assert_eq!(
-                x.frame_initialized, y.frame_initialized,
-                "{label} helper initialization"
-            );
-            let (Some(a), Some(b)) = (&x.register_bindings, &y.register_bindings) else {
-                panic!("{label} missing helper register bindings")
-            };
-            for (left, right) in a.iter().zip(b) {
-                same_register(Some(left), Some(right), label);
-            }
+    let (a, b) = (&own.relation.global, &canonical.relation.global);
+    if own.event.kind == "helper_call" {
+        assert!(
+            own.helper_key.is_none() && canonical.helper_key.is_none(),
+            "{label} premature key"
+        );
+        same_scope(a, b, label);
+        for i in [1, 2] {
+            same_register(a.register_binding(i), b.register_binding(i), label);
         }
-        _ => panic!("{label} helper snapshot presence"),
+    } else if let Some(key) = &own.helper_key {
+        let other = canonical
+            .helper_key
+            .as_ref()
+            .expect("missing canonical key read");
+        same_scope(a, b, label);
+        same_scope(&key.relation.global, &other.relation.global, label);
+        assert_eq!(key.read.key, other.read.key, "{label} key buffer");
+        assert_eq!(
+            key.logical_arguments(),
+            other.logical_arguments(),
+            "{label} lookup arguments"
+        );
+    } else {
+        assert!(
+            canonical.helper_key.is_none(),
+            "{label} unexpected key read"
+        );
+        same_global(a, b, label);
     }
-    same_global(&own.relation.global, &canonical.relation.global, label);
     same_local_output(&own.relation, &canonical.relation, label);
 }
 

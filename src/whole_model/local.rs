@@ -17,9 +17,7 @@ use super::{
     name, observation, reg,
 };
 use crate::{
-    equivalence::{
-        CapturedExecution, CompletedPath, HelperCallSite, Obligation, Observation, PacketExit, Path,
-    },
+    equivalence::{CapturedExecution, CompletedPath, Obligation, Observation, PacketExit, Path},
     model::collect_model,
     relation::{self, Inputs},
 };
@@ -99,7 +97,6 @@ enum Transfer<'a> {
         detail: String,
         checkpoint: Checkpoint<B129>,
         prefix: Option<Box<RelationState>>,
-        helper_attempt: Option<Box<super::helper::HelperSnapshot>>,
     },
 }
 
@@ -107,7 +104,6 @@ struct LocalOutput<'a> {
     transfer: Transfer<'a>,
     observations: Vec<Observation>,
     records: Vec<LocalRecord>,
-    helper_calls: Vec<HelperCallSite>,
     accesses: Vec<BoundAccess>,
     factors: Vec<native::FactorChoice>,
     attempted_factor: Option<native::FactorChoice>,
@@ -135,8 +131,7 @@ struct LocalObservation {
     ordinal: usize,
     event: NativeObservation,
     key: Option<MemoryKey>,
-    helper: Option<super::helper::HelperSnapshot>,
-    helper_read: Option<super::helper::HelperRead>,
+    helper_key: Option<Arc<LocalHelperKey>>,
     snapshot: Arc<ObservationState>,
 }
 
@@ -338,7 +333,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            Vec::new(),
             BTreeSet::new(),
             0,
         )];
@@ -346,7 +340,7 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
         while let Some((step, relation)) = steps.next() {
             let next_address = steps.peek().map(|&((pc, _, _), _)| pc);
             let mut next = Vec::new();
-            for (input, prefix, records, calls, accesses, factors, written, steps) in frontier {
+            for (input, prefix, records, accesses, factors, written, steps) in frontier {
                 let remaining = input.remaining_steps;
                 let reaching = entry.map(|(entry, interface)| ReachingInputs {
                     entry,
@@ -367,7 +361,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                     }
                     output.observations.splice(..0, prefix.iter().cloned());
                     output.records.splice(..0, records.iter().cloned());
-                    output.helper_calls.splice(..0, calls.iter().cloned());
                     output.accesses.splice(..0, accesses.iter().cloned());
                     output.factors.splice(..0, factors.iter().copied());
                     let consumed_in_instruction = output.consumed_steps;
@@ -384,7 +377,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                                 },
                                 output.observations,
                                 output.records,
-                                output.helper_calls,
                                 output.accesses,
                                 output.factors,
                                 written,
@@ -443,7 +435,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
             transfer: Transfer::Unresolved {
                 detail,
                 checkpoint,
-                helper_attempt: None,
                 prefix: self.inference_interface.map(|entities| {
                     Box::new(RelationState {
                         entities: entities.snapshot(&state.frame),
@@ -453,7 +444,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
             },
             observations: Vec::new(),
             records: Vec::new(),
-            helper_calls: Vec::new(),
             accesses: Vec::new(),
             factors: Vec::new(),
             attempted_factor: None,
@@ -598,9 +588,7 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                     &input.state,
                 );
             }
-            let (observations, helper_calls, terminal, fault) = if let Some(slots) =
-                self.events.into()
-            {
+            let (observations, terminal, fault) = if let Some(slots) = self.events.into() {
                 // Legacy cross-ISA exporters retain their own event ABI.
                 let events = slots
                     .into_iter()
@@ -647,30 +635,17 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                         &input.state,
                     );
                 }
-                let mut helper_calls = Vec::new();
                 if let Some((event, _)) = native.first_mut()
                     && event.kind == "helper_call"
                 {
-                    let snapshot = (|| {
-                        let site = super::helper::snapshot(self.shared, &frame, location)?;
-                        if as_u64(&event.fields["helper_id"]) != Some(site.id) {
-                            return Err("Sail helper snapshot disagrees with observation".into());
-                        }
-                        for (index, value) in super::helper::logical_arguments(self.shared, &frame)?
-                            .iter()
-                            .enumerate()
-                        {
-                            event
-                                .fields
-                                .insert(format!("arg{}", index + 1), value.clone());
-                        }
-                        Ok(site)
-                    })();
-                    match snapshot {
-                        Ok(site) => helper_calls.push(site),
-                        Err(detail) => {
-                            return fail(detail, smt::checkpoint(solver), &input.state);
-                        }
+                    let arguments = match super::helper::logical_arguments(self.shared, &frame) {
+                        Ok(arguments) => arguments,
+                        Err(detail) => return fail(detail, smt::checkpoint(solver), &input.state),
+                    };
+                    for (index, value) in arguments.iter().enumerate() {
+                        event
+                            .fields
+                            .insert(format!("arg{}", index + 1), value.clone());
                     }
                 }
                 let fault = native
@@ -684,7 +659,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                     .collect::<Result<_, _>>()?;
                 (
                     observations,
-                    helper_calls,
                     native.iter().any(|(_, terminal)| *terminal),
                     fault,
                 )
@@ -721,7 +695,7 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                         );
                     }
                 };
-                (Vec::new(), Vec::new(), status != 0, fault)
+                (Vec::new(), status != 0, fault)
             };
             let branches = match &prepared {
                 Some((provenance, prepared)) if fault.is_none() => {
@@ -767,7 +741,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                                 .snapshot(&frame),
                             provenance,
                         })),
-                        helper_attempt: None,
                     }
                 } else if terminal {
                     let packet_exit = match &self.packet {
@@ -797,7 +770,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                     transfer,
                     observations: observations.clone(),
                     records: trace.records.clone(),
-                    helper_calls: helper_calls.clone(),
                     accesses: trace.access.iter().cloned().collect(),
                     factors: Vec::new(),
                     attempted_factor: None,
@@ -945,7 +917,7 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
         let offset_reg = name(self.shared, "xdp_object_offset")?;
         let mut trace = ObservationTrace::default();
         let mut call = None;
-        let mut helper_read = None;
+        let mut helper_key = None;
         for marker in &exit.markers {
             let Some((checkpoint, value)) = checkpoints.get(&marker.event) else {
                 break;
@@ -991,14 +963,14 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                 trace.lookup_hit = Some(hit);
             }
             if let Some(projection) = shared.keys.get(&identity) {
-                helper_read = Some(projection.read.clone());
+                helper_key = Some(Arc::clone(projection));
                 trace.last = Some(Arc::clone(&projection.snapshot));
                 trace
                     .records
                     .push(LocalRecord::HelperKey(Arc::clone(projection)));
             }
             if let Some(observation) = shared.observations.get(&identity) {
-                if observation.helper.is_some() {
+                if observation.event.kind == "helper_call" {
                     call = Some(Arc::clone(observation));
                 }
                 trace.last = Some(Arc::clone(&observation.snapshot));
@@ -1029,55 +1001,38 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                     key: key.clone().ok_or("helper key marker lacks its interval")?,
                     value: value.clone(),
                 };
-                if let Some(call) = &call {
-                    let map_id = snapshot
-                        .state
-                        .entities
-                        .get("xdp_map_id")
-                        .ok_or("helper key read lacks its Sail map identity")?;
-                    let projection = Arc::new(LocalHelperKey {
-                        call: Arc::clone(call),
-                        map_id: map_id.as_ref().clone(),
-                        read: read.clone(),
-                        snapshot: Arc::clone(&snapshot),
-                    });
-                    shared.keys.insert(identity, Arc::clone(&projection));
-                    trace.records.push(LocalRecord::HelperKey(projection));
-                }
-                helper_read = Some(read);
+                let map_id = snapshot
+                    .state
+                    .entities
+                    .get("xdp_map_id")
+                    .ok_or("helper key read lacks its Sail map identity")?;
+                let projection = Arc::new(LocalHelperKey {
+                    call: Arc::clone(call.as_ref().ok_or("key read without a helper request")?),
+                    map_id: map_id.as_ref().clone(),
+                    read,
+                    snapshot: Arc::clone(&snapshot),
+                });
+                shared.keys.insert(identity, Arc::clone(&projection));
+                helper_key = Some(Arc::clone(&projection));
+                trace.records.push(LocalRecord::HelperKey(projection));
             }
             let Some(candidate) = candidate else {
                 continue;
             };
             let mut fields = BTreeMap::new();
-            let mut helper = None;
             match candidate.kind {
                 "helper_call" => {
-                    let site = super::helper::request(
-                        self.shared,
-                        &input.frame,
-                        input.provenance.as_ref().ok_or("missing helper bindings")?,
-                        value,
-                    )?;
-                    fields.insert("helper_id".into(), bv(site.id, 64));
-                    // Physical argument slots stay on the snapshot. Only the
-                    // helper identity and logical arguments enter comparison.
+                    fields.insert("helper_id".into(), value.clone());
                     let source = (self.image.instructions[&pc].word >> 12) & 0xf;
                     if source == 2 {
                         fields.insert("btf".into(), bv(1, 1));
                     }
-                    helper = Some(site);
                 }
                 "map_lookup" => {
                     let hit = marker.hit.ok_or("lookup outcome lacks a hit decision")?;
-                    let read = helper_read.as_ref().ok_or("lookup without a key read")?;
-                    let map_id = snapshot
-                        .state
-                        .entities
-                        .get("xdp_map_id")
-                        .ok_or("lookup without a map")?;
-                    fields.insert("map_id".into(), map_id.as_ref().clone());
-                    fields.insert("key".into(), read.value.clone());
+                    let projection = helper_key.as_ref().ok_or("lookup without a key read")?;
+                    fields.insert("map_id".into(), projection.map_id.clone());
+                    fields.insert("key".into(), projection.read.value.clone());
                     fields.insert("hit".into(), bv(u64::from(hit), 8));
                 }
                 "finish" => {
@@ -1104,11 +1059,10 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                 ordinal: candidate.ordinal,
                 event,
                 key,
-                helper,
-                helper_read: helper_read.clone(),
+                helper_key: helper_key.clone(),
                 snapshot,
             });
-            if observation.helper.is_some() {
+            if observation.event.kind == "helper_call" {
                 call = Some(Arc::clone(&observation));
             }
             shared
@@ -1164,13 +1118,11 @@ pub(super) fn compose<'a>(
         },
         Vec::new(),
         Vec::new(),
-        Vec::new(),
         None,
     )]);
     let mut capture = CapturedExecution::default();
     let execution = &mut capture.execution;
-    while let Some((address, input, prefix, calls, mut regions, predecessor)) = pending.pop_front()
-    {
+    while let Some((address, input, prefix, mut regions, predecessor)) = pending.pop_front() {
         if record_regions {
             regions.push(address);
         }
@@ -1206,8 +1158,6 @@ pub(super) fn compose<'a>(
             };
             let mut observations = prefix.clone();
             observations.extend(output.observations);
-            let mut helper_calls = calls.clone();
-            helper_calls.extend(output.helper_calls);
             match output.transfer {
                 Transfer::Continue {
                     state,
@@ -1219,7 +1169,6 @@ pub(super) fn compose<'a>(
                         remaining_steps: remaining - output.consumed_steps,
                     },
                     observations,
-                    helper_calls,
                     path_regions,
                     Some(output.location),
                 )),
@@ -1239,7 +1188,6 @@ pub(super) fn compose<'a>(
                     execution.paths.push(Path {
                         relation: capture_relation(checkpoint)?,
                         observations,
-                        helper_calls,
                     });
                     capture.completed.push(CompletedPath {
                         regions: path_regions,

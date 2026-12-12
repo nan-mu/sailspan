@@ -15,7 +15,7 @@ use super::{
 use crate::{
     equivalence::{CapturedExecution, CompletedPath, Obligation, Path},
     relation::{self, Inputs},
-    whole_model::{helper, local::PacketRegisters},
+    whole_model::local::PacketRegisters,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -60,7 +60,6 @@ pub(in crate::whole_model) fn capture_linked<'a>(
         }
         let global = &leaf.output.global;
         let mut observations = Vec::new();
-        let mut helper_calls = Vec::new();
         let mut operations = Vec::new();
         let mut regions = Vec::new();
         for node in path.into_iter().rev() {
@@ -68,26 +67,20 @@ pub(in crate::whole_model) fn capture_linked<'a>(
             operations.extend(node.accesses.iter().cloned());
             for occurrence in &node.observations {
                 let mut event = occurrence.event.render()?;
-                if let Some(site) = &occurrence.helper {
-                    helper_calls.push(helper::render(site, event.pc)?);
-                    if let Some(access) = node.accesses.iter().find(|op| {
-                        op.instruction == occurrence.pc
-                            && op.rule.direction == super::ebpf::Direction::LookupKey
-                    }) {
-                        let map = occurrence
-                            .relation
-                            .global
-                            .state
-                            .get("xdp_map_id")
-                            .ok_or("missing helper map")?;
-                        let key = access.key.as_ref().ok_or("successful lookup lacks key")?;
-                        event
-                            .fields
-                            .insert("map_id".into(), relation::value_expr(map)?);
-                        event
-                            .fields
-                            .insert("key".into(), relation::value_expr(key)?);
-                    }
+                if occurrence.event.kind == "helper_call"
+                    && let Some(arguments) = node
+                        .observations
+                        .iter()
+                        .filter(|o| o.pc == occurrence.pc)
+                        .find_map(|o| o.helper_key.as_deref())
+                {
+                    let (map, key) = arguments.logical_arguments();
+                    event
+                        .fields
+                        .insert("map_id".into(), relation::value_expr(map)?);
+                    event
+                        .fields
+                        .insert("key".into(), relation::value_expr(key)?);
                 }
                 observations.push(event);
             }
@@ -107,7 +100,6 @@ pub(in crate::whole_model) fn capture_linked<'a>(
         result.execution.paths.push(Path {
             relation: capture(global)?,
             observations,
-            helper_calls,
         });
         result.completed.push(CompletedPath {
             regions,

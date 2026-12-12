@@ -39,7 +39,7 @@ pub use super::native::{
     FactorChoice, InputOperand, LookupField, LookupOperand, NativeCandidate, NativeCase,
     NativeExit, NativeMemory, NativeRelation, Slot,
 };
-pub use crate::whole_model::helper::{HelperRead, HelperSnapshot};
+pub use crate::whole_model::helper::HelperRead;
 pub use graph::{
     Address, Arm, BaseTask, Candidate, Edge, Migration, SailInstruction, SailInterface, Source,
     SourceGraph,
@@ -72,7 +72,7 @@ pub struct Forest {
     pub instances: Vec<Instance>,
     pub pending: Vec<Pending>,
     /// Indexed by the shared request's [`Occurrence::reference`].
-    pub helper_keys: BTreeMap<ObservationRef, Vec<HelperKeyProjection>>,
+    pub helper_keys: BTreeMap<ObservationRef, Vec<Arc<HelperKeyProjection>>>,
     pub machine_steps: usize,
     composition: crate::equivalence::Composition,
 }
@@ -461,7 +461,6 @@ pub struct Pending {
     pub edge: Option<Edge>,
     pub migrations: Option<Arc<MigrationStep>>,
     pub detail: String,
-    pub helper_attempt: Option<Box<HelperSnapshot>>,
     pub condition: OutputRelation,
 }
 
@@ -472,16 +471,16 @@ pub struct Occurrence {
     pub ordinal: usize,
     pub event: NativeObservation,
     pub key: Option<MemoryKey>,
-    pub helper: Option<HelperSnapshot>,
-    pub helper_read: Option<HelperRead>,
-    pub relation: OutputRelation,
+    /// A dereference and its lookup result refer to the same pre-membership read.
+    pub helper_key: Option<Arc<HelperKeyProjection>>,
+    pub relation: Arc<OutputRelation>,
 }
 
 /// The arguments of a map lookup at its successful Sail key-read prefix.
 pub struct HelperKeyProjection {
     pub map_id: Value,
     pub read: HelperRead,
-    pub relation: OutputRelation,
+    pub relation: Arc<OutputRelation>,
 }
 
 impl HelperKeyProjection {
@@ -521,7 +520,7 @@ pub struct ObservationCase<'a> {
     pub occurrence: &'a Occurrence,
     pub history: Vec<ObservationRef>,
     pub migrations: Vec<&'a MigrationStep>,
-    pub helper_keys: &'a [HelperKeyProjection],
+    pub helper_keys: &'a [Arc<HelperKeyProjection>],
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -546,7 +545,7 @@ impl Occurrence {
 impl Forest {
     /// Key reads from the same helper call, with each read's own guard and state.
     /// Any instance slot sharing the request resolves to the same projections.
-    pub fn helper_key_projections(&self, call: ObservationRef) -> &[HelperKeyProjection] {
+    pub fn helper_key_projections(&self, call: ObservationRef) -> &[Arc<HelperKeyProjection>] {
         self.occurrence(call)
             .and_then(|request| self.helper_keys.get(&request.reference))
             .map_or(&[], Vec::as_slice)
@@ -846,8 +845,9 @@ struct Evaluated<'a> {
 struct LocalBindings {
     definitions: Definitions,
     observations: HashMap<*const LocalObservation, (Arc<LocalObservation>, Arc<Occurrence>)>,
-    helper_prefixes: HashMap<*const LocalHelperKey, Arc<LocalHelperKey>>,
-    helper_keys: BTreeMap<ObservationRef, Vec<HelperKeyProjection>>,
+    helper_prefixes:
+        HashMap<*const LocalHelperKey, (Arc<LocalHelperKey>, Arc<HelperKeyProjection>)>,
+    helper_keys: BTreeMap<ObservationRef, Vec<Arc<HelperKeyProjection>>>,
 }
 
 fn bind_prefix<'value>(
@@ -939,28 +939,35 @@ fn bind_exit<'a>(
                             ));
                             "helper key read lacks its bound call"
                         })?;
+                    let buffer_key = match &local.read.key.object {
+                        ebpf::LogicalObject::MapValue { business_key, .. } => Some(business_key),
+                        _ => None,
+                    };
                     let relation = bind_prefix(
                         scope,
                         &mut bindings.definitions,
                         input,
                         &local.snapshot,
-                        [&local.map_id, &local.read.key.start, &local.read.value],
+                        [&local.map_id, &local.read.key.start, &local.read.value]
+                            .into_iter()
+                            .chain(buffer_key),
                     )
                     .map_err(|detail| {
                         failed_prefix =
                             Some((Arc::clone(&local.snapshot), call.pc, call.event.file_offset));
                         format!("helper key read at {:#x}: {detail}", call.pc)
                     })?;
+                    let projection = Arc::new(HelperKeyProjection {
+                        map_id: local.map_id.clone(),
+                        read: local.read.clone(),
+                        relation: Arc::new(relation),
+                    });
                     bindings
                         .helper_keys
                         .entry(call.reference)
                         .or_default()
-                        .push(HelperKeyProjection {
-                            map_id: local.map_id.clone(),
-                            read: local.read.clone(),
-                            relation,
-                        });
-                    bindings.helper_prefixes.insert(prefix, local);
+                        .push(Arc::clone(&projection));
+                    bindings.helper_prefixes.insert(prefix, (local, projection));
                     continue;
                 }
             };
@@ -969,26 +976,47 @@ fn bind_exit<'a>(
                 observations.push(Arc::clone(occurrence));
                 continue;
             }
-            let relation = bind_prefix(
-                scope,
-                &mut bindings.definitions,
-                input,
-                &local.snapshot,
-                local.event.fields.values().chain(
-                    local
-                        .helper
-                        .iter()
-                        .flat_map(|site| site.arguments.iter().chain(&site.frame_bytes)),
-                ),
-            )
-            .map_err(|detail| {
-                failed_prefix = Some((
-                    Arc::clone(&local.snapshot),
-                    local.pc,
-                    local.event.file_offset,
-                ));
-                format!("{} at {:#x}: {detail}", local.event.kind, local.pc)
-            })?;
+            let helper_key = if let Some(key) = &local.helper_key {
+                let (_, projection) =
+                    bindings
+                        .helper_prefixes
+                        .get(&Arc::as_ptr(key))
+                        .ok_or_else(|| {
+                            failed_prefix = Some((
+                                Arc::clone(&local.snapshot),
+                                local.pc,
+                                local.event.file_offset,
+                            ));
+                            "observation lacks its bound helper key"
+                        })?;
+                Some(Arc::clone(projection))
+            } else {
+                None
+            };
+            // A visible helper dereference is the same native action as the
+            // key projection. The lookup result has its own later checkpoint.
+            let relation = if let Some(key) = &helper_key
+                && local.key.is_some()
+            {
+                Arc::clone(&key.relation)
+            } else {
+                bind_prefix(
+                    scope,
+                    &mut bindings.definitions,
+                    input,
+                    &local.snapshot,
+                    local.event.fields.values(),
+                )
+                .map(Arc::new)
+                .map_err(|detail| {
+                    failed_prefix = Some((
+                        Arc::clone(&local.snapshot),
+                        local.pc,
+                        local.event.file_offset,
+                    ));
+                    format!("{} at {:#x}: {detail}", local.event.kind, local.pc)
+                })?
+            };
             let occurrence = Arc::new(Occurrence {
                 reference: ObservationRef {
                     instance: id,
@@ -998,8 +1026,7 @@ fn bind_exit<'a>(
                 ordinal: local.ordinal,
                 event: local.event.clone(),
                 key: local.key.clone(),
-                helper: local.helper.clone(),
-                helper_read: local.helper_read.clone(),
+                helper_key,
                 relation,
             });
             bindings
@@ -1032,16 +1059,11 @@ fn bind_exit<'a>(
     let (transfer, relation, mut accesses) = match relation {
         Ok(relation) => (exit.transfer, relation, exit.accesses),
         Err(detail) => {
-            let (detail, helper_attempt) = match &exit.transfer {
-                Transfer::Unresolved {
-                    detail: cause,
-                    helper_attempt,
-                    ..
-                } if failed_prefix.is_none() => (
-                    format!("{cause}. Output binding failed with {detail}"),
-                    helper_attempt.clone(),
-                ),
-                _ => (detail, None),
+            let detail = match &exit.transfer {
+                Transfer::Unresolved { detail: cause, .. } if failed_prefix.is_none() => {
+                    format!("{cause}. Output binding failed with {detail}")
+                }
+                _ => detail,
             };
             let (checkpoint, state_values, provenance) = match &failed_prefix {
                 Some((snapshot, _, _)) => (
@@ -1070,7 +1092,6 @@ fn bind_exit<'a>(
                         entities: state_values.clone(),
                         provenance: provenance.cloned(),
                     })),
-                    helper_attempt,
                 },
                 relation,
                 exit.accesses,
@@ -1127,7 +1148,6 @@ fn evaluate<'a>(
                 edge: None,
                 migrations: None,
                 detail: "Isla solver returned unknown for the XDP entry".into(),
-                helper_attempt: None,
                 condition: OutputRelation::identity(&input),
             });
             return Ok(forest);
@@ -1262,7 +1282,6 @@ fn evaluate<'a>(
                         edge,
                         migrations: migrations.clone(),
                         detail,
-                        helper_attempt: None,
                         condition: relation,
                     });
                     continue;
@@ -1349,7 +1368,6 @@ fn evaluate<'a>(
                 edge: None,
                 migrations: migrations.clone(),
                 detail: "reachable source has no execution result".into(),
-                helper_attempt: None,
                 condition: OutputRelation::identity(&input),
             });
         }
@@ -1369,12 +1387,7 @@ fn evaluate<'a>(
             if let Some(inlet) = &incoming {
                 forest.instances[inlet.predecessor].successors.push(id);
             }
-            if let Transfer::Unresolved {
-                detail,
-                helper_attempt,
-                ..
-            } = &transfer
-            {
+            if let Transfer::Unresolved { detail, .. } = &transfer {
                 forest.pending.push(Pending {
                     arrival: Some(arrival),
                     instance: Some(id),
@@ -1382,7 +1395,6 @@ fn evaluate<'a>(
                     edge: None,
                     migrations: migrations.clone(),
                     detail: detail.clone(),
-                    helper_attempt: helper_attempt.clone(),
                     condition: relation.clone(),
                 });
             }
@@ -1425,7 +1437,6 @@ fn evaluate<'a>(
                     edge,
                     migrations: migrations.clone(),
                     detail: format!("Sail source target {target:?} is outside the graph"),
-                    helper_attempt: None,
                     condition: relation,
                 });
                 continue;

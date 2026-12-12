@@ -89,6 +89,12 @@ pub fn result(g: &GlobalRelation, path: &[usize]) -> E {
     let z = x(g, 8 + usize::from(path.contains(&10)));
     plus(u(2, 64), E::ZeroExtend(56, mask(z, 1).into()))
 }
+pub fn membership(g: &GlobalRelation, path: &[usize]) -> E {
+    all([
+        eq(input(g, "map_present_0"), u(1, 1)),
+        eq(input(g, "map_key_0"), key(g, path)),
+    ])
+}
 pub fn condition(g: &GlobalRelation, path: &[usize], outcome: Option<bool>) -> E {
     let mut terms = vec![capacity(g)];
     let short = E::Bvult(input(g, "packet_length").into(), u(16, 64).into());
@@ -108,8 +114,7 @@ pub fn condition(g: &GlobalRelation, path: &[usize], outcome: Option<bool>) -> E
         terms.push(E::Bvule(j.into(), n.into()));
     }
     if let Some(hit) = outcome {
-        let present = eq(input(g, "map_present_0"), u(1, 1));
-        let member = all([present, eq(input(g, "map_key_0"), key(g, path))]);
+        let member = membership(g, path);
         terms.push(if hit { member } else { neg(member) });
     }
     all(terms)
@@ -165,9 +170,17 @@ pub fn sites(path: &[usize]) -> Vec<Site> {
 
 // A version can be copied. Compare the scoped names as well as the values
 // that use them, since sibling checkpoints may reuse native symbol numbers.
-pub fn same_global(a: &GlobalRelation, b: &GlobalRelation, label: &str) {
+pub fn same_scope(a: &GlobalRelation, b: &GlobalRelation, label: &str) {
     assert_eq!(a.original, b.original, "{label} original inputs");
     assert_eq!(a.symbols, b.symbols, "{label} scoped definitions");
+    assert!(
+        a.constraints().eq(b.constraints()),
+        "{label} path constraints"
+    );
+}
+
+pub fn same_global(a: &GlobalRelation, b: &GlobalRelation, label: &str) {
+    same_scope(a, b, label);
     assert_eq!(a.state, b.state, "{label} state");
     for i in 0..=10 {
         same_register(a.register_binding(i), b.register_binding(i), label);
@@ -178,10 +191,6 @@ pub fn same_global(a: &GlobalRelation, b: &GlobalRelation, label: &str) {
             .map(stack_write)
             .eq(b.stack_writes().map(stack_write)),
         "{label} stack versions"
-    );
-    assert!(
-        a.constraints().eq(b.constraints()),
-        "{label} path constraints"
     );
 }
 

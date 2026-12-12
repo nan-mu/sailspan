@@ -45,24 +45,28 @@ impl Forest {
                 prefix,
             )
         };
-        if observation.helper.is_some() {
+        if observation.event.kind == "helper_call" {
             return self
                 .helper_key_projections(reference)
                 .iter()
                 .map(|key| history(&key.read.key, &key.read.value, &key.relation.global))
                 .collect();
         }
-        let (key, value) = if let Some(read) = &observation.helper_read {
-            (&read.key, &read.value)
-        } else if observation.event.kind.ends_with("_read") {
-            (
-                observation.key.as_ref()?,
-                observation.event.fields.get("value")?,
-            )
-        } else {
+        if let Some(key) = &observation.helper_key {
+            return Some(vec![history(
+                &key.read.key,
+                &key.read.value,
+                &key.relation.global,
+            )?]);
+        }
+        if !observation.event.kind.ends_with("_read") {
             return None;
-        };
-        Some(vec![history(key, value, &observation.relation.global)?])
+        }
+        Some(vec![history(
+            observation.key.as_ref()?,
+            observation.event.fields.get("value")?,
+            &observation.relation.global,
+        )?])
     }
 
     /// Inspect a completed path's operands, including private stack loads.

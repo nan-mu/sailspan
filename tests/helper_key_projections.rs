@@ -11,15 +11,16 @@ use object::{
 };
 use sailspan::whole_model::{
     Limits,
-    ebpf::LogicalObject,
-    inference::{Arm, Expression as E, ObservationRef, analyze_xdp},
+    ebpf::{LogicalObject, ObjectId, PointerOrigin, Register},
+    inference::{
+        Arm, ByteSource, Expression as E, Forest, ObservationRef, ReadHistory, analyze_xdp,
+    },
 };
-use std::ptr;
 
-fn lookup_elf() -> Vec<u8> {
+fn lookup_elf(buffer: i16, pointer: i16) -> Vec<u8> {
     // Two paths reach the same call. A partial store at the join and a full
     // overwrite after the call distinguish the key from both segment endpoints.
-    let code = [
+    let mut code = [
         0x0008_1071,           // r0 = ctx[8]
         0x1122_3344_fffc_0a62, // *(u32 *)(r10 - 4) = 0x11223344
         0x0001_0015,           // if r0 == 0 skip the next store
@@ -35,6 +36,11 @@ fn lookup_elf() -> Vec<u8> {
         0x95,
     ]
     .map(u64::to_le_bytes);
+    // Relocate the same stores and vary the pointer independently.
+    for (index, offset) in [(1, buffer), (3, buffer), (4, buffer + 1), (10, buffer)] {
+        code[index][2..4].copy_from_slice(&offset.to_le_bytes());
+    }
+    code[8][4..].copy_from_slice(&i32::from(pointer).to_le_bytes());
     let mut elf = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::Little);
     let text = elf.add_section(vec![], b"xdp".to_vec(), SectionKind::Text);
     elf.append_section_data(text, code.as_flattened(), 8);
@@ -72,13 +78,52 @@ fn helper_key_projections_follow_the_shared_request() {
         packet_capacity: 0,
         ..Limits::default()
     };
-    let f = analyze_xdp(&lookup_elf(), &limits, None).unwrap().forest;
+    let expr = |v: &_| smt_value(v, SourceLoc::unknown()).unwrap();
+    for buffer in [-4i16, -512] {
+        let f = analyze_xdp(&lookup_elf(buffer, buffer), &limits, None)
+            .unwrap()
+            .forest;
+        check_success(&f, buffer);
+    }
+
+    // The address may denote a partially uninitialized key or cross R10.
+    // Both requests happened. Neither reached the read or membership test.
+    for pointer in [-5i16, -3] {
+        let f = analyze_xdp(&lookup_elf(-4, pointer), &limits, None)
+            .unwrap()
+            .forest;
+        let calls = f.query("helper_call");
+        assert_eq!(calls.leaves.len(), 2);
+        assert!(f.query("map_lookup").leaves.is_empty());
+        assert!(f.query("finish").leaves.is_empty());
+        for call in calls.leaves {
+            let node = &f.instances[call.instance];
+            assert!(f.helper_key_projections(call).is_empty());
+            assert!(f.read_history(call).unwrap().is_empty());
+            assert!(node.accesses.iter().all(|a| a.instruction != 9 * 8));
+            assert!(node.successors.is_empty());
+            if pointer == -5 {
+                let fault = node.fault.as_ref().unwrap();
+                assert_eq!(fault.kind, "runtime_uninitialized_stack");
+                assert_eq!(expr(&fault.fields["offset"]), bits64(pointer as u64, 64));
+                assert_eq!(expr(&fault.fields["width"]), bits64(4, 8));
+                assert!(node.terminated && f.pending.is_empty());
+            } else {
+                assert!(node.fault.is_none() && !node.terminated);
+                assert!(f.pending.iter().any(|p| p.instance == Some(call.instance)
+                    && p.detail.contains("invalid XDP stack frame or range")));
+            }
+        }
+    }
+}
+
+fn check_success(f: &Forest, buffer: i16) {
+    let expr = |v: &_| smt_value(v, SourceLoc::unknown()).unwrap();
     assert!(f.pending.is_empty());
     let requests = f.query("helper_call");
     assert_eq!(requests.leaves.len(), 2);
     let lookups = f.query("map_lookup");
     assert_eq!(lookups.cases.len(), 2);
-    let expr = |v| smt_value(v, SourceLoc::unknown()).unwrap();
     let mut keys = Vec::new();
     for cases in lookups.cases {
         let [a, b] = cases[..] else {
@@ -95,31 +140,37 @@ fn helper_key_projections_follow_the_shared_request() {
             ObservationRef { event: 0, ..lookup }
         });
         let call = f.occurrence(first).unwrap();
-        assert!(ptr::eq(call, f.occurrence(second).unwrap()));
+        assert_eq!(call.reference, f.occurrence(second).unwrap().reference);
         assert!(requests.leaves.contains(&call.reference));
+        let request = &call.relation.global;
+        assert!(matches!(
+            request.register_binding(1),
+            Some(Register::Map(1))
+        ));
+        let Some(Register::Pointer(pointer)) = request.register_binding(2) else {
+            panic!("expected stack pointer")
+        };
+        assert_eq!(pointer.object, ObjectId::Stack);
+        assert_eq!(pointer.constant, i128::from(buffer));
+        assert!(matches!(
+            pointer.origin.as_ref(),
+            PointerOrigin::EntryRegister(10)
+        ));
+        assert!(call.helper_key.is_none());
         let projections = f.helper_key_projections(call.reference);
         let [projection] = projections else {
             panic!("expected one key read")
         };
-        for slot in [first, second] {
-            assert!(
-                ptr::eq(f.helper_key_projections(slot), projections),
-                "{slot:?}"
-            );
-            let reads = f.read_history(slot).unwrap();
-            assert_eq!(reads.len(), 1);
-            assert!(ptr::eq(reads[0].prefix, &*projection.relation.global));
-        }
-
         let g = &projection.relation.global;
         let (map, key) = projection.logical_arguments();
         assert_eq!(expr(map), bits64(1, 64));
         assert_eq!(projection.read.key.object, LogicalObject::Stack);
         assert_eq!(projection.read.key.width, 4);
+        assert_eq!(expr(&projection.read.key.start), bits64(buffer as u64, 64));
         let zero = E::Eq(expr(&g.original["ctx_8"]).into(), bits64(0, 8).into());
-        let (expected, wrong_path) = match f.migration_history(first).unwrap()[0].edge.arm {
-            Arm::Taken => (0x1122_aa44, E::Not(zero.into())),
-            Arm::Fallthrough => (0x5566_aa88, zero),
+        let (expected, writer, wrong_path) = match f.migration_history(first).unwrap()[0].edge.arm {
+            Arm::Taken => (0x1122_aa44, 1, E::Not(zero.into())),
+            Arm::Fallthrough => (0x5566_aa88, 3, zero),
             arm => panic!("unexpected direction {arm:?}"),
         };
         keys.push(expected);
@@ -137,8 +188,53 @@ fn helper_key_projections_follow_the_shared_request() {
             bits64(expected, 32).into(),
         );
         let hit = E::And(present.into(), matches.into());
-        assert_eq!(g.check(&hit).unwrap(), SmtResult::Sat);
-        assert_eq!(g.check(&E::Not(hit.into())).unwrap(), SmtResult::Sat);
+        let miss = E::Not(hit.clone().into());
+        assert_eq!(request.check(&hit).unwrap(), SmtResult::Sat);
+        assert_eq!(request.check(&miss).unwrap(), SmtResult::Sat);
+        for slot in [first, second] {
+            let [alias] = f.helper_key_projections(slot) else {
+                panic!("missing key projection for {slot:?}")
+            };
+            assert_eq!(alias.logical_arguments(), (map, key));
+            assert_eq!(alias.read.key, projection.read.key);
+            let prefix = &alias.relation.global;
+            assert_eq!(prefix.check(&wrong_path).unwrap(), SmtResult::Unsat);
+            assert_eq!(prefix.check(&hit).unwrap(), SmtResult::Sat);
+            assert_eq!(prefix.check(&miss).unwrap(), SmtResult::Sat);
+        }
+        for slot in [first, second, a, b] {
+            let reads = f.read_history(slot).unwrap();
+            let [read] = reads.as_slice() else {
+                panic!("expected a single key read")
+            };
+            assert_eq!(read.key, projection.read.key);
+            assert_eq!(read.value, key);
+            check_last_writers(read, writer);
+            assert_eq!(read.prefix.check(&wrong_path).unwrap(), SmtResult::Unsat);
+            assert_eq!(read.prefix.check(&hit).unwrap(), SmtResult::Sat);
+            assert_eq!(read.prefix.check(&miss).unwrap(), SmtResult::Sat);
+        }
+        for result in [a, b] {
+            let lookup = f.occurrence(result).unwrap();
+            assert!(
+                f.instances[result.instance]
+                    .observations
+                    .iter()
+                    .all(|o| !o.event.kind.ends_with("_read"))
+            );
+            let found = expr(&lookup.event.fields["hit"]) == bits64(1, 8);
+            assert_eq!(lookup.event.fields["key"], *key);
+            assert_eq!(lookup.event.fields["map_id"], *map);
+            let output = &lookup.relation.global;
+            assert_eq!(
+                output.check(if found { &hit } else { &miss }).unwrap(),
+                SmtResult::Sat
+            );
+            assert_eq!(
+                output.check(if found { &miss } else { &hit }).unwrap(),
+                SmtResult::Unsat
+            );
+        }
     }
     keys.sort_unstable();
     assert_eq!(keys, [0x1122_aa44, 0x5566_aa88]);
@@ -149,4 +245,34 @@ fn helper_key_projections_follow_the_shared_request() {
         })
         .is_empty()
     );
+}
+
+fn check_last_writers(read: &ReadHistory<'_>, writer: u64) {
+    for i in 0..4 {
+        let source = read
+            .byte_sources(i)
+            .unwrap()
+            .into_iter()
+            .find(|source| match source {
+                ByteSource::Entry => true,
+                ByteSource::Write { matches, .. } => {
+                    read.prefix.check(matches).unwrap() != SmtResult::Unsat
+                }
+            });
+        let Some(ByteSource::Write {
+            access,
+            byte,
+            matches,
+            ..
+        }) = source
+        else {
+            panic!("missing writer for byte {i}")
+        };
+        let (slot, lane) = if i == 1 { (4, 0) } else { (writer, i) };
+        assert_eq!((access.instruction, byte), (slot * 8, lane));
+        assert_eq!(
+            read.prefix.check(&E::Not(matches.into())).unwrap(),
+            SmtResult::Unsat
+        );
+    }
 }

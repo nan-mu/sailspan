@@ -366,9 +366,6 @@ impl NativeCase {
         if tag == 3 {
             arrays.push(("xdp_stack_initialized", 1));
         }
-        if word as u8 == 0x85 && tag != 3 {
-            arrays.push(("xdp_stack", 8));
-        }
         for (register, width) in arrays {
             let register = name(shared, register)?;
             let ty = Ty::Array(Box::new(Ty::BitVec(128)), Box::new(Ty::BitVec(width)));
@@ -550,16 +547,6 @@ impl NativeCase {
                     )?;
                 }
                 retained.push(end);
-                if actions.call {
-                    // The request retains its pre-call evidence even when the
-                    // environment subsequently rejects the handle or key.
-                    let stack = name(shared, "xdp_stack")?;
-                    for (slot, &symbol) in &inputs {
-                        if slot.register == stack || matches!(slot.index, Some(1..=5 | 10)) {
-                            used_inputs.insert(symbol);
-                        }
-                    }
-                }
                 if let Some(memory) = &actions.memory
                     && let LogicalObject::MapValue { business_key, .. } = &memory.key.object
                 {
