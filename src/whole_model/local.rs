@@ -158,6 +158,8 @@ struct ObservationTrace {
     records: Vec<LocalRecord>,
     last: Option<Arc<ObservationState>>,
     unknown: Option<usize>,
+    memory: Option<Value>,
+    lookup_hit: Option<bool>,
 }
 
 struct ObservationState {
@@ -220,8 +222,15 @@ impl PacketRegisters {
     }
 
     fn capture(&self, frame: &Frame<'_>) -> Result<PacketExit, String> {
-        let length = reg(frame, self.length).ok_or("missing final packet length")?;
-        let Some(Value::Vector(bytes)) = reg(frame, self.bytes) else {
+        self.capture_with(|id| reg(frame, id))
+    }
+
+    fn capture_with<'v>(
+        &self,
+        get: impl Fn(Name) -> Option<&'v Value>,
+    ) -> Result<PacketExit, String> {
+        let length = get(self.length).ok_or("missing final packet length")?;
+        let Some(Value::Vector(bytes)) = get(self.bytes) else {
             return Err("missing final Sail packet vector".into());
         };
         let changed_bytes = bytes
@@ -233,7 +242,7 @@ impl PacketRegisters {
             .filter(|(_, (actual, initial))| actual != initial)
             .map(|(offset, (actual, _))| Ok((offset, relation::value_expr(actual)?)))
             .collect::<Result<BTreeMap<_, _>, String>>()?;
-        let Some(Value::Vector(context)) = reg(frame, self.context) else {
+        let Some(Value::Vector(context)) = get(self.context) else {
             return Err("missing final Sail context vector".into());
         };
         let context = (8..16)
@@ -246,7 +255,7 @@ impl PacketRegisters {
             .collect::<Result<BTreeMap<_, _>, String>>()?;
         let mut map = BTreeMap::new();
         if let Some((registers, count)) = self.map {
-            let [present, keys, values] = registers.map(|id| match reg(frame, id) {
+            let [present, keys, values] = registers.map(|id| match get(id) {
                 Some(Value::Vector(entries)) => entries.get(..count),
                 _ => None,
             });
@@ -284,7 +293,7 @@ struct Evaluator<'a, 'b> {
     image: &'b Image,
     isa: u64,
     pc: Name,
-    events: [Name; 2],
+    events: Option<[Name; 2]>,
     packet: Option<PacketRegisters>,
     inference_interface: Option<&'b inference::Entities>,
     task: TaskState<B129>,
@@ -586,82 +595,130 @@ impl<'a> Evaluator<'a, '_> {
                     &input.state,
                 );
             }
-            let events = self
-                .events
-                .into_iter()
-                .map(|event| observation(self.shared, reg(&frame, event), location))
-                .filter_map(Result::transpose)
-                .collect::<Result<Vec<_>, _>>();
-            let mut native = match events {
-                Ok(events) => events,
-                Err(detail) => {
-                    return fail(detail, smt::checkpoint(solver), &input.state);
-                }
-            };
-            let valid = match native.as_mut_slice() {
-                [] => true,
-                [(event, false)] if event.kind == "helper_call" => event
-                    .fields
-                    .get("helper_id")
-                    .and_then(as_u64)
-                    .is_some_and(|id| id != 1),
-                [(event, _)] => !matches!(event.kind, "helper_call" | "map_lookup"),
-                [(call, false), (result, false)] => {
-                    // Preserve the public logical-argument projection. Sail's
-                    // map helper resolves object identity and dereferences the
-                    // key. The generic invocation carries the helper ID only.
-                    if call.kind == "helper_call"
-                        && result.kind == "map_lookup"
-                        && call.fields.get("helper_id").and_then(as_u64) == Some(1)
-                    {
-                        for field in ["map_id", "key"] {
-                            call.fields
-                                .insert(field.into(), result.fields[field].clone());
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                }
-                _ => false,
-            };
-            if !valid {
-                return fail(
-                    "invalid Sail observation sequence".into(),
-                    smt::checkpoint(solver),
-                    &input.state,
-                );
-            }
-            let mut helper_calls = Vec::new();
-            if let Some((event, _)) = native.first_mut()
-                && event.kind == "helper_call"
-            {
-                let snapshot = (|| {
-                    let site = super::helper::snapshot(self.shared, &frame, location)?;
-                    if as_u64(&event.fields["helper_id"]) != Some(site.id) {
-                        return Err("Sail helper snapshot disagrees with observation".into());
-                    }
-                    for (index, value) in super::helper::logical_arguments(self.shared, &frame)?
-                        .iter()
-                        .enumerate()
-                    {
-                        event
-                            .fields
-                            .insert(format!("arg{}", index + 1), value.clone());
-                    }
-                    Ok(site)
-                })();
-                match snapshot {
-                    Ok(site) => helper_calls.push(site),
+            let (observations, helper_calls, terminal, fault) = if let Some(slots) = self.events {
+                // Legacy cross-ISA exporters retain their own event ABI.
+                let events = slots
+                    .into_iter()
+                    .map(|event| observation(self.shared, reg(&frame, event), location))
+                    .filter_map(Result::transpose)
+                    .collect::<Result<Vec<_>, _>>();
+                let mut native = match events {
+                    Ok(events) => events,
                     Err(detail) => {
                         return fail(detail, smt::checkpoint(solver), &input.state);
                     }
+                };
+                let valid = match native.as_mut_slice() {
+                    [] => true,
+                    [(event, false)] if event.kind == "helper_call" => event
+                        .fields
+                        .get("helper_id")
+                        .and_then(as_u64)
+                        .is_some_and(|id| id != 1),
+                    [(event, _)] => !matches!(event.kind, "helper_call" | "map_lookup"),
+                    [(call, false), (result, false)] => {
+                        // Preserve the public logical-argument projection. Sail's
+                        // map helper resolves object identity and dereferences the
+                        // key. The generic invocation carries the helper ID only.
+                        if call.kind == "helper_call"
+                            && result.kind == "map_lookup"
+                            && call.fields.get("helper_id").and_then(as_u64) == Some(1)
+                        {
+                            for field in ["map_id", "key"] {
+                                call.fields
+                                    .insert(field.into(), result.fields[field].clone());
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if !valid {
+                    return fail(
+                        "invalid Sail observation sequence".into(),
+                        smt::checkpoint(solver),
+                        &input.state,
+                    );
                 }
-            }
-            let fault = native
-                .iter()
-                .find(|(event, _)| event.is_fault())
-                .map(|(event, _)| event.clone());
+                let mut helper_calls = Vec::new();
+                if let Some((event, _)) = native.first_mut()
+                    && event.kind == "helper_call"
+                {
+                    let snapshot = (|| {
+                        let site = super::helper::snapshot(self.shared, &frame, location)?;
+                        if as_u64(&event.fields["helper_id"]) != Some(site.id) {
+                            return Err("Sail helper snapshot disagrees with observation".into());
+                        }
+                        for (index, value) in super::helper::logical_arguments(self.shared, &frame)?
+                            .iter()
+                            .enumerate()
+                        {
+                            event
+                                .fields
+                                .insert(format!("arg{}", index + 1), value.clone());
+                        }
+                        Ok(site)
+                    })();
+                    match snapshot {
+                        Ok(site) => helper_calls.push(site),
+                        Err(detail) => {
+                            return fail(detail, smt::checkpoint(solver), &input.state);
+                        }
+                    }
+                }
+                let fault = native
+                    .iter()
+                    .find(|(event, _)| event.is_fault())
+                    .map(|(event, _)| event.clone());
+
+                let observations = native
+                    .iter()
+                    .map(|(event, _)| event.render())
+                    .collect::<Result<_, _>>()?;
+                (
+                    observations,
+                    helper_calls,
+                    native.iter().any(|(_, terminal)| *terminal),
+                    fault,
+                )
+            } else {
+                // XDP observations come from actual requests. Only the platform
+                // disposition decides whether control can advance.
+                let field = |id| {
+                    reg(&frame, name(self.shared, id)?)
+                        .cloned()
+                        .ok_or_else(|| format!("missing XDP disposition field {id}"))
+                };
+                let status = as_u64(&field("xdp_status")?).ok_or("symbolic XDP disposition")?;
+                let fault = match status {
+                    0 | 1 => None,
+                    4 | 10 => Some(NativeObservation {
+                        kind: if status == 4 {
+                            "runtime_packet_bounds"
+                        } else {
+                            "runtime_uninitialized_stack"
+                        },
+                        file_offset: location,
+                        fields: BTreeMap::from([
+                            ("offset".into(), field("xdp_object_offset")?),
+                            ("width".into(), field("xdp_fault_width")?),
+                        ]),
+                    }),
+                    5 => {
+                        return fail(
+                            format!(
+                                "XDP environment refused instruction {word:#018x} at {address:#x}"
+                            ),
+                            checkpoint,
+                            &input.state,
+                        );
+                    }
+                    _ => return Err(format!("invalid XDP disposition {status}")),
+                };
+                (Vec::new(), Vec::new(), status != 0, fault)
+            };
             let (provenance, access) = match &prepared {
                 Some((provenance, _)) if fault.is_some() => (Some((*provenance).clone()), None),
                 Some((provenance, prepared)) => match provenance.advance(
@@ -670,6 +727,8 @@ impl<'a> Evaluator<'a, '_> {
                     &input.state.frame,
                     &frame,
                     location,
+                    trace.memory.as_ref(),
+                    trace.lookup_hit,
                     solver,
                 ) {
                     Ok((next, access)) => (Some(next), access),
@@ -677,11 +736,6 @@ impl<'a> Evaluator<'a, '_> {
                 },
                 None => (None, None),
             };
-            let observations = native
-                .iter()
-                .map(|(event, _)| event.render())
-                .collect::<Result<_, _>>()?;
-            let terminal = native.iter().any(|(_, terminal)| *terminal);
             let transfer = if terminal {
                 let packet_exit = match &self.packet {
                     Some(packet) => match packet.capture(&frame) {
@@ -853,16 +907,19 @@ impl<'a> Evaluator<'a, '_> {
         let mut call = None;
         let mut helper_read = None;
         for marker in &exit.markers {
-            let Some(checkpoint) = checkpoints.get(&marker.event) else {
+            let Some((checkpoint, value)) = checkpoints.get(&marker.event) else {
                 break;
             };
             let events = inference::suffix(input.checkpoint(), checkpoint)?;
-            let Some(&event @ Event::WriteReg(register, path, value)) = events.first() else {
-                return Err("missing bound Sail observation marker".into());
-            };
+            let event = *events
+                .first()
+                .ok_or("missing native action at checkpoint")?;
             let candidate = marker.observation.map(|index| &exit.candidates[index]);
-            if !path.is_empty() || candidate.is_some_and(|site| site.marker != *register) {
-                return Err("bound observation disagrees with its Sail marker".into());
+            if marker.key.is_some() {
+                trace.memory = Some(value.clone());
+            }
+            if let Some(hit) = marker.hit {
+                trace.lookup_hit = Some(hit);
             }
             let identity = std::ptr::from_ref(event);
             if let Some(projection) = shared.keys.get(&identity) {
@@ -910,16 +967,12 @@ impl<'a> Evaluator<'a, '_> {
                 .as_ref()
                 .map(|key| -> Result<MemoryKey, String> {
                     let object = match &key.object {
-                        LogicalObject::MapValue { id, .. } => {
-                            let Some((event, _)) = observation(self.shared, Some(value), location)?
-                            else {
-                                return Err("map value access lacks its native event".into());
-                            };
-                            LogicalObject::MapValue {
-                                id: *id,
-                                business_key: event.fields["key"].clone(),
-                            }
-                        }
+                        LogicalObject::MapValue { id, .. } => LogicalObject::MapValue {
+                            id: *id,
+                            business_key: reg(&input.frame, name(self.shared, "xdp_ebpf_map_key")?)
+                                .ok_or("map value lacks a captured business key")?
+                                .clone(),
+                        },
                         object => object.clone(),
                     };
                     Ok(MemoryKey {
@@ -965,51 +1018,52 @@ impl<'a> Evaluator<'a, '_> {
             let Some(candidate) = candidate else {
                 continue;
             };
-            let (event, helper) = match candidate.kind {
+            let mut fields = BTreeMap::new();
+            let mut helper = None;
+            match candidate.kind {
                 "helper_call" => {
-                    let site = super::helper::native_snapshot(
+                    let site = super::helper::request(
                         self.shared,
+                        &input.frame,
+                        input.provenance.as_ref().ok_or("missing helper bindings")?,
                         value,
-                        input.provenance.as_ref(),
                     )?;
-                    let mut fields = BTreeMap::from([("helper_id".into(), bv(site.id, 64))]);
+                    fields.insert("helper_id".into(), bv(site.id, 64));
                     for (index, value) in site.arguments.iter().enumerate() {
                         fields.insert(format!("r{}", index + 1), value.clone());
                     }
-                    (
-                        NativeObservation {
-                            kind: candidate.kind,
-                            file_offset: location,
-                            fields,
-                        },
-                        Some(site),
-                    )
+                    helper = Some(site);
                 }
-                "packet_read" | "context_read" | "rodata_read" => {
-                    let interval = key.as_ref().ok_or("read candidate lacks its interval")?;
-                    let fields = BTreeMap::from([
-                        ("offset".into(), interval.start.clone()),
-                        ("width".into(), bv(interval.width.into(), 8)),
-                        ("value".into(), value.clone()),
-                    ]);
-                    (
-                        NativeObservation {
-                            kind: candidate.kind,
-                            file_offset: location,
-                            fields,
-                        },
-                        None,
-                    )
+                "map_lookup" => {
+                    let hit = marker.hit.ok_or("lookup outcome lacks a hit decision")?;
+                    let read = helper_read.as_ref().ok_or("lookup without a key read")?;
+                    let map_id = snapshot
+                        .state
+                        .entities
+                        .get("xdp_map_id")
+                        .ok_or("lookup without a map")?;
+                    fields.insert("map_id".into(), map_id.as_ref().clone());
+                    fields.insert("key".into(), read.value.clone());
+                    fields.insert("hit".into(), bv(u64::from(hit), 8));
                 }
-                kind => {
-                    let Some((event, _)) = observation(self.shared, Some(value), location)? else {
-                        return Err("observation candidate has no bound Sail event".into());
-                    };
-                    if event.kind != kind {
-                        return Err("bound Sail event disagrees with observation candidate".into());
+                "finish" => {
+                    fields.insert("action".into(), value.clone());
+                }
+                _ => {
+                    let interval = key.as_ref().ok_or("memory action lacks its interval")?;
+                    fields.insert("offset".into(), interval.start.clone());
+                    fields.insert("width".into(), bv(interval.width.into(), 8));
+                    fields.insert("value".into(), value.clone());
+                    if let LogicalObject::MapValue { id, business_key } = &interval.object {
+                        fields.insert("map_id".into(), bv(*id, 64));
+                        fields.insert("key".into(), business_key.clone());
                     }
-                    (event, None)
                 }
+            }
+            let event = NativeObservation {
+                kind: candidate.kind,
+                file_offset: location,
+                fields,
             };
             let observation = Arc::new(LocalObservation {
                 pc,
@@ -1069,7 +1123,7 @@ pub(super) fn compose_recording<'a>(
         image,
         pc,
         isa,
-        events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
+        events: Some([name(shared, "xdp_event")?, name(shared, "xdp_event2")?]),
         packet,
         inference_interface: None,
         task: TaskState::new().with_zero_announce_exit(false),

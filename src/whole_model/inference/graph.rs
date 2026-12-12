@@ -59,6 +59,7 @@ pub(super) static XDP_INTERFACE: SailInterface = SailInterface {
         "xdp_map_value_width",
         "xdp_last_map_ptr",
         "xdp_last_map_key",
+        "xdp_last_map_hit",
         "xdp_lookup_target",
         "xdp_rodata_base",
         "xdp_rodata_len",

@@ -2,7 +2,7 @@
 //!
 //! A rule is decoded from the linked instruction independently of path
 //! feasibility. Its address operand is resolved against the incoming facts.
-//! Sail still computes the address, bounds checks, effects and observations.
+//! Sail supplies the actual request. Bindings constrain its object, not its value.
 use std::{collections::BTreeMap, sync::Arc};
 
 use isla_lib::{
@@ -443,6 +443,11 @@ impl Registers {
                 "internal eBPF call at {address:#x} is outside the typed model"
             ));
         }
+        // A call is observable even when the environment cannot resolve its arguments.
+        // Tag zero dispatches to the refusal path after the native request.
+        let selector = selector.filter(|rule| rule.direction != Direction::LookupKey ||
+            matches!(self.gpr[1], Register::Map(_)) && matches!(&self.gpr[2], Register::Pointer(p)
+                if !p.packet_end && matches!(p.object, ObjectId::Stack | ObjectId::Packet | ObjectId::ReadOnly)));
         let access = selector
             .map(|rule| {
                 let Some(Register::Pointer(pointer)) = self.gpr.get(rule.base_register) else {
@@ -455,15 +460,6 @@ impl Registers {
                     return Err(format!(
                         "packet end is not an access operand at {address:#x}"
                     ));
-                }
-                if rule.direction == Direction::LookupKey
-                    && (!matches!(self.gpr[1], Register::Map(_))
-                        || !matches!(
-                            pointer.object,
-                            ObjectId::Stack | ObjectId::Packet | ObjectId::ReadOnly
-                        ))
-                {
-                    return Err(format!("unsupported map/key pointer at {address:#x}"));
                 }
                 Ok((
                     rule,
@@ -502,6 +498,8 @@ impl Registers {
         before: &Frame<'_>,
         after: &Frame<'_>,
         file_offset: u64,
+        memory: Option<&Value>,
+        lookup_hit: Option<bool>,
         solver: &mut Solver<B129>,
     ) -> Result<(Self, Option<BoundAccess>), String> {
         let mut next = self.clone();
@@ -540,11 +538,11 @@ impl Registers {
                 variable_offset: pointer.terms.clone(),
                 base: base.clone(),
                 offset: effective_offset.clone(),
-                data: if rule.direction == Direction::LookupKey {
-                    key.clone()
-                } else {
-                    Some(native("xdp_ebpf_access_data")?)
-                },
+                data: Some(
+                    memory
+                        .ok_or("successful memory operation lacks a native request")?
+                        .clone(),
+                ),
                 key: key.clone(),
             });
             match rule.direction {
@@ -589,13 +587,9 @@ impl Registers {
                         return Err("missing typed map handle".into());
                     };
                     next.gpr[1..6].fill(Register::Scalar(None));
-                    let Value::Struct(lookup) = native("xdp_event2")? else {
-                        return Err("missing Sail lookup result".into());
-                    };
-                    next.gpr[0] = match lookup.get(&name(shared, "width")?).and_then(super::as_u64)
-                    {
-                        Some(0) => Register::Scalar(Some(0)),
-                        Some(1) => Register::Pointer(Pointer::new(
+                    next.gpr[0] = match lookup_hit {
+                        Some(false) => Register::Scalar(Some(0)),
+                        Some(true) => Register::Pointer(Pointer::new(
                             ObjectId::MapValue(id),
                             PointerOrigin::Lookup {
                                 instruction: step.address,
@@ -638,15 +632,25 @@ impl Registers {
                 0xb4 => next.gpr[dst] = Register::Scalar(Some(i64::from(imm as u32))),
                 0x07 | 0x0f | 0x17 | 0x1f => {
                     let subtract = opcode & 0x10 != 0;
+                    // ADD64 is commutative. The verifier also permits a scalar
+                    // destination and pointer source. Read both before overwriting dst.
+                    let (base, offset) = if opcode == 0x0f
+                        && matches!(self.gpr[dst], Register::Scalar(_))
+                        && matches!(self.gpr[src], Register::Pointer(_))
+                    {
+                        (src, dst)
+                    } else {
+                        (dst, src)
+                    };
                     let constant = if opcode & 8 == 0 {
                         Some(imm)
-                    } else if let Register::Scalar(constant) = self.gpr[src] {
+                    } else if let Register::Scalar(constant) = self.gpr[offset] {
                         constant
                     } else {
                         next.gpr[dst] = scalar;
                         return Ok((next, access));
                     };
-                    next.gpr[dst] = match (&self.gpr[dst], constant) {
+                    next.gpr[dst] = match (&self.gpr[base], constant) {
                         (Register::Pointer(pointer), constant) => {
                             let mut pointer = pointer.clone();
                             if let Some(constant) = constant {
@@ -658,9 +662,9 @@ impl Registers {
                             } else {
                                 pointer.terms.push(OffsetTerm {
                                     instruction: step.address,
-                                    register: src,
+                                    register: offset,
                                     subtract,
-                                    operand: gprs(shared, before)?[src].clone(),
+                                    operand: gprs(shared, before)?[offset].clone(),
                                 });
                             }
                             Register::Pointer(pointer)

@@ -47,7 +47,10 @@ impl HelperRead {
 pub(super) fn snapshot(shared: &State, frame: &Frame, pc: u64) -> Result<HelperCallSite, String> {
     let site =
         reg(frame, name(shared, "xdp_helper_site")?).ok_or("missing Sail helper call site")?;
-    let site = native_snapshot(shared, site, None)?;
+    render(&native_snapshot(shared, site, None)?, pc)
+}
+
+pub(super) fn render(site: &HelperSnapshot, pc: u64) -> Result<HelperCallSite, String> {
     Ok(HelperCallSite {
         pc,
         id: site.id,
@@ -67,7 +70,50 @@ pub(super) fn snapshot(shared: &State, frame: &Frame, pc: u64) -> Result<HelperC
     })
 }
 
-pub(super) fn native_snapshot(
+/// Snapshot the ABI at Call_Request, before the environment reads the key
+/// or clobbers the argument registers. Unused slots are evidence only.
+pub(super) fn request(
+    shared: &State,
+    frame: &Frame,
+    registers: &Registers,
+    id: &Value,
+) -> Result<HelperSnapshot, String> {
+    let Some(Value::Vector(gprs)) = reg(frame, name(shared, "xdp_regs")?) else {
+        return Err("missing XDP register file at helper request".into());
+    };
+    let Some(Value::Vector(bytes)) = reg(frame, name(shared, "xdp_stack")?) else {
+        return Err("missing XDP stack at helper request".into());
+    };
+    let top = gprs
+        .get(10)
+        .and_then(as_u64)
+        .ok_or("unbound helper frame pointer")?;
+    let backing = reg(frame, name(shared, "xdp_stack_top")?)
+        .and_then(as_u64)
+        .and_then(|end| end.checked_sub(bytes.len() as u64))
+        .ok_or("invalid stack backing")?;
+    let base = top.checked_sub(512).ok_or("invalid XDP stack top")?;
+    let start = base
+        .checked_sub(backing)
+        .ok_or("frame precedes its backing")? as usize;
+    Ok(HelperSnapshot {
+        id: as_u64(id).ok_or("symbolic helper ID")?,
+        arg_width: 64,
+        arguments: std::array::from_fn(|index| gprs[index + 1].clone()),
+        frame_base: base,
+        frame_top: top,
+        frame_bytes: bytes
+            .get(start..start + 512)
+            .ok_or("incomplete XDP frame")?
+            .to_vec(),
+        frame_initialized: None,
+        register_bindings: Some(
+            [1, 2, 3, 4, 5, 10].map(|index| registers.binding(index).unwrap().clone()),
+        ),
+    })
+}
+
+fn native_snapshot(
     shared: &State,
     site: &Value,
     registers: Option<&Registers>,

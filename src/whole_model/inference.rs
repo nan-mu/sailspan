@@ -18,7 +18,7 @@ use crate::{
         checked_image,
         ebpf::{self, BoundAccess, MemoryKey},
         image::Image,
-        inputs, name, panic_detail, reg, with_initial,
+        inputs, panic_detail, reg, with_initial,
     },
 };
 
@@ -58,6 +58,7 @@ pub struct Forest {
     pub pending: Vec<Pending>,
     pub helper_keys: BTreeMap<ObservationRef, Vec<HelperKeyProjection>>,
     pub machine_steps: usize,
+    composition: crate::equivalence::Composition,
 }
 
 pub struct Instance {
@@ -442,6 +443,7 @@ pub struct ObservationTree {
     pub leaves: Vec<ObservationRef>,
     /// Matching cases for each corresponding leaf, in the same order.
     pub cases: Vec<Vec<ObservationRef>>,
+    /// Conservative scope: every unresolved prefix in the source forest.
     pub pending: Vec<usize>,
 }
 
@@ -652,7 +654,6 @@ fn analyze_linked(
     limits: &Limits,
     pins: Option<&BTreeMap<String, u64>>,
 ) -> Result<Forest, String> {
-    let logical_inputs = inputs(limits);
     let (forest, _) = with_initial(
         ebpf::IR,
         image,
@@ -660,35 +661,58 @@ fn analyze_linked(
         limits,
         pins,
         InitialMode::VectorBranches,
-        |shared, original, isa, pc, mut state| {
-            let original = logical_inputs
-                .iter()
-                .map(|input| {
-                    let value = pins
-                        .and_then(|pins| pins.get(&input.name))
-                        .map(|&value| bv(value, input.width))
-                        .unwrap_or_else(|| Value::Symbolic(original[&input.name]));
-                    (input.name.clone(), value)
-                })
-                .collect();
-            state.provenance = Some(ebpf::Registers::entry(image, binding, limits.map.as_ref()));
-            let entities = Entities::new(shared, graph.interface)?;
-            let evaluator = Evaluator {
-                shared,
-                image,
-                isa,
-                pc,
-                events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
-                packet: None,
-                inference_interface: Some(&entities),
-                task: TaskState::new().with_zero_announce_exit(false),
-                remaining_expansions: limits.max_paths,
-            };
-            evaluate(graph, &entities, evaluator, state, original, limits)
+        |shared, original, isa, pc, state| {
+            from_entry(
+                graph, image, binding, limits, pins, shared, original, isa, pc, state,
+            )
         },
     )?;
     Ok(forest)
 }
+
+#[allow(clippy::too_many_arguments)]
+fn from_entry<'a>(
+    graph: &SourceGraph,
+    image: &Image,
+    binding: &Binding,
+    limits: &Limits,
+    pins: Option<&BTreeMap<String, u64>>,
+    shared: &State<'a>,
+    original: &crate::relation::Inputs,
+    isa: u64,
+    pc: isla_lib::ir::Name,
+    mut state: MachineState<'a>,
+) -> Result<Forest, String> {
+    let logical_inputs = inputs(limits);
+    let original = logical_inputs
+        .iter()
+        .map(|input| {
+            let value = pins
+                .and_then(|pins| pins.get(&input.name))
+                .map(|&value| bv(value, input.width))
+                .unwrap_or_else(|| Value::Symbolic(original[&input.name]));
+            (input.name.clone(), value)
+        })
+        .collect();
+    state.provenance = Some(ebpf::Registers::entry(image, binding, limits.map.as_ref()));
+    let entities = Entities::new(shared, graph.interface)?;
+    let evaluator = Evaluator {
+        shared,
+        image,
+        isa,
+        pc,
+        events: None,
+        packet: None,
+        inference_interface: Some(&entities),
+        task: TaskState::new().with_zero_announce_exit(false),
+        remaining_expansions: limits.max_paths,
+    };
+    evaluate(graph, &entities, evaluator, state, original, limits)
+}
+
+#[path = "inference/export.rs"]
+mod export;
+pub(in crate::whole_model) use export::capture_linked;
 
 fn load(machine: &[u8], limits: &Limits) -> Result<(Binding, Limits, Image), String> {
     if limits.map.is_some() {
@@ -1015,6 +1039,7 @@ fn evaluate<'a>(
             remaining_steps: remaining,
         };
         if let Some(migration) = graph.migrations.get(&pc) {
+            forest.composition.boundary_evaluations += 1;
             let operation = &forest.program.migrations[&pc];
             let input = InputRelation::bind_operands(global, &operation.operands, entities)?;
             let written = BTreeSet::new();
@@ -1030,6 +1055,7 @@ fn evaluate<'a>(
                 }),
                 |_, _| Ok(()),
             )? {
+                forest.composition.boundary_relations += 1;
                 let Evaluated {
                     transfer,
                     relation,
@@ -1170,7 +1196,9 @@ fn evaluate<'a>(
             .available(source.entry, &forest.program)
             .ok_or_else(|| format!("base task lacks the source relation at {pc:#x}"))?;
         let input = InputRelation::bind_operands(global, &program.operands, entities)?;
+        forest.composition.node_evaluations += 1;
         for exit in program.apply(&mut evaluator, local, &input)? {
+            forest.composition.node_relations += 1;
             let id = forest.instances.len();
             let Evaluated {
                 transfer,
@@ -1279,6 +1307,7 @@ fn evaluate<'a>(
         forest.helper_keys.extend(bindings.helper_keys);
     }
     forest.machine_steps = limits.max_paths - evaluator.remaining_expansions;
+    forest.composition.machine_steps = forest.machine_steps;
     Ok(forest)
 }
 

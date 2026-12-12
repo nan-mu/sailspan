@@ -352,7 +352,7 @@ fn prove_termination(
                     pc,
                     packet: None,
                     inference_interface: None,
-                    events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
+                    events: Some([name(shared, "xdp_event")?, name(shared, "xdp_event2")?]),
                     task: TaskState::new(),
                     remaining_expansions: limits.max_paths,
                 };

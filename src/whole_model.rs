@@ -110,7 +110,7 @@ impl Binding {
 
 pub const MAX_PACKET_LENGTH: usize = 8258;
 const LEGACY_PACKET_EXTENT: usize = 4096;
-const STACK_SIZE: usize = 1024;
+pub(crate) const STACK_SIZE: usize = 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -413,20 +413,20 @@ fn execute_typed_recording(
             binding,
             limits,
             concrete,
-            InitialMode::Vector,
-            |shared, inputs, isa, pc, mut state| {
-                state.provenance =
-                    Some(ebpf::Registers::entry(&image, binding, limits.map.as_ref()));
-                let packet = capture_packet
-                    .then(|| local::PacketRegisters::new(shared, limits, inputs, concrete))
-                    .transpose()?;
-                let traversal = local::Traversal {
+            InitialMode::VectorBranches,
+            |shared, inputs, isa, pc, state| {
+                inference::capture_linked(
+                    shared,
+                    &image,
+                    binding,
+                    limits,
+                    inputs,
+                    concrete,
                     isa,
                     pc,
-                    packet,
-                    record_regions: false,
-                };
-                local::compose_recording(shared, &image, limits, inputs, traversal, state)
+                    state,
+                    capture_packet,
+                )
             },
         )?;
         bind_pins(&mut capture.execution, pins);
@@ -639,6 +639,26 @@ fn with_initial<T>(
     let mut context = vec![bv(0, 8); 16];
     for (i, slot) in context.iter_mut().enumerate().skip(8) {
         *slot = value(&format!("ctx_{i}"));
+    }
+    // The native XDP memory callback reads ctx bytes from the same backing
+    // as stores. Its read-only pointer fields are derived, never fresh inputs.
+    if matches!(mode, InitialMode::VectorBranches) {
+        let length = value("packet_length");
+        let end = Exp::Bvadd(
+            Box::new(bits64(binding.packet_base, 64)),
+            Box::new(relation::value_smt(&length)?),
+        );
+        for i in 0..4 {
+            let lo = 8 * i as u32;
+            context[i] = bv((binding.packet_base >> lo) & 0xff, 8);
+            context[4 + i] = match as_u64(&length) {
+                Some(n) => bv(((binding.packet_base + n) >> lo) & 0xff, 8),
+                None => Val::Symbolic(solver.define_const(
+                    Exp::Extract(lo + 7, lo, Box::new(end.clone())),
+                    SourceLoc::unknown(),
+                )),
+            };
+        }
     }
     let mut regs = vec![bv(0, 64); 32];
     let (isa, ctx_reg, stack_reg) = match binding.isa {
