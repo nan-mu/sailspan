@@ -93,6 +93,9 @@ impl ObservationIndex for Inference {
             {
                 return Err("invalid forest predecessor".into());
             }
+            if forest.arrivals.get(instance.arrival).is_none() {
+                return Err("unknown arrival in forest".into());
+            }
             if instance.fault.is_some() {
                 faults.push(id);
             }
@@ -119,6 +122,8 @@ impl ObservationIndex for Inference {
                 return Err(format!("incomplete index for {site:?}"));
             }
             let mut arrivals = BTreeSet::new();
+            let mut instances = BTreeSet::new();
+            let mut ancestors = BTreeSet::new();
             for (leaf, alternatives) in tree.leaves.iter().zip(&tree.cases) {
                 if alternatives.first() != Some(leaf) {
                     return Err(format!("invalid leaf for {site:?}"));
@@ -127,9 +132,16 @@ impl ObservationIndex for Inference {
                 for &r in alternatives {
                     let owner = forest.occurrence(r).ok_or("invalid tree reference")?;
                     let instance = &forest.instances[r.instance];
+                    let mut at = Some(r.instance);
+                    while let Some(id) = at {
+                        if !instances.insert(id) {
+                            break;
+                        }
+                        let node = &forest.instances[id];
+                        ancestors.insert(node.arrival);
+                        at = node.predecessor.as_ref().map(|p| p.predecessor);
+                    }
                     if owner.reference != r
-                        || !tree.instances.contains(&r.instance)
-                        || !tree.arrivals.contains(&instance.arrival)
                         || arrival
                             .replace(instance.arrival)
                             .is_some_and(|a| a != instance.arrival)
@@ -140,6 +152,9 @@ impl ObservationIndex for Inference {
                 if !arrivals.insert(arrival) {
                     return Err(format!("duplicate leaf for {site:?}"));
                 }
+            }
+            if instances != tree.instances || ancestors != tree.arrivals {
+                return Err(format!("inconsistent prefix index for {site:?}"));
             }
         }
         Ok(())

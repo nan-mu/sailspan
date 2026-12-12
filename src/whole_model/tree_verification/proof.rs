@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use isla_lib::smt::smtlib::bits64;
 
 use super::{
-    NativeScope, Observation, ObservationIndex, ObservationKey as Site,
+    Observation, ObservationIndex, ObservationKey as Site,
     solver::{Engine, Scope, Values, and, combine, eq, not, or},
 };
 use crate::whole_model::inference::Expression as E;
@@ -172,7 +172,7 @@ fn pointer_role(
 impl CaseProof {
     fn import<I: ObservationIndex>(
         engine: &mut Engine<'_>,
-        scope: &mut Scope<<I::Scope as NativeScope>::Id>,
+        scope: &mut Scope<'_, I::Scope>,
         id: usize,
         index: &I,
         event: &I::Event,
@@ -252,8 +252,9 @@ impl CaseProof {
 impl ProofIndex {
     pub fn prove<I: ObservationIndex>(engine: &mut Engine<'_>, index: &I) -> Result<Self, String> {
         index.validate()?;
-        let mut scope = Scope::new();
-        let entry = scope.import(engine, index.entry().ok_or("missing entry")?)?;
+        let root = index.entry().ok_or("missing entry")?;
+        let mut scope = Scope::new(root);
+        let entry = scope.import(engine, root)?;
         engine.exclude(
             not(entry.guard.clone()),
             "entry does not cover the legal input contract",
@@ -265,14 +266,20 @@ impl ProofIndex {
 
         // Keys stay local to this inference. The only new bindings below
         // are solver terms and proof indices for checking the partitions.
+        let mut predecessors = BTreeMap::new();
+        for (id, reference) in index.references().enumerate() {
+            let previous = index.previous(reference)?;
+            if predecessors.insert(reference, (id, previous)).is_some() {
+                return Err("duplicate canonical reference".into());
+            }
+        }
         let mut atoms = BTreeMap::new();
         let mut children = BTreeMap::<_, Vec<E>>::new();
-        for (id, reference) in index.references().enumerate() {
+        for (&reference, &(id, previous)) in &predecessors {
             let event = index
                 .occurrence(reference)
                 .ok_or("missing canonical occurrence")?;
             let site = I::site(event);
-            let previous = index.previous(reference)?;
             let mut prior = BTreeSet::new();
             let mut at = previous;
             while let Some(parent) = at {
@@ -285,7 +292,10 @@ impl ProofIndex {
                 if ancestor.kind == "finish" {
                     return Err("observation after finish".into());
                 }
-                at = index.previous(parent)?;
+                at = predecessors
+                    .get(&parent)
+                    .ok_or("predecessor is not a canonical reference")?
+                    .1;
             }
             let atom = CaseProof::import(engine, &mut scope, id, index, event, prior)
                 .map_err(|e| format!("case {reference:?} {site:?}: {e}"))?;
@@ -293,9 +303,7 @@ impl ProofIndex {
                 .entry(previous)
                 .or_default()
                 .push(atom.guard.clone());
-            if atoms.insert(reference, atom).is_some() {
-                return Err("duplicate canonical reference".into());
-            }
+            atoms.insert(reference, atom);
         }
         partition(
             engine,
@@ -318,7 +326,7 @@ impl ProofIndex {
         // never choose another case or change its payload. Two independent
         // copies of the native bindings share only the contract inputs.
         if scope.private {
-            let mut other = Scope::new();
+            let mut other = Scope::new(root);
             for (&reference, a) in &atoms {
                 let event = index.occurrence(reference).ok_or("missing occurrence")?;
                 let b = CaseProof::import(engine, &mut other, a.id, index, event, BTreeSet::new())?;

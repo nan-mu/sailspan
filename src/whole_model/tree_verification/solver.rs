@@ -194,8 +194,9 @@ impl Values<'_> {
 
 /// An independent namespace for each side and each determinacy check.
 /// Retain common definitions within a forest, including across siblings.
-pub(super) struct Scope<Id> {
-    definitions: HashMap<(Id, Sym), (Sym, Option<E>)>,
+pub(super) struct Scope<'a, S: NativeScope> {
+    entry: &'a S,
+    definitions: HashMap<(S::Id, Sym), (Sym, Option<E>)>,
     pub private: bool,
 }
 
@@ -222,20 +223,20 @@ impl Imported {
     }
 }
 
-impl<Id: Copy + Eq + std::hash::Hash + std::fmt::Debug> Scope<Id> {
-    pub fn new() -> Self {
+impl<'a, S: NativeScope> Scope<'a, S> {
+    pub fn new(entry: &'a S) -> Self {
         Self {
+            entry,
             definitions: HashMap::new(),
             private: false,
         }
     }
-    pub fn import(
-        &mut self,
-        engine: &mut Engine<'_>,
-        prefix: &impl NativeScope<Id = Id>,
-    ) -> Result<Imported, String> {
+    pub fn import(&mut self, engine: &mut Engine<'_>, prefix: &S) -> Result<Imported, String> {
         if !prefix.inputs().keys().eq(engine.inputs.keys()) {
             return Err("logical input vocabulary differs from the contract".into());
+        }
+        if prefix.inputs() != self.entry.inputs() {
+            return Err("original input bindings changed after entry".into());
         }
         let mut inputs = HashMap::new();
         let mut guards = Vec::new();
@@ -243,6 +244,11 @@ impl<Id: Copy + Eq + std::hash::Hash + std::fmt::Debug> Scope<Id> {
             let (shared, width) = engine.inputs[name];
             match value {
                 Value::Symbolic(native) => {
+                    if prefix.symbol_scope(*native) != self.entry.symbol_scope(*native) {
+                        return Err(format!(
+                            "input {name} belongs to a different declaration scope"
+                        ));
+                    }
                     if inputs.insert(*native, (shared, width)).is_some() {
                         return Err(format!("aliased original input {name}"));
                     }
@@ -276,6 +282,11 @@ impl<Id: Copy + Eq + std::hash::Hash + std::fmt::Debug> Scope<Id> {
                 .ok_or_else(|| format!("missing scope for native symbol {name}"))?;
             let symbol = (scope, name);
             let shared = inputs.remove(&name);
+            if let Some((_, width)) = shared
+                && !matches!(def, Def::DeclareConst(_, Ty::BitVec(bits)) if *bits == width)
+            {
+                return Err(format!("wrong native declaration of input {name}"));
+            }
             let fresh = if let Some((v, old)) = self.definitions.get(&symbol) {
                 if *old != body || shared.is_some_and(|(id, _)| id != *v) {
                     return Err(format!("inconsistent shared definition of {symbol:?}"));
@@ -283,10 +294,7 @@ impl<Id: Copy + Eq + std::hash::Hash + std::fmt::Debug> Scope<Id> {
                 *v
             } else {
                 let v = match (def, shared) {
-                    (Def::DeclareConst(_, Ty::BitVec(w)), Some((v, width))) if *w == width => v,
-                    (_, Some(_)) => {
-                        return Err(format!("wrong native declaration of input {name}"));
-                    }
+                    (_, Some((v, _))) => v,
                     (Def::DeclareConst(_, ty), None) => {
                         self.private = true;
                         engine

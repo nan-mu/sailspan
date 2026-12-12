@@ -122,6 +122,7 @@ struct Event {
 
 struct Example {
     layout: Option<(u64, u64)>,
+    pending: Option<Cut>,
     entry: Cut,
     events: Vec<Event>,
     trees: BTreeMap<Site, Vec<[usize; 1]>>,
@@ -132,6 +133,7 @@ impl Example {
         Self {
             entry: Cut::entry(),
             layout: None,
+            pending: None,
             events: vec![],
             trees: BTreeMap::new(),
         }
@@ -175,7 +177,9 @@ impl ObservationIndex for Example {
         self.layout
     }
     fn stops(&self) -> impl Iterator<Item = (&Cut, String)> {
-        std::iter::empty()
+        self.pending
+            .iter()
+            .map(|cut| (cut, "unfinished branch".into()))
     }
     fn trees(&self) -> impl Iterator<Item = (Site, &Self::Tree)> {
         self.trees.iter().rev().map(|(&s, t)| (s, t))
@@ -259,24 +263,13 @@ fn static_sites_retain_absence_and_sibling_scopes() {
                 let w = &report.witnesses[id];
                 assert_ne!(w.left.is_empty(), w.right.is_empty());
                 let byte = w.input["packet_0"];
-                let left_site = if tree.site.pc < 60 {
-                    tree.site
-                } else {
-                    tree.candidates
-                        .iter()
-                        .find(|c| c.witness == Some(id))
-                        .unwrap()
-                        .site
+                let [left_site] = w.left_sites[..] else {
+                    panic!("missing left tree")
                 };
-                let right_site = if tree.site.pc >= 60 {
-                    tree.site
-                } else {
-                    tree.candidates
-                        .iter()
-                        .find(|c| c.witness == Some(id))
-                        .unwrap()
-                        .site
+                let [right_site] = w.right_sites[..] else {
+                    panic!("missing right tree")
                 };
+                assert!(tree.site == left_site || tree.site == right_site);
                 assert_eq!(w.left.is_empty(), left_site.pc != (byte >> 6) & 1);
                 assert_eq!(w.right.is_empty(), right_site.pc != 60 + ((byte >> 7) & 1));
             }
@@ -481,6 +474,12 @@ fn existing_inference_is_consumed_without_new_isla_tasks() {
     assert_eq!(r.verdict, Unknown);
     assert!(r.obligations[0].contains("entry"));
     domain.fixed_inputs.insert("packet_0".into(), 0);
+    let last = right.trees.last_key_value().unwrap().0.to_owned();
+    let original = std::mem::take(&mut right.trees.get_mut(&last).unwrap().instances);
+    let invalid = verify(&left, &right, &domain);
+    assert_eq!(invalid.verdict, Unknown);
+    assert!(invalid.obligations[0].contains("prefix index"));
+    right.trees.get_mut(&last).unwrap().instances = original;
     right.trees.pop_first();
     let r = verify(&left, &right, &domain);
     assert_eq!(r.verdict, Unknown);
@@ -519,4 +518,59 @@ fn complete_context_words_require_proven_roles_and_legal_layouts() {
     let r = verify(&a, &b, &contract);
     assert_eq!(r.verdict, Unknown);
     assert!(r.obligations[0].contains("payload width"));
+}
+
+#[test]
+fn pending_conditions_have_to_be_excluded_by_the_legal_contract() {
+    let mut p = Example::new();
+    p.pending = Some(p.entry.arm(p.entry.bit(7), true));
+    p.push(
+        site(1, "finish"),
+        None,
+        p.entry.arm(p.entry.bit(7), false),
+        action(1),
+    );
+    let mut input = InputContract::fixed_length(8);
+    let unresolved = verify(&p, &p, &input);
+    assert_eq!(unresolved.verdict, Unknown);
+    assert!(unresolved.obligations[0].contains("unfinished branch"));
+    input.fixed_inputs.insert("packet_0".into(), 1);
+    assert_eq!(verify(&p, &p, &input).verdict, Equivalent);
+    input.fixed_inputs.insert("packet_length".into(), 4);
+    let empty = verify(&p, &p, &input);
+    assert_eq!(empty.verdict, Unknown);
+    assert!(empty.obligations[0].contains("empty legal input"));
+}
+
+#[test]
+fn repeated_static_sites_and_missing_native_evidence_are_not_proofs() {
+    let mut p = Example::new();
+    for _ in 0..2 {
+        p.append(
+            site(11, "packet_read"),
+            memory(3, 1, p.entry.inputs["packet_3"].clone()),
+        );
+    }
+    p.finish();
+    let input = InputContract::fixed_length(8);
+    let repeated = verify(&p, &p, &input);
+    assert_eq!(repeated.verdict, Unknown);
+    assert!(repeated.obligations[0].contains("repeated static"));
+    let mut altered = Example::new();
+    altered.finish();
+    altered.events[0]
+        .prefix
+        .inputs
+        .insert("packet_1".into(), bits(0, 8));
+    let r = verify(&altered, &altered, &input);
+    assert_eq!(r.verdict, Unknown);
+    assert!(r.obligations[0].contains("original input bindings"));
+    let mut unbound = Example::new();
+    unbound.append(
+        site(5, "finish"),
+        BTreeMap::from([("action".into(), Value::Symbolic(local()))]),
+    );
+    let missing = verify(&unbound, &unbound, &input);
+    assert_eq!(missing.verdict, Unknown);
+    assert!(missing.obligations[0].contains("outside the selected prefix"));
 }
