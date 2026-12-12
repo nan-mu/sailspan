@@ -1,5 +1,6 @@
 //! Hand calculation for a prefix, shared by the symbolic and public checks.
 //! No graph, instruction decoder, evaluator or query supplies these answers.
+use super::api::whole_model::ebpf::{OffsetTerm, PointerOrigin, Register, StackWrite};
 use super::api::whole_model::inference::{Arm, Edge, Expression as E, GlobalRelation};
 use super::pc;
 use isla_lib::{
@@ -157,5 +158,87 @@ pub fn sites(path: &[usize]) -> Vec<Site> {
         28 => vec![(28, 0, "map_read"), (30, 0, "map_write")],
         36 => vec![(36, 0, "finish")],
         _ => vec![],
+    }
+}
+
+// A version can be copied. Compare the scoped names as well as the values
+// that use them, since sibling checkpoints may reuse native symbol numbers.
+pub fn same_global(a: &GlobalRelation, b: &GlobalRelation, label: &str) {
+    assert_eq!(a.original, b.original, "{label} original inputs");
+    assert_eq!(a.symbols, b.symbols, "{label} scoped definitions");
+    assert_eq!(a.state, b.state, "{label} state");
+    for i in 0..=10 {
+        same_register(a.register_binding(i), b.register_binding(i), label);
+    }
+    // The only T01 spill is a one-byte scalar store at stack[-1].
+    assert!(
+        a.stack_writes()
+            .map(stack_write)
+            .eq(b.stack_writes().map(stack_write)),
+        "{label} stack versions"
+    );
+    assert!(
+        a.constraints().eq(b.constraints()),
+        "{label} path constraints"
+    );
+}
+
+pub fn stack_write(w: &StackWrite) -> (u64, &Scalar, u8, &Scalar) {
+    assert!(w.binding.is_none(), "unexpected T01 spill binding");
+    (w.instruction, &w.offset, w.width, &w.data)
+}
+
+// The numeric register value alone cannot distinguish stack, packet and
+// lookup authority. T01 uses no read-only relocation.
+pub fn same_register(a: Option<&Register>, b: Option<&Register>, label: &str) {
+    use PointerOrigin::*;
+    use Register::{Map, Pointer};
+    match (a, b) {
+        (None, None) => (),
+        (Some(Register::Scalar(x)), Some(Register::Scalar(y))) => {
+            assert_eq!(x, y, "{label} scalar")
+        }
+        (Some(Map(x)), Some(Map(y))) => assert_eq!(x, y, "{label} map"),
+        (Some(Pointer(x)), Some(Pointer(y))) => {
+            assert_eq!(
+                (x.object, x.constant, x.packet_end),
+                (y.object, y.constant, y.packet_end),
+                "{label} object"
+            );
+            fn term(t: &OffsetTerm) -> (u64, usize, bool, &Scalar) {
+                (t.instruction, t.register, t.subtract, &t.operand)
+            }
+            assert!(
+                x.terms.iter().map(term).eq(y.terms.iter().map(term)),
+                "{label} offsets"
+            );
+            match (x.origin.as_ref(), y.origin.as_ref()) {
+                (EntryRegister(i), EntryRegister(j)) => assert_eq!(i, j, "{label} entry"),
+                (
+                    ContextField {
+                        instruction: i,
+                        offset: x,
+                    },
+                    ContextField {
+                        instruction: j,
+                        offset: y,
+                    },
+                ) => assert_eq!((i, x), (j, y), "{label} context"),
+                (
+                    Lookup {
+                        instruction: i,
+                        key: k,
+                        result: x,
+                    },
+                    Lookup {
+                        instruction: j,
+                        key: l,
+                        result: y,
+                    },
+                ) => assert_eq!((i, k, x), (j, l, y), "{label} lookup"),
+                _ => panic!("{label} pointer origin {a:?} vs {b:?}"),
+            }
+        }
+        _ => panic!("{label} register binding {a:?} vs {b:?}"),
     }
 }

@@ -30,7 +30,7 @@ fn read_sources(f: &Forest, o: &Occurrence, path: &[usize]) {
     let [read] = reads.as_slice() else {
         panic!("#64 {path:?} expected one physical read")
     };
-    assert!(std::ptr::eq(read.entry, f.entry.as_deref().unwrap()));
+    same_global(read.entry, f.entry.as_deref().unwrap(), "#64 read entry");
     if o.pc == pc(26) {
         assert_eq!(
             (&read.key.object, read.key.width),
@@ -308,19 +308,15 @@ fn t01_end_to_end() {
                 }
                 chain.reverse();
                 for (step, pair) in migrations.iter().zip(chain.windows(2)) {
-                    assert!(
-                        std::sync::Arc::ptr_eq(
-                            &step.input.global,
-                            &f.instances[pair[0]].output.global
-                        ),
-                        "#64 {id:?} wrong migration input"
+                    same_global(
+                        &step.input.global,
+                        &f.instances[pair[0]].output.global,
+                        "#64 predecessor",
                     );
-                    assert!(
-                        std::sync::Arc::ptr_eq(
-                            &step.output.global,
-                            &f.instances[pair[1]].input.global
-                        ),
-                        "#64 {id:?} wrong migration output"
+                    same_global(
+                        &step.output.global,
+                        &f.instances[pair[1]].input.global,
+                        "#64 successor",
                     );
                 }
                 assert_eq!(
@@ -344,9 +340,26 @@ fn t01_end_to_end() {
                             f.instances[own.reference.instance].arrival, owner.arrival,
                             "#64 {id:?} crossed arrival"
                         );
-                        assert!(
-                            std::ptr::eq(own.as_ref(), f.occurrence(own.reference).unwrap()),
-                            "#64 {id:?} changed event identity"
+                        let canonical = f.occurrence(own.reference).unwrap();
+                        assert_eq!(own.reference.event, index, "#64 {id:?} event index");
+                        assert_eq!(
+                            canonical.reference, own.reference,
+                            "#64 {id:?} event reference"
+                        );
+                        assert_eq!(
+                            (own.pc, own.ordinal, own.event.kind),
+                            (pc(s.0), s.1, s.2),
+                            "#64 {id:?} owner site"
+                        );
+                        assert_eq!(
+                            own.event.fields, canonical.event.fields,
+                            "#64 {id:?} event fields"
+                        );
+                        assert_eq!(own.key, canonical.key, "#64 {id:?} memory key");
+                        same_global(
+                            &own.relation.global,
+                            &canonical.relation.global,
+                            "#64 event prefix",
                         );
                         assert_eq!(
                             history[want_history.len()],
