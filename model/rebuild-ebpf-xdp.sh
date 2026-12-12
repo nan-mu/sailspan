@@ -25,8 +25,7 @@ tar -xf "$scratch/source.tar" -C "$scratch"
 
 stage=$scratch/model
 patch -s -d "$stage" -p1 < "$model_dir/upstream/ebpf-project.patch"
-cp "$model_dir/upstream/xdp-environment.sail" "$stage/xdp_environment.sail"
-cp "$model_dir/upstream/ebpf-memory.sail" "$stage/mem/mem_interface.sail"
+cp "$model_dir/upstream/ebpf-environment.sail" "$stage/xdp_environment.sail"
 cp "$model_dir/upstream/ebpf-adapter.sail" "$stage/ebpf_adapter.sail"
 
 docker build --iidfile "$scratch/toolchain" - >&2 <<'DOCKERFILE'

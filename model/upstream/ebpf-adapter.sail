@@ -33,41 +33,31 @@ function execute_ebpf_word(word : ebpf_insn, extra : ebpf_insn) -> ExecutionResu
   else execute(encdec(canonical))
 }
 
-function handle_ebpf_result(result : ExecutionResult, word : bits(64)) -> unit =
+function invoke_ebpf_helper(kind : call_type, id : bits(64)) -> unit = {
+  xdp_call_id = id;
+  if kind != CallByStaticID | xdp_call_id != 0x0000000000000001 then throw(Xdp_stop(0x05));
+  if (ebpf_dirty_gprs & 0x0006) != 0x0000 then throw(Xdp_stop(0x05));
+  if xdp_map_base == sail_zeros(64) | r1 != xdp_map_base then throw(Xdp_stop(0x05));
+  // The XPost lookup signature consumes a four-byte little-endian key.
+  // A short packet fails argument validation before the helper dereference.
+  if xdp_ebpf_object == 0x01 & unsigned(sub_bits(r2,xdp_packet_base)) + 4 > unsigned(xdp_len)
+    then throw(Xdp_stop(0x05));
+  let key = ebpf_read_mem_bytes(Read_plain, r2, 4);
+  r0 = xdp_lookup(key);
+  ebpf_dirty_gprs = (ebpf_dirty_gprs & 0x03c0) | 0x003e
+}
+
+function handle_ebpf_result(result : ExecutionResult) -> unit =
   match result {
     Retire_Success() => (),
     Program_Exit() =>
-      if (ebpf_dirty_gprs & 0x0001) != 0x0000 then xdp_unsupported(word)
-      else xdp_emit(0x01,sail_zeros(64),0,zero_extend(r0[31..0])),
-    Call_Request(CallByStaticID, id) => {
-      // The supported lookup consumes R1 and R2. Keep the complete physical
-      // snapshot while refusing to derive results from unproved ABI inputs.
-      if (ebpf_dirty_gprs & 0x0006) != 0x0000 then xdp_unsupported(word)
-      else {
-        let args = [r5,r4,r3,r2,r1];
-        r0 = invoke_helper(zero_extend(id),args,sub_bits(r10,bpf_stack_frame_size_bits),r10,0x40,word);
-        ebpf_dirty_gprs = (ebpf_dirty_gprs & 0x03c0) | 0x003e
-      }
-    },
-    Internal_Call_Request(imm) => {
-      let callee_stack_top = sub_bits(r10,bpf_stack_frame_size_bits);
-      if r10 == xdp_stack_top then {
-        ebpf_saved_gprs = ebpf_dirty_gprs & 0x03c0;
-        let _ = begin_internal_call(imm,callee_stack_top);
-        ebpf_dirty_gprs = (ebpf_dirty_gprs & 0x003e) | 0x03c1
-      } else xdp_unsupported(word)
-    },
-    Stack_Free_Request(_) =>
-      if (ebpf_dirty_gprs & 0x0001) != 0x0000 then xdp_unsupported(word)
-      else {
-        ebpf_dirty_gprs = ebpf_saved_gprs | 0x003e;
-        ebpf_saved_gprs = 0x0000
-      },
-    _ => xdp_unsupported(word),
+      if (ebpf_dirty_gprs & 0x0001) != 0x0000 then throw(Xdp_stop(0x05))
+      else xdp_status = 0x01,
+    Call_Request(kind, id) => invoke_ebpf_helper(kind,zero_extend(id)),
+    _ => throw(Xdp_stop(0x05)),
   }
 
-// Isla needs the actual runtime setup to materialize the initial empty list
-// for the upstream call stack.
+// Materialize the upstream call stack even for a single-function entry.
 function xdp_initialize_ebpf(isa : bits(8)) -> bool = {
   if isa != 0x00 | xdp_pc[2..0] != 0b000 then return(false);
   init_program_runtime(HostLittleEndian,unsigned(xdp_pc[63..3]),0,xdp_ctx_base,xdp_stack_top);
@@ -77,21 +67,21 @@ function xdp_initialize_ebpf(isa : bits(8)) -> bool = {
 }
 
 function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
-  begin_xdp_step();
-  if isa == 0x00 then {
+  xdp_status = 0x00;
+  try {
+    if isa != 0x00 then throw(Xdp_stop(0x05));
     load_ebpf_state();
-    xdp_ebpf_word = word;
     ebpf_dirty_read = false;
     ebpf_observe_gprs = true;
     let result = execute_ebpf_word(word,extra);
     ebpf_observe_gprs = false;
-    if ebpf_dirty_read then {
-      begin_xdp_step();
-      xdp_unsupported(word)
-    // The backend records terminating XDP faults. They take priority over
-    // the generic architectural failure returned by a refused store.
-    } else if xdp_event.kind != 0x04 & xdp_event.kind != 0x05 & xdp_uninitialized_read == false then
-      handle_ebpf_result(result,word);
-    if xdp_uninitialized_read == false then save_ebpf_state()
-  } else xdp_unsupported(word)
+    if ebpf_dirty_read then throw(Xdp_stop(0x05));
+    handle_ebpf_result(result);
+    save_ebpf_state()
+  } catch {
+    Xdp_stop(status) => {
+      ebpf_observe_gprs = false;
+      xdp_status = status
+    }
+  }
 }

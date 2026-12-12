@@ -36,3 +36,24 @@
 @@ -56,0 +65,2 @@
 +  if ebpf_observe_gprs then
 +    ebpf_dirty_gprs = ebpf_dirty_gprs & not_vec(sail_shiftleft(0x0001, i));
+--- a/mem/mem_interface.sail
++++ b/mem/mem_interface.sail
+@@ -80,2 +80,4 @@
+   };
++  xdp_check_request(request.pa, request.size, false,
++    rk == Read_plain & not_bool(probe_load_active) & not_bool(ebpf_dirty_read));
+   match sail_mem_read(request) {
+@@ -97,7 +99,11 @@
+   };
+-  match sail_mem_write(request) {
++  xdp_check_request(request.pa, request.size, true,
++    wk == Write_plain & not_bool(ebpf_dirty_read));
++  let success : bool = match sail_mem_write(request) {
+     Ok(Some(true)) => true,
+     Ok(None()) => true,
+     _ => false,
+-  }
++  };
++  if success then xdp_commit_stack(request.pa, request.size);
++  success
+ }
