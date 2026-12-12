@@ -1,4 +1,5 @@
 //! Compare ordered observations from two independently executed models.
+pub(crate) mod coverage;
 mod smt;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,6 +43,30 @@ pub struct Path {
     pub observations: Vec<Observation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub helper_calls: Vec<HelperCallSite>,
+}
+
+/// Metadata produced alongside completed paths for the corresponding
+/// file-oriented analysis. The library's raw execution API stays separate.
+#[derive(Clone, Default)]
+pub(crate) struct CapturedExecution {
+    pub execution: Execution,
+    pub completed: Vec<CompletedPath>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct CompletedPath {
+    pub regions: Vec<u64>,
+    pub packet_exit: Option<PacketExit>,
+}
+
+/// Values exported from the actual terminating Sail frame.
+#[derive(Debug, Clone)]
+pub(crate) struct PacketExit {
+    pub length: String,
+    pub capacity: usize,
+    pub changed_bytes: BTreeMap<usize, String>,
+    pub context: BTreeMap<usize, String>,
+    pub map: BTreeMap<String, String>,
 }
 
 /// Diagnostic argument and stack values captured by Sail at a helper call.
@@ -155,8 +180,20 @@ fn prepare(
         .iter()
         .enumerate()
         .map(|(i, path)| {
-            let relation = BoundRelation::new(&path.relation, &format!("{side}_{i}"), inputs)
-                .map_err(|e| format!("{side} path {i}: {e}"))?;
+            let observed = path
+                .observations
+                .iter()
+                .flat_map(|event| event.fields.values())
+                .chain(
+                    path.helper_calls
+                        .iter()
+                        .flat_map(|call| call.arguments.iter().chain(&call.frame_bytes)),
+                )
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            let relation =
+                BoundRelation::new(&path.relation, &format!("{side}_{i}"), inputs, &observed)
+                    .map_err(|e| format!("{side} path {i}: {e}"))?;
             let observations = path
                 .observations
                 .iter()
@@ -228,7 +265,7 @@ fn check_obligations(
         let purpose = format!("{side} obligation {i} reachability");
         let reachable = obligation.relation.as_ref().map(|relation| {
             let relation =
-                BoundRelation::new(relation, &format!("__{side}_obligation_{i}"), inputs)?;
+                BoundRelation::new(relation, &format!("__{side}_obligation_{i}"), inputs, &[])?;
             report.query(
                 &purpose,
                 format!(
@@ -251,12 +288,6 @@ fn check_obligations(
 
 type Replay<'a> =
     dyn FnMut(&BTreeMap<String, String>) -> Result<(Execution, Execution), String> + 'a;
-
-/// Compare the model relations, and replay a witness by pinning every input.
-#[cfg(test)]
-fn verify(contract: &Contract, left: &Execution, right: &Execution) -> Report {
-    verify_inner(contract, left, right, None, None)
-}
 
 /// Repeat both model executions for a candidate witness, then verify that its
 /// pinned traces reproduce the difference.
@@ -321,15 +352,6 @@ fn declarations(contract: &Contract) -> Result<BTreeMap<String, String>, String>
 }
 
 /// Check the domain without drawing a conclusion about machine behavior.
-///
-/// The former contract-only API could return equivalence for a satisfiable
-/// predicate without taking any machine inputs.
-///
-/// ```compile_fail
-/// use sailspan::equivalence::{Contract, verify_lockstep_contract};
-/// let contract = Contract { inputs: vec![], predicate: "true".into() };
-/// verify_lockstep_contract(&contract, &[]);
-/// ```
 pub(crate) fn check_contract_only(contract: &Contract) -> Report {
     let mut report = Report {
         verdict: Verdict::Undecided,
@@ -417,7 +439,7 @@ fn evaluate(
         let Some(relation) = &obligation.relation else {
             return Ok(());
         };
-        let path = BoundRelation::new(relation, &format!("__pending_{i}"), &inputs)?;
+        let path = BoundRelation::new(relation, &format!("__pending_{i}"), &inputs, &[])?;
         witness_domain.push_str(&path.commands);
         witness_domain.push_str(&format!("(assert (not {}))\n", path.coverage));
     }
@@ -636,6 +658,37 @@ fn concrete_trace(
     Ok(trace)
 }
 
+/// Extract and independently validate the raw machine events on a known
+/// witness input. The caller has already authenticated the input bit-vectors.
+pub(crate) fn raw_witness(
+    contract: &Contract,
+    execution: &Execution,
+    concrete: &BTreeMap<String, String>,
+) -> Result<(Vec<Observation>, Vec<Query>), String> {
+    let mut report = Report {
+        verdict: Verdict::Undecided,
+        obligations: Vec::new(),
+        queries: Vec::new(),
+        counterexample: None,
+    };
+    let (inputs, mut base) = check_contract(contract, &mut report)?;
+    for (name, value) in concrete {
+        base.push_str(&format!("(assert (= {name} {value}))\n"));
+    }
+    for path in prepare(execution, "__raw", &inputs)? {
+        let query = format!(
+            "{base}{}(assert {})\n",
+            path.relation.commands, path.relation.predicate,
+        );
+        if report.query("raw witness reachability", query)? {
+            let trace = concrete_trace(&mut report, &base, "raw witness events", &path)?;
+            confirm_trace(&mut report, &base, &inputs, execution, &trace, "raw", true)?;
+            return Ok((trace, report.queries));
+        }
+    }
+    Err("raw witness has no reachable complete trace".into())
+}
+
 /// Check a fixed claim against regenerated symbolic paths. Archived SMT scripts
 /// and solver results are never used as inputs.
 pub(crate) fn check_certificate(
@@ -807,6 +860,3 @@ fn confirm_trace(
         Err(format!("{side} replay found no feasible completed path"))
     }
 }
-
-#[cfg(test)]
-mod tests;

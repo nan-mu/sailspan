@@ -1,7 +1,0 @@
-Command: ninja -v -f /private/tmp/sailspan-pr2-continuous.9kr1cels/workflow-delivery/tools.ninja .work/firewall/continuous/n4/summary.json
-[1/2] rm -f ".work/firewall/continuous/n4/summary.json" .work/firewall/continuous/n4/node.itl && "./fail-tool" .work/firewall/continuous/n4/input.json .work/firewall/node-model.ir evaluation/ebpf.toml .work/firewall/continuous/n4/node.itl
-FAILED: [code=86] .work/firewall/continuous/n4/node.itl
-rm -f ".work/firewall/continuous/n4/summary.json" .work/firewall/continuous/n4/node.itl && "./fail-tool" .work/firewall/continuous/n4/input.json .work/firewall/node-model.ir evaluation/ebpf.toml .work/firewall/continuous/n4/node.itl
-test executor failure
-ninja: build stopped: subcommand failed.
-Exit: 86

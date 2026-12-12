@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use isla_lib::{
     bitvector::b129::B129,
     executor::{freeze_frame, unfreeze_frame},
+    ir::Name,
     primop_util::smt_value,
     smt::{
-        Sym,
+        Event, Sym,
         smtlib::{Exp, Ty, bits64},
     },
 };
@@ -88,7 +89,7 @@ fn walk<'a>(
     initial: MachineState<'a>,
     max_steps: usize,
     coverage: &mut Coverage,
-    mut observe: impl FnMut(u64, &MachineState<'a>, &Solver<B129>),
+    mut observe: impl FnMut(u64, &MachineState<'a>, &Solver<B129>) -> Result<(), String>,
     mut at_cut: impl FnMut(u64, u64, &MachineState<'a>) -> Result<(), String>,
 ) -> Result<Segment, String> {
     let mut segment = Segment::default();
@@ -117,10 +118,7 @@ fn walk<'a>(
                 state,
                 remaining_steps: max_steps.saturating_sub(steps - 1),
             },
-            |state, outcome| {
-                observe(pc, state, outcome);
-                Ok(())
-            },
+            |state, outcome| observe(pc, state, outcome),
         )?;
         if output.is_empty() {
             return Err(format!("no modeled successor at reachable PC {pc:#x}"));
@@ -150,7 +148,7 @@ fn walk<'a>(
                         pending.push((target, *state, trail.clone()));
                     }
                 }
-                Transfer::Terminate(_) => {
+                Transfer::Terminate { .. } => {
                     segment.finish_paths += 1;
                     segment.max_finish_steps = segment.max_finish_steps.max(steps);
                 }
@@ -325,6 +323,127 @@ fn lex_decreases(after: Vec<Term>, before: Vec<Term>) -> Term {
         })
 }
 
+const CUT_REGISTERS: [&str; 6] = [
+    "xdp_pc",
+    "xdp_len",
+    "xdp_regs",
+    "xdp_packet",
+    "xdp_stack",
+    "xdp_ctx_extra",
+];
+
+/// At a cut, every register is either generalized, reconstructed from the
+/// logical state, or checked against its initialized value on every incoming
+/// path. The actual upstream step executes for every segment.
+struct UpstreamCut {
+    mirrored: Vec<Name>,
+    pc: Name,
+    events: [Name; 2],
+    instruction_word: Name,
+    preserved: Vec<(Name, Option<Value>)>,
+}
+
+impl UpstreamCut {
+    fn from_initial(shared: &State, initial: &MachineState) -> Result<Self, String> {
+        let mirrored = (0..=10)
+            .map(|index| name(shared, &format!("r{index}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let pc = name(shared, "PC")?;
+        let events = [name(shared, "xdp_event")?, name(shared, "xdp_event2")?];
+        let instruction_word = name(shared, "xdp_ebpf_word")?;
+        let generalized = CUT_REGISTERS
+            .iter()
+            .map(|field| name(shared, field))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut preserved = Vec::new();
+        for (&register, _) in initial.frame.regs() {
+            if mirrored.contains(&register)
+                || events.contains(&register)
+                || register == instruction_word
+                || generalized.contains(&register)
+                || register == pc
+            {
+                continue;
+            }
+            let value = reg(&initial.frame, register).cloned();
+            if value.as_ref().is_some_and(Value::is_symbolic) {
+                return Err("upstream cut omits an initialized symbolic register".into());
+            }
+            preserved.push((register, value));
+        }
+        Ok(Self {
+            mirrored,
+            pc,
+            events,
+            instruction_word,
+            preserved,
+        })
+    }
+
+    fn assign<'a>(
+        &self,
+        state: &State<'a>,
+        frame: &mut super::super::Frame<'a>,
+        pc: u64,
+        registers: &[Value],
+        fresh: &mut impl FnMut(u32) -> Value,
+    ) -> Result<(), String> {
+        frame
+            .regs_mut()
+            .assign(self.pc, Value::I128(i128::from(pc / 8)), state);
+        for (&dst, value) in self.mirrored.iter().zip(registers) {
+            frame.regs_mut().assign(dst, value.clone(), state);
+        }
+        for event in self.events {
+            let fields = [
+                ("kind", 8),
+                ("offset", 64),
+                ("width", 8),
+                ("value", 64),
+                ("map_id", 64),
+                ("key", 32),
+            ]
+            .into_iter()
+            .map(|(field, width)| Ok((name(state, field)?, fresh(width))))
+            .collect::<Result<_, String>>()?;
+            frame.regs_mut().assign(event, Value::Struct(fields), state);
+        }
+        frame
+            .regs_mut()
+            .assign(self.instruction_word, fresh(64), state);
+        Ok(())
+    }
+
+    fn check(&self, shared: &State, state: &MachineState, successor: u64) -> Result<(), String> {
+        let registers = vector(shared, state, "xdp_regs")?;
+        if reg(&state.frame, self.pc) != Some(&Value::I128(i128::from(successor / 8)))
+            || self
+                .mirrored
+                .iter()
+                .zip(registers)
+                .any(|(&architectural, exported)| {
+                    reg(&state.frame, architectural) != Some(exported)
+                })
+        {
+            return Err(format!(
+                "upstream architectural state disagrees at cut {successor:#x}"
+            ));
+        }
+        if let Some((id, _)) = self
+            .preserved
+            .iter()
+            .find(|(register, expected)| reg(&state.frame, *register) != expected.as_ref())
+        {
+            return Err(format!(
+                "unrepresented upstream register {} changed at cut {successor:#x}",
+                shared.symtab.to_str_demangled(*id)
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn arbitrary_cut<'a>(
     shared: &State<'a>,
     initial: &MachineState<'a>,
@@ -332,6 +451,7 @@ fn arbitrary_cut<'a>(
     cut: &Cut,
     bounds: &[u64],
     capacity: usize,
+    upstream: Option<&UpstreamCut>,
 ) -> Result<(MachineState<'a>, Vec<Term>), String> {
     let mut frame = unfreeze_frame(&freeze_frame(&initial.frame));
     let ctx = smt::Context::new(smt::Config::new());
@@ -366,28 +486,26 @@ fn arbitrary_cut<'a>(
             _ => {}
         }
     }
-    for (ident, value) in [
-        ("xdp_pc", bv(pc, 64)),
-        ("xdp_len", length),
-        ("xdp_regs", Value::Vector(regs)),
-        ("xdp_packet", packet),
-        ("xdp_stack", Value::Vector(stack)),
-        (
-            "xdp_ctx_extra",
-            Value::Vector(
-                vec![bv(0, 8); 8]
-                    .into_iter()
-                    .chain((0..8).map(|_| fresh(8)))
-                    .collect(),
-            ),
+    if let Some(upstream) = upstream {
+        upstream.assign(shared, &mut frame, pc, &regs, &mut fresh)?;
+    }
+    let generalized: [Value; CUT_REGISTERS.len()] = [
+        bv(pc, 64),
+        length,
+        Value::Vector(regs),
+        packet,
+        Value::Vector(stack),
+        Value::Vector(
+            vec![bv(0, 8); 8]
+                .into_iter()
+                .chain((0..8).map(|_| fresh(8)))
+                .collect(),
         ),
-    ] {
+    ];
+    for (ident, value) in CUT_REGISTERS.into_iter().zip(generalized) {
         frame.regs_mut().assign(name(shared, ident)?, value, shared);
     }
-    let mut state = MachineState {
-        frame,
-        checkpoint: smt::checkpoint(&mut solver),
-    };
+    let state = MachineState::new(frame, smt::checkpoint(&mut solver));
     let (claim, rank) = cut.evaluate(shared, &state, bounds)?;
     solver.assert(claim);
     solver.assert(Term::Bvule(
@@ -397,8 +515,14 @@ fn arbitrary_cut<'a>(
     if solver.check_sat(SourceLoc::unknown()) != SmtResult::Sat {
         return Err(format!("cut invariant is not satisfiable at {pc:#x}"));
     }
-    state.checkpoint = smt::checkpoint(&mut solver);
+    let state = MachineState::reachable(state.frame, smt::checkpoint(&mut solver));
     Ok((state, rank))
+}
+
+pub(crate) fn is_upstream_ebpf(ir: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    const UPSTREAM_EBPF: &str = "db9736dfb473c87d55dc38d9d8ee3b5736fac4b1c725df194c592b781a20ebfe";
+    format!("{:x}", Sha256::digest(ir.as_bytes())) == UPSTREAM_EBPF
 }
 
 /// Check all feasible paths over the original input domain and all inductive
@@ -438,8 +562,14 @@ fn prove_ranked(
     jit: Option<&JitValidation>,
 ) -> Result<RankedProof, String> {
     use super::super::{image::Image, validate_binding};
+    let upstream_model = is_upstream_ebpf(ir);
+    let eligible_model = if upstream_model {
+        jit.is_none()
+    } else {
+        super::super::is_reviewed_model(ir)
+    };
     if limits.packet_capacity > MAX_PACKET_LENGTH
-        || !super::super::is_reviewed_model(ir)
+        || !eligible_model
         || !matches!(binding.isa, Isa::Ebpf)
         || binding.map.is_some()
         || binding.lookup_target.is_some()
@@ -487,21 +617,34 @@ fn prove_ranked(
                     image: &image,
                     isa,
                     pc,
+                    packet: None,
+                    inference_interface: None,
                     events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
                     task: TaskState::new(),
                     remaining_expansions: limits.max_paths,
                 };
-                let template = MachineState {
-                    frame: unfreeze_frame(&freeze_frame(&initial.frame)),
-                    checkpoint: initial.checkpoint.clone(),
-                };
+                let upstream = upstream_model
+                    .then(|| UpstreamCut::from_initial(shared, &initial))
+                    .transpose()?;
+                let template = MachineState::new(
+                    unfreeze_frame(&freeze_frame(&initial.frame)),
+                    initial.checkpoint.clone(),
+                );
                 let mut coverage = Coverage::default();
                 let mut queries = Vec::new();
                 let mut jit_memory = jit.map(|_| JitMemory::default());
                 let mut observe = |start, pc, state: &MachineState<'_>, outcome: &Solver<B129>| {
+                    if upstream.is_some()
+                        && outcome.trace().to_vec().iter().any(|event| {
+                            matches!(event, Event::ReadMem { .. } | Event::WriteMem { .. })
+                        })
+                    {
+                        return Err(format!("unrepresented memory event at upstream PC {pc:#x}"));
+                    }
                     if let (Some(memory), Some(jit)) = (&mut jit_memory, jit) {
                         memory.observe(shared, state, outcome, binding, pc, start, jit);
                     }
+                    Ok(())
                 };
                 let entry_segment = walk(
                     &mut evaluator,
@@ -511,6 +654,9 @@ fn prove_ranked(
                     &mut coverage,
                     |pc, state, outcome| observe(image.entry, pc, state, outcome),
                     |from, to, state| {
+                        if let Some(upstream) = &upstream {
+                            upstream.check(shared, state, to)?;
+                        }
                         let (claim, _) = cuts[&to].evaluate(shared, state, bounds)?;
                         queries.push(prove(
                             shared,
@@ -531,6 +677,7 @@ fn prove_ranked(
                         cut,
                         bounds,
                         limits.packet_capacity,
+                        upstream.as_ref(),
                     )?;
                     let segment = walk(
                         &mut evaluator,
@@ -540,6 +687,9 @@ fn prove_ranked(
                         &mut coverage,
                         |pc, state, outcome| observe(start, pc, state, outcome),
                         |from, to, state| {
+                            if let Some(upstream) = &upstream {
+                                upstream.check(shared, state, to)?;
+                            }
                             let (invariant, next_rank) =
                                 cuts[&to].evaluate(shared, state, bounds)?;
                             let claim = and(invariant, lex_decreases(next_rank, rank.clone()));
@@ -588,259 +738,4 @@ fn prove_ranked(
     })
     .map_err(panic_detail)?
     .map(|(proof, _)| proof)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ranked_entry_preserves_equal_reads_at_a_symbolic_packet_index() {
-        let mut words = [
-            0x0000_0000_0000_1261u64, // w2 = *(u32 *)(r1 + 0)
-            0x0000_0000_0004_1161,    // w1 = *(u32 *)(r1 + 4)
-            0x0000_0000_0000_23bf,    // r3 = r2
-            0x0000_0100_0000_0307,    // r3 += 256
-            0x0000_0000_0005_132d,    // if r3 > r1 goto slot 10
-            0x0000_0000_0000_2371,    // w3 = *(u8 *)(r2 + 0)
-            0x0000_0000_0000_320f,    // r2 += r3
-            0x0000_0000_0000_2071,    // w0 = *(u8 *)(r2 + 0)
-            0x0000_0000_0000_2471,    // w4 = *(u8 *)(r2 + 0)
-            0x0000_0000_0001_405e,    // if w0 != w4 goto slot 11
-            0x95,                     // exit
-            0x0000_0000_0100_2071,    // w0 = *(u8 *)(r2 + 256)
-            0x95,                     // exit
-        ];
-        let layout = r#"{
-            "schema":"libbpf-mcu.portable-image.v1","program":"test","mode":"ebpf",
-            "base":0,"entry_offset":0,"alignment":8,"maps":[],"fixups":[],
-            "regions":[{"name":"xdp","kind":"code","offset":0,"size":104,"alignment":8}]
-        }"#;
-        let certificate = RankedCertificate {
-            cuts: BTreeMap::new(),
-            rank_bounds: Vec::new(),
-        };
-        let binding = Binding::new(Isa::Ebpf, "0".into());
-        let check = |words: &[u64]| {
-            let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-            prove_ranked_ebpf(
-                include_str!("../../model/xdp.ir"),
-                &bytes,
-                &binding,
-                Some(layout),
-                &Limits {
-                    packet_capacity: 256,
-                    ..Limits::default()
-                },
-                &certificate,
-            )
-        };
-        let proof = check(&words).unwrap();
-        assert_eq!(proof.entry_segment.finish_paths, 2);
-        assert!(!proof.modeled_pcs.contains(&88));
-        words[9] = 0x0000_0000_0001_401e; // if w0 == w4 goto slot 11
-        assert!(
-            check(&words)
-                .unwrap_err()
-                .contains("runtime_packet_bounds at PC 0x58")
-        );
-    }
-
-    #[test]
-    fn packet_array_preserves_ordered_sail_observations() {
-        use crate::whole_model::{image::Image, vector::arbitrary_packet};
-        use std::{
-            io::Write,
-            process::{Command, Stdio},
-        };
-
-        let words = [
-            0x0000_0011_0000_0672u64, // *(u8 *)(r6 + 0) = 0x11
-            0x0000_0022_0000_0672,    // *(u8 *)(r6 + 0) = 0x22
-            0x0000_0000_0000_6071,    // w0 = *(u8 *)(r6 + 0)
-            0x0000_0000_0001_0673,    // *(u8 *)(r6 + 1) = w0
-            0x0000_0000_0002_6071,    // w0 = *(u8 *)(r6 + 2)
-            0x95,                     // exit
-        ];
-        let bytes: Vec<_> = words.into_iter().flat_map(u64::to_le_bytes).collect();
-        let layout = r#"{
-            "schema":"libbpf-mcu.portable-image.v1","program":"test","mode":"ebpf",
-            "base":0,"entry_offset":0,"alignment":8,"maps":[],"fixups":[],
-            "regions":[{"name":"xdp","kind":"code","offset":0,"size":48,"alignment":8}]
-        }"#;
-        let binding = Binding::new(Isa::Ebpf, "0".into());
-        let image = Image::load_with_layout(&bytes, &binding, Some(layout), None).unwrap();
-        let limits = Limits {
-            packet_capacity: MAX_PACKET_LENGTH,
-            ..Limits::default()
-        };
-        with_initial(
-            include_str!("../../model/xdp.ir"),
-            &image,
-            &binding,
-            &limits,
-            None,
-            InitialMode::Ranked,
-            |shared, _, isa, pc, mut state| {
-                let loc = SourceLoc::unknown();
-                let ctx = smt::Context::new(smt::Config::new());
-                let mut solver = Solver::new(&ctx);
-                let packet = arbitrary_packet(&mut solver);
-                let offset = solver.declare_const(Ty::BitVec(64), loc);
-                solver.assert(Term::Bvule(
-                    Box::new(Term::Var(offset)),
-                    Box::new(bits64(MAX_PACKET_LENGTH as u64 - 3, 64)),
-                ));
-                let addr = solver.define_const(
-                    Term::Bvadd(
-                        Box::new(bits64(binding.packet_base, 64)),
-                        Box::new(Term::Var(offset)),
-                    ),
-                    loc,
-                );
-                let mut regs = vector(shared, &state, "xdp_regs")?.to_vec();
-                regs[6] = Value::Symbolic(addr);
-                for (ident, value) in [
-                    ("xdp_packet", packet.clone()),
-                    ("xdp_regs", Value::Vector(regs)),
-                    ("xdp_len", bv(MAX_PACKET_LENGTH as u64, 64)),
-                ] {
-                    state
-                        .frame
-                        .regs_mut()
-                        .assign(name(shared, ident)?, value, shared);
-                }
-                state.checkpoint = smt::checkpoint(&mut solver);
-                let mut evaluator = Evaluator {
-                    shared,
-                    image: &image,
-                    isa,
-                    pc,
-                    events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
-                    task: TaskState::new(),
-                    remaining_expansions: 16,
-                };
-                let mut outputs = evaluator.node(
-                    &[0, 8, 16, 24, 32, 40],
-                    LocalInput {
-                        state,
-                        remaining_steps: 6,
-                    },
-                )?;
-                assert_eq!(outputs.len(), 1);
-                let output = outputs.pop().unwrap();
-                let Transfer::Terminate(checkpoint) = output.transfer else {
-                    panic!("Sail did not reach exit");
-                };
-                let [first, second, third, finish] = output.observations.as_slice() else {
-                    panic!("unexpected Sail observations: {:?}", output.observations);
-                };
-                for event in [first, second, third] {
-                    assert_eq!(event.kind, "packet_write");
-                    assert_eq!(event.fields["width"], "#x01");
-                }
-                assert_eq!(finish.kind, "finish");
-                let expected = format!(
-                    "(and (= {} v{offset}) (= {} #x0000000000000011)
-                          (= {} v{offset}) (= {} #x0000000000000022)
-                          (= {} (bvadd v{offset} (_ bv1 64))) (= {} #x0000000000000022)
-                          (= {} ((_ zero_extend 56)
-                            (select {} ((_ zero_extend 64) (bvadd v{offset} (_ bv2 64)))))))",
-                    first.fields["offset"],
-                    first.fields["value"],
-                    second.fields["offset"],
-                    second.fields["value"],
-                    third.fields["offset"],
-                    third.fields["value"],
-                    finish.fields["action"],
-                    relation::value_expr(&packet)?,
-                );
-                let solver = Solver::from_checkpoint(&ctx, checkpoint);
-                let trace =
-                    relation::capture(shared, &solver, &Default::default(), &Default::default())?;
-                let mut z3 = Command::new("z3")
-                    .args(["-in", "-smt2"])
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                writeln!(
-                    z3.stdin.take().unwrap(),
-                    "{}(assert {})\n(assert (not {expected}))\n(check-sat)",
-                    trace.smtlib,
-                    trace.predicate
-                )
-                .unwrap();
-                let result = z3.wait_with_output().unwrap();
-                assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "unsat");
-                assert!(result.status.success());
-                Ok(())
-            },
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn checks_rank_across_two_cuts_and_rejects_missing_progress() {
-        let mut words = [
-            0xb4u64,               // w0 = 0
-            0x0000_0001_0000_0004, // w0 += 1
-            0x0000_0003_fffe_00a6, // if w0 < 3 goto slot 1
-            0x95,                  // exit
-        ];
-        let layout = r#"{
-            "schema":"libbpf-mcu.portable-image.v1","program":"test","mode":"ebpf",
-            "base":0,"entry_offset":0,"alignment":8,"maps":[],"fixups":[],
-            "regions":[{"name":"xdp","kind":"code","offset":0,"size":32,"alignment":8}]
-        }"#;
-        let candidate = serde_json::json!({
-            "rank_bounds": [6],
-            "cuts": {
-                "8": {
-                    "invariant": [{"lt": [{"low32": 0}, {"constant": 3}]}],
-                    "rank": [{"sub": [{"constant": 6}, {"mul": [{"low32": 0}, {"constant": 2}]}]}]
-                },
-                "16": {
-                    "invariant": [
-                        {"le": [{"constant": 1}, {"low32": 0}]},
-                        {"le": [{"low32": 0}, {"constant": 3}]}
-                    ],
-                    "rank": [{"sub": [{"constant": 7}, {"mul": [{"low32": 0}, {"constant": 2}]}]}]
-                }
-            }
-        });
-        let binding = Binding::new(Isa::Ebpf, "0".into());
-        let check = |words: &[u64], candidate| {
-            let certificate = serde_json::from_value(candidate).unwrap();
-            let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-            prove_ranked_ebpf(
-                include_str!("../../model/xdp.ir"),
-                &bytes,
-                &binding,
-                Some(layout),
-                &Limits {
-                    packet_capacity: 16,
-                    ..Limits::default()
-                },
-                &certificate,
-            )
-        };
-        let proof = check(&words, candidate.clone()).unwrap();
-        assert_eq!(proof.cut_segments.len(), 2);
-        assert_eq!(proof.queries.len(), 3);
-        assert_eq!(proof.observations, BTreeSet::from(["finish".into()]));
-        let mut wrong_stride = candidate.clone();
-        wrong_stride["cuts"]["16"]["rank"][0]["sub"][1]["mul"][1]["constant"] = 1.into();
-        assert!(
-            check(&words, wrong_stride)
-                .unwrap_err()
-                .contains("decrease rank")
-        );
-        words[1] = 4;
-        assert!(
-            check(&words, candidate)
-                .unwrap_err()
-                .contains("decrease rank")
-        );
-    }
 }

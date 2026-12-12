@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use object::{Object, ObjectSection, SectionIndex};
+use object::{Object, ObjectSection, SectionFlags, SectionIndex};
 
-use super::{Binding, Isa, MapContract, portable};
+use super::{Binding, Isa, MAX_PACKET_LENGTH, MapContract, portable};
 use crate::program;
 
 pub(crate) struct Instruction {
@@ -10,6 +10,7 @@ pub(crate) struct Instruction {
     pub extra: u64,
     pub file_offset: u64,
     pub unresolved: Option<String>,
+    pub read_only_offset: Option<u64>,
 }
 
 pub(super) enum Region {
@@ -23,6 +24,25 @@ pub(crate) struct Image {
     pub(super) regions: BTreeMap<u64, Region>,
     pub rodata: Option<(u64, Vec<u8>)>,
     pub(super) jit_frame: bool,
+    pub(super) zero_helper_calls: BTreeSet<u64>,
+}
+
+fn read_only_base(binding: &Binding, size: u64) -> Result<u64, String> {
+    let packet_end = binding.packet_base.checked_add(MAX_PACKET_LENGTH as u64);
+    let context_end = binding.ctx_base.checked_add(16);
+    let map_end = match &binding.map {
+        Some(map) => map
+            .values_base
+            .checked_add(2048)
+            .and_then(|end| Some(end.max(map.handle.checked_add(1)?))),
+        None => Some(0),
+    };
+    [packet_end, context_end, map_end, Some(binding.stack_top)]
+        .into_iter()
+        .try_fold(0, |highest, end| Some(u64::max(highest, end?)))
+        .and_then(|end| end.checked_next_multiple_of(8))
+        .filter(|end| end.checked_add(size).is_some())
+        .ok_or_else(|| "read-only data address overflows".into())
 }
 
 impl Image {
@@ -96,6 +116,7 @@ impl Image {
             .map(|b| (b.instruction, b))
             .collect();
         let mut instructions = BTreeMap::new();
+        let mut read_only = None;
         for inst in &object.instructions {
             let pc = address(inst);
             let mut word = u64::from_le_bytes(inst.bytes[..8].try_into().unwrap());
@@ -104,6 +125,7 @@ impl Image {
                 .get(8..16)
                 .map_or(0, |bytes| u64::from_le_bytes(bytes.try_into().unwrap()));
             let mut unresolved = None;
+            let mut read_only_offset = None;
             match inst.core_relocations.as_slice() {
                 [] => {}
                 [reloc] if matches!(word & 0xff, 0x61..=0x63 | 0x69..=0x6b | 0xb7) => {
@@ -177,6 +199,59 @@ impl Image {
                 word = (word & 0x0000_0fff) | 0x1000 | (map.handle << 32);
                 extra = map.handle & 0xffff_ffff_0000_0000;
             } else if let [reloc] = inst.relocations.as_slice()
+                && reloc.kind == object::elf::R_BPF_64_64
+                && let Some(section) = reloc
+                    .symbol_section
+                    .and_then(|index| elf.section_by_index(SectionIndex(index)).ok())
+                && section
+                    .name()
+                    .is_ok_and(|name| name == ".rodata" || name.starts_with(".rodata."))
+                && matches!(section.flags(), SectionFlags::Elf { sh_flags }
+                    if sh_flags & u64::from(object::elf::SHF_ALLOC) != 0
+                    && sh_flags & u64::from(object::elf::SHF_WRITE | object::elf::SHF_EXECINSTR) == 0)
+            {
+                let linked = (|| -> Result<(u64, u64), String> {
+                    if reloc.offset != inst.slot as u64 * 8
+                        || word & 0xffff_f0ff != 0x18
+                        || extra as u32 != 0
+                    {
+                        return Err("read-only relocation does not identify a plain LDDW".into());
+                    }
+                    let encoded = ((word >> 32) | (extra & 0xffff_ffff_0000_0000)) as i64;
+                    let addend = if reloc.implicit_addend {
+                        encoded
+                    } else {
+                        reloc.addend
+                    };
+                    let offset = reloc
+                        .symbol_value
+                        .checked_sub(section.address())
+                        .and_then(|offset| offset.checked_add_signed(addend))
+                        .filter(|&offset| offset < section.size())
+                        .ok_or("read-only relocation is outside its section")?;
+                    if read_only.is_none() {
+                        let data = section.data().map_err(|error| error.to_string())?;
+                        if data.len() > 512 {
+                            return Err("read-only data exceeds XDP model capacity".into());
+                        }
+                        let base = read_only_base(binding, data.len() as u64)?;
+                        read_only = Some((section.index(), base, data.to_vec()));
+                    }
+                    let (index, base, _) = read_only.as_ref().unwrap();
+                    if *index != section.index() {
+                        return Err("the XDP model has one read-only object".into());
+                    }
+                    Ok((*base + offset, offset))
+                })();
+                match linked {
+                    Ok((address, offset)) => {
+                        word = (word & 0xffff_ffff) | (address << 32);
+                        extra = address & 0xffff_ffff_0000_0000;
+                        read_only_offset = Some(offset);
+                    }
+                    Err(error) => unresolved = Some(error),
+                }
+            } else if let [reloc] = inst.relocations.as_slice()
                 && let Some(boundary) = boundaries.get(&inst.id)
                 && matches!(boundary.kind, program::BoundaryKind::Call)
                 && reloc.kind == object::elf::R_BPF_64_32
@@ -197,6 +272,9 @@ impl Image {
                     .collect::<Vec<_>>()
                     .join(", ");
                 unresolved = Some(format!("unresolved ELF binding for {names}"));
+            } else if word & 0xf0ff == 0x1018 {
+                // Only a linked pseudo LDDW conveys authority over this map.
+                unresolved = Some("pseudo map handle has no ELF relocation".into());
             }
             instructions.insert(
                 pc,
@@ -205,6 +283,7 @@ impl Image {
                     extra,
                     file_offset: inst.file_offset,
                     unresolved,
+                    read_only_offset,
                 },
             );
         }
@@ -227,8 +306,9 @@ impl Image {
             entry,
             instructions,
             regions,
-            rodata: None,
+            rodata: read_only.map(|(_, base, data)| (base, data)),
             jit_frame: false,
+            zero_helper_calls: BTreeSet::new(),
         })
     }
 
@@ -260,18 +340,31 @@ impl Image {
             );
         }
         if let Some(target) = binding.lookup_target
-            && (target == 0
-                || !target.is_multiple_of(2)
-                || target >= 0xfffffffe
-                || (binding.code_base..end).contains(&target))
+            && (if target == 0 {
+                binding.code_base != 0 || layout.is_none()
+            } else {
+                !target.is_multiple_of(2)
+                    || target >= 0xfffffffe
+                    || (binding.code_base..end).contains(&target)
+            })
         {
-            return Err("RV32 helper target must be a nonzero, aligned external address".into());
+            return Err(
+                "RV32 helper target must be external or zero with a zero-based portable slot"
+                    .into(),
+            );
         }
         // The C extension permits a halfword-aligned PC. If control transfers
         // into the second half of a word, the bytes at that new PC are fetched.
         let parsed = layout
             .map(|layout| portable::bind(layout, machine, binding, map, entry))
             .transpose()?;
+        let zero_helper_calls = parsed
+            .as_ref()
+            .map(|bound| bound.zero_helper_calls.clone())
+            .unwrap_or_default();
+        if binding.lookup_target == Some(0) && zero_helper_calls.is_empty() {
+            return Err("zero helper target requires a validated dispatcher relocation".into());
+        }
         let fallback_code = std::iter::once(0..machine.len()).collect::<Vec<_>>();
         let (code, machine, rodata) = match &parsed {
             Some(bound) => (
@@ -311,9 +404,10 @@ impl Image {
                         binding.code_base + file_offset,
                         Instruction {
                             word,
-                            extra: 0,
+                            extra: if low & 3 != 3 { 2 } else { 4 },
                             file_offset,
                             unresolved,
+                            read_only_offset: None,
                         },
                     )
                 })
@@ -328,6 +422,7 @@ impl Image {
             instructions,
             rodata,
             jit_frame: parsed.as_ref().is_some_and(|bound| bound.jit_frame),
+            zero_helper_calls,
         })
     }
 }

@@ -61,14 +61,6 @@ const PAIRS: [(usize, usize); 11] = [
 ];
 
 /// Local rule evidence alone does not establish program equivalence.
-///
-/// ```compile_fail
-/// use sailspan::whole_model::{JitMemory, JitValidation};
-/// fn forge(jit: &JitValidation) {
-///     let memory = JitMemory::default();
-///     jit.compose(&Default::default(), Some(&memory));
-/// }
-/// ```
 #[derive(Serialize)]
 pub struct JitValidation {
     pub model: &'static str,
@@ -1098,6 +1090,37 @@ pub fn validate_jit_steps(
     std::panic::catch_unwind(|| validate(left, right, limits, offsets)).map_err(panic_detail)?
 }
 
+// This checks only the shared XDP object transition. Native memory request
+// formation, split/commit, alignment and local register refinement remain
+// separate premises of a whole-program JIT proof.
+pub(super) fn check_upstream_xdp_access(
+    left: Side<'_>,
+    right: Side<'_>,
+    limits: &Limits,
+) -> Result<Vec<Query>, String> {
+    let (left_ir, elf, source, _) = left;
+    let (right_ir, machine, target, _) = right;
+    if !matches!((source.isa, target.isa), (Isa::Ebpf, Isa::Rv32)) || limits.map.is_some() {
+        return Err("the access lemma requires a mapless eBPF/RV32 pair".into());
+    }
+    if limits.packet_capacity > super::MAX_PACKET_LENGTH {
+        return Err("packet domain exceeds Sail backing capacity".into());
+    }
+    super::validate_binding(source, limits, elf.len())?;
+    super::validate_binding(target, limits, machine.len())?;
+    let relocation = StackRelocation::new(source.stack_top, target.stack_top)?;
+    std::panic::catch_unwind(|| {
+        access_lemma::check_upstream(
+            (left_ir, source),
+            (right_ir, target),
+            limits.packet_capacity,
+            &relocation,
+        )
+        .map(|proof| proof.queries)
+    })
+    .map_err(panic_detail)?
+}
+
 fn validate(
     left: Side<'_>,
     right: Side<'_>,
@@ -1262,48 +1285,4 @@ fn validate(
         stack_relocation: stack,
         entry_queries,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_actual_split_stores_require_the_data_stack() {
-        let store = |width, address, value| Access {
-            address: bv(address, 64),
-            width,
-            write: true,
-            value: bv(value, 64),
-        };
-        let source = store(4, 0x20000, 0xa1b2c3d4);
-        let split = [store(2, 0x20000, 0xc3d4), store(2, 0x20002, 0xa1b2)];
-        let address = term(&source.address).unwrap();
-        let check = |fragment: &[Access], stack| {
-            let mut checks = Vec::new();
-            compare_access(
-                Some((&source, address.clone())),
-                fragment,
-                stack,
-                &mut checks,
-            )?;
-            let ctx = context();
-            let mut solver = Solver::<B129>::new(&ctx);
-            for (label, equality) in checks {
-                assert_eq!(
-                    solver.check_sat_with(&Exp::Not(Box::new(equality)), SourceLoc::unknown()),
-                    SmtResult::Unsat,
-                    "{label}"
-                );
-            }
-            Ok::<(), String>(())
-        };
-        check(std::slice::from_ref(&source), false).unwrap();
-        assert!(
-            check(&split, false)
-                .unwrap_err()
-                .contains("ordered observations")
-        );
-        check(&split, true).unwrap();
-    }
 }

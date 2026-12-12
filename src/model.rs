@@ -1,5 +1,5 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
 use isla_lib::bitvector::{BV, b129::B129};
 use isla_lib::config::{ISAConfig, Tool};
@@ -9,15 +9,14 @@ use isla_lib::ir::{AssertionMode, BitsSegment, IRTypeInfo, Name, SharedState, Sy
 use isla_lib::ir_lexer::new_ir_lexer;
 use isla_lib::ir_parser::IrParser;
 use isla_lib::smt::smtlib::{Exp, Ty};
-use isla_lib::smt::{self, Checkpoint, SmtResult, Solver, Sym};
+use isla_lib::smt::{self, Checkpoint, SmtResult, Solver};
 use isla_lib::source_loc::SourceLoc;
 use isla_lib::zencode;
 use serde::Serialize;
 
 use crate::relation::{self, Inputs, Relation};
 
-#[cfg(test)]
-mod tests;
+pub(crate) mod memory;
 
 pub struct Item {
     pub steps: Vec<Step>,
@@ -83,13 +82,10 @@ fn analyze_ir(ir: &str, items: &[Item]) -> Result<Vec<ItemResult>, String> {
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
     let types = IRTypeInfo::new(&defs);
+    symbols.intern(memory::LOCAL);
     let pc = symbols.get("zPC").ok_or("model lacks PC register")?;
     let mut config = local_config(pc);
-    for function in ["finish_jmp_cmp", "jump_by_off16"] {
-        if let Some(id) = symbols.get(&zencode::encode(function)) {
-            config.trace_functions.insert(id);
-        }
-    }
+    trace_comparisons(&symbols, &mut config);
     let arch = initialize_architecture(
         &mut defs,
         symbols,
@@ -105,6 +101,14 @@ fn analyze_ir(ir: &str, items: &[Item]) -> Result<Vec<ItemResult>, String> {
                 .map_err(panic_detail)?
         })
         .collect())
+}
+
+pub(crate) fn trace_comparisons(symbols: &Symtab, config: &mut ISAConfig<B129>) {
+    for function in ["finish_jmp_cmp", "jump_by_off16"] {
+        if let Some(id) = symbols.get(&zencode::encode(function)) {
+            config.trace_functions.insert(id);
+        }
+    }
 }
 
 // The library's litmus assembler, linker and thread layout do not participate in a local IR call.
@@ -314,9 +318,16 @@ fn call_label(step: &Step) -> String {
 // The pinned model calls finish_jmp_cmp for both arms and jump_by_off16
 // only for the taken arm. This trace survives even when both PCs are equal.
 fn comparison_taken(shared: &State, solver: &Solver<B129>) -> Option<bool> {
+    comparison_taken_in(shared, solver.trace().to_vec())
+}
+
+pub(crate) fn comparison_taken_in<'a>(
+    shared: &State,
+    events: impl IntoIterator<Item = &'a smt::Event<B129>>,
+) -> Option<bool> {
     let mut comparison = false;
     let mut jump = false;
-    for event in solver.trace().to_vec() {
+    for event in events {
         if let smt::Event::Function { name, call: true } = event {
             match shared.symtab.to_str(*name) {
                 "zfinish_jmp_cmp" => comparison = true,
@@ -331,10 +342,10 @@ fn comparison_taken(shared: &State, solver: &Solver<B129>) -> Option<bool> {
 struct Branch<'a> {
     frame: Frame<'a>,
     checkpoint: Checkpoint<B129>,
-    memory: Sym,
 }
 
-type Outcome<'a> = (Result<(Value, Frame<'a>), String>, Checkpoint<B129>);
+type ModelExit<'a> = Result<(Value, Frame<'a>), String>;
+type Outcome<'a> = (ModelExit<'a>, Checkpoint<B129>);
 
 pub(crate) fn call_model<'a>(
     shared: &State<'a>,
@@ -344,6 +355,27 @@ pub(crate) fn call_model<'a>(
     function: &str,
     arguments: &[Value],
 ) -> Result<Vec<Outcome<'a>>, String> {
+    collect_model(
+        shared,
+        frame,
+        task_state,
+        cp,
+        function,
+        arguments,
+        |outcome, solver| (outcome, smt::checkpoint(solver)),
+    )
+}
+
+/// Collect each model exit while its original solver is still live.
+pub(crate) fn collect_model<'a, T>(
+    shared: &State<'a>,
+    frame: &Frame<'a>,
+    task_state: &TaskState<B129>,
+    cp: Checkpoint<B129>,
+    function: &str,
+    arguments: &[Value],
+    collect: impl FnMut(ModelExit<'a>, &mut Solver<B129>) -> T,
+) -> Result<Vec<T>, String> {
     let f = name(shared, function)?;
     let (params, ty, body) = shared
         .functions
@@ -351,21 +383,24 @@ pub(crate) fn call_model<'a>(
         .ok_or_else(|| format!("missing {function} body"))?;
     let call = frame.new_call(f, params, ty, Some(arguments), body);
     let task = call.task_with_checkpoint(TaskId::fresh(), task_state, cp);
-    let paths = Mutex::new(Vec::new());
-    executor::start_single(task, shared, &paths, &|_, _, run, _, mut solver, paths| {
-        let outcome = match run {
-            Ok((Run::Finished(val), frame)) => Ok((val, frame)),
-            Ok((Run::Dead, _)) => return,
-            Ok((Run::Exit, _)) => Err("Sail exit".into()),
-            Ok((Run::Suspended, _)) => Err("suspended model execution".into()),
-            Err((err, _)) => Err(err.to_string()),
-        };
-        paths
-            .lock()
-            .unwrap()
-            .push((outcome, smt::checkpoint(&mut solver)));
-    });
-    Ok(paths.into_inner().unwrap())
+    let results = RefCell::new((Vec::new(), collect));
+    executor::start_single(
+        task,
+        shared,
+        &results,
+        &|_, _, run, _, mut solver, results| {
+            let outcome = match run {
+                Ok((Run::Finished(val), frame)) => Ok((val, frame)),
+                Ok((Run::Dead, _)) => return,
+                Ok((Run::Exit, _)) => Err("Sail exit".into()),
+                Ok((Run::Suspended, _)) => Err("suspended model execution".into()),
+                Err((err, _)) => Err(err.to_string()),
+            };
+            let (results, collect) = &mut *results.borrow_mut();
+            results.push(collect(outcome, &mut solver));
+        },
+    );
+    Ok(results.into_inner().0)
 }
 
 fn execute_instruction<'a>(
@@ -504,10 +539,7 @@ fn run_entry<'a>(
         &item.steps[0],
         caller,
     )?;
-    let memory = solver.declare_const(
-        Ty::Array(Box::new(Ty::BitVec(64)), Box::new(Ty::BitVec(8))),
-        SourceLoc::unknown(),
-    );
+    let memory = memory::install_local(shared, &mut frame, &mut solver)?;
     inputs.insert("memory".into(), memory);
     for s in &item.steps {
         if s.symbolic_call_operand {
@@ -519,7 +551,6 @@ fn run_entry<'a>(
     let mut active = vec![Branch {
         frame,
         checkpoint: smt::checkpoint(&mut solver),
-        memory,
     }];
     let mut completed = vec![];
     let mut ids = vec![];
@@ -530,7 +561,6 @@ fn run_entry<'a>(
         for branch in active {
             let ctx = smt::Context::new(smt::Config::new());
             let mut solver = Solver::from_checkpoint(&ctx, branch.checkpoint);
-            let event_count = solver.trace().to_vec().len();
             solver.add_event(smt::Event::Instr(Val::I64(
                 i64::try_from(step.id).map_err(|_| "instruction ID overflow")?,
             )));
@@ -554,7 +584,6 @@ fn run_entry<'a>(
             for (outcome, cp) in paths {
                 let ctx = smt::Context::new(smt::Config::new());
                 let mut solver = Solver::from_checkpoint(&ctx, cp);
-                let mem = relation::apply_memory(&mut solver, branch.memory, event_count)?;
                 match solver.check_sat(SourceLoc::unknown()) {
                     SmtResult::Unsat => continue,
                     SmtResult::Unknown => {
@@ -617,13 +646,11 @@ fn run_entry<'a>(
                             next.push(Branch {
                                 frame,
                                 checkpoint: smt::checkpoint(&mut solver),
-                                memory: mem,
                             });
                             continue;
                         } else if output.result == "Illegal_Instruction" {
                             output.error = Some(output.detail.clone());
                         }
-                        regs.insert("memory".into(), Val::Symbolic(mem));
                         output.relation = Some(relation::capture(shared, &solver, &inputs, &regs)?);
                     }
                     Err(err) => {

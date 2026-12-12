@@ -1,0 +1,70 @@
+--- a/ebpf.sail_project
++++ b/ebpf.sail_project
+@@ -28,0 +29,7 @@
++xdp_environment {
++  requires prelude, core
++
++  files
++    xdp_environment.sail,
++}
++
+@@ -30 +37 @@
+-  requires prelude, core
++  requires prelude, core, xdp_environment
+@@ -52,0 +60,7 @@
++
++xdp_adapter {
++  requires prelude, core, mem, program, xdp_environment
++
++  files
++    ebpf_adapter.sail,
++}
+--- a/core/regs.sail
++++ b/core/regs.sail
+@@ -41 +41,9 @@
+-function rX(RegIdx(i) : regidx) -> bits(64) =
++// Platform refusals unwind through the adapter before register writeback.
++union exception = { Xdp_stop : bits(8) }
++register ebpf_observe_gprs : bool = false
++register ebpf_dirty_gprs : bits(16) = 0x0000
++register ebpf_dirty_read : bool = false
++
++function rX(RegIdx(i) : regidx) -> bits(64) = {
++  if ebpf_observe_gprs & (ebpf_dirty_gprs & sail_shiftleft(0x0001, i)) != 0x0000 then
++    ebpf_dirty_read = true;
+@@ -54,0 +63 @@
++}
+@@ -56,0 +66,3 @@
++  if ebpf_observe_gprs & i == 10 then throw(Xdp_stop(0x12));
++  if ebpf_observe_gprs then
++    ebpf_dirty_gprs = ebpf_dirty_gprs & not_vec(sail_shiftleft(0x0001, i));
+--- a/mem/mem_interface.sail
++++ b/mem/mem_interface.sail
+@@ -80,2 +80,4 @@
+   };
++  xdp_check_request(request.pa, request.size, false,
++    rk == Read_plain & not_bool(probe_load_active));
+   match sail_mem_read(request) {
+@@ -97,7 +99,10 @@
+   };
+-  match sail_mem_write(request) {
++  xdp_check_request(request.pa, request.size, true, wk == Write_plain);
++  let success : bool = match sail_mem_write(request) {
+     Ok(Some(true)) => true,
+     Ok(None()) => true,
+     _ => false,
+-  }
++  };
++  if success then xdp_commit_stack(request.pa, request.size);
++  success
+ }
+--- a/mem/mem_insts.sail
++++ b/mem/mem_insts.sail
+@@ -3,2 +3,5 @@
+-function mem_effective_addr_bits(base : bits(64), off : off16) -> bits(64) =
+-  to_64bits(unsigned(base) + signed(off))
++function mem_effective_addr_bits(base : bits(64), off : off16) -> bits(64) = {
++  let address : int = unsigned(base) + signed(off);
++  xdp_check_address(address);
++  to_64bits(address)
++}

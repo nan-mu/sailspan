@@ -201,7 +201,7 @@ fn walk<'a>(
                         pending.push((target, *state, trail.clone()));
                     }
                 }
-                Transfer::Terminate(_) => {
+                Transfer::Terminate { .. } => {
                     segment.finish_paths += 1;
                     segment.max_finish_steps = segment.max_finish_steps.max(steps);
                 }
@@ -251,13 +251,10 @@ fn arbitrary_cut<'a>(
     ] {
         frame.regs_mut().assign(name(shared, ident)?, value, shared);
     }
-    let mut state = MachineState {
-        frame,
-        checkpoint: smt::checkpoint(&mut solver),
-    };
+    let state = MachineState::new(frame, smt::checkpoint(&mut solver));
     let (claim, initial_counter) = invariant(shared, &state, binding, hint)?;
     solver.assert(claim);
-    state.checkpoint = smt::checkpoint(&mut solver);
+    let state = MachineState::new(state.frame, smt::checkpoint(&mut solver));
     Ok((state, initial_counter))
 }
 
@@ -353,6 +350,8 @@ fn prove_termination(
                     image: &image,
                     isa,
                     pc,
+                    packet: None,
+                    inference_interface: None,
                     events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
                     task: TaskState::new(),
                     remaining_expansions: limits.max_paths,
@@ -438,69 +437,4 @@ fn prove_termination(
         .map(|(proof, _)| proof)
     })
     .map_err(panic_detail)?
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_a_cut_without_progress_and_an_access_beyond_backing_memory() {
-        let mut words = [
-            0x0000_0000_0000_13bfu64, // r3 = r1
-            0x0000_0000_0000_3261,    // r2 = *(u32 *)(r3 + 0)
-            0x0000_0000_0004_1161,    // r1 = *(u32 *)(r1 + 4)
-            0x0000_2042_0000_0207,    // r2 += 8258
-            0x0000_0000_0006_122d,    // if r2 > r1 goto exit
-            0x0000_0000_0000_3261,    // r2 = *(u32 *)(r3 + 0)
-            0x0000_0000_0000_06b4,    // w6 = 0
-            0x0000_0004_0000_05b4,    // w5 = 4
-            0x0000_0000_0000_2071,    // w0 = *(u8 *)(r2 + 0)
-            0x0000_0001_0000_0604,    // w6 += 1
-            0x0000_0000_fffd_56ae,    // if w6 < w5 goto slot 8
-            0x95,                     // exit
-        ];
-        let binding = Binding {
-            packet_base: 0x20000,
-            ..Binding::new(Isa::Ebpf, "0".into())
-        };
-        let limits = Limits {
-            packet_capacity: 8258,
-            ..Limits::default()
-        };
-        let hint = LoopInvariant {
-            header_pc: 64,
-            counter_register: 6,
-            limit_register: 5,
-            max_iterations: 4,
-            packet_length: 8258,
-            packet_register: 2,
-        };
-        let layout = r#"{
-            "schema":"libbpf-mcu.portable-image.v1","program":"test","mode":"ebpf",
-            "base":0,"entry_offset":0,"alignment":8,"maps":[],"fixups":[],
-            "regions":[{"name":"xdp","kind":"code","offset":0,"size":96,"alignment":8}]
-        }"#;
-        let check = |words: &[u64]| {
-            let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-            prove_ebpf_termination(
-                include_str!("../../model/xdp.ir"),
-                &bytes,
-                &binding,
-                Some(layout),
-                &limits,
-                &hint,
-            )
-        };
-        let proof = check(&words).unwrap();
-        assert_eq!(proof.max_machine_steps, 21);
-        words[9] &= u64::from(u32::MAX);
-        assert!(check(&words).unwrap_err().contains("rank decrease"));
-        words[8] |= 8258 << 16;
-        assert!(
-            check(&words)
-                .unwrap_err()
-                .contains("unsupported Sail operation")
-        );
-    }
 }

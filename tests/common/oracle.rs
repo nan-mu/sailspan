@@ -1,0 +1,161 @@
+//! Hand calculation for a prefix, shared by the symbolic and public checks.
+//! No graph, instruction decoder, evaluator or query supplies these answers.
+use super::api::whole_model::inference::{Arm, Edge, Expression as E, GlobalRelation};
+use super::pc;
+use isla_lib::{
+    bitvector::b129::B129, ir::Val, primop_util::smt_value, smt::smtlib::bits64,
+    source_loc::SourceLoc,
+};
+pub type Scalar = Val<B129>;
+
+pub fn expr(v: &Scalar) -> E {
+    match v {
+        Val::MixedBits(parts) => parts
+            .iter()
+            .map(|p| expr(&Val::from(p)))
+            .reduce(|hi, lo| E::Concat(hi.into(), lo.into()))
+            .unwrap(),
+        _ => smt_value(v, SourceLoc::unknown()).unwrap(),
+    }
+}
+pub fn u(value: u64, width: u32) -> E {
+    bits64(value, width)
+}
+pub fn eq(a: E, b: E) -> E {
+    E::Eq(a.into(), b.into())
+}
+pub fn neg(a: E) -> E {
+    E::Not(a.into())
+}
+pub fn plus(a: E, b: E) -> E {
+    E::Bvadd(a.into(), b.into())
+}
+pub fn mask(a: E, b: u64) -> E {
+    E::Bvand(a.into(), u(b, 8).into())
+}
+pub fn all(items: impl IntoIterator<Item = E>) -> E {
+    items
+        .into_iter()
+        .fold(E::Bool(true), |a, b| E::And(a.into(), b.into()))
+}
+pub fn input(g: &GlobalRelation, k: &str) -> E {
+    expr(&g.original[k])
+}
+pub fn x(g: &GlobalRelation, i: usize) -> E {
+    input(g, &format!("packet_{i}"))
+}
+pub fn capacity(g: &GlobalRelation) -> E {
+    E::Bvule(input(g, "packet_length").into(), u(32, 64).into())
+}
+pub fn exits() -> Vec<Vec<usize>> {
+    let mut paths = vec![vec![0, 35, 36]];
+    for branch in [13, 10] {
+        for count in 0..=3 {
+            for hit in [false, true] {
+                let mut path = vec![0, 4, branch, 15];
+                path.extend(std::iter::repeat_n(18, count));
+                path.push(21);
+                if hit {
+                    path.push(28);
+                }
+                path.extend([31, 36]);
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+pub fn rounds(path: &[usize]) -> usize {
+    path.iter().filter(|&&s| s == 18).count()
+}
+pub fn key(g: &GlobalRelation, path: &[usize]) -> E {
+    let c = if path.contains(&10) { u(7, 8) } else { x(g, 2) };
+    let d = match rounds(path) {
+        0 => x(g, 3),
+        j => u(j as u64 - 1, 8),
+    };
+    [d, c, x(g, 1), x(g, 0)]
+        .into_iter()
+        .reduce(|hi, lo| E::Concat(hi.into(), lo.into()))
+        .unwrap()
+}
+pub fn result(g: &GlobalRelation, path: &[usize]) -> E {
+    if path.contains(&35) {
+        return u(2, 64);
+    }
+    let z = x(g, 8 + usize::from(path.contains(&10)));
+    plus(u(2, 64), E::ZeroExtend(56, mask(z, 1).into()))
+}
+pub fn condition(g: &GlobalRelation, path: &[usize], outcome: Option<bool>) -> E {
+    let mut terms = vec![capacity(g)];
+    let short = E::Bvult(input(g, "packet_length").into(), u(16, 64).into());
+    if path.contains(&35) {
+        terms.push(short);
+    } else if path.contains(&4) {
+        terms.push(neg(short));
+    }
+    if path.contains(&10) || path.contains(&13) {
+        terms.push(eq(mask(x(g, 1), 1), u(path.contains(&10) as u64, 8)));
+    }
+    let n = mask(x(g, 0), 3);
+    let j = u(rounds(path) as u64, 8);
+    if path.contains(&21) {
+        terms.push(eq(n, j));
+    } else if path.contains(&18) {
+        terms.push(E::Bvule(j.into(), n.into()));
+    }
+    if let Some(hit) = outcome {
+        let present = eq(input(g, "map_present_0"), u(1, 1));
+        let member = all([present, eq(input(g, "map_key_0"), key(g, path))]);
+        terms.push(if hit { member } else { neg(member) });
+    }
+    all(terms)
+}
+pub fn direction(from: usize, to: usize) -> Edge {
+    use Arm::*;
+    let (site, arm) = match (from, to) {
+        (0, 35) => (3, Taken),
+        (0, 4) => (3, Fallthrough),
+        (4, 13) => (9, Taken),
+        (4, 10) => (9, Fallthrough),
+        (10, 15) => (12, Jump),
+        (13, 15) => (13, Sequential),
+        (15, 21) => (17, Taken),
+        (15, 18) => (17, Fallthrough),
+        (18, 18) => (20, Taken),
+        (18, 21) => (20, Fallthrough),
+        (21, 31) => (27, Taken),
+        (21, 28) => (27, Fallthrough),
+        (28, 31) => (28, Sequential),
+        (31, 36) => (34, Jump),
+        (35, 36) => (35, Sequential),
+        _ => panic!("unexpected T01 direction {from} -> {to}"),
+    };
+    Edge {
+        source: pc(site),
+        target: Some(pc(to)),
+        arm,
+    }
+}
+pub type Site = (usize, usize, &'static str);
+pub fn sites(path: &[usize]) -> Vec<Site> {
+    match *path.last().unwrap() {
+        0 => vec![(0, 0, "context_read"), (1, 0, "context_read")],
+        4 => vec![
+            (4, 0, "packet_read"),
+            (5, 0, "packet_read"),
+            (8, 0, "packet_write"),
+        ],
+        15 if path.contains(&10) => vec![(15, 0, "packet_write")],
+        18 => vec![(18, 0, "packet_write")],
+        21 => vec![
+            (22, 0, "packet_read"),
+            (26, 0, "helper_call"),
+            (26, 1, "packet_read"),
+            (26, 2, "map_lookup"),
+        ],
+        28 => vec![(28, 0, "map_read"), (30, 0, "map_write")],
+        36 => vec![(36, 0, "finish")],
+        _ => vec![],
+    }
+}

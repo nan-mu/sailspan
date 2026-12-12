@@ -1,7 +1,12 @@
 use std::collections::BTreeMap;
 
 use isla_lib::{
-    smt::{Solver, smtlib::Exp},
+    bitvector::b129::B129,
+    primop_util::smt_value,
+    smt::{
+        Solver, Sym,
+        smtlib::{Exp, Ty, bits64},
+    },
     source_loc::SourceLoc,
 };
 use serde::{Deserialize, Serialize};
@@ -121,18 +126,19 @@ impl MapContract {
 pub(super) fn init<'a>(
     shared: &State<'a>,
     frame: &mut Frame<'a>,
-    solver: &mut Solver<isla_lib::bitvector::b129::B129>,
+    solver: &mut Solver<B129>,
     binding: &Binding,
     contract: Option<&MapContract>,
     inputs: &Inputs,
     concrete: Option<&BTreeMap<String, u64>>,
+    formal: bool,
 ) -> Result<(), String> {
     let pinned = |name: &str| concrete.and_then(|values| values.get(name)).copied();
     let map = contract.zip(binding.map.as_ref());
     let mut keys = vec![bv(0, 32); SLOTS];
     let mut values = vec![bv(0, 64); SLOTS];
     let mut presences = vec![bv(0, 1); SLOTS];
-    if let Some((contract, _)) = map {
+    if let Some((contract, binding)) = map {
         let sym = |key: &str| Exp::Var(inputs[key]);
         for i in 0..contract.entries {
             let val_name = value(i);
@@ -159,6 +165,35 @@ pub(super) fn init<'a>(
                         None => Value::Symbolic(inputs[&present(i)]),
                     };
                 }
+            }
+        }
+        if formal && matches!(contract.kind, MapKind::Hash) {
+            let addresses = (0..contract.entries)
+                .map(|i| hash_address(i, &keys[i], &presences[i]))
+                .collect::<Result<Vec<_>, _>>()?;
+            if addresses.len() > 1 {
+                solver.assert(Exp::Distinct(addresses.clone()));
+            }
+            let loc = SourceLoc::unknown();
+            let base = solver.declare_const(hash_index_type(), loc);
+            let mut filled = base;
+            for (i, address) in addresses.into_iter().enumerate() {
+                let pointer = bits64(binding.values_base + i as u64 * STRIDE, 64);
+                let address = Box::new(address);
+                let original = Exp::Select(Box::new(Exp::Var(base)), address.clone());
+                filled = solver.define_const(
+                    Exp::Store(
+                        Box::new(Exp::Var(filled)),
+                        address,
+                        Box::new(Exp::Bvxor(Box::new(original), Box::new(pointer))),
+                    ),
+                    loc,
+                );
+            }
+            for (register, array) in [("xdp_hash_base", base), ("xdp_hash_filled", filled)] {
+                frame
+                    .regs_mut()
+                    .assign(name(shared, register)?, Value::Symbolic(array), shared);
             }
         }
     }
@@ -199,4 +234,24 @@ pub(super) fn init<'a>(
         }
     }
     Ok(())
+}
+
+pub(super) fn hash_index_type() -> Ty {
+    Ty::Array(Box::new(Ty::BitVec(33)), Box::new(Ty::BitVec(64)))
+}
+
+/// Present slots are indexed by their business key. An absent slot's unique
+/// index lies in the other half of the domain and ignores its unused key.
+fn hash_address(slot: usize, key: &Value, present: &Value) -> Result<Exp<Sym>, String> {
+    let loc = SourceLoc::unknown();
+    let key = smt_value(key, loc).map_err(|err| err.to_string())?;
+    let present = smt_value(present, loc).map_err(|err| err.to_string())?;
+    let slot = bits64(slot as u64, 32);
+    let present_mask = Exp::SignExtend(31, Box::new(present.clone()));
+    let key_delta = Exp::Bvxor(Box::new(key), Box::new(slot.clone()));
+    let payload = Exp::Bvxor(
+        Box::new(slot),
+        Box::new(Exp::Bvand(Box::new(key_delta), Box::new(present_mask))),
+    );
+    Ok(Exp::Concat(Box::new(present), Box::new(payload)))
 }

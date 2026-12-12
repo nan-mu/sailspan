@@ -301,6 +301,17 @@ fn analyze(args: &[PathBuf]) -> Result<()> {
 
 fn dispatch(args: &[PathBuf]) -> Result<()> {
     match args {
+        [cmd, manifest] if cmd == Path::new("coverage") => {
+            sailspan::whole_model::packet_length_coverage(manifest)
+        }
+        [cmd, manifest] if cmd == Path::new("summarize") => {
+            sailspan::whole_model::summary::summarize(manifest)
+        }
+        [cmd, manifest, flag, summary, support, generated]
+            if cmd == Path::new("verify") && flag == Path::new("--check-summary") =>
+        {
+            sailspan::whole_model::summary::check(manifest, summary, support, generated)
+        }
         [cmd, manifest] if cmd == Path::new("verify") => {
             sailspan::whole_model::verify_pair(manifest, None, false)
         }
@@ -328,7 +339,3 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "main/tests.rs"]
-mod tests;

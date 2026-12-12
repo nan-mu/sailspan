@@ -1,4 +1,0 @@
-Command: /Volumes/SSD/.t3/worktrees/sailspan/task-pr2-islaris-symbol-e9d262503a42e6ca/evaluation/target/debug/node-execute /private/tmp/sailspan-pr2-continuous.9kr1cels/workflow-delivery/resume/input.json /private/tmp/sailspan-pr2-continuous.9kr1cels/workflow-delivery/resume/model.ir /private/tmp/sailspan-pr2-continuous.9kr1cels/workflow-delivery/resume/config.toml /private/tmp/sailspan-pr2-continuous.9kr1cels/workflow-delivery/resume/out.itl
-No primop emulator_read_tag (Name { id: 569 })
-No primop emulator_write_tag (Name { id: 570 })
-Exit: 0

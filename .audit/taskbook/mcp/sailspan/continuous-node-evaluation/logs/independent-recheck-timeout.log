@@ -1,8 +1,0 @@
-[1/2] Execute .work/firewall/continuous/n0/node.itl in Isla
-FAILED: [code=1] .work/firewall/continuous/n0/node.itl
-rm -f ".work/firewall/continuous/n0/summary.json" .work/firewall/continuous/n0/node.itl && "evaluation/target/debug/node-execute" .work/firewall/continuous/n0/input.json .work/firewall/node-model.ir evaluation/ebpf.toml .work/firewall/continuous/n0/node.itl  --timeout=0
-No primop emulator_read_tag (Name { id: 569 })
-No primop emulator_write_tag (Name { id: 570 })
-Error: Timeout
-Model:
-ninja: build stopped: subcommand failed.

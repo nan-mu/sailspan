@@ -131,6 +131,99 @@ pub(super) fn or(terms: &[String]) -> String {
     }
 }
 
+fn constructor_domain(mut term: &Expr) -> Option<&str> {
+    let mut tag = None;
+    while let Ok([operator, clause, rest]) = term.list() {
+        if operator.atom().ok()? != "or" {
+            return None;
+        }
+        let [equal, selector, constructor] = clause.list().ok()? else {
+            return None;
+        };
+        let selector = selector.atom().ok()?;
+        let value = constructor.atom().ok()?.strip_prefix("#x")?;
+        if equal.atom().ok()? != "="
+            || value.len() != 8
+            || !value.bytes().all(|digit| digit.is_ascii_hexdigit())
+            || tag.is_some_and(|tag| tag != selector)
+        {
+            return None;
+        }
+        tag = Some(selector);
+        term = rest;
+    }
+    if term.atom().ok()? == "false" {
+        tag
+    } else {
+        None
+    }
+}
+
+fn conjuncts<'a>(term: &'a Expr, entries: &mut Vec<&'a Expr>) {
+    match term.list() {
+        Ok([head, rest @ ..]) if head.atom().ok() == Some("and") => {
+            for clause in rest {
+                conjuncts(clause, entries);
+            }
+        }
+        _ => entries.push(term),
+    }
+}
+
+/// Quantifying an independent private selector with a nonempty domain is true.
+/// Keep domains referenced by another conjunct or an observation, including
+/// through definitions. Each removed selector can take any of its literals.
+fn project_constructor_domains(
+    predicate: &Expr,
+    declarations: &[(String, Expr)],
+    definitions: &[(String, Expr)],
+    mut keep: BTreeSet<String>,
+) -> Expr {
+    let mut clauses = Vec::new();
+    conjuncts(predicate, &mut clauses);
+    let tags = declarations
+        .iter()
+        .filter(|(_, sort)| sort.to_string() == "(_ BitVec 32)")
+        .map(|(name, _)| name.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut seen = BTreeSet::new();
+    let domains: Vec<_> = clauses
+        .iter()
+        .map(|clause| {
+            let tag = constructor_domain(clause).filter(|tag| tags.contains(tag));
+            match tag {
+                Some(tag) if !seen.insert(tag) => {
+                    keep.insert(tag.to_owned());
+                }
+                Some(_) => {}
+                None => clause.atoms(&mut keep),
+            }
+            tag
+        })
+        .collect();
+    if seen.is_empty() {
+        return predicate.clone();
+    }
+    for (name, value) in definitions.iter().rev() {
+        if keep.contains(name) {
+            value.atoms(&mut keep);
+        }
+    }
+    let mut remaining = Vec::from([Expr::Atom("and".into())]);
+    remaining.extend(
+        clauses
+            .iter()
+            .zip(domains)
+            .filter(|(_, tag)| tag.is_none_or(|tag| keep.contains(tag)))
+            .map(|(&clause, _)| clause.clone()),
+    );
+    match remaining.len() {
+        1 => Expr::Atom("true".into()),
+        len if len == clauses.len() + 1 => predicate.clone(),
+        _ => Expr::List(remaining),
+    }
+}
+
 pub(super) struct BoundRelation {
     pub commands: String,
     pub predicate: String,
@@ -149,6 +242,7 @@ impl BoundRelation {
         relation: &Relation,
         prefix: &str,
         inputs: &BTreeMap<String, String>,
+        observable_terms: &[&str],
     ) -> Result<Self, String> {
         let commands = parse(&relation.smtlib)?;
         let mut names = BTreeMap::new();
@@ -239,6 +333,14 @@ impl BoundRelation {
         }
         let mut predicate = term(&relation.predicate)?;
         predicate.rename(&names);
+        let mut observed = BTreeSet::new();
+        for value in observable_terms {
+            let mut value = term(value)?;
+            value.rename(&names);
+            value.atoms(&mut observed);
+        }
+        let predicate =
+            project_constructor_domains(&predicate, &declarations, &definitions, observed);
         let mut live = BTreeSet::new();
         predicate.atoms(&mut live);
         let mut coverage = predicate.to_string();
