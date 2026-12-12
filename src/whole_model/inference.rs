@@ -940,6 +940,18 @@ fn evaluate<'a>(
             let edge = edge.ok_or("sequential transfer lacks an edge")?;
             let connector_input = InputRelation::bind(Arc::clone(&relation.global));
             let connector_output = Arc::new(OutputRelation::identity(&connector_input));
+            let migrations = if graph.sources.contains_key(&target) {
+                Some(Arc::new(MigrationStep {
+                    previous: migrations.clone(),
+                    edge,
+                    relation: None,
+                    factor: None,
+                    input: Arc::clone(&connector_input),
+                    output: Arc::clone(&connector_output),
+                }))
+            } else {
+                migrations.clone()
+            };
             queue.push_back(Arrival {
                 pc: target,
                 state: *state,
@@ -951,7 +963,7 @@ fn evaluate<'a>(
                     input: connector_input,
                     output: connector_output,
                 }),
-                migrations: migrations.clone(),
+                migrations,
             });
         }
         forest.helper_keys.extend(bindings.helper_keys);
