@@ -1,6 +1,7 @@
 //! Private stages of T01. The public pipeline is exercised from tests/t01.rs.
 use super::*;
 use common::{WORDS, elf, pc};
+use oracle::same_def;
 
 #[path = "../../../tests/common/mod.rs"]
 pub(super) mod common;
@@ -12,8 +13,12 @@ mod native;
 mod partition;
 
 fn loaded() -> (Image, Binding, Limits) {
+    load_fixture(&elf())
+}
+
+fn load_fixture(bytes: &[u8]) -> (Image, Binding, Limits) {
     let (binding, limits, image) = load(
-        &elf(),
+        bytes,
         &Limits {
             packet_capacity: 32,
             ..Limits::default()
@@ -297,4 +302,4 @@ fn stage2_reverse_graph() {
 }
 use crate as api;
 #[path = "../../../tests/common/oracle.rs"]
-mod oracle;
+pub(super) mod oracle;

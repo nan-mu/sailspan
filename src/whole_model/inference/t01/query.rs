@@ -1,5 +1,6 @@
 //! #68. A hand-built projection of T01 onto the data used by the query API.
 //! No LocalProgram, instruction evaluator or stage-three traversal is involved.
+use super::super::t01::oracle::same_global;
 use super::super::{
     Arm, Arrival, ArrivalCase, ByteSource, Edge, Forest, HelperKeyProjection, HelperRead,
     HelperSnapshot, Incoming, Instance, MemoryKey, MigrationStep, ObservationRef, ObservationTree,
@@ -171,14 +172,16 @@ fn check_tree(f: &Forest, solver: &mut Solver<B129>, slot: usize, tree: &Observa
                 "#68 {path:?}"
             );
             for (m, p) in migrations.iter().zip(chain.windows(2)) {
-                assert!(Arc::ptr_eq(
+                same_global(
                     &m.input.global,
-                    &f.instances[p[0]].output.global
-                ));
-                assert!(Arc::ptr_eq(
+                    &f.instances[p[0]].output.global,
+                    "#68 predecessor",
+                );
+                same_global(
                     &m.output.global,
-                    &f.instances[p[1]].input.global
-                ));
+                    &f.instances[p[1]].input.global,
+                    "#68 successor",
+                );
             }
             let hit = match kind {
                 "map_lookup" => Some(o.event.fields["hit"] == bv(1, 8)),
@@ -410,7 +413,7 @@ fn check_case(
                         width: 4
                     }
                 );
-                assert!(std::ptr::eq(read.entry, f.entry.as_deref().unwrap()));
+                same_global(read.entry, f.entry.as_deref().unwrap(), "#68 read entry");
                 for (i, expected) in bytes.iter().enumerate() {
                     let low = i as u32 * 8;
                     checks.push(eq(
