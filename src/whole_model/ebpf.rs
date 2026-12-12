@@ -329,6 +329,40 @@ pub(super) struct Prepared {
     access: Option<(AccessRule, Pointer, Value)>,
 }
 
+impl Prepared {
+    /// A memory action can complete before a later refusal in this instruction.
+    pub(super) fn bind_access(
+        &self,
+        file_offset: u64,
+        effective_offset: &Value,
+        data: &Value,
+    ) -> Result<BoundAccess, String> {
+        let (rule, pointer, base) = self
+            .access
+            .as_ref()
+            .ok_or("native access without prepared operands")?;
+        let offset = pointer.constant + i128::from(rule.displacement);
+        let key = match (rule.direction, pointer.origin.as_ref()) {
+            (Direction::LookupKey, _) => Some(data.clone()),
+            (_, PointerOrigin::Lookup { key, .. }) => Some(key.clone()),
+            _ => None,
+        };
+        Ok(BoundAccess {
+            instruction: self.address,
+            file_offset,
+            rule: *rule,
+            object: pointer.object,
+            origin: Arc::clone(&pointer.origin),
+            constant_offset: offset,
+            variable_offset: pointer.terms.clone(),
+            base: base.clone(),
+            offset: effective_offset.clone(),
+            data: Some(data.clone()),
+            key,
+        })
+    }
+}
+
 /// A completed native step may have several disjoint provenance cases.
 /// Unknown feasibility belongs to the individual guarded checkpoint.
 pub(super) struct Advance {
@@ -461,11 +495,10 @@ impl Registers {
         shared: &State<'_>,
         before: &Frame<'_>,
         after: &Frame<'_>,
-        file_offset: u64,
-        memory: Option<&Value>,
+        access: Option<&BoundAccess>,
         lookup_hit: Option<bool>,
         checkpoint: &Checkpoint<B129>,
-    ) -> Result<(Vec<Advance>, Option<BoundAccess>), String> {
+    ) -> Result<Vec<Advance>, String> {
         let mut next = self.clone();
         let opcode = step.word as u8;
         let dst = ((step.word >> 8) & 0xf) as usize;
@@ -478,29 +511,9 @@ impl Registers {
         }
         let post = &gprs(shared, after)?[dst];
         let scalar = Register::Scalar(as_u64(post).map(|v| v as i64));
-        let access = if let Some((rule, pointer, base)) = &step.access {
-            let data = memory.ok_or("successful memory operation lacks a native request")?;
-            let offset = pointer.constant + i128::from(rule.displacement);
-            let effective_offset = reg(after, name(shared, "xdp_object_offset")?)
-                .ok_or("Sail did not supply xdp_object_offset")?;
-            let key = match (rule.direction, pointer.origin.as_ref()) {
-                (Direction::LookupKey, _) => Some(data.clone()),
-                (_, PointerOrigin::Lookup { key, .. }) => Some(key.clone()),
-                _ => None,
-            };
-            let access = BoundAccess {
-                instruction: step.address,
-                file_offset,
-                rule: *rule,
-                object: pointer.object,
-                origin: Arc::clone(&pointer.origin),
-                constant_offset: offset,
-                variable_offset: pointer.terms.clone(),
-                base: base.clone(),
-                offset: effective_offset.clone(),
-                data: Some(data.clone()),
-                key,
-            };
+        if let Some((rule, pointer, _)) = &step.access {
+            let access = access.ok_or("successful operation lacks a native request")?;
+            let data = access.data.as_ref().ok_or("missing native request value")?;
             match rule.direction {
                 Direction::Read => {
                     let branches = bindings::bind(
@@ -508,15 +521,15 @@ impl Registers {
                         dst,
                         step.address,
                         post,
-                        bindings::Source::Load(&access),
+                        bindings::Source::Load(access),
                         checkpoint,
                     )?;
-                    return Ok((branches, Some(access)));
+                    return Ok(branches);
                 }
                 Direction::Write if pointer.object == ObjectId::Stack => {
                     next.stack_writes = Some(Arc::new(StackWrite {
                         instruction: step.address,
-                        offset: effective_offset.clone(),
+                        offset: access.offset.clone(),
                         width: rule.width,
                         data: data.clone(),
                         binding: (rule.width == 8 && opcode & 7 == 3)
@@ -544,7 +557,6 @@ impl Registers {
                     };
                 }
             }
-            Some(access)
         } else {
             match opcode {
                 0x18 => {
@@ -606,15 +618,14 @@ impl Registers {
                         };
                         let branches =
                             bindings::bind(next, dst, step.address, post, source, checkpoint)?;
-                        return Ok((branches, None));
+                        return Ok(branches);
                     }
                     next.gpr[dst] = scalar;
                 }
                 _ if matches!(opcode & 7, 4 | 7) => next.gpr[dst] = scalar,
                 _ => {}
             }
-            None
-        };
-        Ok((vec![Advance::resolved(next, checkpoint)], access))
+        }
+        Ok(vec![Advance::resolved(next, checkpoint)])
     }
 }

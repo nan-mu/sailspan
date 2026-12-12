@@ -158,7 +158,7 @@ struct ObservationTrace {
     records: Vec<LocalRecord>,
     last: Option<Arc<ObservationState>>,
     unknown: Option<usize>,
-    memory: Option<Value>,
+    access: Option<BoundAccess>,
     lookup_hit: Option<bool>,
 }
 
@@ -532,6 +532,7 @@ impl<'a> Evaluator<'a, '_> {
             }
             None => None,
         };
+        let operands = prepared.as_ref().map(|(_, step)| step);
         let prefix = fresh_domains::sat_prefix(&input.state.checkpoint);
         let mut observation_prefixes = ObservationPrefixes::default();
         let arguments = [bv(self.isa, 8), bv(word, 64), bv(extra, 64)];
@@ -551,6 +552,7 @@ impl<'a> Evaluator<'a, '_> {
             let trace = if let Some((exit, checkpoints)) = formal {
                 self.record_observations(
                     (address, location),
+                    operands,
                     &input.state,
                     exit,
                     checkpoints,
@@ -563,6 +565,7 @@ impl<'a> Evaluator<'a, '_> {
             let fail = |detail, checkpoint: Checkpoint<B129>, state: &MachineState<'a>| {
                 let mut output = fail(detail, checkpoint.clone(), state);
                 output.records = trace.records.clone();
+                output.accesses.extend(trace.access.iter().cloned());
                 if formal.is_some()
                     && let Transfer::Unresolved { prefix, .. } = &mut output.transfer
                 {
@@ -718,34 +721,27 @@ impl<'a> Evaluator<'a, '_> {
                 };
                 (Vec::new(), Vec::new(), status != 0, fault)
             };
-            let (branches, access) = match &prepared {
+            let branches = match &prepared {
                 Some((provenance, prepared)) if fault.is_none() => {
                     match provenance.advance(
                         prepared,
                         self.shared,
                         &input.state.frame,
                         &frame,
-                        location,
-                        trace.memory.as_ref(),
+                        trace.access.as_ref(),
                         trace.lookup_hit,
                         &checkpoint,
                     ) {
-                        Ok((branches, access)) => (
-                            branches
-                                .into_iter()
-                                .map(|branch| {
-                                    (branch.checkpoint, Some(branch.registers), branch.unresolved)
-                                })
-                                .collect::<Vec<_>>(),
-                            access,
-                        ),
+                        Ok(branches) => branches
+                            .into_iter()
+                            .map(|branch| {
+                                (branch.checkpoint, Some(branch.registers), branch.unresolved)
+                            })
+                            .collect::<Vec<_>>(),
                         Err(detail) => return fail(detail, checkpoint, &input.state),
                     }
                 }
-                _ => (
-                    vec![(checkpoint, input.state.provenance.clone(), None)],
-                    None,
-                ),
+                _ => vec![(checkpoint, input.state.provenance.clone(), None)],
             };
             let mut results = Vec::with_capacity(branches.len());
             let mut last_frame = Some(frame);
@@ -800,7 +796,7 @@ impl<'a> Evaluator<'a, '_> {
                     observations: observations.clone(),
                     records: trace.records.clone(),
                     helper_calls: helper_calls.clone(),
-                    accesses: access.iter().cloned().collect(),
+                    accesses: trace.access.iter().cloned().collect(),
                     factors: Vec::new(),
                     attempted_factor: None,
                     consumed_steps: 1,
@@ -876,6 +872,7 @@ impl<'a> Evaluator<'a, '_> {
             for native in &case.exits {
                 let trace = self.record_observations(
                     (address, location),
+                    operands,
                     &input.state,
                     native,
                     &checkpoints,
@@ -902,6 +899,7 @@ impl<'a> Evaluator<'a, '_> {
                         *prefix = Some(Box::new(last.state.clone()));
                     }
                     output.records = trace.records;
+                    output.accesses.extend(trace.access);
                     exits.push(output);
                 }
             }
@@ -935,6 +933,7 @@ impl<'a> Evaluator<'a, '_> {
     fn record_observations(
         &self,
         (pc, location): (u64, u64),
+        operands: Option<&super::ebpf::Prepared>,
         input: &MachineState<'a>,
         exit: &native::NativeExit,
         checkpoints: &native::PrefixCheckpoints,
@@ -954,13 +953,41 @@ impl<'a> Evaluator<'a, '_> {
                 .first()
                 .ok_or("missing native action at checkpoint")?;
             let candidate = marker.observation.map(|index| &exit.candidates[index]);
-            if marker.key.is_some() {
-                trace.memory = Some(value.clone());
+            let identity = std::ptr::from_ref(event);
+            let status = if known_sat
+                || shared.keys.contains_key(&identity)
+                || shared.observations.contains_key(&identity)
+            {
+                SmtResult::Sat
+            } else {
+                let ctx = smt::Context::new(smt::Config::new());
+                let mut solver = Solver::from_checkpoint(&ctx, checkpoint.clone());
+                solver.check_sat(SourceLoc::unknown())
+            };
+            if status == SmtResult::Unsat {
+                break;
+            }
+            if status == SmtResult::Sat && marker.key.is_some() {
+                let offset = events
+                    .iter()
+                    .find_map(|&event| match event {
+                        Event::WriteReg(register, path, value)
+                            if *register == offset_reg && path.is_empty() =>
+                        {
+                            Some(value)
+                        }
+                        _ => None,
+                    })
+                    .ok_or("native request lacks its Sail offset")?;
+                trace.access = Some(
+                    operands
+                        .ok_or("unbound request")?
+                        .bind_access(location, offset, value)?,
+                );
             }
             if let Some(hit) = marker.hit {
                 trace.lookup_hit = Some(hit);
             }
-            let identity = std::ptr::from_ref(event);
             if let Some(projection) = shared.keys.get(&identity) {
                 helper_read = Some(projection.read.clone());
                 trace.last = Some(Arc::clone(&projection.snapshot));
@@ -982,16 +1009,6 @@ impl<'a> Evaluator<'a, '_> {
                 continue;
             }
 
-            let status = if known_sat {
-                SmtResult::Sat
-            } else {
-                let ctx = smt::Context::new(smt::Config::new());
-                let mut solver = Solver::from_checkpoint(&ctx, checkpoint.clone());
-                solver.check_sat(SourceLoc::unknown())
-            };
-            if status == SmtResult::Unsat {
-                break;
-            }
             let snapshot = Arc::new(ObservationState {
                 checkpoint: checkpoint.clone(),
                 state: self.relation_state(input, &events),
@@ -1004,34 +1021,7 @@ impl<'a> Evaluator<'a, '_> {
             let key = marker
                 .key
                 .as_ref()
-                .map(|key| -> Result<MemoryKey, String> {
-                    let object = match &key.object {
-                        LogicalObject::MapValue { id, .. } => LogicalObject::MapValue {
-                            id: *id,
-                            business_key: reg(&input.frame, name(self.shared, "xdp_ebpf_map_key")?)
-                                .ok_or("map value lacks a captured business key")?
-                                .clone(),
-                        },
-                        object => object.clone(),
-                    };
-                    Ok(MemoryKey {
-                        object,
-                        start: events
-                            .iter()
-                            .find_map(|&event| match event {
-                                Event::WriteReg(register, path, value)
-                                    if *register == offset_reg && path.is_empty() =>
-                                {
-                                    Some(value)
-                                }
-                                _ => None,
-                            })
-                            .ok_or("bound observation lacks its Sail offset")?
-                            .clone(),
-                        width: key.width,
-                    })
-                })
-                .transpose()?;
+                .and_then(|_| trace.access.as_ref()?.memory_key());
             if marker.helper_key {
                 let read = super::helper::HelperRead {
                     key: key.clone().ok_or("helper key marker lacks its interval")?,
