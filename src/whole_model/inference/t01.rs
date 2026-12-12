@@ -71,7 +71,6 @@ fn compiled() -> (LocalProgram, Markers) {
         },
     )
     .unwrap()
-    .0
 }
 
 fn hand_parts(image: &Image) -> (BTreeMap<Address, Source>, BTreeMap<Address, Migration>) {

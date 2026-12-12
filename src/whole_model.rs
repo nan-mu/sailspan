@@ -382,7 +382,7 @@ fn execute_inner(
         .map(|(capture, _)| capture);
     }
     let image = checked_image(machine, binding, limits, layout)?;
-    let (mut capture, pins) = with_initial(
+    let mut capture = with_initial(
         ir,
         &image,
         binding,
@@ -411,7 +411,7 @@ fn execute_inner(
             local::compose(shared, &image, limits, inputs, configuration, state)
         },
     )?;
-    bind_pins(&mut capture.execution, pins);
+    bind_pins(&mut capture.execution, limits, concrete);
     Ok(capture)
 }
 
@@ -444,7 +444,7 @@ fn execute_typed_recording(
             ));
         }
         let image = checked_image(machine, binding, limits, layout)?;
-        let ((mut capture, accesses), pins) = with_initial(
+        let (mut capture, accesses) = with_initial(
             ebpf::IR,
             &image,
             binding,
@@ -466,30 +466,54 @@ fn execute_typed_recording(
                 )
             },
         )?;
-        bind_pins(&mut capture.execution, pins);
+        bind_pins(&mut capture.execution, limits, concrete);
         Ok((capture, accesses))
     })
     .map_err(panic_detail)?
 }
 
-fn bind_pins(execution: &mut Execution, pins: Pins) {
-    let (pinned_inputs, pinned_declarations, pinned_conditions) = pins;
-    if !pinned_inputs.is_empty() {
-        let relations = execution
-            .paths
-            .iter_mut()
-            .map(|path| &mut path.relation)
-            .chain(
-                execution
-                    .obligations
-                    .iter_mut()
-                    .filter_map(|path| path.relation.as_mut()),
-            );
-        for relation in relations {
-            relation.smtlib.push_str(&pinned_declarations);
-            relation.predicate = format!("(and {}{pinned_conditions})", relation.predicate);
-            relation.inputs.extend(pinned_inputs.clone());
+fn bind_pins(execution: &mut Execution, limits: &Limits, concrete: Option<&BTreeMap<String, u64>>) {
+    let Some(pins) = concrete.filter(|pins| !pins.is_empty()) else {
+        return;
+    };
+    let mut pinned_conditions = String::new();
+    let mut pinned_declarations = String::new();
+    let mut pinned_inputs = BTreeMap::new();
+    for (index, input) in inputs(limits).into_iter().enumerate() {
+        if let Some(&value) = pins.get(&input.name) {
+            // Carry bindings in the exported path condition. The executor reads
+            // their literals and needs no solver declarations for these inputs.
+            let symbol = format!("pinned_{index}");
+            writeln!(
+                pinned_declarations,
+                "(declare-const {symbol} (_ BitVec {}))",
+                input.width
+            )
+            .unwrap();
+            write!(
+                pinned_conditions,
+                " (= {symbol} (_ bv{value} {}))",
+                input.width
+            )
+            .unwrap();
+            pinned_inputs.insert(input.name, symbol);
         }
+    }
+
+    let relations = execution
+        .paths
+        .iter_mut()
+        .map(|path| &mut path.relation)
+        .chain(
+            execution
+                .obligations
+                .iter_mut()
+                .filter_map(|path| path.relation.as_mut()),
+        );
+    for relation in relations {
+        relation.smtlib.push_str(&pinned_declarations);
+        relation.predicate = format!("(and {}{pinned_conditions})", relation.predicate);
+        relation.inputs.extend(pinned_inputs.clone());
     }
 }
 
@@ -502,8 +526,6 @@ fn checked_image(
     validate_binding(binding, limits, machine.len())?;
     image::Image::load_with_layout(machine, binding, layout, limits.map.as_ref())
 }
-
-type Pins = (BTreeMap<String, String>, String, String);
 
 #[derive(Clone, Copy)]
 enum InitialMode {
@@ -529,7 +551,7 @@ fn with_initial<T>(
         Name,
         local::MachineState<'ir>,
     ) -> Result<T, String>,
-) -> Result<(T, Pins), String> {
+) -> Result<T, String> {
     let array_packet = matches!(mode, InitialMode::Ranked | InitialMode::RankedJit);
     if array_packet && concrete.is_some() {
         return Err("the ranked packet array requires unpinned inputs".into());
@@ -603,10 +625,7 @@ fn with_initial<T>(
         inputs(limits)
     };
     let pinned = |key: &str| concrete.and_then(|values| values.get(key)).copied();
-    let mut pinned_conditions = String::new();
-    let mut pinned_declarations = String::new();
-    let mut pinned_inputs = BTreeMap::new();
-    for (index, input) in input_layout.iter().enumerate() {
+    for input in &input_layout {
         if let Some(value) = pinned(&input.name) {
             if input.width < 64 && value >= 1u64 << input.width {
                 return Err(format!(
@@ -614,28 +633,12 @@ fn with_initial<T>(
                     input.name
                 ));
             }
-            // Carry bindings in the exported path condition. The executor reads
-            // their literals and needs no solver declarations for these inputs.
-            let symbol = format!("pinned_{index}");
-            writeln!(
-                pinned_declarations,
-                "(declare-const {symbol} (_ BitVec {}))",
-                input.width
-            )
-            .unwrap();
-            write!(
-                pinned_conditions,
-                " (= {symbol} (_ bv{value} {}))",
-                input.width
-            )
-            .unwrap();
-            pinned_inputs.insert(input.name.clone(), symbol);
         } else {
             let var = solver.declare_const(Ty::BitVec(input.width), SourceLoc::unknown());
             shared_inputs.insert(input.name.clone(), var);
         }
     }
-    if concrete.is_some_and(|values| pinned_inputs.len() != values.len()) {
+    if concrete.is_some_and(|values| input_layout.len() - shared_inputs.len() != values.len()) {
         return Err("unknown pinned logical input".into());
     }
     let value = |key: &str| match pinned(key) {
@@ -859,17 +862,13 @@ fn with_initial<T>(
         frame = state;
         checkpoint = next;
     }
-    let result = run(
+    run(
         shared,
         &shared_inputs,
         isa,
         pc,
         local::MachineState::new(frame, checkpoint),
-    )?;
-    Ok((
-        result,
-        (pinned_inputs, pinned_declarations, pinned_conditions),
-    ))
+    )
 }
 
 fn reg<'a>(frame: &'a Frame<'_>, register: Name) -> Option<&'a Value> {

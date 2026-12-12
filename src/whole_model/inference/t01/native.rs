@@ -147,7 +147,6 @@ fn sail_slots() -> Slots {
         },
     )
     .unwrap()
-    .0
 }
 
 fn operand(field: Field, slot: Slot) -> InputOperand {

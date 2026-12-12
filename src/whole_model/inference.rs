@@ -710,7 +710,7 @@ fn analyze_linked(
     limits: &Limits,
     pins: Option<&BTreeMap<String, u64>>,
 ) -> Result<Forest, String> {
-    let (forest, _) = with_initial(
+    with_initial(
         ebpf::IR,
         image,
         binding,
@@ -722,8 +722,7 @@ fn analyze_linked(
                 None, graph, image, binding, limits, pins, shared, original, isa, pc, state,
             )
         },
-    )?;
-    Ok(forest)
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -324,7 +324,6 @@ pub fn analyze(
                 expand(&engine, state.frame, checkpoint, pins)
             },
         )
-        .map(|(forest, _)| forest)
     })
     .map_err(panic_detail)?
 }

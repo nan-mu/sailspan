@@ -77,7 +77,6 @@ fn compare(machine: &[u8], limits: Limits) -> (CapturedExecution, Keys) {
             },
         )
         .unwrap()
-        .0
     };
     let (full, original, _) = run(false);
     let (lazy, actual, keys) = run(true);
