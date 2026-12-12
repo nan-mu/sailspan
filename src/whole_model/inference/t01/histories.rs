@@ -321,30 +321,7 @@ fn check_binding(input: &InputRelation, output: &OutputRelation, label: &str) {
     for (id, term) in &output.p {
         assert_eq!(term, defs[id], "{label} definition of {id}");
     }
-    fn trace(g: &GlobalRelation) -> Vec<&Event<B129>> {
-        fresh_domains::sat_prefix(g.checkpoint())
-    }
-    let before = trace(&input.global);
-    let after = trace(&output.global);
-    fn smt(event: &Event<B129>) -> Option<&Def> {
-        match event {
-            Event::Smt(d, ..) => Some(d),
-            _ => None,
-        }
-    }
-    let expected = before
-        .into_iter()
-        .rev()
-        .filter_map(smt)
-        .chain(&output.definitions);
-    let mut actual = after.into_iter().rev().filter_map(smt);
-    for def in expected {
-        assert!(
-            actual.next().is_some_and(|d| same_def(d, def)),
-            "{label} lost definition or guard {def:?}"
-        );
-    }
-    assert!(actual.next().is_none(), "{label} extra definitions");
+    check_prefix(&output.global, &input.global, &output.definitions, label);
     assert!(
         output
             .definitions
@@ -358,8 +335,40 @@ fn check_binding(input: &InputRelation, output: &OutputRelation, label: &str) {
     );
 }
 
+fn smt_prefix(g: &GlobalRelation) -> impl Iterator<Item = &Def> {
+    fresh_domains::sat_prefix(g.checkpoint())
+        .into_iter()
+        .rev()
+        .filter_map(|event| match event {
+            Event::Smt(def, ..) => Some(def),
+            _ => None,
+        })
+}
+
+// The same guards and local delta can hide a different inherited definition.
+// Compare the entire typed prefix, allowing only this step's own extension.
+fn check_prefix(actual: &GlobalRelation, base: &GlobalRelation, delta: &[Def], label: &str) {
+    let mut actual = smt_prefix(actual);
+    for (i, expected) in smt_prefix(base).chain(delta).enumerate() {
+        let got = actual.next();
+        assert!(
+            got.is_some_and(|d| same_def(d, expected)),
+            "{label} SMT prefix at {i}: expected {expected:?}, got {got:?}"
+        );
+    }
+    assert!(
+        actual.next().is_none(),
+        "{label} extra SMT definition or guard"
+    );
+}
+
+fn same_version(a: &GlobalRelation, b: &GlobalRelation, label: &str) {
+    same_global(a, b, label);
+    check_prefix(a, b, &[], label);
+}
+
 fn same_input(a: &InputRelation, b: &InputRelation, label: &str) {
-    same_global(&a.global, &b.global, label);
+    same_version(&a.global, &b.global, label);
     assert_eq!(a.i, b.i, "{label} input symbols");
     assert_eq!(a.mapping, b.mapping, "{label} input scope");
     assert!(a.operands.keys().eq(b.operands.keys()), "{label} operands");
@@ -389,7 +398,7 @@ fn same_input(a: &InputRelation, b: &InputRelation, label: &str) {
 }
 
 fn same_output(a: &OutputRelation, b: &OutputRelation, label: &str) {
-    same_global(&a.global, &b.global, label);
+    same_version(&a.global, &b.global, label);
     assert_eq!(a.mapping, b.mapping, "{label} output scope");
     assert_eq!(a.o, b.o, "{label} outputs");
     assert_eq!(a.p, b.p, "{label} expressions");
@@ -406,14 +415,32 @@ fn same_output(a: &OutputRelation, b: &OutputRelation, label: &str) {
 }
 
 // Compare the entire ordered prefix, including repeated visits to W.
-fn same_history(mut a: Option<&MigrationStep>, mut b: Option<&MigrationStep>, label: &str) {
-    while let (Some(x), Some(y)) = (a, b) {
-        assert_eq!((x.edge, x.factor), (y.edge, y.factor), "{label} migration");
-        same_input(&x.input, &y.input, label);
-        same_output(&x.output, &y.output, label);
+fn same_history(
+    program: &LocalProgram,
+    path: &[usize],
+    mut a: Option<&MigrationStep>,
+    mut b: Option<&MigrationStep>,
+    label: &str,
+) {
+    for (i, pair) in path.windows(2).enumerate().rev() {
+        let edge = direction(pair[0], pair[1]);
+        let label = format!(
+            "{label} step {} slot {} {:?}",
+            i + 1,
+            edge.source / 8,
+            edge.arm
+        );
+        let (Some(x), Some(y)) = (a, b) else {
+            panic!("{label} missing migration")
+        };
+        native::check_migration(program, x, edge, &label);
+        native::check_migration(program, y, edge, &label);
+        assert_eq!(x.factor, y.factor, "{label} migration choice");
+        same_input(&x.input, &y.input, &label);
+        same_output(&x.output, &y.output, &label);
         (a, b) = (x.previous.as_deref(), y.previous.as_deref());
     }
-    assert!(a.is_none() && b.is_none(), "{label} migration count");
+    assert!(a.is_none() && b.is_none(), "{label} extra migration");
 }
 
 fn check_forest(f: &Forest, stop: Option<u64>) {
@@ -475,6 +502,8 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
             assert_eq!(a.predecessor, Some(previous.arrival));
             let m = case.migrations.as_deref().unwrap();
             same_history(
+                &f.program,
+                prior,
                 m.previous.as_deref(),
                 previous.migrations.as_deref(),
                 &label,
@@ -483,8 +512,8 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                 m.edge,
                 direction(*prior.last().unwrap(), path[path.len() - 1])
             );
-            same_global(&m.input.global, &previous.output.global, &label);
-            same_global(g, &m.output.global, &label);
+            same_version(&m.input.global, &previous.output.global, &label);
+            same_version(g, &m.output.global, &label);
             check_binding(&m.input, &m.output, &label);
             let reads: &[usize] = match m.edge.source / 8 {
                 3 => &[7],
@@ -513,7 +542,7 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
             );
         } else {
             assert_eq!(path, [0]);
-            same_global(entry, g, &label);
+            same_version(entry, g, &label);
             assert!(case.migrations.is_none());
         }
         prove(g, &path, before, state(g, prior, before));
@@ -526,6 +555,8 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
             );
             same_input(&node.input, &case.input, &label);
             same_history(
+                &f.program,
+                &path,
                 node.migrations.as_deref(),
                 case.migrations.as_deref(),
                 &label,
@@ -540,8 +571,9 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                 assert!(f.instances[p.predecessor].successors.contains(&i));
                 let step = case.migrations.as_ref().unwrap();
                 assert_eq!(p.edge, step.edge);
-                same_input(&p.input, &step.input, &label);
-                same_output(&p.output, &step.output, &label);
+                let incoming = format!("{label} Incoming at slot {}", p.edge.source / 8);
+                same_input(&p.input, &step.input, &format!("{incoming} input"));
+                same_output(&p.output, &step.output, &format!("{incoming} output"));
             }
             let actual = node
                 .observations
@@ -702,6 +734,8 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
         assert_eq!((node.arrival, node.source), (a, pc(4)));
         assert!(!node.terminated && node.successors.is_empty());
         same_history(
+            &f.program,
+            &[0, 4],
             pending.migrations.as_deref(),
             node.migrations.as_deref(),
             "#69 pending",
@@ -710,7 +744,7 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
         assert_eq!(migration.edge, direction(0, 4));
         assert!(migration.previous.is_none());
         let g = &pending.condition.global;
-        same_global(g, &node.output.global, "#69 after A");
+        same_version(g, &node.output.global, "#69 after A");
         prove(g, &[0, 4], None, state(g, &[0, 4], None));
     }
 }

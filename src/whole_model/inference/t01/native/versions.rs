@@ -75,53 +75,23 @@ fn migration(forest: &Forest, slots: &Slots, node: &Instance, label: &str) {
         return;
     };
     let prior = &forest.instances[incoming.predecessor];
-    let slot = match prior.source / 8 {
-        0 => 3,
-        4 => 9,
-        10 => 12,
-        15 => 17,
-        18 => 20,
-        21 => 27,
-        31 => 34,
-        13 | 28 | 35 => {
-            same_global(&prior.output.global, &node.input.global, label);
-            return;
-        }
-        _ => panic!("#94 {label} invalid predecessor"),
-    };
+    let edge = oracle::direction((prior.source / 8) as usize, (node.source / 8) as usize);
+    let slot = (edge.source / 8) as usize;
     let step = node.migrations.as_ref().unwrap();
-    let choice = step.factor.unwrap();
-    assert_eq!(
-        (choice.pc, choice.case),
-        (pc(slot), 0),
-        "#94 {label} migration"
+    assert_eq!(step.edge, incoming.edge, "#94 {label} incoming edge");
+    assert_eq!(step.edge.target, Some(node.source), "#94 {label} successor");
+    check_migration(
+        &forest.program,
+        step,
+        edge,
+        &format!("#94 {label} slot {slot}"),
     );
-    assert_eq!(step.edge, incoming.edge, "#94 {label} edge");
+    if edge.arm == Arm::Sequential {
+        same_global(&prior.output.global, &node.input.global, label);
+        return;
+    }
     same_global(&prior.output.global, &step.input.global, label);
     same_global(&node.input.global, &step.output.global, label);
-    let relation = forest.program.migrations[&pc(slot)]
-        .relation
-        .as_ref()
-        .unwrap();
-    let expected = &relation.cases[&choice.case];
-    let case = &step.relation.as_ref().unwrap().cases[&choice.case];
-    assert_eq!(case.inputs, expected.inputs, "#94 {label} migration inputs");
-    let e = &case.exits[choice.exit];
-    same_exit(e, &expected.exits[choice.exit], label);
-    assert!(
-        e.fault.is_none() && e.disposition == Some(0),
-        "#94 {label} migration did not retire"
-    );
-    assert_eq!(e.target, Some(node.source), "#94 {label} successor");
-    assert_eq!(
-        e.taken,
-        match step.edge.arm {
-            Arm::Taken => Some(true),
-            Arm::Fallthrough => Some(false),
-            Arm::Jump => None,
-            _ => panic!("#94 {label} direction"),
-        }
-    );
     let row = source_row(slot, false);
     for &field in row.reads {
         entry(&step.input, field, slots, label);
