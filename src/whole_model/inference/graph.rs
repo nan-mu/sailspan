@@ -104,6 +104,15 @@ pub struct Candidate {
     pub finish: bool,
 }
 
+/// Decoded straight-line segments and independent control steps. No reachability
+/// or reverse edges are needed to compile their native relations.
+#[derive(Debug, Serialize)]
+pub struct SourceNodes {
+    pub entry: Address,
+    pub sources: BTreeMap<Address, Source>,
+    pub migrations: BTreeMap<Address, Migration>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct SourceGraph {
     pub entry: Address,
@@ -153,8 +162,8 @@ fn flow(pc: Address, word: u64) -> Flow {
     }
 }
 
-impl SourceGraph {
-    pub(super) fn build(image: &Image) -> Self {
+impl SourceNodes {
+    pub(super) fn decode(image: &Image) -> Self {
         let mut leaders = BTreeSet::from([image.entry]);
         let mut flows = BTreeMap::new();
         let mut previous_next = None;
@@ -260,7 +269,22 @@ impl SourceGraph {
                 },
             );
         }
-        Self::from_parts(image.entry, sources, migrations)
+        Self {
+            entry: image.entry,
+            sources,
+            migrations,
+        }
+    }
+
+    /// Build reverse edges and base tasks without executing instructions.
+    pub fn into_graph(self) -> SourceGraph {
+        SourceGraph::from_parts(self.entry, self.sources, self.migrations)
+    }
+}
+
+impl SourceGraph {
+    pub(super) fn build(image: &Image) -> Self {
+        SourceNodes::decode(image).into_graph()
     }
 
     pub(super) fn from_parts(

@@ -42,7 +42,7 @@ pub use super::native::{
 pub use crate::whole_model::helper::{HelperRead, HelperSnapshot};
 pub use graph::{
     Address, Arm, BaseTask, Candidate, Edge, Migration, SailInstruction, SailInterface, Source,
-    SourceGraph,
+    SourceGraph, SourceNodes,
 };
 use relations::Definitions;
 pub(super) use relations::Entities;
@@ -57,9 +57,16 @@ type Evaluator<'a, 'b> = super::Evaluator<'a, 'b, Option<[isla_lib::ir::Name; 2]
 pub type InstanceId = usize;
 pub type ArrivalId = usize;
 
+/// A single program's inference result. All references resolve in this forest.
 pub struct Inference {
     pub graph: SourceGraph,
     pub forest: Forest,
+    /// One tree per observed instruction, intra-instruction ordinal and kind.
+    pub trees: BTreeMap<ObservationKey, ObservationTree>,
+    /// Indices into Forest::pending, even when no observation was confirmed.
+    pub pending: Vec<usize>,
+    /// Terminal faults retain their own instance output and symbolic fields.
+    pub faults: Vec<InstanceId>,
 }
 
 #[derive(Default)]
@@ -132,6 +139,8 @@ pub struct MigrationStep {
 /// Fixed Sail operands and their compiled relation, where available.
 pub struct LocalStep {
     pub instruction: SailInstruction,
+    /// Link or decode failure, including at instructions never reached.
+    pub unresolved: Option<String>,
     pub relation: Option<Arc<NativeRelation>>,
     pub operands: OperandInterface,
 }
@@ -390,8 +399,18 @@ impl LocalStep {
 }
 
 impl LocalProgram {
+    #[cfg(test)]
     fn compile<'a>(
         graph: &SourceGraph,
+        evaluator: &Evaluator<'a, '_>,
+        frame: &Frame<'a>,
+    ) -> Result<Self, String> {
+        Self::compile_parts(&graph.sources, &graph.migrations, evaluator, frame)
+    }
+
+    fn compile_parts<'a>(
+        sources: &BTreeMap<Address, Source>,
+        migrations: &BTreeMap<Address, Migration>,
         evaluator: &Evaluator<'a, '_>,
         frame: &Frame<'a>,
     ) -> Result<Self, String> {
@@ -400,7 +419,8 @@ impl LocalProgram {
                 pc, word, extra, ..
             } = instruction;
             let selector = ebpf::AccessRule::decode(word);
-            let relation = if evaluator.image.instructions[&pc].unresolved.is_none() {
+            let unresolved = evaluator.image.instructions[&pc].unresolved.clone();
+            let relation = if unresolved.is_none() {
                 Some(NativeRelation::compile(
                     evaluator.shared,
                     frame,
@@ -417,12 +437,12 @@ impl LocalProgram {
                 OperandInterface::instruction(instruction, selector, relation.as_deref());
             Ok(LocalStep {
                 instruction,
+                unresolved,
                 relation,
                 operands,
             })
         };
-        let sources = graph
-            .sources
+        let sources = sources
             .iter()
             .map(|(&entry, source)| {
                 let factors = source
@@ -442,8 +462,7 @@ impl LocalProgram {
                 ))
             })
             .collect::<Result<_, String>>()?;
-        let migrations = graph
-            .migrations
+        let migrations = migrations
             .iter()
             .map(|(&pc, migration)| Ok((pc, compile(&migration.instruction)?)))
             .collect::<Result<_, String>>()?;
@@ -524,18 +543,18 @@ pub struct ObservationCase<'a> {
     pub helper_keys: &'a [HelperKeyProjection],
 }
 
-#[derive(PartialEq, Eq, Hash)]
-struct ObservationSite {
-    arrival: ArrivalId,
-    pc: Address,
-    ordinal: usize,
-    kind: &'static str,
+/// A static observation in the linked program. Distinct arrivals at the
+/// same site become leaves of one tree, with symbolic cases below each leaf.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub struct ObservationKey {
+    pub pc: Address,
+    pub ordinal: usize,
+    pub kind: &'static str,
 }
 
 impl Occurrence {
-    fn site(&self, arrival: ArrivalId) -> ObservationSite {
-        ObservationSite {
-            arrival,
+    pub fn observation_key(&self) -> ObservationKey {
+        ObservationKey {
             pc: self.pc,
             ordinal: self.ordinal,
             kind: self.event.kind,
@@ -568,7 +587,7 @@ impl Forest {
     pub fn occurrence_cases(&self, leaf: ObservationRef) -> Option<Vec<ObservationCase<'_>>> {
         let leaf = self.occurrence(leaf)?;
         let arrival = self.instances[leaf.reference.instance].arrival;
-        let site = leaf.site(arrival);
+        let site = leaf.observation_key();
         let mut cases = Vec::new();
         for &id in self.arrivals[arrival]
             .cases
@@ -577,17 +596,23 @@ impl Forest {
         {
             for occurrence in &self.instances[id].observations {
                 let reference = occurrence.reference;
-                if id == reference.instance && occurrence.site(arrival) == site {
-                    cases.push(ObservationCase {
-                        occurrence,
-                        history: self.history(reference)?,
-                        migrations: self.migration_history(reference)?,
-                        helper_keys: self.helper_key_projections(reference),
-                    });
+                if id == reference.instance && occurrence.observation_key() == site {
+                    cases.push(self.observation_case(reference)?);
                 }
             }
         }
         Some(cases)
+    }
+
+    /// Resolve one of the references in [ObservationTree::matching_cases]
+    /// at its own cutoff, without selecting other results of the arrival.
+    pub fn observation_case(&self, reference: ObservationRef) -> Option<ObservationCase<'_>> {
+        Some(ObservationCase {
+            occurrence: self.occurrence(reference)?,
+            history: self.history(reference)?,
+            migrations: self.migration_history(reference)?,
+            helper_keys: self.helper_key_projections(reference),
+        })
     }
 
     pub fn migration_history(&self, leaf: ObservationRef) -> Option<Vec<&MigrationStep>> {
@@ -610,20 +635,43 @@ impl Forest {
         &self,
         mut select: impl FnMut(&Instance, &Occurrence) -> bool,
     ) -> ObservationTree {
-        let mut tree = ObservationTree {
+        self.collect_trees(|node, event| select(node, event).then_some(()))
+            .remove(&())
+            .unwrap_or_else(|| self.empty_tree())
+    }
+
+    /// Build all input trees in one scan of the sealed forest. A shared
+    /// event appears only at its canonical slot, even if later exits copy it.
+    pub fn input_trees(&self) -> BTreeMap<ObservationKey, ObservationTree> {
+        self.collect_trees(|_, event| Some(event.observation_key()))
+    }
+
+    fn empty_tree(&self) -> ObservationTree {
+        ObservationTree {
             arrivals: BTreeSet::new(),
             instances: BTreeSet::new(),
             leaves: Vec::new(),
             cases: Vec::new(),
             pending: (0..self.pending.len()).collect(),
-        };
+        }
+    }
+
+    fn collect_trees<K: Ord>(
+        &self,
+        mut select: impl FnMut(&Instance, &Occurrence) -> Option<K>,
+    ) -> BTreeMap<K, ObservationTree> {
+        let mut trees = BTreeMap::new();
         let mut selected = HashMap::<_, usize>::new();
         for (id, instance) in self.instances.iter().enumerate() {
             for native in &instance.observations {
-                if id != native.reference.instance || !select(instance, native) {
+                if id != native.reference.instance {
                     continue;
                 }
-                match selected.entry(native.site(instance.arrival)) {
+                let Some(key) = select(instance, native) else {
+                    continue;
+                };
+                let tree = trees.entry(key).or_insert_with(|| self.empty_tree());
+                match selected.entry((instance.arrival, native.observation_key())) {
                     Entry::Occupied(existing) => {
                         tree.cases[*existing.get()].push(native.reference);
                     }
@@ -633,7 +681,7 @@ impl Forest {
                         tree.cases.push(vec![native.reference]);
                     }
                 }
-                let mut current = Some(native.reference.instance);
+                let mut current = Some(id);
                 while let Some(id) = current {
                     if !tree.instances.insert(id) {
                         break;
@@ -646,7 +694,7 @@ impl Forest {
                 }
             }
         }
-        tree
+        trees
     }
 
     pub fn history(&self, leaf: ObservationRef) -> Option<Vec<ObservationRef>> {
@@ -674,83 +722,11 @@ pub fn source_graph(machine: &[u8]) -> Result<SourceGraph, String> {
     Ok(SourceGraph::build(&image))
 }
 
-/// Analyze a linked eBPF object with the same typed Sail ABI as execute_xdp.
-pub fn analyze_xdp(
-    machine: &[u8],
-    limits: &Limits,
-    pins: Option<&BTreeMap<String, u64>>,
-) -> Result<Inference, String> {
-    std::panic::catch_unwind(|| {
-        let (binding, limits, image) = load(machine, limits)?;
-        let graph = SourceGraph::build(&image);
-        let forest = analyze_linked(&graph, &image, &binding, &limits, pins)?;
-        Ok(Inference { graph, forest })
-    })
-    .map_err(panic_detail)?
-}
-
-fn analyze_linked(
-    graph: &SourceGraph,
-    image: &Image,
-    binding: &Binding,
-    limits: &Limits,
-    pins: Option<&BTreeMap<String, u64>>,
-) -> Result<Forest, String> {
-    let (forest, _) = with_initial(
-        ebpf::IR,
-        image,
-        binding,
-        limits,
-        pins,
-        InitialMode::VectorBranches,
-        |shared, original, isa, pc, state| {
-            from_entry(
-                graph, image, binding, limits, pins, shared, original, isa, pc, state,
-            )
-        },
-    )?;
-    Ok(forest)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn from_entry<'a>(
-    graph: &SourceGraph,
-    image: &Image,
-    binding: &Binding,
-    limits: &Limits,
-    pins: Option<&BTreeMap<String, u64>>,
-    shared: &State<'a>,
-    original: &crate::relation::Inputs,
-    isa: u64,
-    pc: isla_lib::ir::Name,
-    mut state: MachineState<'a>,
-) -> Result<Forest, String> {
-    let logical_inputs = inputs(limits);
-    let original = logical_inputs
-        .iter()
-        .map(|input| {
-            let value = pins
-                .and_then(|pins| pins.get(&input.name))
-                .map(|&value| bv(value, input.width))
-                .unwrap_or_else(|| Value::Symbolic(original[&input.name]));
-            (input.name.clone(), value)
-        })
-        .collect();
-    state.provenance = Some(ebpf::Registers::entry(image, binding, limits.map.as_ref()));
-    let entities = Entities::new(shared, graph.interface)?;
-    let evaluator = Evaluator {
-        shared,
-        image,
-        isa,
-        pc,
-        events: None,
-        packet: None,
-        inference_interface: Some(&entities),
-        task: TaskState::new().with_zero_announce_exit(false),
-        remaining_expansions: limits.max_paths,
-    };
-    evaluate(graph, &entities, evaluator, state, original, limits)
-}
+#[path = "inference/pipeline.rs"]
+mod pipeline;
+#[cfg(test)]
+use pipeline::analyze_linked;
+pub use pipeline::{ForwardInference, XdpPlan, XdpSources, analyze_xdp, with_xdp_sources};
 
 #[path = "inference/export.rs"]
 mod export;
@@ -1096,14 +1072,18 @@ fn bind_exit<'a>(
     })
 }
 
-fn evaluate<'a>(
+fn evaluate(
     graph: &SourceGraph,
-    entities: &Entities,
-    mut evaluator: Evaluator<'a, '_>,
-    initial: MachineState<'a>,
-    original: BTreeMap<String, Value>,
-    limits: &Limits,
+    program: LocalProgram,
+    execution: pipeline::Execution<'_, '_>,
 ) -> Result<Forest, String> {
+    let pipeline::Execution {
+        entities,
+        mut evaluator,
+        initial,
+        original,
+        limits,
+    } = execution;
     let global = Arc::new(GlobalRelation::initial(
         fresh_scope()?,
         original,
@@ -1111,7 +1091,7 @@ fn evaluate<'a>(
         entities,
     ));
     let mut forest = Forest {
-        program: LocalProgram::compile(graph, &evaluator, &initial.frame)?,
+        program,
         entry: Some(Arc::clone(&global)),
         ..Forest::default()
     };

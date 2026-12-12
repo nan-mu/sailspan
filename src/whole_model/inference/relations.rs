@@ -82,12 +82,23 @@ impl GlobalRelation {
         self.check(&native)
     }
 
-    pub fn constraints(&self) -> impl Iterator<Item = &Expression> {
+    /// All native declarations, definitions and assertions from entry to
+    /// this exact prefix, in solver order. Use `symbols` to distinguish
+    /// native names from different scopes when combining two prefixes.
+    pub fn definitions(&self) -> impl Iterator<Item = &Def> {
         let trace = fresh_domains::sat_prefix(&self.checkpoint);
         trace.into_iter().rev().filter_map(|event| match event {
-            Event::Smt(Def::Assert(condition), ..) => Some(condition),
+            Event::Smt(definition, ..) => Some(definition),
             _ => None,
         })
+    }
+
+    pub fn constraints(&self) -> impl Iterator<Item = &Expression> {
+        self.definitions()
+            .filter_map(|definition| match definition {
+                Def::Assert(condition) => Some(condition),
+                _ => None,
+            })
     }
 
     pub fn register_binding(&self, register: usize) -> Option<&super::ebpf::Register> {

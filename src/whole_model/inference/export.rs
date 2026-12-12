@@ -9,8 +9,7 @@ use isla_lib::{
 };
 
 use super::{
-    Binding, BoundAccess, GlobalRelation, Image, Limits, MachineState, SourceGraph, State,
-    from_entry,
+    Binding, BoundAccess, GlobalRelation, Image, Limits, MachineState, State, pipeline::from_entry,
 };
 use crate::{
     equivalence::{CapturedExecution, CompletedPath, Obligation, Path},
@@ -31,9 +30,17 @@ pub(in crate::whole_model) fn capture_linked<'a>(
     state: MachineState<'a>,
     capture_packet: bool,
 ) -> Result<(CapturedExecution, Vec<Vec<BoundAccess>>), String> {
-    let graph = SourceGraph::build(image);
     let forest = from_entry(
-        &graph, image, binding, limits, pins, shared, inputs, isa, pc, state,
+        image,
+        binding,
+        limits,
+        pins,
+        shared,
+        inputs,
+        isa,
+        pc,
+        state,
+        |execution| Ok(execution.compile()?.build_graph().infer()?.forest),
     )?;
     let packet = capture_packet
         .then(|| PacketRegisters::new(shared, limits, inputs, pins))
