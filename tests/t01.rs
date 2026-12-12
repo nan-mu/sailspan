@@ -307,16 +307,21 @@ fn t01_end_to_end() {
                     chain.push(inlet.predecessor);
                 }
                 chain.reverse();
-                for (step, pair) in migrations.iter().zip(chain.windows(2)) {
+                for (i, (step, pair)) in migrations.iter().zip(chain.windows(2)).enumerate() {
+                    let label = format!(
+                        "#64 {id:?} {case:?} step {} slot {}",
+                        i + 1,
+                        step.edge.source / 8
+                    );
                     same_global(
                         &step.input.global,
                         &f.instances[pair[0]].output.global,
-                        "#64 predecessor",
+                        &format!("{label} predecessor"),
                     );
                     same_global(
                         &step.output.global,
                         &f.instances[pair[1]].input.global,
-                        "#64 successor",
+                        &format!("{label} successor"),
                     );
                 }
                 assert_eq!(
