@@ -339,6 +339,17 @@ impl NativeCase {
                 let end = smt::checkpoint(solver);
                 let trace = inference::suffix(&start, &end)?;
                 let taken = crate::model::comparison_taken_in(shared, trace.iter().copied());
+                let invalidated = trace
+                    .iter()
+                    .find_map(|&event| match event {
+                        Event::WriteReg(register, path, value)
+                            if *register == dirty_read && path.is_empty() =>
+                        {
+                            Some(value == &Value::Bool(true))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(false);
                 let mut definitions = Vec::new();
                 let mut registers = BTreeSet::new();
                 let mut written_gprs = BTreeSet::new();
@@ -481,18 +492,6 @@ impl NativeCase {
                 let mut access_failed = false;
                 let mut offset = None;
                 let mut prefix_definitions = 0;
-                let invalidated = events
-                    .iter()
-                    .rev()
-                    .find_map(|&id| match &trace_events[id] {
-                        Event::WriteReg(register, path, value)
-                            if *register == dirty_read && path.is_empty() =>
-                        {
-                            Some(value == &Value::Bool(true))
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or(false);
                 for &id in events.iter().filter(|_| !invalidated) {
                     let Event::WriteReg(register, accessors, payload) = &trace_events[id] else {
                         if matches!(trace_events[id], Event::Smt(..)) {
