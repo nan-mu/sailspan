@@ -8,32 +8,10 @@ use isla_lib::{
     },
     source_loc::SourceLoc,
 };
-use object::{Object, ObjectSection};
 use sailspan::rv32::{Forest, NativeScope};
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-};
-
-pub fn assemble(source: &str) -> Vec<u8> {
-    let mut assembler = Command::new("llvm-mc")
-        .args(["-triple=riscv32", "-mattr=+m,+c", "-filetype=obj"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("install LLVM with the RISC-V target");
-    writeln!(
-        assembler.stdin.take().unwrap(),
-        ".option norelax\n.option norvc\n{source}"
-    )
-    .unwrap();
-    let output = assembler.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let elf = object::File::parse(output.stdout.as_slice()).unwrap();
-    let code = elf.section_by_name(".text").unwrap();
-    assert!(code.relocations().next().is_none());
-    code.data().unwrap().to_vec()
-}
+#[path = "../common/assembly.rs"]
+mod assembly;
+pub use assembly::assemble;
 
 pub fn term(value: &Val<B129>) -> Exp<Sym> {
     smt_value(value, SourceLoc::unknown()).unwrap()

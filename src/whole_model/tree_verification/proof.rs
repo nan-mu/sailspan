@@ -13,6 +13,7 @@ use crate::whole_model::inference::Expression as E;
 
 pub(super) struct ProofIndex {
     pub trees: Vec<Tree>,
+    pub exclusive_packet: bool,
 }
 
 pub(super) struct Tree {
@@ -171,12 +172,12 @@ fn pointer_role(
 }
 
 impl CaseProof {
-    fn import<I: ObservationIndex>(
+    fn import<'a, I: ObservationIndex>(
         engine: &mut Engine<'_>,
-        scope: &mut Scope<'_, I::Scope>,
+        scope: &mut Scope<'a, I::Scope>,
         id: usize,
-        index: &I,
-        event: &I::Event,
+        index: &'a I,
+        event: &'a I::Event,
     ) -> Result<Self, String> {
         let prefix = scope.import(engine, I::prefix(event))?;
         let mut fields = I::fields(event)
@@ -251,6 +252,46 @@ impl CaseProof {
         }
         Ok(combine(tests, true))
     }
+}
+
+/// Both reads must be unconditional initial projections. Require distinct
+/// constant roles, so a value-dependent address or an intervening operation
+/// cannot qualify. Resolving the roles also proves the native widths, actual
+/// addresses, layout bounds and absence of truncation on this input domain.
+pub(super) fn initial_context_pair(
+    engine: &mut Engine<'_>,
+    a: &Tree,
+    b: &Tree,
+) -> Result<bool, String> {
+    fn single(tree: &Tree) -> Option<&CaseProof> {
+        let [rank] = tree.word.as_slice() else {
+            return None;
+        };
+        let [read] = rank.as_slice() else { return None };
+        (tree.site.kind == "context_read").then_some(read)
+    }
+    let (Some(x), Some(y)) = (single(a), single(b)) else {
+        return Ok(false);
+    };
+    if !(x.prior.is_empty() && y.prior == BTreeMap::from([(a.site, 1)])
+        || y.prior.is_empty() && x.prior == BTreeMap::from([(b.site, 1)]))
+    {
+        return Ok(false);
+    }
+    for read in [x, y] {
+        if engine.sat(&not(and(read.guard.clone(), read.pointer.clone()?)))? {
+            return Ok(false);
+        }
+    }
+    let at = |read: &CaseProof, n| eq(read.fields["offset"].clone(), bits64(n, 64));
+    // Quantification is outside the choice of roles. A different binding
+    // for each input would not prove two fixed, independent projections.
+    for (m, n) in [(0, 4), (4, 0)] {
+        if !engine.sat(&not(and(at(x, m), at(y, n))))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl ProofIndex {
@@ -375,7 +416,10 @@ impl ProofIndex {
         if let Some(id) = atoms.keys().next() {
             return Err(format!("tree index omits case {id:?}"));
         }
-        Ok(Self { trees })
+        Ok(Self {
+            trees,
+            exclusive_packet: index.exclusive_packet(),
+        })
     }
 
     pub fn observe(

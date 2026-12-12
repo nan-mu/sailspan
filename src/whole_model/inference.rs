@@ -535,7 +535,7 @@ impl ObservationTree {
         if self.scope? != leaf.scope {
             return None;
         }
-        let index = self.leaves.binary_search(&leaf).ok()?;
+        let index = self.leaves.iter().position(|&r| r == leaf)?;
         let cases = self.cases.get(index)?;
         (cases.contains(&leaf) && cases.iter().all(|case| case.scope == leaf.scope))
             .then_some(cases)
@@ -708,8 +708,10 @@ impl Forest {
         let leaf = self.occurrence(leaf)?.reference;
         let mut history = Vec::new();
         let mut current = Some(leaf.instance);
+        let mut remaining = self.instances.len();
         while let Some(id) = current {
-            let node = &self.instances[id];
+            remaining = remaining.checked_sub(1)?;
+            let node = self.instances.get(id)?;
             let count = if id == leaf.instance {
                 leaf.event + 1
             } else {

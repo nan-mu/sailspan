@@ -12,6 +12,7 @@
 
 mod compare;
 mod native;
+pub(crate) use native::covers;
 mod proof;
 mod solver;
 
@@ -94,6 +95,9 @@ pub struct TreeResult {
 
 #[derive(Debug, Serialize)]
 pub struct Counts {
+    /// If false, total is a lower-level diagnostic count of supplied rows.
+    /// Neither the number nor a fraction is a certified denominator.
+    pub complete: bool,
     pub total: usize,
     pub equivalent: usize,
     pub different: usize,
@@ -107,7 +111,7 @@ impl Counts {
             Verdict::Different => self.different,
             Verdict::Unknown => self.unknown,
         };
-        (self.total > 0).then(|| 100.0 * count as f64 / self.total as f64)
+        (self.complete && self.total > 0).then(|| 100.0 * count as f64 / self.total as f64)
     }
 }
 
@@ -160,12 +164,22 @@ pub struct Witness {
 
 #[derive(Debug, Serialize)]
 pub struct Report {
+    /// Reversed pairs whose order is immaterial under the checked contract.
+    pub exchanges: Vec<Exchange>,
     pub criterion: &'static str,
     pub verdict: Verdict,
     pub left: Directory,
     pub right: Directory,
     pub witnesses: Vec<Witness>,
     pub obligations: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Exchange {
+    /// Corresponding sites in the same order, regardless of execution order.
+    pub left: [ObservationKey; 2],
+    pub right: [ObservationKey; 2],
+    pub rule: &'static str,
 }
 
 /// Verify directly on two indexed inferences. Each side keeps its own

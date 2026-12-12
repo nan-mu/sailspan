@@ -2,7 +2,7 @@
 use super::*;
 use crate::whole_model::{
     inference::ObservationKey,
-    tree_verification::{NativeScope as Scope, ObservationIndex},
+    tree_verification::{NativeScope as Scope, ObservationIndex, covers},
 };
 
 impl Scope for NativeScope {
@@ -17,10 +17,6 @@ impl Scope for NativeScope {
     fn symbol_scope(&self, sym: Sym) -> Option<ScopeId> {
         self.symbol_scope(sym)
     }
-}
-
-fn covers<T: Ord + Copy>(ids: &[T], expected: &BTreeSet<T>) -> bool {
-    ids.len() == expected.len() && ids.iter().copied().collect::<BTreeSet<_>>() == *expected
 }
 
 impl Inference {
@@ -166,6 +162,9 @@ impl ObservationIndex for Inference {
     }
     fn entry(&self) -> Option<&NativeScope> {
         Some(&self.forest.entry)
+    }
+    fn exclusive_packet(&self) -> bool {
+        true
     }
     fn xdp_layout(&self) -> Option<(u64, u64)> {
         Some((self.binding.packet_base, self.binding.ctx_base))

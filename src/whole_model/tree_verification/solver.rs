@@ -51,6 +51,8 @@ pub(super) struct Engine<'ctx> {
     solver: Solver<'ctx, B129>,
     pub packet_capacity: u64,
     inputs: BTreeMap<String, (Sym, u32)>,
+    free: BTreeMap<String, (Sym, u32)>,
+    pub fixed: BTreeMap<String, u64>,
 }
 
 impl<'ctx> Engine<'ctx> {
@@ -73,12 +75,29 @@ impl<'ctx> Engine<'ctx> {
             return Err("unsupported map contract".into());
         }
         let mut declarations = BTreeMap::new();
+        let mut free = BTreeMap::new();
         for input in inputs(&limits) {
             if !(1..=64).contains(&input.width) {
                 return Err(format!("unsupported input width for {}", input.name));
             }
-            let v = solver.declare_const(Ty::BitVec(input.width), SourceLoc::unknown());
-            declarations.insert(input.name, (v, input.width));
+            // Substitute only a contract constant. A producer pin outside
+            // this set is a guard and must still pass entry coverage.
+            let v = if let Some(&n) = contract.fixed_inputs.get(&input.name) {
+                if input.width < 64 && n >= 1 << input.width {
+                    return Err(format!("out of range pin for {}", input.name));
+                }
+                solver.define_const(bits64(n, input.width), SourceLoc::unknown())
+            } else {
+                let sym = solver.declare_const(Ty::BitVec(input.width), SourceLoc::unknown());
+                free.insert(input.name.clone(), (sym, input.width));
+                sym
+            };
+            if declarations
+                .insert(input.name.clone(), (v, input.width))
+                .is_some()
+            {
+                return Err(format!("duplicate input name {}", input.name));
+            }
         }
         let var = |name: &str| E::Var(declarations[name].0);
         solver.assert(E::Bvule(
@@ -89,14 +108,10 @@ impl<'ctx> Engine<'ctx> {
             var("packet_length").into(),
             bits64(limits.packet_capacity as u64, 64).into(),
         ));
-        for (name, &value) in &contract.fixed_inputs {
-            let &(v, width) = declarations
-                .get(name)
-                .ok_or_else(|| format!("unknown contract input {name}"))?;
-            if width < 64 && value >= 1 << width {
-                return Err(format!("out of range pin for {name}"));
+        for name in contract.fixed_inputs.keys() {
+            if !declarations.contains_key(name) {
+                return Err(format!("unknown contract input {name}"));
             }
-            solver.assert_eq(E::Var(v), bits64(value, width));
         }
         if let Some(map) = &limits.map
             && matches!(map.kind, MapKind::Hash)
@@ -116,6 +131,8 @@ impl<'ctx> Engine<'ctx> {
         let mut engine = Self {
             solver,
             inputs: declarations,
+            free,
+            fixed: contract.fixed_inputs.clone(),
             packet_capacity: limits.packet_capacity as u64,
         };
         if !engine.sat(&E::Bool(true))? {
@@ -165,7 +182,7 @@ impl<'ctx> Engine<'ctx> {
         model.set_complete_model(true);
         Values {
             model,
-            inputs: &self.inputs,
+            inputs: &self.free,
         }
     }
 }
@@ -184,11 +201,23 @@ impl Values<'_> {
         }
     }
 
-    pub fn input(&mut self) -> Result<BTreeMap<String, u64>, String> {
+    /// Fixed assignments are reattached once, after edge selection.
+    pub fn free_input(&mut self) -> Result<BTreeMap<String, u64>, String> {
         self.inputs
             .iter()
             .map(|(name, &(sym, _))| Ok((name.clone(), self.scalar(&E::Var(sym))?)))
             .collect()
+    }
+}
+
+fn same_sort(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Bool, Ty::Bool) | (Ty::RoundingMode, Ty::RoundingMode) => true,
+        (Ty::BitVec(x), Ty::BitVec(y)) => x == y,
+        (Ty::Enum(x), Ty::Enum(y)) => x == y,
+        (Ty::Array(i, x), Ty::Array(j, y)) => same_sort(i, j) && same_sort(x, y),
+        (Ty::Float(m, n), Ty::Float(r, s)) => (m, n) == (r, s),
+        _ => false,
     }
 }
 
@@ -197,6 +226,7 @@ impl Values<'_> {
 pub(super) struct Scope<'a, S: NativeScope> {
     entry: &'a S,
     definitions: HashMap<(S::Id, Sym), (Sym, Option<E>)>,
+    sorts: HashMap<(S::Id, Sym), &'a Ty>,
     pub private: bool,
 }
 
@@ -228,10 +258,11 @@ impl<'a, S: NativeScope> Scope<'a, S> {
         Self {
             entry,
             definitions: HashMap::new(),
+            sorts: HashMap::new(),
             private: false,
         }
     }
-    pub fn import(&mut self, engine: &mut Engine<'_>, prefix: &S) -> Result<Imported, String> {
+    pub fn import(&mut self, engine: &mut Engine<'_>, prefix: &'a S) -> Result<Imported, String> {
         if !prefix.inputs().keys().eq(engine.inputs.keys()) {
             return Err("logical input vocabulary differs from the contract".into());
         }
@@ -254,7 +285,13 @@ impl<'a, S: NativeScope> Scope<'a, S> {
                     }
                 }
                 Value::Bits(bits) if bits.len() == width => {
-                    guards.push(eq(E::Var(shared), value_smt(value)?))
+                    if let Some(&pin) = engine.fixed.get(name) {
+                        if pin != bits.lower_u64() {
+                            guards.push(E::Bool(false));
+                        }
+                    } else {
+                        guards.push(eq(E::Var(shared), value_smt(value)?))
+                    }
                 }
                 _ => return Err(format!("invalid original input {name}")),
             }
@@ -281,6 +318,12 @@ impl<'a, S: NativeScope> Scope<'a, S> {
                 .symbol_scope(name)
                 .ok_or_else(|| format!("missing scope for native symbol {name}"))?;
             let symbol = (scope, name);
+            if let Def::DeclareConst(_, ty) = def
+                && let Some(old) = self.sorts.insert(symbol, ty)
+                && !same_sort(old, ty)
+            {
+                return Err(format!("inconsistent declaration sort for {symbol:?}"));
+            }
             let shared = inputs.remove(&name);
             if let Some((_, width)) = shared
                 && !matches!(def, Def::DeclareConst(_, Ty::BitVec(bits)) if *bits == width)

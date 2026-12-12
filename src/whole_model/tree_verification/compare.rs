@@ -2,9 +2,9 @@ use crate::whole_model::inference::{Expression as E, ObservationKey as Site};
 use std::collections::BTreeMap;
 
 use super::{
-    Candidate, Counts, Directory, ObservationIndex, Percentages, Refutation, Report, TreeResult,
-    Verdict, Witness,
-    proof::{CaseProof, ProofIndex},
+    Candidate, Counts, Directory, Exchange, ObservationIndex, Percentages, Refutation, Report,
+    TreeResult, Verdict, Witness,
+    proof::{CaseProof, ProofIndex, initial_context_pair},
     solver::{Engine, and, combine, eq, not},
 };
 use Verdict::{Different, Equivalent, Unknown};
@@ -48,6 +48,7 @@ impl Directory {
             .collect();
         let total = trees.len();
         let counts = Counts {
+            complete: false,
             total,
             equivalent: 0,
             different: 0,
@@ -71,6 +72,7 @@ impl Directory {
     }
 
     fn recount(&mut self) {
+        self.counts.complete = true;
         let count = |v| self.trees.iter().filter(|row| row.verdict == v).count();
         self.counts.equivalent = count(Equivalent);
         self.counts.different = count(Different);
@@ -83,6 +85,7 @@ impl Directory {
 impl Report {
     pub(super) fn new(left: Directory, right: Directory) -> Self {
         Self {
+            exchanges: vec![],
             criterion: "mutually unique static observation tree refinement",
             verdict: Unknown,
             left,
@@ -137,6 +140,7 @@ struct Check<'a, 'ctx> {
     left: &'a ProofIndex,
     right: &'a ProofIndex,
     witnesses: &'a mut Vec<Witness>,
+    exchanges: &'a mut Vec<Exchange>,
 }
 
 fn present(cases: &[CaseProof]) -> E {
@@ -161,7 +165,7 @@ impl Check<'_, '_> {
             refutation,
             left_sites: left.iter().map(|&i| self.left.trees[i].site).collect(),
             right_sites: right.iter().map(|&i| self.right.trees[i].site).collect(),
-            input: model.input()?,
+            input: model.free_input()?,
             left: lhs,
             right: rhs,
         };
@@ -180,14 +184,32 @@ impl Check<'_, '_> {
             let left = a.get(rank).map(Vec::as_slice).unwrap_or_default();
             let right = b.get(rank).map(Vec::as_slice).unwrap_or_default();
             let mut differences = vec![not(eq(present(left), present(right)))];
+            let mut unresolved = Vec::new();
             for x in left {
                 for y in right {
-                    let same = x.same_payload(self.engine, y, true)?;
-                    differences.push(and(and(x.guard.clone(), y.guard.clone()), not(same)));
+                    let both = and(x.guard.clone(), y.guard.clone());
+                    match x.same_payload(self.engine, y, true) {
+                        Ok(same) => differences.push(and(both, not(same))),
+                        Err(reason) if self.left.trees[i].site.kind == "context_read" => {
+                            // A split read has a different logical interval even
+                            // when individual pointer fragments cannot be decoded.
+                            // Refuse to compare equal intervals by raw address.
+                            let shape = and(
+                                eq(x.fields["offset"].clone(), y.fields["offset"].clone()),
+                                eq(x.fields["width"].clone(), y.fields["width"].clone()),
+                            );
+                            differences.push(and(both.clone(), not(shape.clone())));
+                            unresolved.push((and(both, shape), reason));
+                        }
+                        Err(reason) => return Err(reason),
+                    }
                 }
             }
             if self.engine.sat(&combine(differences, false))? {
                 return Ok(Some(self.witness(&[i], &[j])?));
+            }
+            for (guard, reason) in unresolved {
+                self.engine.exclude(guard, &reason)?;
             }
         }
         Ok(None)
@@ -224,6 +246,11 @@ impl Check<'_, '_> {
             && (a.site.kind.ends_with("_write") || b.site.kind.ends_with("_write"));
         let mut changes = Vec::new();
         let mut conflicts = Vec::new();
+        let packet = self.left.exclusive_packet
+            && self.right.exclusive_packet
+            && family(a.site.kind) == "packet"
+            && family(b.site.kind) == "packet";
+        let mut unproved = Vec::new();
         for (left, right) in a.word.iter().zip(&right_a.word) {
             for x in left {
                 for other in right {
@@ -233,12 +260,37 @@ impl Check<'_, '_> {
                         continue;
                     }
                     let changed = and(x.guard.clone(), other.guard.clone());
-                    if may_conflict {
-                        // Only B visits between these two counts crossed X.
-                        // Keep the same input for the crossing and the alias.
-                        for y in b.word.iter().take(p.max(q)).skip(p.min(q)).flatten() {
-                            if let Some(alias) = overlap(x, y) {
-                                conflicts.push(and(changed.clone(), and(y.guard.clone(), alias)));
+                    if packet || may_conflict {
+                        // B visits in [min(p,q), max(p,q)) are precisely those
+                        // whose order relative to this visit to A changed.
+                        // Refinement already proved their labels and presence
+                        // at the same ranks on the right, for this same input.
+                        for rank in p.min(q)..p.max(q) {
+                            let crossed = b.word.get(rank).map(Vec::as_slice).unwrap_or_default();
+                            if packet {
+                                let valid = combine(
+                                    crossed
+                                        .iter()
+                                        .map(|y| and(y.guard.clone(), in_packet(self.engine, y)))
+                                        .collect(),
+                                    false,
+                                );
+                                unproved.push(and(
+                                    changed.clone(),
+                                    not(and(in_packet(self.engine, x), valid)),
+                                ));
+                            }
+                            if may_conflict {
+                                for y in crossed {
+                                    if let Some(alias) = overlap(x, y) {
+                                        conflicts.push(and(
+                                            changed.clone(),
+                                            and(y.guard.clone(), alias),
+                                        ));
+                                    } else if packet {
+                                        return Err("missing packet interval".into());
+                                    }
+                                }
                             }
                         }
                     }
@@ -250,22 +302,57 @@ impl Check<'_, '_> {
             return Ok(None);
         }
         if !conflicts.is_empty() && self.engine.sat(&combine(conflicts, false))? {
-            Ok(Some(self.witness(&[i, k], &[j, l])?))
-        } else {
-            Err("changed observation order without a proof of independence".into())
+            return Ok(Some(self.witness(&[i, k], &[j, l])?));
         }
+        let rule = if packet {
+            self.engine.exclude(
+                combine(unproved, false),
+                "crossed packet access not proved in bounds",
+            )?;
+            if may_conflict {
+                "disjoint transfers on an exclusive packet"
+            } else {
+                "pure reads on an exclusive packet"
+            }
+        } else if initial_context_pair(self.engine, a, b)?
+            && initial_context_pair(self.engine, right_a, right_b)?
+        {
+            "total initial XDP data and data_end projections"
+        } else {
+            return Err("changed observation order without a proof of independence".into());
+        };
+        self.exchanges.push(Exchange {
+            left: [a.site, b.site],
+            right: [right_a.site, right_b.site],
+            rule,
+        });
+        Ok(None)
     }
 }
 
 // One extra bit keeps a 64-bit offset plus a byte width from wrapping.
-fn overlap(a: &CaseProof, b: &CaseProof) -> Option<E> {
-    let start = |x: &CaseProof| Some(E::ZeroExtend(1, x.fields.get("offset")?.clone().into()));
-    let end = |x: &CaseProof| {
-        Some(E::Bvadd(
-            start(x)?.into(),
-            E::ZeroExtend(57, x.fields.get("width")?.clone().into()).into(),
-        ))
+fn start(x: &CaseProof) -> Option<E> {
+    Some(E::ZeroExtend(1, x.fields.get("offset")?.clone().into()))
+}
+
+fn end(x: &CaseProof) -> Option<E> {
+    Some(E::Bvadd(
+        start(x)?.into(),
+        E::ZeroExtend(57, x.fields.get("width")?.clone().into()).into(),
+    ))
+}
+
+fn in_packet(engine: &Engine<'_>, x: &CaseProof) -> E {
+    let Some(limit) = end(x) else {
+        return E::Bool(false);
     };
+    E::Bvule(
+        limit.into(),
+        E::ZeroExtend(1, engine.packet_length().into()).into(),
+    )
+}
+
+fn overlap(a: &CaseProof, b: &CaseProof) -> Option<E> {
     let mut result = and(
         E::Bvult(start(a)?.into(), end(b)?.into()),
         E::Bvult(start(b)?.into(), end(a)?.into()),
@@ -388,6 +475,7 @@ pub(super) fn compare(
         left,
         right,
         witnesses: &mut report.witnesses,
+        exchanges: &mut report.exchanges,
     };
     let mut families = BTreeMap::<_, Vec<_>>::new();
     for (j, row) in report.right.trees.iter().enumerate() {
@@ -431,6 +519,9 @@ pub(super) fn compare(
         }
     }
     report.retain_refutations();
+    for witness in &mut report.witnesses {
+        witness.input.extend(engine.fixed.clone());
+    }
     report.left.recount();
     report.right.recount();
     report.verdict = if report.left.counts.different + report.right.counts.different > 0 {

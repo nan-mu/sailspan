@@ -71,6 +71,14 @@ fn history(source: [&str; REPEAT.len()], max_steps: usize) -> Forest {
     forest
 }
 
+fn at(forest: &Forest, index: usize) -> &rv32::Migration {
+    let terminal = forest.ends.first().or(forest.pending.first()).unwrap();
+    let history = forest.result_history(*terminal).unwrap();
+    let m = &forest.migrations[history[index]];
+    assert_eq!(forest.arrivals[m.from].pc, 0x8000 + 4 * index as u64);
+    m
+}
+
 fn stopped(forest: &Forest, instruction: usize) {
     assert!(forest.ends.is_empty());
     let [stop] = forest.pending[..] else {
@@ -133,7 +141,7 @@ fn lookup_does_not_consume_unused_slots() {
         source[10..13].copy_from_slice(&instructions);
         let forest = history(source, REPEAT.len());
         successful_lookups(&forest);
-        let mask = forest.migrations[12].step.as_ref().unwrap().dirty_gprs;
+        let mask = at(&forest, 12).step.as_ref().unwrap().dirty_gprs;
         assert_eq!((mask >> 13) & 7, invalid);
     }
 }
@@ -144,14 +152,14 @@ fn scratch_copies_preserve_invalidity_until_redefined() {
     source[10..13].copy_from_slice(&["mv t4, a5", "mv a3, t4", "mv t4, a0"]);
     let prefix = history(source, 12);
     stopped(&prefix, 12);
-    let mask = prefix.migrations[11].step.as_ref().unwrap().dirty_gprs;
+    let mask = at(&prefix, 11).step.as_ref().unwrap().dirty_gprs;
     assert_ne!(mask & (1 << 29), 0);
     assert_ne!(mask & (1 << 13), 0);
 
     let forest = history(source, REPEAT.len());
     successful_lookups(&forest);
     for (i, src, dest) in [(10, 15, 29), (11, 29, 13), (12, 10, 29)] {
-        let migration = &forest.migrations[i];
+        let migration = at(&forest, i);
         let step = migration.step.as_ref().unwrap();
         assert_eq!(
             registers(&forest, &migration.output),
@@ -167,7 +175,7 @@ fn scratch_copies_preserve_invalidity_until_redefined() {
     successful_lookups(&forest);
     for (i, mask) in [(10, 0b110), (11, 0b111), (12, 0b011)] {
         assert_eq!(
-            (forest.migrations[i].step.as_ref().unwrap().dirty_gprs >> 13) & 7,
+            (at(&forest, i).step.as_ref().unwrap().dirty_gprs >> 13) & 7,
             mask
         );
     }
@@ -197,7 +205,7 @@ fn forwarded_bits_cannot_be_consumed() {
         source[12] = consumer;
         let forest = history(source, REPEAT.len());
         stopped(&forest, 12);
-        assert!(forest.migrations[12].observations.is_empty(), "{consumer}");
+        assert!(at(&forest, 12).observations.is_empty(), "{consumer}");
     }
 }
 
@@ -209,11 +217,11 @@ fn invalid_data_cannot_commit_a_map_write() {
     let invalid = history(source, 9);
     stopped(&invalid, 8);
     assert!(invalid.query(32, 0, "map_write").leaves.is_empty());
-    assert!(invalid.migrations[8].observations.is_empty());
+    assert!(at(&invalid, 8).observations.is_empty());
     source[7] = "mv t2, zero";
     let clean = history(source, 9);
     stopped(&clean, 9);
-    let [id] = clean.migrations[8].observations[..] else {
+    let [id] = at(&clean, 8).observations[..] else {
         panic!("missing committed write")
     };
     let write = clean.occurrence(id).unwrap();
@@ -264,4 +272,63 @@ fn empty_hash_slot_does_not_restrict_its_backing_key() {
     successful_lookups(&forest);
     pins.insert("map_present_1".into(), 1);
     assert!(rv32::analyze(&code, None, &binding, &limits, &pins).is_err());
+}
+
+#[test]
+fn second_key_uses_one_actual_map_read_at_its_own_cut() {
+    use isla_lib::smt::{self, SmtResult, Solver};
+    use isla_lib::source_loc::SourceLoc;
+    use sailspan::whole_model::tree_verification::ObservationIndex;
+    let (binding, limits, pins) = fixture();
+    let mut code = REPEAT;
+    code[7] = "mv a2, a0";
+    let bytes = assemble(&code.join("\n"));
+    let result = rv32::infer(&bytes, None, &binding, &limits, &pins).unwrap();
+    result.validate().unwrap();
+    let f = &result.forest;
+    assert!(f.pending.is_empty());
+    let requests = f.query(52, 0, "helper_call");
+    let [request] = requests.leaves[0].cases[..] else {
+        panic!("second request")
+    };
+    let [key] = f.occurrence(request).unwrap().helper_keys.as_slice() else {
+        panic!("one actual key read")
+    };
+    let read = key.read.unwrap();
+    let occurrence = f.occurrence(read).unwrap();
+    assert_eq!(occurrence.event.kind, "map_read");
+    assert_eq!(occurrence.previous, Some(request));
+    assert_eq!(f.query(52, 1, "map_read").leaves[0].cases, [read]);
+    prove(
+        &occurrence.prefix,
+        eq(term(&occurrence.event.fields["key"]), bits64(42, 32)),
+    );
+    let value = term(&key.prefix.inputs()["map_value_0"]);
+    prove(&key.prefix, eq(term(&key.fields["key"]), value.clone()));
+    let hit = eq(value, bits64(42, 32));
+    let ctx = smt::Context::new(smt::Config::new());
+    let mut solver = Solver::from_checkpoint(&ctx, key.prefix.checkpoint().clone());
+    for predicate in [hit.clone(), Exp::Not(hit.clone().into())] {
+        assert_eq!(
+            solver.check_sat_with(&predicate, SourceLoc::unknown()),
+            SmtResult::Sat
+        );
+    }
+    let lookups = f.query(52, 2, "map_lookup");
+    let cases = &lookups.leaves[0].cases;
+    assert_eq!(cases.len(), 2);
+    for &r in cases {
+        let o = f.occurrence(r).unwrap();
+        assert_eq!(o.previous, Some(read));
+        assert!(o.helper_keys.is_empty());
+        prove(
+            &o.prefix,
+            eq(hit.clone(), eq(term(&o.event.fields["hit"]), bits64(1, 8))),
+        );
+    }
+    let mut pinned = pins;
+    pinned.insert("map_value_0".into(), 41);
+    let other = rv32::infer(&bytes, None, &binding, &limits, &pinned).unwrap();
+    assert!(other.forest.occurrence(read).is_none());
+    assert!(other.forest.history(request).is_none());
 }

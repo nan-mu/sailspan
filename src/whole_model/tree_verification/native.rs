@@ -39,6 +39,12 @@ pub trait ObservationIndex {
     fn xdp_layout(&self) -> Option<(u64, u64)> {
         None
     }
+    /// The XDP environment gives this invocation exclusive use of one
+    /// ordinary packet. Each packet event is a complete successful transfer.
+    /// Other producers must supply that guarantee before using byte swaps.
+    fn exclusive_packet(&self) -> bool {
+        false
+    }
     /// Include terminal faults and all pending prefixes.
     fn stops(&self) -> impl Iterator<Item = (&Self::Scope, String)>;
     fn trees(&self) -> impl Iterator<Item = (ObservationKey, &Self::Tree)>;
@@ -73,6 +79,42 @@ impl NativeScope for GlobalRelation {
     }
 }
 
+/// A supplied list must represent a set exactly once. Its traversal order
+/// has no bearing on the event order in an individual history.
+pub(crate) fn covers<T: Ord + Copy>(ids: &[T], expected: &BTreeSet<T>) -> bool {
+    ids.len() == expected.len() && ids.iter().copied().collect::<BTreeSet<_>>() == *expected
+}
+
+fn validate_predecessors(forest: &super::super::inference::Forest) -> Result<(), String> {
+    // Each predecessor walk joins a finished chain or reaches the entry.
+    // Active nodes are precisely those on the current unfinished walk.
+    let mut done = vec![false; forest.instances.len()];
+    let mut active = vec![false; done.len()];
+    for root in 0..done.len() {
+        let mut path = Vec::new();
+        let mut at = Some(root);
+        while let Some(id) = at {
+            let node = forest
+                .instances
+                .get(id)
+                .ok_or("invalid forest predecessor")?;
+            if done[id] {
+                break;
+            }
+            if active[id] {
+                return Err("cyclic forest predecessor".into());
+            }
+            active[id] = true;
+            path.push(id);
+            at = node.predecessor.as_ref().map(|e| e.predecessor);
+        }
+        for id in path {
+            done[id] = true;
+        }
+    }
+    Ok(())
+}
+
 impl ObservationIndex for Inference {
     type Scope = GlobalRelation;
     type Ref = ObservationRef;
@@ -81,29 +123,28 @@ impl ObservationIndex for Inference {
 
     fn validate(&self) -> Result<(), String> {
         let forest = &self.forest;
-        if !self.pending.iter().copied().eq(0..forest.pending.len()) {
+        validate_predecessors(forest)?;
+        let pending = (0..forest.pending.len()).collect();
+        if !covers(&self.pending, &pending) {
             return Err("incomplete pending index".into());
         }
-        let mut faults = Vec::new();
+        let mut faults = BTreeSet::new();
         for (id, instance) in forest.instances.iter().enumerate() {
-            if instance
-                .predecessor
-                .as_ref()
-                .is_some_and(|incoming| incoming.predecessor >= id)
-            {
-                return Err("invalid forest predecessor".into());
-            }
             if forest.arrivals.get(instance.arrival).is_none() {
                 return Err("unknown arrival in forest".into());
             }
             if instance.fault.is_some() {
-                faults.push(id);
+                faults.insert(id);
             }
             for (index, o) in instance.observations.iter().enumerate() {
                 let r = o.reference;
                 let owner = forest.occurrence(r).ok_or("unresolved observation owner")?;
                 if owner.reference != r
                     || owner.observation_key() != o.observation_key()
+                    || owner.event.file_offset != o.event.file_offset
+                    || owner.event.fields != o.event.fields
+                    || owner.key != o.key
+                    || owner.relation.mapping != o.relation.mapping
                     || (r.instance == id && r.event != index)
                 {
                     return Err("inconsistent shared observation".into());
@@ -114,18 +155,18 @@ impl ObservationIndex for Inference {
                 check_key(o)?;
             }
         }
-        if faults != self.faults {
+        if !covers(&self.faults, &faults) {
             return Err("incomplete fault index".into());
         }
         for (&site, tree) in &self.trees {
-            if tree.leaves.len() != tree.cases.len() || tree.pending != self.pending {
+            if tree.leaves.len() != tree.cases.len() || !covers(&tree.pending, &pending) {
                 return Err(format!("incomplete index for {site:?}"));
             }
             let mut arrivals = BTreeSet::new();
             let mut instances = BTreeSet::new();
             let mut ancestors = BTreeSet::new();
             for (leaf, alternatives) in tree.leaves.iter().zip(&tree.cases) {
-                if alternatives.first() != Some(leaf) {
+                if !alternatives.contains(leaf) {
                     return Err(format!("invalid leaf for {site:?}"));
                 }
                 let mut arrival = None;
@@ -164,6 +205,9 @@ impl ObservationIndex for Inference {
         self.forest.entry.as_deref()
     }
 
+    fn exclusive_packet(&self) -> bool {
+        true
+    }
     fn xdp_layout(&self) -> Option<(u64, u64)> {
         let state = &self.entry()?.state;
         Some((

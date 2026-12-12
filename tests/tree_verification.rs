@@ -121,6 +121,7 @@ struct Event {
 }
 
 struct Example {
+    exclusive: bool,
     layout: Option<(u64, u64)>,
     pending: Option<Cut>,
     entry: Cut,
@@ -132,6 +133,7 @@ impl Example {
     fn new() -> Self {
         Self {
             entry: Cut::entry(),
+            exclusive: false,
             layout: None,
             pending: None,
             events: vec![],
@@ -172,6 +174,9 @@ impl ObservationIndex for Example {
     }
     fn entry(&self) -> Option<&Cut> {
         Some(&self.entry)
+    }
+    fn exclusive_packet(&self) -> bool {
+        self.exclusive
     }
     fn xdp_layout(&self) -> Option<(u64, u64)> {
         self.layout
@@ -457,6 +462,19 @@ fn existing_inference_is_consumed_without_new_isla_tasks() {
         entries: 1,
         value_bytes: 4,
     });
+    // Alternative enumeration and the representative of a leaf carry no
+    // semantic weight. Preserve the predecessor links and each guarded case.
+    for tree in right.trees.values_mut() {
+        tree.leaves.reverse();
+        tree.cases.reverse();
+        for (leaf, cases) in tree.leaves.iter_mut().zip(&mut tree.cases) {
+            cases.reverse();
+            *leaf = cases[cases.len() / 2];
+        }
+        for &leaf in &tree.leaves {
+            assert!(tree.matching_cases(leaf).is_some());
+        }
+    }
     let before = TaskId::fresh().as_usize();
     let report = verify(&left, &right, &domain);
     assert_eq!(report.verdict, Equivalent, "{report:?}");
@@ -534,6 +552,9 @@ fn pending_conditions_have_to_be_excluded_by_the_legal_contract() {
     let unresolved = verify(&p, &p, &input);
     assert_eq!(unresolved.verdict, Unknown);
     assert!(unresolved.obligations[0].contains("unfinished branch"));
+    assert!(!unresolved.left.counts.complete);
+    assert!(unresolved.left.percentages.is_none());
+    assert_eq!(unresolved.right.counts.percentage(Unknown), None);
     input.fixed_inputs.insert("packet_0".into(), 1);
     assert_eq!(verify(&p, &p, &input).verdict, Equivalent);
     input.fixed_inputs.insert("packet_length".into(), 4);
@@ -794,4 +815,112 @@ fn incomplete_or_cyclic_repetitions_stay_unknown() {
     let r = verify(&cyclic, &cyclic, &domain);
     assert_eq!(r.verdict, Unknown);
     assert!(r.obligations[0].contains("after finish"));
+}
+
+#[test]
+fn reversing_initial_total_pointer_reads_requires_both_roles_and_no_barrier() {
+    fn pair(reverse: bool, barrier: bool, base: u64) -> Example {
+        let mut p = Example::new();
+        p.layout = Some((base, 0xc000));
+        let a = if reverse { 4 } else { 0 };
+        for offset in [a, 4 - a] {
+            p.append(
+                site(offset + 10, "context_read"),
+                memory(offset, 4, bits(base + 2 * offset, 32)),
+            );
+            if barrier && offset == a {
+                p.append(
+                    site(30, "packet_read"),
+                    memory(0, 1, p.entry.inputs["packet_0"].clone()),
+                );
+            }
+        }
+        p.finish();
+        p
+    }
+    let c = InputContract::fixed_length(8);
+    let r = verify(&pair(false, false, 0x3000), &pair(true, false, 0x9000), &c);
+    assert_eq!(r.verdict, Equivalent, "{r:?}");
+    assert_eq!(r.exchanges.len(), 1);
+    assert_eq!(r.left.counts.equivalent, 3);
+    let r = verify(&pair(true, true, 0x3000), &pair(false, true, 0x9000), &c);
+    assert_eq!(r.verdict, Unknown);
+    assert!(r.exchanges.is_empty());
+    let mut b = pair(true, false, 0x9000);
+    b.events[0].fields.insert("value".into(), bits(0x9007, 32));
+    let r = verify(&pair(false, false, 0x3000), &b, &c);
+    assert_eq!(r.verdict, Unknown);
+    assert!(r.exchanges.is_empty());
+}
+
+#[test]
+fn shared_native_declarations_cannot_change_sort_in_a_descendant() {
+    let mut p = Example::new();
+    p.entry.defs.push(Def::DeclareConst(local(), Ty::BitVec(8)));
+    p.finish();
+    *p.events[0].prefix.defs.last_mut().unwrap() = Def::DeclareConst(local(), Ty::BitVec(16));
+    let r = verify(&p, &p, &InputContract::fixed_length(8));
+    assert_eq!(r.verdict, Unknown);
+    assert!(r.obligations[0].contains("declaration sort"), "{r:?}");
+}
+
+#[test]
+fn exchanges_preserve_all_transfers_and_require_exclusive_valid_intervals() {
+    fn operations(reverse: bool, offset: u64, exclusive: bool, middle: bool) -> Example {
+        let mut p = Example::new();
+        p.exclusive = exclusive;
+        let mut writes = [(0, 7), (offset, 9)];
+        if reverse {
+            writes.reverse();
+        }
+        for (i, (at, byte)) in writes.into_iter().enumerate() {
+            p.append(site(byte, "packet_write"), memory(at, 1, bits(byte, 8)));
+            if middle && i == 0 {
+                p.append(site(20, "packet_read"), memory(0, 1, bits(7, 8)));
+            }
+        }
+        p.finish();
+        p
+    }
+    let c = InputContract::fixed_length(8);
+    for (offset, exclusive, middle, verdict) in [
+        (1, true, false, Equivalent),
+        (0, true, false, Different),
+        (1, false, false, Unknown),
+        (8, true, false, Unknown),
+        (u64::MAX, true, false, Unknown),
+        (1, true, true, Different),
+    ] {
+        let a = operations(false, offset, true, middle);
+        let b = operations(true, offset, exclusive, middle);
+        let r = verify(&a, &b, &c);
+        assert_eq!(r.verdict, verdict, "{r:?}");
+        if verdict == Equivalent {
+            assert_eq!(r.left.counts.equivalent, 3);
+            assert_eq!(r.exchanges.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn different_transfer_widths_refute_a_pair_even_for_an_opaque_pointer_fragment() {
+    let mut full = Example::new();
+    full.layout = Some((0x3000, 0x8000));
+    full.append(site(10, "context_read"), memory(0, 4, bits(0x3000, 32)));
+    full.finish();
+    let mut part = Example::new();
+    part.layout = full.layout;
+    for i in 0..4 {
+        part.append(
+            site(i, "context_read"),
+            memory(i, 1, bits(if i == 1 { 0x30 } else { 0 }, 8)),
+        );
+    }
+    part.finish();
+    let d = InputContract::fixed_length(8);
+    let r = verify(&full, &part, &d);
+    assert_eq!(r.verdict, Different, "{r:?}");
+    assert_eq!(r.left.counts.different, 1);
+    assert_eq!(r.right.counts.different, 4);
+    assert_eq!(verify(&part, &part, &d).verdict, Unknown);
 }

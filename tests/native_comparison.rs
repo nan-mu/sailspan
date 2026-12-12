@@ -1,0 +1,152 @@
+//! Assemble both sides locally. Inputs other than length stay symbolic.
+//! Every query starts at a completed inference, including failed candidates.
+#[path = "common/assembly.rs"]
+mod assembly;
+use assembly::{assemble, xdp};
+use isla_lib::executor::TaskId;
+use sailspan::whole_model::{
+    Binding, Isa, Limits,
+    inference::{Inference, analyze_xdp},
+    rv32,
+    tree_verification::{InputContract, ObservationIndex, Report, Verdict::*, verify},
+};
+use std::collections::BTreeMap;
+
+fn infer_left(body: &str) -> Inference {
+    let object = xdp(&format!(
+        "
+        r0 = 2
+        r2 = *(u32 *)(r1 + 4)
+        r1 = *(u32 *)(r1 + 0)
+        r3 = r1
+        r3 += 1
+        if r3 > r2 goto end
+        {body}
+    end:
+        exit"
+    ));
+    analyze_xdp(
+        &object,
+        &Limits {
+            packet_capacity: 1,
+            ..Limits::default()
+        },
+        Some(&BTreeMap::from([("packet_length".into(), 1)])),
+    )
+    .unwrap()
+}
+
+fn infer_right(body: &str, max_steps: usize) -> rv32::Inference {
+    let machine = assemble(&format!(
+        "
+        .option rvc
+        lw a1, 0(a0)
+        lw a2, 4(a0)
+        addi t0, a1, 1
+        li a0, 2
+        bgtu t0, a2, done
+        {body}
+    done:
+        ret"
+    ));
+    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    binding.code_base = 0x8000;
+    binding.ctx_base = 0x30000;
+    binding.stack_top = 0x40000;
+    rv32::infer(
+        &machine,
+        None,
+        &binding,
+        &Limits {
+            packet_capacity: 1,
+            max_steps,
+            ..Limits::default()
+        },
+        &BTreeMap::from([("packet_length".into(), 1)]),
+    )
+    .unwrap()
+}
+
+fn compare(a: &impl ObservationIndex, b: &impl ObservationIndex) -> Report {
+    let marker = TaskId::fresh().as_usize();
+    let report = verify(a, b, &InputContract::fixed_length(1));
+    assert_eq!(
+        TaskId::fresh().as_usize(),
+        marker + 1,
+        "verification launched an executor task"
+    );
+    report
+}
+
+#[test]
+fn original_trees_survive_different_bindings_control_flow_and_intermediate_storage() {
+    let left = infer_left(
+        "
+        r1 = *(u8 *)(r1 + 0)
+        r0 = 1
+        if r1 == 0 goto end
+        r0 = 2",
+    );
+    // The RV version materializes a Boolean instead of jumping to a return.
+    let same = infer_right(
+        "
+        lbu a0, 0(a1)
+        addi sp, sp, -16
+        sw a0, 0(sp)
+        lw a0, 0(sp)
+        addi sp, sp, 16
+        snez a0, a0
+        addi a0, a0, 1",
+        32,
+    );
+    for report in [compare(&left, &same), compare(&same, &left)] {
+        assert_eq!(report.verdict, Equivalent, "{report:?}");
+        assert_eq!(report.exchanges.len(), 1);
+        assert!(report.left.counts.complete && report.right.counts.complete);
+        assert_eq!(report.left.counts.equivalent, 4);
+        assert_eq!(report.right.counts.equivalent, 4);
+        assert!(report.witnesses.is_empty());
+    }
+    let changed = infer_right(
+        "
+        lbu t0, 0(a1)
+        addi t0, t0, -1
+        snez a0, t0
+        addi a0, a0, 1",
+        32,
+    );
+    let report = compare(&left, &changed);
+    assert_eq!(report.verdict, Different, "{report:?}");
+    for dir in [&report.left, &report.right] {
+        assert_eq!(dir.counts.equivalent, 3);
+        assert_eq!(dir.counts.different, 1);
+        assert_eq!(dir.counts.unknown, 0);
+        assert_eq!(dir.counts.percentage(Different), Some(25.0));
+        assert_eq!(dir.trees[dir.first_difference.unwrap()].site.kind, "finish");
+    }
+    let [w] = report.witnesses.as_slice() else {
+        panic!("missing unique exit witness")
+    };
+    let byte = w.input["packet_0"];
+    assert!(matches!(byte, 0 | 1));
+    assert_eq!(w.left[0].fields["action"], byte + 1);
+    assert_eq!(w.right[0].fields["action"], 2 - byte);
+    let short = infer_right("lbu t0, 0(a1)", 1);
+    let incomplete = compare(&left, &short);
+    assert_eq!(incomplete.verdict, Unknown);
+    assert!(incomplete.right.percentages.is_none());
+    assert!(incomplete.obligations.iter().any(|s| s.contains("budget")));
+    let write = infer_left("r2 = 17\n*(u8 *)(r1 + 0) = r2\nr0 = 1");
+    let drop = infer_right("li t0, 19\nsb t0, 0(a1)\nli a0,1", 32);
+    let report = compare(&write, &drop);
+    assert_eq!(report.verdict, Different, "{report:?}");
+    let [w] = report.witnesses.as_slice() else {
+        panic!("missing write witness")
+    };
+    assert_eq!(w.left[0].site.kind, "packet_write");
+    assert_eq!(
+        (w.left[0].fields["value"], w.right[0].fields["value"]),
+        (17, 19)
+    );
+    assert_eq!(report.left.counts.equivalent, 3);
+}
