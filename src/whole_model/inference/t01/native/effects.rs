@@ -122,6 +122,7 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
     }
 
     let mut expected = BTreeMap::new();
+    let mut before_lookup = None;
     let mut data = None;
     let mut memory_checks = vec![];
     if let Some(rule) = row.access() {
@@ -133,12 +134,22 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
         if row.tag != 3 {
             let ordinal = usize::from(row.slot == 26);
             let candidate = &exit.candidates[ordinal];
+            let key = candidate.key.as_ref().expect("access observation");
             assert_eq!(
-                candidate.key.as_ref(),
-                Some(&memory.key),
+                (&key.object, key.width),
+                (&memory.key.object, memory.key.width),
                 "{label} observation interval"
             );
-            assert_eq!(candidate.payload, memory.value, "{label} observation value");
+            memory_checks.push((
+                "observation start",
+                value_smt(&key.start).unwrap(),
+                value_smt(&memory.key.start).unwrap(),
+            ));
+            memory_checks.push((
+                "observation value",
+                value_smt(&candidate.payload).unwrap(),
+                value_smt(&memory.value).unwrap(),
+            ));
         }
         assert_eq!(memory.key.width, rule.width, "{label}");
         assert_eq!(memory.lookup_map, (row.slot == 26).then_some(1), "{label}");
@@ -260,6 +271,7 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
                     b(Select(b(input(FILLED)), at)),
                 );
                 let hit = exit.candidates.last().unwrap().hit.unwrap();
+                before_lookup = Some(all(guards.clone()));
                 guards.push(eq(Neq(b(ptr.clone()), b(u(0))), Bool(hit)));
                 let result = if hit { ptr } else { u(0) };
                 expected.insert(KEY, key);
@@ -288,6 +300,31 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
     }
     let guard = all(guards);
     equivalent(&mut solver, &label, "guard", all(actual), guard.clone());
+    if let Some(valid) = before_lookup {
+        // Both legal outcomes must still be possible at the request and
+        // the key read. Only membership commits the lookup direction.
+        for candidate in &exit.candidates {
+            let prefix = all(exit.definitions[..candidate.prefix_definitions]
+                .iter()
+                .filter_map(|def| match def {
+                    Def::Assert(condition) => Some(condition.clone()),
+                    _ => None,
+                })
+                .collect());
+            let want = if candidate.hit.is_some() {
+                &guard
+            } else {
+                &valid
+            };
+            equivalent(
+                &mut solver,
+                &label,
+                candidate.kind,
+                And(b(valid.clone()), b(prefix)),
+                want.clone(),
+            );
+        }
+    }
     solver.assert(guard);
     assert_eq!(
         solver.check_sat(SourceLoc::unknown()),
@@ -312,15 +349,33 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
             .output_expression(slots[&field])
             .unwrap_or_else(|| panic!("{label} missing {field:?}"));
         let want = expected.remove(&field).unwrap();
-        let symbols = want.variables();
-        let deps = exit
-            .reads
-            .iter()
-            .filter_map(|(&slot, s)| symbols.contains(s).then_some(slot))
-            .collect::<BTreeSet<_>>();
+        // The actual expression may have folded a path-constant operand,
+        // or mention a cancelling term. Check its own free names against the
+        // formal interface independently of the hand calculation's syntax.
+        let mut work = expr.variables().into_iter().collect::<Vec<_>>();
+        let mut seen = std::collections::HashSet::new();
+        let mut inputs = BTreeSet::new();
+        while let Some(id) = work.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some((&slot, _)) = exit.reads.iter().find(|(_, sym)| **sym == id) {
+                inputs.insert(slot);
+            } else {
+                let rhs = exit
+                    .definitions
+                    .iter()
+                    .find_map(|def| match def {
+                        Def::DefineConst(name, term) if *name == id => Some(term),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{label} independent input {id}"));
+                work.extend(rhs.variables());
+            }
+        }
         assert_eq!(
             exit.free_inputs(&expr),
-            Some(deps),
+            Some(inputs),
             "{label} {field:?} free inputs"
         );
         equivalent(&mut solver, &label, field.0, expr, want);

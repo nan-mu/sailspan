@@ -2,11 +2,14 @@
 //! No graph, instruction decoder, evaluator or query supplies these answers.
 use super::api::whole_model::ebpf::{OffsetTerm, PointerOrigin, Register, StackWrite};
 use super::api::whole_model::inference::{
-    Arm, Edge, Expression as E, GlobalRelation, OutputRelation,
+    Arm, Edge, Expression as E, GlobalRelation, InputRelation, OutputRelation,
 };
 use super::pc;
 use isla_lib::{
-    bitvector::b129::B129, ir::Val, primop_util::smt_value, smt::smtlib::bits64,
+    bitvector::b129::B129,
+    ir::Val,
+    primop_util::smt_value,
+    smt::{SmtResult, smtlib::bits64},
     source_loc::SourceLoc,
 };
 pub type Scalar = Val<B129>;
@@ -37,9 +40,19 @@ pub fn mask(a: E, b: u64) -> E {
     E::Bvand(a.into(), u(b, 8).into())
 }
 pub fn all(items: impl IntoIterator<Item = E>) -> E {
-    items
-        .into_iter()
-        .fold(E::Bool(true), |a, b| E::And(a.into(), b.into()))
+    // Keep the solver term shallow even on the longest loop history.
+    let mut terms = items.into_iter().collect::<Vec<_>>();
+    while terms.len() > 1 {
+        let mut iter = terms.into_iter();
+        terms = Vec::new();
+        while let Some(a) = iter.next() {
+            terms.push(match iter.next() {
+                Some(b) => E::And(a.into(), b.into()),
+                None => a,
+            });
+        }
+    }
+    terms.pop().unwrap_or(E::Bool(true))
 }
 pub fn input(g: &GlobalRelation, k: &str) -> E {
     expr(&g.original[k])
@@ -163,12 +176,57 @@ pub fn sites(path: &[usize]) -> Vec<Site> {
     }
 }
 
-// A version can be copied. Compare the scoped names as well as the values
-// that use them, since sibling checkpoints may reuse native symbol numbers.
+// Compare scalar expressions in their common scope. Vectors may contain
+// a mixture of concrete and symbolic lanes.
+pub fn same_value(g: &GlobalRelation, a: &Scalar, b: &Scalar, label: &str) {
+    if a == b {
+        return;
+    }
+    if let (Val::Vector(x), Val::Vector(y)) = (a, b) {
+        assert_eq!(x.len(), y.len(), "{label} vector length");
+        for (left, right) in x.iter().zip(y) {
+            same_value(g, left, right, label);
+        }
+    } else {
+        assert_eq!(
+            g.check(&neg(eq(expr(a), expr(b)))),
+            Ok(SmtResult::Unsat),
+            "{label} different values {a:?} and {b:?}"
+        );
+    }
+}
+
 pub fn same_global(a: &GlobalRelation, b: &GlobalRelation, label: &str) {
+    if std::ptr::eq(a, b) {
+        return;
+    }
     assert_eq!(a.original, b.original, "{label} original inputs");
-    assert_eq!(a.symbols, b.symbols, "{label} scoped definitions");
-    assert_eq!(a.state, b.state, "{label} state");
+    assert!(a.state.keys().eq(b.state.keys()), "{label} state entities");
+    // Only names referenced across the boundary need a common scope.
+    // Dead native temporaries need not have been retained on both sides.
+    for (from, to) in [(a, b), (b, a)] {
+        let mut live = Default::default();
+        for value in from
+            .original
+            .values()
+            .chain(from.state.values().map(AsRef::as_ref))
+        {
+            value.collect_symbolic_variables(&mut live);
+        }
+        let condition = all(from.constraints().cloned());
+        live.extend(condition.variables());
+        for id in live {
+            assert_eq!(from.symbols[&id], to.symbols[&id], "{label} scope {id}");
+        }
+        assert_eq!(
+            to.check(&neg(condition)),
+            Ok(SmtResult::Unsat),
+            "{label} path conditions"
+        );
+        for (name, value) in &from.state {
+            same_value(to, value, &to.state[name], label);
+        }
+    }
     for i in 0..=10 {
         same_register(a.register_binding(i), b.register_binding(i), label);
     }
@@ -178,10 +236,6 @@ pub fn same_global(a: &GlobalRelation, b: &GlobalRelation, label: &str) {
             .map(stack_write)
             .eq(b.stack_writes().map(stack_write)),
         "{label} stack versions"
-    );
-    assert!(
-        a.constraints().eq(b.constraints()),
-        "{label} path constraints"
     );
 }
 
@@ -245,65 +299,71 @@ pub fn same_register(a: Option<&Register>, b: Option<&Register>, label: &str) {
     }
 }
 
-// Isla's Def and Ty have no PartialEq. Compare the typed SMT prefix, including
-// guards, without relying on the trace's allocation or debug representation.
-pub fn same_def(a: &isla_lib::smt::smtlib::Def, b: &isla_lib::smt::smtlib::Def) -> bool {
-    use isla_lib::smt::smtlib::{Def::*, Ty};
-    fn same_ty(a: &Ty, b: &Ty) -> bool {
-        match (a, b) {
-            (Ty::Bool, Ty::Bool) | (Ty::RoundingMode, Ty::RoundingMode) => true,
-            (Ty::BitVec(a), Ty::BitVec(b)) => a == b,
-            (Ty::Enum(a), Ty::Enum(b)) => a == b,
-            (Ty::Float(a, b), Ty::Float(c, d)) => (a, b) == (c, d),
-            (Ty::Array(a, b), Ty::Array(c, d)) => same_ty(a, c) && same_ty(b, d),
-            _ => false,
+// Every published name must resolve in this occurrence's own global
+// relation. In particular, a matching native ID cannot excuse a foreign scope.
+pub fn check_output(input: &InputRelation, output: &OutputRelation, label: &str) {
+    let g = &output.global;
+    assert_eq!(input.global.original, g.original, "{label} original inputs");
+    for (id, symbol) in &input.mapping {
+        if let Some(next) = output.mapping.get(id) {
+            assert_eq!(next, symbol, "{label} rebound {id}");
         }
     }
-    match (a, b) {
-        (DeclareConst(i, t), DeclareConst(j, u)) => i == j && same_ty(t, u),
-        (DeclareFun(i, args, t), DeclareFun(j, params, u)) => {
-            i == j
-                && same_ty(t, u)
-                && args.len() == params.len()
-                && args.iter().zip(params).all(|(a, b)| same_ty(a, b))
-        }
-        (DefineConst(i, e), DefineConst(j, f)) => i == j && e == f,
-        (DefineEnum(i, n), DefineEnum(j, m)) => (i, n) == (j, m),
-        (Assert(e), Assert(f)) => e == f,
-        _ => false,
+    // Applying the advertised updates to the entry must reconstruct the
+    // exit. An explicit identity update and inheritance are interchangeable.
+    for (name, before) in &input.global.state {
+        let after = output.updates.get(name).unwrap_or(before);
+        same_value(g, after, &g.state[name], label);
     }
-}
-
-// The local relation and its global checkpoint must bind the same symbols.
-// Comparing only the global states would miss changes to a copied projection.
-pub fn same_local_output(a: &OutputRelation, b: &OutputRelation, label: &str) {
-    assert_eq!(
-        a.mapping.len(),
-        a.global.symbols.len(),
-        "{label} output symbol count"
-    );
-    for (id, symbol) in &a.global.symbols {
-        assert_eq!(
-            a.mapping.get(id),
-            Some(symbol),
-            "{label} local/global output scope {id}"
+    for (name, value) in &output.updates {
+        same_value(g, value, &g.state[name], label);
+        for id in value.symbolic_variables() {
+            assert!(
+                output.mapping.contains_key(&id),
+                "{label} missing mapping {id}"
+            );
+            assert!(
+                input.i.contains(&id) || output.o.contains(&id),
+                "{label} missing output {id}"
+            );
+        }
+    }
+    for name in g.state.keys() {
+        assert!(
+            input.global.state.contains_key(name) || output.updates.contains_key(name),
+            "{label} unaccounted entity {name}"
         );
     }
-    assert_eq!(a.mapping, b.mapping, "{label} output scope");
-    assert_eq!(a.o, b.o, "{label} outputs");
-    assert_eq!(a.p, b.p, "{label} expressions");
-    assert_eq!(a.guards, b.guards, "{label} guards");
-    assert_eq!(a.updates, b.updates, "{label} updates");
+
+    for (id, symbol) in &output.mapping {
+        assert_eq!(symbol.native, *id, "{label} native identity");
+        assert_eq!(g.symbols.get(id), Some(symbol), "{label} output scope {id}");
+    }
+    for value in g.original.values() {
+        for id in value.symbolic_variables() {
+            assert_eq!(
+                g.symbols[&id], input.global.symbols[&id],
+                "{label} original scope {id}"
+            );
+        }
+    }
     assert_eq!(
-        a.definitions.len(),
-        b.definitions.len(),
-        "{label} definition count"
+        output.o,
+        output.p.keys().copied().collect(),
+        "{label} outputs"
     );
-    assert!(
-        a.definitions
-            .iter()
-            .zip(&b.definitions)
-            .all(|(a, b)| same_def(a, b)),
-        "{label} definitions"
-    );
+    for expression in output.p.values().chain(output.guards.iter()) {
+        for id in expression.variables() {
+            assert!(
+                output.mapping.contains_key(&id),
+                "{label} unbound expression {id}"
+            );
+        }
+    }
+    for id in &output.o {
+        assert!(
+            output.mapping.contains_key(id),
+            "{label} unbound output {id}"
+        );
+    }
 }

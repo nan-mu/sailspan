@@ -31,11 +31,43 @@ fn stage4_query_existing_forest() {
     };
     let x = query(36, "finish");
     let a = query(8, "packet_write");
-    assert_eq!(a, query(8, "packet_write"), "#68 A after X");
-    assert_eq!(x, query(36, "finish"), "#68 X after A");
-    assert_eq!(forest.query("finish"), x);
-    assert_eq!(forest.query("map_lookup"), query(26, "map_lookup"));
-    assert_eq!(forest.query("helper_call"), query(26, "helper_call"));
+    // Query order and the choice of a representative within a leaf do
+    // not change the set of actual occurrences belonging to that leaf.
+    let groups = |tree: &ObservationTree| {
+        assert_eq!(tree.leaves.len(), tree.cases.len());
+        let mut groups = tree
+            .leaves
+            .iter()
+            .map(|&leaf| {
+                let mut cases = tree.matching_cases(leaf).unwrap().to_vec();
+                assert!(cases.contains(&leaf));
+                cases.sort();
+                cases
+            })
+            .collect::<Vec<_>>();
+        groups.sort();
+        (
+            groups,
+            tree.arrivals.clone(),
+            tree.instances.clone(),
+            tree.pending.clone(),
+        )
+    };
+    assert_eq!(
+        groups(&a),
+        groups(&query(8, "packet_write")),
+        "#68 A after X"
+    );
+    assert_eq!(groups(&x), groups(&query(36, "finish")), "#68 X after A");
+    assert_eq!(groups(&forest.query("finish")), groups(&x));
+    assert_eq!(
+        groups(&forest.query("map_lookup")),
+        groups(&query(26, "map_lookup"))
+    );
+    assert_eq!(
+        groups(&forest.query("helper_call")),
+        groups(&query(26, "helper_call"))
+    );
     assert_eq!(forest.query("packet_write").leaves.len(), 8);
     for (slot, tree, count) in [
         (36, x, 17),
@@ -434,9 +466,16 @@ fn check_case(
                         panic!("#68 {path:?} key projection")
                     };
                     assert_eq!(projection.map_id, bv(1, 64));
-                    assert_eq!(
-                        projection.relation.global.constraints().collect::<Vec<_>>(),
-                        e.relation.global.constraints().collect::<Vec<_>>()
+                    let domain =
+                        |g: &GlobalRelation| g.constraints().cloned().fold(Exp::Bool(true), and);
+                    impossible(
+                        solver,
+                        Exp::Neq(
+                            domain(&projection.relation.global).into(),
+                            domain(&e.relation.global).into(),
+                        ),
+                        path,
+                        at,
                     );
                 } else if e.event.kind == "map_lookup" {
                     assert_eq!(fields["hit"], bv(hit.unwrap() as u64, 8));
