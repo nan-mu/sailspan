@@ -692,6 +692,32 @@ mod native {
         );
     }
 
+    pub(super) fn validate_live_key(key: &rv32::HelperKey, read: &rv32::Occurrence) {
+        // The store replaces byte three of the entry, byte two of the key.
+        let old = term(&key.prefix.native().inputs()["map_value_0"]);
+        let expected = Exp::Concat(
+            Box::new(Exp::Extract(39, 32, Box::new(old.clone()))),
+            Box::new(Exp::Concat(
+                Box::new(bits64(17, 8)),
+                Box::new(Exp::Extract(23, 8, Box::new(old))),
+            )),
+        );
+        prove(
+            &key.prefix,
+            Exp::Eq(
+                Box::new(term(&key.native_fields()["key"])),
+                Box::new(expected.clone()),
+            ),
+        );
+        prove(
+            &read.prefix,
+            Exp::Eq(
+                Box::new(term(&read.native_fields()["value"])),
+                Box::new(Exp::ZeroExtend(32, Box::new(expected))),
+            ),
+        );
+    }
+
     pub(super) fn validate_offset(read: &rv32::Occurrence) {
         let byte = term(&read.prefix.native().inputs()["packet_0"]);
         let index = Exp::Bvand(Box::new(byte), Box::new(bits64(1, 8)));
@@ -807,4 +833,218 @@ mod native {
         assert_eq!(actions[0].0, actions[1].0);
         assert_ne!(actions[0].1, actions[1].1);
     }
+}
+
+fn repeated_lookup(offset: u8) -> rv32::Forest {
+    // Re-enter the same dispatch site, first with a stack key, then with
+    // four bytes of the live value. A later byte load is a separate read.
+    let machine = assemble(&format!(
+        "
+        addi sp, sp, -16
+        sw ra, 0(sp)
+        li t0, 42
+        sw t0, 12(sp)
+        addi a2, sp, 12
+        li s1, 2
+    again:
+        li a1, 1024
+        li a0, 1
+        jal ra, 224
+        addi s1, s1, -1
+        beqz s1, done
+        li t0, 17
+        sb t0, 3(a0)
+        addi a2, a0, {offset}
+        j again
+    done:
+        beqz a0, exit
+        lbu a0, 0(a0)
+    exit:
+        lw ra, 0(sp)
+        addi sp, sp, 16
+        ret
+        "
+    ));
+    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    binding.code_base = 0x8000;
+    binding.lookup_target = Some(0x8100);
+    binding.map = Some(rv32::MapBinding {
+        handle: 1024,
+        values_base: 0x6000,
+        symbol: None,
+    });
+    let limits = Limits {
+        packet_capacity: 0,
+        map: Some(rv32::MapContract {
+            id: 41,
+            kind: rv32::MapKind::Hash,
+            entries: 2,
+            value_bytes: 8,
+        }),
+        ..Limits::default()
+    };
+    let pins = BTreeMap::from([
+        ("map_key_0".into(), 42),
+        ("map_present_0".into(), 1),
+        ("map_key_1".into(), 0xdd11_ff00),
+        ("map_present_1".into(), 1),
+        ("map_value_1".into(), 73),
+    ]);
+    rv32::infer(&machine, None, &binding, &limits, &pins)
+        .unwrap()
+        .forest
+}
+
+#[test]
+fn live_key_belongs_to_the_reentered_call_before_hit_testing() {
+    let forest = repeated_lookup(1);
+    assert!(forest.pending.is_empty());
+    assert_eq!(forest.ends.len(), 2);
+    let calls = forest.query(32, "helper_call");
+    assert_eq!(calls.leaves.len(), 2);
+    assert!(calls.leaves.iter().all(|leaf| leaf.cases.len() == 1));
+    let reads = forest.query(32, "map_read");
+    let [leaf] = reads.leaves.as_slice() else {
+        panic!("expected one key read")
+    };
+    let &[read] = leaf.cases.as_slice() else {
+        panic!("hit and miss must share the read")
+    };
+    let source = &forest.occurrences[read];
+    let history = forest.history(read).unwrap();
+    let &[first, first_lookup, write, second, _] = history.as_slice() else {
+        panic!("unexpected history before key read");
+    };
+    let original = &forest.occurrences[first];
+    let request = &forest.occurrences[second];
+    assert_ne!(first, second);
+    assert_eq!(original.event.pc, request.event.pc);
+    assert_eq!(
+        forest.occurrences[first_lookup].event.fields["key"],
+        "#x0000002a"
+    );
+    let [private] = original.helper_keys.as_slice() else {
+        panic!("missing private key")
+    };
+    assert_eq!(private.access.object, rv32::Object::Stack);
+    assert_eq!(private.key, "#x0000002a");
+    assert!(private.read.is_none());
+    let [key] = request.helper_keys.as_slice() else {
+        panic!("missing live key on second request")
+    };
+    assert_eq!(key.read, Some(read));
+    assert!(source.helper_keys.is_empty());
+    assert_eq!(source.arrival, request.arrival);
+    assert_eq!(
+        key.access.address,
+        request.helper.as_ref().unwrap().arguments[1]
+    );
+    for access in [&key.access, source.access.as_ref().unwrap()] {
+        assert_eq!(access.object, rv32::Object::MapValue);
+        assert!(access.completed && !access.write);
+        assert_eq!(access.bytes, 4);
+        assert_eq!(access.offset, "#x0000000000000001");
+        assert_eq!(access.value, source.event.fields["value"]);
+    }
+    assert_eq!(source.event.fields["key"], "#x0000002a");
+    assert_eq!(source.event.fields["map_id"], key.map_id);
+    assert_eq!(source.event.fields["width"], "#x04");
+    native::validate_live_key(key, source);
+    for byte in 0..4 {
+        let sources = forest.key_sources(second, 0, byte).unwrap();
+        assert_eq!(Some(&sources), forest.byte_sources(read, byte).as_ref());
+        let mut guards = Vec::new();
+        for candidate in sources {
+            if let ByteSource::Write {
+                migration,
+                byte: 0,
+                matches,
+            } = candidate
+                && forest.migrations[migration].observations.contains(&write)
+            {
+                guards.push(matches);
+            }
+        }
+        let written = guards
+            .into_iter()
+            .fold("false".into(), |g, m| format!("(or {g} {m})"));
+        entails(&key.prefix, &format!("(= {written} {})", byte == 2));
+    }
+    assert!(forest.key_sources(second, 0, 4).is_none());
+
+    // Neither early cutoff may assume the later lookup's outcome.
+    for prefix in [&request.prefix, &source.prefix, &key.prefix] {
+        let old = &prefix.relation.inputs["map_value_0"];
+        for v in ["#x000000ddeeff0011", "#x0000000000000000"] {
+            check(prefix, &format!("(= {old} {v})"), "sat");
+        }
+    }
+    let results = &forest.arrivals[request.arrival].results;
+    assert_eq!(results.len(), 2);
+    for &id in results {
+        let &[call, input, result] = forest.migrations[id].observations.as_slice() else {
+            panic!("expected only call, read and lookup");
+        };
+        assert_eq!((call, input), (second, read));
+        let lookup = &forest.occurrences[result];
+        assert_eq!(lookup.event.kind, "map_lookup");
+        let fields = &lookup.event.fields;
+        entails(
+            &lookup.prefix,
+            &format!(
+                "(and (= {} {}) (= {} (ite (= {} #xdd11ff00) #x01 #x00)))",
+                fields["key"], key.key, fields["hit"], key.key
+            ),
+        );
+    }
+    let later = forest.query(64, "map_read");
+    assert_eq!(later.leaves.len(), 1);
+    let load = &forest.occurrences[later.leaves[0].cases[0]];
+    assert!(load.helper_keys.is_empty());
+    assert_eq!(load.access.as_ref().unwrap().bytes, 1);
+    entails(
+        &load.prefix,
+        &format!(
+            "(and (= {} #xdd11ff00) (= {} (_ bv73 64)))",
+            load.event.fields["key"], load.event.fields["value"]
+        ),
+    );
+}
+
+#[test]
+fn rejected_live_key_keeps_only_its_request_and_the_committed_prefix() {
+    let forest = repeated_lookup(5); // Only three bytes left in the entry.
+    assert!(forest.ends.is_empty());
+    let &[pending] = forest.pending.as_slice() else {
+        panic!("expected one rejection")
+    };
+    let stopped = &forest.migrations[pending];
+    assert!(
+        matches!(&stopped.exit, Exit::Stop(Outcome::Unresolved { pc: 0x8020, reason })
+        if reason.contains("unsupported Sail operation"))
+    );
+    let &[second] = stopped.observations.as_slice() else {
+        panic!("expected only the request")
+    };
+    let request = &forest.occurrences[second];
+    assert_eq!(request.event.kind, "helper_call");
+    assert!(request.helper_keys.is_empty());
+    assert_eq!(
+        request.helper.as_ref().unwrap().arguments[1],
+        "#x0000000000006005"
+    );
+    let history = forest.history(second).unwrap();
+    assert!(
+        history
+            .iter()
+            .map(|&id| forest.occurrences[id].event.kind.as_str())
+            .eq(["helper_call", "map_lookup", "map_write", "helper_call"])
+    );
+    assert_eq!(forest.occurrences[history[0]].helper_keys.len(), 1);
+    assert_eq!(forest.query(32, "helper_call").leaves.len(), 2);
+    let reads = forest.query(32, "map_read");
+    assert!(reads.leaves.is_empty());
+    assert_eq!(reads.pending, [pending]);
+    assert_eq!(forest.query(32, "map_lookup").leaves.len(), 1);
+    assert_eq!(request.prefix.state.map, stopped.output.state.map);
 }

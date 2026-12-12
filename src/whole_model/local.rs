@@ -724,6 +724,11 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                             return fail(detail, smt::checkpoint(solver), &input.state);
                         }
                     }
+                    match super::helper::map_read(self.shared, &frame, location) {
+                        Ok(Some(read)) => native.insert(1, (read, false)),
+                        Ok(None) => {}
+                        Err(detail) => return fail(detail, checkpoint, &input.state),
+                    }
                 }
                 let fault = native
                     .iter()

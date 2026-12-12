@@ -17,6 +17,7 @@ fn projected(shared: &State, event: &Event<B129>) -> bool {
                     | "zrv32_request_address"
                     | "zxdp_event"
                     | "zxdp_event2"
+                    | "zxdp_helper_map_read"
                     | "zxdp_pc"
                     | "zxdp_helper_site"
                     | "zrv32_observe_gprs"

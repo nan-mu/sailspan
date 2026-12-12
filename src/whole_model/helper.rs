@@ -1,8 +1,8 @@
 //! Export the typed Sail helper snapshot separately from logical observations.
 use super::{
-    Frame, State, Value, as_u64,
+    Frame, NativeObservation, State, Value, as_u64,
     ebpf::{MemoryKey, Register, Registers},
-    name, reg,
+    name, observation, reg,
 };
 use crate::{
     equivalence::HelperCallSite,
@@ -41,6 +41,27 @@ impl HelperRead {
             low,
             Box::new(value_smt(&self.value)?),
         )))
+    }
+}
+
+/// RV32 preserves the keyed read before replacing the latest lookup result.
+/// Older two-slot models have no such event.
+pub(super) fn map_read(
+    shared: &State,
+    frame: &Frame,
+    pc: u64,
+) -> Result<Option<NativeObservation>, String> {
+    let Some(slot) = shared.symtab.get("zxdp_helper_map_read") else {
+        return Ok(None);
+    };
+    match observation(shared, reg(frame, slot), pc)? {
+        None => Ok(None),
+        Some((event, false))
+            if event.kind == "map_read" && as_u64(&event.fields["width"]) == Some(4) =>
+        {
+            Ok(Some(event))
+        }
+        _ => Err("invalid Sail helper map read".into()),
     }
 }
 

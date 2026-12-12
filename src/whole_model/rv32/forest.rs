@@ -462,10 +462,12 @@ fn expand<'ir>(
             result,
             checkpoint,
             attempt,
-            events: Captured {
-                ids: events,
-                origins,
-            },
+            events:
+                Captured {
+                    ids: events,
+                    origins,
+                    ..
+                },
         } in results
         {
             let (step, output, exit) = match result {
@@ -566,6 +568,10 @@ type MarkerPosition = (usize, Choices);
 struct Captured {
     ids: Vec<ObservationRef>,
     origins: Origins,
+    // Local to one Isla result of this instruction. The request can precede
+    // both a validating fork and a public map read before xdp_helper_key.
+    request: Option<ObservationRef>,
+    map_read: Option<ObservationRef>,
 }
 
 /// Local to one expansion. A fork after a marker repeats the same trace
@@ -700,7 +706,19 @@ impl<'a> Recorder<'a> {
                 self.seen.insert(key, id);
                 id
             };
-            captured.ids.extend(reference);
+            // Re-establish the association on shared prefixes too. Only
+            // recording fresh markers would lose it on sibling results.
+            if let Some(id) = reference {
+                match self.occurrences[id].event.kind.as_str() {
+                    "helper_call" => {
+                        captured.request = Some(id);
+                        captured.map_read = None;
+                    }
+                    "map_read" if captured.request.is_some() => captured.map_read = Some(id),
+                    _ => (),
+                }
+                captured.ids.push(id);
+            }
         }
         Ok(())
     }
@@ -742,6 +760,12 @@ impl<'a> Recorder<'a> {
             return Err("unconfirmed RV32 observation prefix".into());
         }
         let mut prefix = engine.snapshot(&at, &solver, &captured.origins)?;
+        let site = |request: ObservationRef| {
+            self.occurrences[request]
+                .helper
+                .as_ref()
+                .ok_or("missing RV32 helper site")
+        };
         let mut helper = None;
         let mut access = None;
         let (event, native_fields) = match marker {
@@ -765,34 +789,40 @@ impl<'a> Recorder<'a> {
             Marker::Key(value) => {
                 let key = value_expr(value)?;
                 let map_id = field(shared, &at, "xdp_map_id")?;
-                let read = memory::lookup_key(shared, &at, &mut solver, &key)?;
-                let request = *ids.last().ok_or("RV32 key without request")?;
-                let public = read.observation(self.offset);
-                let public = public
-                    .map(|event| {
-                        prefix
-                            .native
-                            .read(shared, &at, &read, Some(value))
-                            .map(|fields| (event, fields))
-                    })
-                    .transpose()?;
-                let reference = public.as_ref().map(|_| self.occurrences.len());
-                self.occurrences[request].helper_keys.push(HelperKey {
-                    read: reference,
+                let request = captured.request.ok_or("RV32 key without request")?;
+                let read = if let Some(id) = captured.map_read {
+                    self.occurrences[id]
+                        .access
+                        .clone()
+                        .ok_or("missing RV32 key read")?
+                } else {
+                    memory::lookup_key(shared, &at, &mut solver, site(request)?, None)?
+                };
+                let mut evidence = HelperKey {
+                    read: captured.map_read,
                     native_fields: BTreeMap::from([
                         ("map_id".into(), map_id.clone()),
                         ("key".into(), value.clone()),
                     ]),
                     map_id: value_expr(map_id)?,
                     key,
-                    access: read.clone(),
-                    prefix: engine.snapshot(&at, &solver, &captured.origins)?,
-                });
-                let Some(projection) = public else {
+                    access: read,
+                    prefix,
+                };
+                // A map read already has its own earlier Sail occurrence and
+                // cutoff. Only packet and read-only keys need a projection.
+                let Some(event) = evidence.access.observation(self.offset) else {
+                    self.occurrences[request].helper_keys.push(evidence);
                     return Ok(None);
                 };
-                access = Some(read);
-                projection
+                prefix = engine.snapshot(&at, &solver, &captured.origins)?;
+                let fields = prefix
+                    .native
+                    .read(shared, &at, &evidence.access, Some(value))?;
+                evidence.read = Some(self.occurrences.len());
+                access = Some(evidence.access.clone());
+                self.occurrences[request].helper_keys.push(evidence);
+                (event, fields)
             }
             Marker::Load => {
                 let read = memory::request(shared, &at, &mut solver, &[])?.ok_or("missing load")?;
@@ -805,12 +835,25 @@ impl<'a> Recorder<'a> {
             }
             Marker::Event(native) => {
                 let event = native.render()?;
-                access = memory::request(shared, &at, &mut solver, std::slice::from_ref(&event))?;
-                if event.kind == "map_read"
-                    && let Some(read) = &mut access
+                if native.kind == "map_read"
+                    && let Some(request) = captured.request
                 {
-                    // The data register receives this value after xdp_access returns.
-                    read.value = event.fields["value"].clone();
+                    access = Some(memory::lookup_key(
+                        shared,
+                        &at,
+                        &mut solver,
+                        site(request)?,
+                        Some(&event),
+                    )?);
+                } else {
+                    access =
+                        memory::request(shared, &at, &mut solver, std::slice::from_ref(&event))?;
+                    if native.kind == "map_read"
+                        && let Some(read) = &mut access
+                    {
+                        // The data register receives this value after xdp_access returns.
+                        read.value = event.fields["value"].clone();
+                    }
                 }
                 (event, native.fields)
             }

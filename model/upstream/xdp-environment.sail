@@ -12,6 +12,7 @@ struct xdp_observation = {
 }
 register xdp_event : xdp_observation
 register xdp_event2 : xdp_observation
+register xdp_helper_map_read : xdp_observation
 register xdp_map_keys : vector(256,bits(32))
 register xdp_map_values : vector(256,bits(64))
 register xdp_map_present : vector(256,bits(1))
@@ -227,6 +228,18 @@ function xdp_lookup_hash(key : bits(32), _base : vector(1,bits(64)), _filled : v
   else sail_zeros(64)
 }
 
+// The physical ABI can identify the latest successful lookup. Membership
+// and business keys are immutable, but the entry's bytes may have changed.
+function xdp_live_map_key(addr : bits(64)) -> bool = {
+  let ptr = xdp_last_map_ptr;
+  let m = sub_bits(ptr,xdp_map_values_base);
+  if ptr == sail_zeros(64) | unsigned(m) >= 2048 | m[2..0] != 0b000 |
+     unsigned(sub_bits(addr,ptr)) + 4 > unsigned(xdp_map_value_width) then return(false);
+  let slot = unsigned(m[10..3]);
+  slot < unsigned(xdp_map_entries) & xdp_map_present[slot] == 0b1 &
+    xdp_map_keys[slot] == xdp_last_map_key
+}
+
 function xdp_lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
   let handle = site.args[0];
   let key_addr = site.args[1];
@@ -234,10 +247,7 @@ function xdp_lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
   let in_frame = unsigned(key_addr) >= unsigned(frame.base) & unsigned(key_addr)+4 <= unsigned(frame.top);
   let ro_offset = unsigned(sub_bits(key_addr,xdp_rodata_base));
   let obj = xdp_ebpf_object;
-  let valid_key_ptr = ((obj == 0x00 | obj == 0x03) & in_frame) |
-                      ((obj == 0x00 | obj == 0x04) & ro_offset < 512 & ro_offset+4 <= unsigned(xdp_rodata_len)) |
-                      ((obj == 0x00 | obj == 0x01) & unsigned(sub_bits(key_addr,xdp_packet_base))+4 <= unsigned(xdp_len));
-  if xdp_map_base == sail_zeros(64) | handle != xdp_map_base | valid_key_ptr == false then {
+  if xdp_map_base == sail_zeros(64) | handle != xdp_map_base then {
     xdp_unsupported(word);
     return(sail_zeros(64))
   };
@@ -255,7 +265,24 @@ function xdp_lookup(site : helper_call_site, word : bits(64)) -> bits(64) = {
       if j >= 0 & j < 1024 then
         key = key | (zero_extend(frame.bytes[j]) << (8*i))
     }
-  } else key = xdp_access_object(key_addr,4,false,sail_zeros(64),word,obj)[31..0];
+  } else if ((obj == 0x00 | obj == 0x04) & ro_offset < 512 & ro_offset+4 <= unsigned(xdp_rodata_len)) |
+            ((obj == 0x00 | obj == 0x01) & unsigned(sub_bits(key_addr,xdp_packet_base))+4 <= unsigned(xdp_len)) then {
+    key = xdp_access_object(key_addr,4,false,sail_zeros(64),word,obj)[31..0]
+  } else {
+    if obj != 0x00 | not(xdp_live_map_key(key_addr)) then {
+      xdp_unsupported(word);
+      return(sail_zeros(64))
+    };
+    key = xdp_access(key_addr,4,false,sail_zeros(64),word)[31..0];
+    if xdp_event.kind != 0x08 then {
+      xdp_unsupported(word);
+      return(sail_zeros(64))
+    };
+    // Preserve the source entry's keyed read before the call and result
+    // take the two ordinary slots and the next lookup replaces the pointer.
+    xdp_helper_map_read = xdp_event;
+    xdp_emit(0x00,sail_zeros(64),0,sail_zeros(64))
+  };
   if xdp_event.kind != 0x00 then return(sail_zeros(64));
   xdp_helper_key = key;
   let ptr : bits(64) = if xdp_map_is_array then {
@@ -308,5 +335,6 @@ function invoke_helper(
 function begin_xdp_step() -> unit = {
   xdp_uninitialized_read = false;
   xdp_emit(0x00,sail_zeros(64),0,sail_zeros(64));
-  xdp_event2 = xdp_event
+  xdp_event2 = xdp_event;
+  xdp_helper_map_read = xdp_event
 }
