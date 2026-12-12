@@ -57,7 +57,7 @@ fn compiled() -> LocalProgram {
     .0
 }
 
-fn hand_graph(image: &Image) -> SourceGraph {
+fn hand_parts(image: &Image) -> (BTreeMap<Address, Source>, BTreeMap<Address, Migration>) {
     use ebpf::{AccessRule, Direction::*};
     // Only reuse physical placement. Neither instruction decoding nor leader
     // discovery nor access classification is part of the stage-two fixture.
@@ -166,7 +166,22 @@ fn hand_graph(image: &Image) -> SourceGraph {
         )
     })
     .collect();
-    SourceGraph::from_parts(0, sources, migrations)
+    (sources, migrations)
+}
+
+fn hand_graph(image: &Image) -> SourceGraph {
+    let (sources, migrations) = hand_parts(image);
+    // A reverse index may add derived facts, but may never rewrite a
+    // condition, access rule, helper marker or position from stage one.
+    let before = serde_json::to_value((&sources, &migrations)).unwrap();
+    let graph = SourceGraph::from_parts(0, sources, migrations);
+    assert_eq!(graph.entry, pc(0), "#67 entry");
+    assert_eq!(
+        serde_json::to_value((&graph.sources, &graph.migrations)).unwrap(),
+        before,
+        "#67 source and migration payloads changed"
+    );
+    graph
 }
 
 #[test]

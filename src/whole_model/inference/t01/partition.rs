@@ -250,13 +250,13 @@ fn stage1_partition_and_native_actions() {
     );
     assert_eq!(image.instructions.len(), 36, "#66 LDDW is one instruction");
     assert_eq!(image.instructions[&0].file_offset, offset, "#66 ELF origin");
-    let expected = hand_graph(&image);
+    let (expected_sources, expected_migrations) = hand_parts(&image);
     let actual = linked();
     let program = compiled();
     assert_eq!(actual.entry, pc(0), "#66 entry");
     assert_eq!((actual.sources.len(), actual.migrations.len()), (11, 7));
     assert_eq!((program.sources.len(), program.migrations.len()), (11, 7));
-    for (&start, want) in &expected.sources {
+    for (&start, want) in &expected_sources {
         let got = &actual.sources[&start];
         let compiled = &program.sources[&start];
         let ir = want.ir.iter().map(instruction).collect::<Vec<_>>();
@@ -290,7 +290,7 @@ fn stage1_partition_and_native_actions() {
         assert_eq!(compiled.exits, want.exits, "#66 compiled exits at {start}");
         actions(compiled, start);
     }
-    for (&at, want) in &expected.migrations {
+    for (&at, want) in &expected_migrations {
         let got = &actual.migrations[&at];
         assert_eq!(
             instruction(&got.instruction),

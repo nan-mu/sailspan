@@ -213,6 +213,13 @@ fn state(g: &GlobalRelation, done: &[usize], hit: Option<bool>) -> Vec<(String, 
     for (i, r) in regs.into_iter().enumerate() {
         check(format!("R{i}"), &vector(g, "xdp_regs")[i], r);
     }
+    for i in 8..16 {
+        check(
+            format!("context[{i}]"),
+            &vector(g, "xdp_ctx_extra")[i],
+            input(g, &format!("ctx_{i}")),
+        );
+    }
     for (i, b) in bytes.into_iter().enumerate() {
         check(format!("packet[{i}]"), &vector(g, "xdp_packet")[i], b);
     }
@@ -331,6 +338,8 @@ fn check_forest(f: &Forest, budget: bool) {
                 .insert(path.contains(&21).then(|| exit.contains(&28)));
         }
     }
+    assert_eq!(f.first_arrivals, BTreeSet::from([0]), "#69 first arrival");
+    assert_eq!(f.arrivals[0].source, pc(0));
     let mut paths: Vec<Vec<usize>> = Vec::new();
     let mut seen = BTreeSet::new();
     assert_eq!(
@@ -374,6 +383,11 @@ fn check_forest(f: &Forest, budget: bool) {
             let previous = &f.instances[prev];
             assert_eq!(a.predecessor, Some(previous.arrival));
             let m = case.migrations.as_deref().unwrap();
+            assert_eq!(
+                m.previous.as_ref().map(Arc::as_ptr),
+                previous.migrations.as_ref().map(Arc::as_ptr),
+                "{label} migration prefix"
+            );
             assert_eq!(
                 m.edge,
                 direction(*prior.last().unwrap(), path[path.len() - 1])
@@ -423,6 +437,11 @@ fn check_forest(f: &Forest, budget: bool) {
                 (id, 0, a.source)
             );
             assert!(Arc::ptr_eq(&node.input, &case.input));
+            assert_eq!(
+                node.migrations.as_ref().map(Arc::as_ptr),
+                case.migrations.as_ref().map(Arc::as_ptr),
+                "{label} instance migration"
+            );
             assert!(node.fault.is_none(), "{label} {:?}", node.fault);
             assert_eq!(node.terminated, a.source == pc(36), "{label}");
             assert_eq!(
@@ -431,7 +450,12 @@ fn check_forest(f: &Forest, budget: bool) {
             );
             if let Some(p) = &node.predecessor {
                 assert!(f.instances[p.predecessor].successors.contains(&i));
-                assert_eq!(p.edge, case.migrations.as_ref().unwrap().edge);
+                let step = case.migrations.as_ref().unwrap();
+                assert_eq!(p.edge, step.edge);
+                assert!(
+                    Arc::ptr_eq(&p.input, &step.input) && Arc::ptr_eq(&p.output, &step.output),
+                    "{label} incoming version"
+                );
                 assert!(Arc::ptr_eq(&p.output.global, g));
             }
             let actual = node
@@ -513,7 +537,35 @@ fn check_forest(f: &Forest, budget: bool) {
                 } else {
                     before
                 };
+                assert!(
+                    Arc::ptr_eq(&entry.original, &at.original),
+                    "{label} replaced observation inputs"
+                );
                 prove(at, &path, hit, vec![]);
+                if o.event.kind == "helper_call" {
+                    let [projection] = f.helper_key_projections(o.reference) else {
+                        panic!("{label} missing or ambiguous helper read")
+                    };
+                    let read = &projection.relation.global;
+                    assert!(
+                        Arc::ptr_eq(&entry.original, &read.original),
+                        "{label} replaced helper inputs"
+                    );
+                    // This projection owns a separate checkpoint between the
+                    // request and lookup. It must admit both lookup outcomes.
+                    prove(
+                        read,
+                        &path,
+                        None,
+                        vec![
+                            ("helper map".into(), eq(expr(&projection.map_id), u(1, 64))),
+                            (
+                                "helper key".into(),
+                                eq(expr(&projection.read.value), key(read, &path)),
+                            ),
+                        ],
+                    );
+                }
             }
         }
         assert!(cases.is_empty(), "{label} missing {cases:?}");

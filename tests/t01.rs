@@ -287,7 +287,8 @@ fn t01_end_to_end() {
                 assert_eq!(o.event.kind, kind);
                 assert_eq!(o.event.file_offset, start + o.pc);
                 let mut path = vec![0];
-                for step in f.migration_history(case).unwrap() {
+                let migrations = f.migration_history(case).unwrap();
+                for step in &migrations {
                     let next = (step.edge.target.unwrap() / 8) as usize;
                     assert_eq!(step.edge, direction(*path.last().unwrap(), next));
                     path.push(next);
@@ -306,6 +307,22 @@ fn t01_end_to_end() {
                     chain.push(inlet.predecessor);
                 }
                 chain.reverse();
+                for (step, pair) in migrations.iter().zip(chain.windows(2)) {
+                    assert!(
+                        std::sync::Arc::ptr_eq(
+                            &step.input.global,
+                            &f.instances[pair[0]].output.global
+                        ),
+                        "#64 {id:?} wrong migration input"
+                    );
+                    assert!(
+                        std::sync::Arc::ptr_eq(
+                            &step.output.global,
+                            &f.instances[pair[1]].input.global
+                        ),
+                        "#64 {id:?} wrong migration output"
+                    );
+                }
                 assert_eq!(
                     chain
                         .iter()
@@ -321,7 +338,16 @@ fn t01_end_to_end() {
                 let mut want_history = vec![];
                 for j in 1..=path.len() {
                     for (index, s) in sites(&path[..j]).into_iter().enumerate() {
-                        let own = &f.instances[chain[j - 1]].observations[index];
+                        let owner = &f.instances[chain[j - 1]];
+                        let own = &owner.observations[index];
+                        assert_eq!(
+                            f.instances[own.reference.instance].arrival, owner.arrival,
+                            "#64 {id:?} crossed arrival"
+                        );
+                        assert!(
+                            std::ptr::eq(own.as_ref(), f.occurrence(own.reference).unwrap()),
+                            "#64 {id:?} changed event identity"
+                        );
                         assert_eq!(
                             history[want_history.len()],
                             own.reference,

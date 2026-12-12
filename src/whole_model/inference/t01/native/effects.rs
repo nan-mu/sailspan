@@ -130,6 +130,16 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
             .as_ref()
             .unwrap_or_else(|| panic!("{label} missing memory"));
         assert_eq!(memory.rule, rule, "{label}");
+        if row.tag != 3 {
+            let ordinal = usize::from(row.slot == 26);
+            let candidate = &exit.candidates[ordinal];
+            assert_eq!(
+                candidate.key.as_ref(),
+                Some(&memory.key),
+                "{label} observation interval"
+            );
+            assert_eq!(candidate.payload, memory.value, "{label} observation value");
+        }
         assert_eq!(memory.key.width, rule.width, "{label}");
         assert_eq!(memory.lookup_map, (row.slot == 26).then_some(1), "{label}");
         let addr = add(g(rule.base_register), rule.displacement as u64);
@@ -254,6 +264,16 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
                 let result = if hit { ptr } else { u(0) };
                 expected.insert(KEY, key);
                 expected.insert(HIT, Bool(hit));
+                memory_checks.push((
+                    "helper ID",
+                    value_smt(&exit.candidates[0].payload).unwrap(),
+                    u(1),
+                ));
+                memory_checks.push((
+                    "lookup pointer",
+                    value_smt(&exit.candidates[2].payload).unwrap(),
+                    result.clone(),
+                ));
                 expected.insert(PTR, result.clone());
                 result
             }

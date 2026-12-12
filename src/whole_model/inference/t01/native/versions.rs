@@ -363,7 +363,10 @@ fn call(forest: &Forest, node: &Instance, label: &str, stack: bool, c: usize, wr
         let mut source = None;
         for item in sources {
             match item {
-                ByteSource::Entry => break,
+                ByteSource::Entry => {
+                    source = Some(None);
+                    break;
+                }
                 ByteSource::Write {
                     instance,
                     access,
@@ -382,12 +385,12 @@ fn call(forest: &Forest, node: &Instance, label: &str, stack: bool, c: usize, wr
                         access,
                         &forest.instances[instance].accesses[0]
                     ));
-                    source = Some(instance);
+                    source = Some(Some(instance));
                     break;
                 }
             }
         }
-        assert_eq!(source, producer, "#94 {label} key byte {j} producer");
+        assert_eq!(source, Some(producer), "#94 {label} key byte {j} producer");
         let expected = match (j, producer) {
             (2, Some(_)) => bv(7, 8),
             (3, Some(_)) => bv((writes.len() - 1) as u64, 8),
@@ -405,7 +408,80 @@ fn call(forest: &Forest, node: &Instance, label: &str, stack: bool, c: usize, wr
     }
 }
 
+// Isla reuses numeric IDs when a checkpoint forks. The trace is persistent,
+// so a shared declaration has one event identity across every descendant.
+// Check both directions to detect accidental sharing and accidental renaming.
+fn scopes(forest: &Forest) {
+    use smt::Event;
+    let mut by_event = HashMap::new();
+    let mut by_symbol = HashMap::new();
+    let mut first = HashMap::new();
+    let mut collision = false;
+    let mut inspect = |g: &GlobalRelation, label: &str| {
+        let mut count = 0;
+        for event in fresh_domains::sat_prefix(g.checkpoint()) {
+            let Event::Smt(
+                Def::DeclareConst(id, _) | Def::DeclareFun(id, ..) | Def::DefineConst(id, _),
+                ..,
+            ) = event
+            else {
+                continue;
+            };
+            let symbol = g.symbols[id];
+            assert_eq!(symbol.native, *id, "#94 {label} native identity");
+            let address = std::ptr::from_ref(event);
+            assert_eq!(
+                *by_event.entry(address).or_insert(symbol),
+                symbol,
+                "#94 {label} shared definition {id} renamed"
+            );
+            assert_eq!(
+                *by_symbol.entry(symbol).or_insert(address),
+                address,
+                "#94 {label} unrelated definitions share {symbol:?}"
+            );
+            count += 1;
+            let other = *first.entry(*id).or_insert(symbol);
+            if !collision && symbol != other {
+                let reflexive = |s| Exp::Eq(Box::new(Exp::Var(s)), Box::new(Exp::Var(s)));
+                assert_eq!(
+                    g.check_scoped(&reflexive(symbol)).unwrap(),
+                    SmtResult::Sat,
+                    "#94 {label} current scope"
+                );
+                assert!(
+                    g.check_scoped(&reflexive(other)).is_err(),
+                    "#94 {label} foreign sibling symbol accepted {other:?}"
+                );
+                collision = true;
+            }
+        }
+        assert_eq!(count, g.symbols.len(), "#94 {label} declarations");
+    };
+    inspect(forest.entry.as_ref().unwrap(), "entry");
+    for (id, node) in forest.instances.iter().enumerate() {
+        let label = format!("instance {id}");
+        inspect(&node.input.global, &label);
+        inspect(&node.output.global, &label);
+        if let Some(m) = &node.migrations {
+            inspect(&m.input.global, &label);
+            inspect(&m.output.global, &label);
+        }
+        for observation in &node.observations {
+            inspect(&observation.relation.global, &label);
+            for projection in forest.helper_key_projections(observation.reference) {
+                inspect(&projection.relation.global, &label);
+            }
+        }
+    }
+    assert!(
+        collision,
+        "#94 expected native ID reuse across T01 histories"
+    );
+}
+
 pub(super) fn check(forest: &Forest, slots: &Slots) {
+    scopes(forest);
     let mut calls = BTreeSet::new();
     let mut visited = BTreeSet::new();
     for (id, node) in forest.instances.iter().enumerate() {
