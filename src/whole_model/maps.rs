@@ -1,7 +1,12 @@
 use std::collections::BTreeMap;
 
 use isla_lib::{
-    smt::{Solver, smtlib::Exp},
+    bitvector::b129::B129,
+    primop_util::smt_value,
+    smt::{
+        Solver, Sym,
+        smtlib::{Exp, bits64},
+    },
     source_loc::SourceLoc,
 };
 use serde::{Deserialize, Serialize};
@@ -121,11 +126,12 @@ impl MapContract {
 pub(super) fn init<'a>(
     shared: &State<'a>,
     frame: &mut Frame<'a>,
-    solver: &mut Solver<isla_lib::bitvector::b129::B129>,
+    solver: &mut Solver<B129>,
     binding: &Binding,
     contract: Option<&MapContract>,
     inputs: &Inputs,
     concrete: Option<&BTreeMap<String, u64>>,
+    formal: bool,
 ) -> Result<(), String> {
     let pinned = |name: &str| concrete.and_then(|values| values.get(name)).copied();
     let map = contract.zip(binding.map.as_ref());
@@ -160,6 +166,12 @@ pub(super) fn init<'a>(
                     };
                 }
             }
+        }
+        if formal && matches!(contract.kind, MapKind::Hash) && contract.entries > 1 {
+            let addresses = (0..contract.entries)
+                .map(|i| hash_address(i, &keys[i], &presences[i]))
+                .collect::<Result<Vec<_>, _>>()?;
+            solver.assert(Exp::Distinct(addresses));
         }
     }
     let registers = [
@@ -199,4 +211,20 @@ pub(super) fn init<'a>(
         }
     }
     Ok(())
+}
+
+/// Present slots are indexed by their business key. An absent slot's unique
+/// index lies in the other half of the domain and ignores its unused key.
+fn hash_address(slot: usize, key: &Value, present: &Value) -> Result<Exp<Sym>, String> {
+    let loc = SourceLoc::unknown();
+    let key = smt_value(key, loc).map_err(|err| err.to_string())?;
+    let present = smt_value(present, loc).map_err(|err| err.to_string())?;
+    let slot = bits64(slot as u64, 32);
+    let present_mask = Exp::SignExtend(31, Box::new(present.clone()));
+    let key_delta = Exp::Bvxor(Box::new(key), Box::new(slot.clone()));
+    let payload = Exp::Bvxor(
+        Box::new(slot),
+        Box::new(Exp::Bvand(Box::new(key_delta), Box::new(present_mask))),
+    );
+    Ok(Exp::Concat(Box::new(present), Box::new(payload)))
 }

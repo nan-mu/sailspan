@@ -718,6 +718,7 @@ fn with_initial<T>(
         limits.map.as_ref(),
         &shared_inputs,
         concrete,
+        matches!(mode, InitialMode::VectorBranches),
     )?;
     let mut data = vec![bv(0, 8); 512];
     let (data_base, data_len) = if let Some((base, bytes)) = &image.rodata {
