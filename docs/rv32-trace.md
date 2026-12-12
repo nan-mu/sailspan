@@ -67,6 +67,39 @@ for `case_mark` LLVM AOT and 25 for JIT. Each image has one path returning
 action 3 after swapping the first two six-byte addresses. The remaining
 paths return action 2.
 
+## Trace a hash lookup
+
+Continue in the same shell with the release's `firewall` program. The
+map placeholder lives at a different offset in each image. Read it from
+the layout and bind the zero-based helper relocation. Keep the packet,
+keys, values and first two presence bits symbolic. The remaining 254
+slots are empty in this run.
+
+```sh
+curl -fL "$url/firewall.7z" -o "$dir/firewall.7z"
+echo "6fad1d8d2373c66b94df606ab17f330dbc4be5a964a56d83573318dc41957069  $dir/firewall.7z" | shasum -a 256 -c -
+7z x -o"$dir/firewall" "$dir/firewall.7z"
+images="$dir/firewall/images"
+for mode in llvm-aot jit; do
+  config="$dir/firewall-$mode.config.json"
+  jq --slurpfile layout "$images/$mode.json" '
+    $layout[0].maps[0] as $m |
+    .binding.lookup_target = 0 |
+    .binding.map = {handle:$m.offset, symbol:$m.name, values_base:24576} |
+    .limits.map = {id:1, kind:"hash", entries:$m.len, value_bytes:4} |
+    .pins = (reduce range(2; $m.len) as $i ({}; .["map_present_\($i)"] = 0))
+  ' "$dir/config.json" > "$config"
+  out="$dir/firewall-$mode.json"
+  target/release/examples/rv32_trace "$images/$mode.bin" "$images/$mode.json" "$config" > "$out"
+  jq -c '.paths[] | [.outcome.action, [.steps[].access | select(.object == "map_value") | .bytes]]' "$out"
+done
+```
+
+Each image returns action 2 on four paths and action 1 on one path.
+On the hit, LLVM AOT reads and writes a four-byte counter. The JIT uses
+four one-byte reads and four one-byte writes. Both histories retain the
+helper's four-byte packet key read separately.
+
 ## Inputs and results
 
 The command accepts `rv32_trace [IMAGE [LAYOUT|- [CONFIG]]]`. Use `-`

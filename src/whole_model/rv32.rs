@@ -459,9 +459,16 @@ fn entry_constraints(
     ) else {
         return Err("missing Sail hash table".into());
     };
+    // A known empty slot has its own tag, disjoint from every other
+    // tag for every assignment. Including hundreds of such slots can
+    // make even a single symbolic lookup expensive to query downstream.
     let tags = (0..map.entries)
+        .filter(|&i| as_u64(&present[i]) != Some(0))
         .map(|i| super::maps::hash_address(i, &keys[i], &present[i]))
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
+    if tags.len() < 2 {
+        return Ok(checkpoint);
+    }
     let ctx = smt::Context::new(smt::Config::new());
     let mut solver = Solver::from_checkpoint(&ctx, checkpoint);
     solver.assert(Exp::Distinct(tags));
