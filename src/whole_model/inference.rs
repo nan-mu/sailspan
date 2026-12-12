@@ -8,8 +8,8 @@ use isla_lib::{executor::TaskState, smt::SmtResult};
 use serde::Serialize;
 
 use super::{
-    Evaluator, Frame, LocalHelperKey, LocalInput, LocalObservation, LocalOutput, LocalRecord,
-    MachineState, ObservationState, ReachingInputs, Transfer, fresh_domains,
+    Frame, LocalHelperKey, LocalInput, LocalObservation, LocalOutput, LocalRecord, MachineState,
+    ObservationState, ReachingInputs, Transfer, fresh_domains,
 };
 use crate::{
     model::comparison_taken_in,
@@ -45,6 +45,9 @@ use relations::Definitions;
 pub(super) use relations::Entities;
 pub(super) use relations::suffix;
 pub use relations::{Expression, GlobalRelation, GlobalSymbol, InputRelation, OutputRelation};
+
+// This ABI derives observations from the native trace and needs no slot pair.
+type Evaluator<'a, 'b> = super::Evaluator<'a, 'b, Option<[isla_lib::ir::Name; 2]>>;
 
 pub type InstanceId = usize;
 pub type ArrivalId = usize;

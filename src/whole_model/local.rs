@@ -288,19 +288,19 @@ impl PacketRegisters {
     }
 }
 
-struct Evaluator<'a, 'b> {
+struct Evaluator<'a, 'b, Events = [Name; 2]> {
     shared: &'b State<'a>,
     image: &'b Image,
     isa: u64,
     pc: Name,
-    events: Option<[Name; 2]>,
+    events: Events,
     packet: Option<PacketRegisters>,
     inference_interface: Option<&'b inference::Entities>,
     task: TaskState<B129>,
     remaining_expansions: usize,
 }
 
-impl<'a> Evaluator<'a, '_> {
+impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
     fn boundary(
         &mut self,
         address: u64,
@@ -598,7 +598,9 @@ impl<'a> Evaluator<'a, '_> {
                     &input.state,
                 );
             }
-            let (observations, helper_calls, terminal, fault) = if let Some(slots) = self.events {
+            let (observations, helper_calls, terminal, fault) = if let Some(slots) =
+                self.events.into()
+            {
                 // Legacy cross-ISA exporters retain their own event ABI.
                 let events = slots
                     .into_iter()
@@ -1143,7 +1145,7 @@ pub(super) fn compose<'a>(
         image,
         pc,
         isa,
-        events: Some([name(shared, "xdp_event")?, name(shared, "xdp_event2")?]),
+        events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
         packet,
         inference_interface: None,
         task: TaskState::new().with_zero_announce_exit(false),
