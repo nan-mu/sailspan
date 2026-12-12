@@ -97,9 +97,14 @@ function xdp_access_object(addr : bits(64), n : range(1,8), writing : bool,
   let c = sub_bits(addr,xdp_ctx_base);
   let s = sub_bits(addr,stack_base);
   let ro = sub_bits(addr,xdp_rodata_base);
+  let in_stack_frame : bool = if obj == 0x00 & xdp_check_stack_initialization then {
+    let top = xdp_regs[10];
+    let base = sub_bits(top,0x0000000000000200);
+    unsigned(addr) >= unsigned(base) & unsigned(addr) + n <= unsigned(top)
+  } else obj == 0x00 | unsigned(s) >= 512;
   var result : bits(64) = sail_zeros(64);
   var written : bits(64) = sail_zeros(64);
-  if obj == 0x01 | (obj == 0x00 & unsigned(p) < unsigned(xdp_packet_extent)) then {
+  if (obj == 0x01 | obj == 0x00) & unsigned(p) < unsigned(xdp_packet_extent) then {
     if obj != 0x00 then xdp_object_offset = p;
     if unsigned(p) + n > unsigned(xdp_len) | unsigned(p) + n > unsigned(xdp_packet_extent) then xdp_emit(0x04, p, n, sail_zeros(64))
     else foreach (j from 0 to 7) {
@@ -139,7 +144,7 @@ function xdp_access_object(addr : bits(64), n : range(1,8), writing : bool,
       else xdp_emit(0x03,c,n,written)
     }
   } else if (obj == 0x03 | obj == 0x00) & unsigned(s) < 1024 & unsigned(s) + n <= 1024
-            & (obj == 0x00 | unsigned(s) >= 512) then {
+            & in_stack_frame then {
     if obj != 0x00 then xdp_object_offset = sub_bits(addr,xdp_stack_top);
     if xdp_check_stack_initialization & writing == false & xdp_stack_can_read(xdp_stack_initialized,unsigned(s),n) == false then {
       xdp_uninitialized_read = true;
