@@ -40,6 +40,7 @@ mod maps;
 mod pmp;
 mod portable;
 mod storage;
+pub mod tree_verification;
 mod vector;
 mod verify;
 pub use local::ranked::{RankedCertificate, RankedProof, prove_ranked_ebpf};

@@ -1,0 +1,429 @@
+use crate::whole_model::inference::{Expression as E, ObservationKey as Site};
+use std::collections::BTreeMap;
+
+use super::{
+    Candidate, Counts, Directory, ObservationIndex, Percentages, Refutation, Report, TreeResult,
+    Verdict, Witness,
+    proof::{CaseProof, ProofIndex, Tree},
+    solver::{Engine, and, combine, eq, not},
+};
+use Verdict::{Different, Equivalent, Unknown};
+
+fn family(kind: &'static str) -> &'static str {
+    // Conservative even for symbolic aliases, different access widths and
+    // different helper argument representations.
+    match kind {
+        "packet_read" | "packet_write" => "packet",
+        "context_read" | "context_write" => "context",
+        "helper_call" | "map_lookup" | "map_read" | "map_write" => "map",
+        "rodata_read" => "rodata",
+        _ => kind,
+    }
+}
+
+impl Counts {
+    fn percentages(&self) -> Option<Percentages> {
+        Some(Percentages {
+            equivalent: self.percentage(Equivalent)?,
+            different: self.percentage(Different)?,
+            unknown: self.percentage(Unknown)?,
+        })
+    }
+}
+
+impl Directory {
+    fn build(rows: impl Iterator<Item = (Site, usize, usize)>) -> Self {
+        let trees: Vec<_> = rows
+            .map(|(site, leaves, cases)| TreeResult {
+                site,
+                family: family(site.kind),
+                leaves,
+                cases,
+                candidates: vec![],
+                counterpart: None,
+                verdict: Unknown,
+                reason: String::new(),
+                witnesses: vec![],
+            })
+            .collect();
+        let total = trees.len();
+        let counts = Counts {
+            total,
+            equivalent: 0,
+            different: 0,
+            unknown: total,
+        };
+        Self {
+            trees,
+            percentages: counts.percentages(),
+            first_difference: None,
+            counts,
+        }
+    }
+
+    pub(super) fn new(index: &impl ObservationIndex) -> Self {
+        Self::build(index.trees().map(|(site, tree)| {
+            let (leaves, cases) = index
+                .leaves(tree)
+                .fold((0, 0), |(n, m), leaf| (n + 1, m + leaf.len()));
+            (site, leaves, cases)
+        }))
+    }
+
+    fn recount(&mut self) {
+        let count = |v| self.trees.iter().filter(|row| row.verdict == v).count();
+        self.counts.equivalent = count(Equivalent);
+        self.counts.different = count(Different);
+        self.counts.unknown = count(Unknown);
+        self.percentages = self.counts.percentages();
+        self.first_difference = self.trees.iter().position(|row| row.verdict == Different);
+    }
+}
+
+impl Report {
+    pub(super) fn new(left: Directory, right: Directory) -> Self {
+        Self {
+            criterion: "mutually unique static observation tree refinement",
+            verdict: Unknown,
+            left,
+            right,
+            witnesses: vec![],
+            obligations: vec![],
+        }
+    }
+
+    fn retain_refutations(&mut self) {
+        let mut used = vec![None; self.witnesses.len()];
+        for row in self.left.trees.iter().chain(&self.right.trees) {
+            for &id in &row.witnesses {
+                used[id] = Some(0);
+            }
+            if row.verdict == Unknown {
+                self.obligations
+                    .push(format!("{:?}: {}", row.site, row.reason));
+            }
+        }
+        let mut kept = Vec::new();
+        for (w, id) in self.witnesses.drain(..).zip(&mut used) {
+            if id.is_some() {
+                *id = Some(kept.len());
+                kept.push(w);
+            }
+        }
+        self.witnesses = kept;
+        for row in self.left.trees.iter_mut().chain(&mut self.right.trees) {
+            for edge in &mut row.candidates {
+                edge.witness = edge.witness.and_then(|id| used[id]);
+            }
+            for id in &mut row.witnesses {
+                *id = used[*id].unwrap();
+            }
+        }
+    }
+
+    pub(super) fn unresolved(&mut self, reason: String) {
+        for row in self.left.trees.iter_mut().chain(&mut self.right.trees) {
+            if !row.reason.is_empty() {
+                row.reason.push_str(". ");
+            }
+            row.reason.push_str(&reason);
+        }
+        self.obligations.push(reason);
+    }
+}
+
+struct Check<'a, 'ctx> {
+    engine: &'a mut Engine<'ctx>,
+    left: &'a ProofIndex,
+    right: &'a ProofIndex,
+    witnesses: &'a mut Vec<Witness>,
+}
+
+impl Check<'_, '_> {
+    fn witness(&mut self, left: &[usize], right: &[usize]) -> Result<usize, String> {
+        let mut model = self.engine.model();
+        let lhs = self.left.observe(&mut model, left)?;
+        let rhs = self.right.observe(&mut model, right)?;
+        let refutation = if left.is_empty() || right.is_empty() {
+            Refutation::MissingKind
+        } else if left.len() > 1 {
+            Refutation::ConflictingOrder
+        } else if lhs.is_empty() || rhs.is_empty() {
+            Refutation::OccurrenceCondition
+        } else {
+            Refutation::Payload
+        };
+        let witness = Witness {
+            refutation,
+            left_sites: left.iter().map(|&i| self.left.trees[i].site).collect(),
+            right_sites: right.iter().map(|&i| self.right.trees[i].site).collect(),
+            input: model.input()?,
+            left: lhs,
+            right: rhs,
+        };
+        let id = self.witnesses.len();
+        self.witnesses.push(witness);
+        Ok(id)
+    }
+
+    // Given total deterministic histories, failure of either refinement is
+    // exactly Some vs None in either direction, or two unequal Some values.
+    fn refine(&mut self, i: usize, j: usize) -> Result<Option<usize>, String> {
+        let a = &self.left.trees[i];
+        let b = &self.right.trees[j];
+        let mut differences = vec![not(eq(a.guard.clone(), b.guard.clone()))];
+        for x in &a.cases {
+            for y in &b.cases {
+                let same = x.same_payload(self.engine, y, true)?;
+                differences.push(and(and(x.guard.clone(), y.guard.clone()), not(same)));
+            }
+        }
+        if self.engine.sat(&combine(differences, false))? {
+            Ok(Some(self.witness(&[i], &[j])?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn missing(&mut self, left: bool, index: usize) -> Result<usize, String> {
+        let program = if left { self.left } else { self.right };
+        if !self.engine.sat(&program.trees[index].guard)? {
+            return Err("no reachable case and no opposite tree".into());
+        }
+        if left {
+            self.witness(&[index], &[])
+        } else {
+            self.witness(&[], &[index])
+        }
+    }
+
+    // Check the order of each pair under the *same* input and selected
+    // cases. A changed conflicting order is a refutation. Otherwise leave
+    // reordering open until an independence rule is proved.
+    fn order(
+        &mut self,
+        (i, j): (usize, usize),
+        (k, l): (usize, usize),
+    ) -> Result<Option<usize>, String> {
+        let a = &self.left.trees[i];
+        let b = &self.left.trees[k];
+        let right_a = &self.right.trees[j];
+        let right_b = &self.right.trees[l];
+        let after = |x: &Tree, y: &Tree| {
+            combine(
+                x.cases
+                    .iter()
+                    .filter(|c| c.prior.contains(&y.site))
+                    .map(|c| c.guard.clone())
+                    .collect(),
+                false,
+            )
+        };
+        let changed = not(eq(after(a, b), after(right_a, right_b)));
+        if !self.engine.sat(&changed)? {
+            return Ok(None);
+        }
+        let mut conflicts = Vec::new();
+        if family(a.site.kind) == family(b.site.kind)
+            && (a.site.kind.ends_with("_write") || b.site.kind.ends_with("_write"))
+        {
+            for x in &a.cases {
+                for y in &b.cases {
+                    if let Some(alias) = overlap(x, y) {
+                        conflicts.push(and(and(x.guard.clone(), y.guard.clone()), alias));
+                    }
+                }
+            }
+        }
+        if self.engine.sat(&and(changed, combine(conflicts, false)))? {
+            Ok(Some(self.witness(&[i, k], &[j, l])?))
+        } else {
+            Err("changed observation order without a proof of independence".into())
+        }
+    }
+}
+
+// One extra bit keeps a 64-bit offset plus a byte width from wrapping.
+fn overlap(a: &CaseProof, b: &CaseProof) -> Option<E> {
+    let start = |x: &CaseProof| Some(E::ZeroExtend(1, x.fields.get("offset")?.clone().into()));
+    let end = |x: &CaseProof| {
+        Some(E::Bvadd(
+            start(x)?.into(),
+            E::ZeroExtend(57, x.fields.get("width")?.clone().into()).into(),
+        ))
+    };
+    let mut result = and(
+        E::Bvult(start(a)?.into(), end(b)?.into()),
+        E::Bvult(start(b)?.into(), end(a)?.into()),
+    );
+    for field in ["map_id", "key"] {
+        if let Some(v) = a.fields.get(field) {
+            result = and(result, eq(v.clone(), b.fields.get(field)?.clone()));
+        }
+    }
+    Some(result)
+}
+
+impl TreeResult {
+    fn candidate(
+        &mut self,
+        site: Site,
+        result: &Result<Option<usize>, String>,
+        witnesses: &[Witness],
+    ) {
+        let (verdict, reason, witness) = match result {
+            Ok(None) => (Equivalent, "both guarded refinements proved".into(), None),
+            Ok(Some(id)) => {
+                let witness = &witnesses[*id];
+                let reason = if witness.left.is_empty() || witness.right.is_empty() {
+                    "different occurrence conditions"
+                } else {
+                    "different observed fields"
+                };
+                (Different, reason.into(), Some(*id))
+            }
+            Err(reason) => (Unknown, reason.clone(), None),
+        };
+        self.candidates.push(Candidate {
+            site,
+            verdict,
+            reason,
+            witness,
+        });
+    }
+
+    fn unique(&self) -> Option<Site> {
+        let mut possible = self.candidates.iter().filter(|c| c.verdict != Different);
+        let first = possible.next()?;
+        (first.verdict == Equivalent && possible.next().is_none()).then_some(first.site)
+    }
+
+    fn resolve(
+        &mut self,
+        check: &mut Check<'_, '_>,
+        left: bool,
+        index: usize,
+        opposite: &Directory,
+    ) {
+        if self.candidates.is_empty() {
+            match check.missing(left, index) {
+                Ok(id) => {
+                    self.verdict = Different;
+                    self.reason =
+                        "reachable observation without an opposite observation of this kind".into();
+                    self.witnesses.push(id);
+                }
+                Err(reason) => self.reason = reason,
+            }
+        } else if self.candidates.iter().all(|c| c.verdict == Different) {
+            self.verdict = Different;
+            self.reason = if self
+                .candidates
+                .iter()
+                .all(|c| c.reason == self.candidates[0].reason)
+            {
+                format!("all candidates refuted by {}", self.candidates[0].reason)
+            } else {
+                "all candidates refuted by occurrence conditions or fields".into()
+            };
+            self.witnesses
+                .extend(self.candidates.iter().filter_map(|c| c.witness));
+        } else if let Some(peer) = self.unique()
+            && opposite
+                .trees
+                .iter()
+                .any(|t| t.site == peer && t.unique() == Some(self.site))
+        {
+            self.verdict = Equivalent;
+            self.reason = "mutually unique guarded refinement".into();
+            self.counterpart = Some(peer);
+        } else {
+            self.reason = self
+                .candidates
+                .iter()
+                .find(|c| c.verdict == Unknown)
+                .map(|c| format!("unresolved candidate {:?}: {}", c.site, c.reason))
+                .unwrap_or_else(|| "no mutually unique correspondence".into());
+        }
+    }
+
+    fn dependency(&mut self, result: &Result<Option<usize>, String>, peer: Site) {
+        match result {
+            Ok(Some(id)) => {
+                self.verdict = Different;
+                self.reason = format!("conflicting order with {peer:?}");
+                self.witnesses.push(*id);
+            }
+            Err(reason) if self.verdict != Different => {
+                self.verdict = Unknown;
+                self.reason = format!("{reason} with {peer:?}");
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn compare(
+    engine: &mut Engine<'_>,
+    left: &ProofIndex,
+    right: &ProofIndex,
+    report: &mut Report,
+) {
+    let mut check = Check {
+        engine,
+        left,
+        right,
+        witnesses: &mut report.witnesses,
+    };
+    let mut families = BTreeMap::<_, Vec<_>>::new();
+    for (j, row) in report.right.trees.iter().enumerate() {
+        families.entry(row.family).or_default().push(j);
+    }
+    for (i, a) in report.left.trees.iter_mut().enumerate() {
+        for &j in families.get(a.family).into_iter().flatten() {
+            let b = &mut report.right.trees[j];
+            if a.site.kind != b.site.kind {
+                continue;
+            }
+            let result = check.refine(i, j);
+            a.candidate(b.site, &result, check.witnesses);
+            b.candidate(a.site, &result, check.witnesses);
+        }
+    }
+    for (i, row) in report.left.trees.iter_mut().enumerate() {
+        row.resolve(&mut check, true, i, &report.right);
+    }
+    for (j, row) in report.right.trees.iter_mut().enumerate() {
+        row.resolve(&mut check, false, j, &report.left);
+    }
+    let pairs: Vec<_> = report
+        .left
+        .trees
+        .iter()
+        .enumerate()
+        .filter_map(|(i, row)| {
+            let peer = row.counterpart?;
+            let j = right.trees.iter().position(|tree| tree.site == peer)?;
+            Some((i, j))
+        })
+        .collect();
+    for (at, &(i, j)) in pairs.iter().enumerate() {
+        for &(k, l) in &pairs[..at] {
+            let order = check.order((i, j), (k, l));
+            report.left.trees[i].dependency(&order, left.trees[k].site);
+            report.left.trees[k].dependency(&order, left.trees[i].site);
+            report.right.trees[j].dependency(&order, right.trees[l].site);
+            report.right.trees[l].dependency(&order, right.trees[j].site);
+        }
+    }
+    report.retain_refutations();
+    report.left.recount();
+    report.right.recount();
+    report.verdict = if report.left.counts.different + report.right.counts.different > 0 {
+        Different
+    } else if report.left.counts.unknown + report.right.counts.unknown > 0 {
+        Unknown
+    } else {
+        Equivalent
+    };
+}

@@ -1,0 +1,192 @@
+//! Symbolic correspondence of static observation trees. The two inputs are
+//! completed inference results. Only their indices and saved prefixes are read.
+//!
+//! A case guard includes all assertions up to that event. We prove that the
+//! guards of the next observations partition each prefix, starting at entry.
+//! Thus one legal input picks a single chain of cases, including a return.
+//! A static tree must occur at most once on this chain. Its value is an option
+//! (absent or a typed payload), so comparing only co-occurring events would
+//! lose part of the refinement obligation.
+
+mod compare;
+mod native;
+mod proof;
+mod solver;
+
+use std::collections::BTreeMap;
+
+use isla_lib::smt;
+use serde::Serialize;
+
+use super::{Limits, MapContract, inference::ObservationKey};
+pub use native::{NativeScope, ObservationIndex};
+
+/// Logical XDP inputs. Unpinned bytes, context fields, parameters and map
+/// entries are symbolic. Present hash entries must have distinct business keys.
+#[derive(Clone, Debug)]
+pub struct InputContract {
+    pub packet_capacity: usize,
+    pub min_packet_length: usize,
+    pub parameters: BTreeMap<String, u32>,
+    pub map: Option<MapContract>,
+    pub fixed_inputs: BTreeMap<String, u64>,
+}
+
+impl InputContract {
+    pub fn new(packet_capacity: usize) -> Self {
+        Self {
+            packet_capacity,
+            min_packet_length: 0,
+            parameters: BTreeMap::new(),
+            map: None,
+            fixed_inputs: BTreeMap::new(),
+        }
+    }
+
+    pub fn fixed_length(length: usize) -> Self {
+        Self {
+            min_packet_length: length,
+            ..Self::new(length)
+        }
+    }
+
+    pub fn from_limits(limits: &Limits) -> Self {
+        Self {
+            parameters: limits.parameters.clone(),
+            map: limits.map.clone(),
+            ..Self::new(limits.packet_capacity)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Verdict {
+    Equivalent,
+    Different,
+    Unknown,
+}
+
+/// One candidate in the opposite directory. A refutation is specific to
+/// this edge. Different candidates can require different input witnesses.
+#[derive(Debug, Serialize)]
+pub struct Candidate {
+    pub site: ObservationKey,
+    pub verdict: Verdict,
+    pub reason: String,
+    pub witness: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TreeResult {
+    pub site: ObservationKey,
+    pub family: &'static str,
+    pub leaves: usize,
+    pub cases: usize,
+    pub candidates: Vec<Candidate>,
+    pub counterpart: Option<ObservationKey>,
+    pub verdict: Verdict,
+    pub reason: String,
+    /// Indices into Report::witnesses, including joint order violations.
+    pub witnesses: Vec<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Counts {
+    pub total: usize,
+    pub equivalent: usize,
+    pub different: usize,
+    pub unknown: usize,
+}
+
+impl Counts {
+    pub fn percentage(&self, verdict: Verdict) -> Option<f64> {
+        let count = match verdict {
+            Verdict::Equivalent => self.equivalent,
+            Verdict::Different => self.different,
+            Verdict::Unknown => self.unknown,
+        };
+        (self.total > 0).then(|| 100.0 * count as f64 / self.total as f64)
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Percentages {
+    pub equivalent: f64,
+    pub different: f64,
+    pub unknown: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Directory {
+    pub counts: Counts,
+    pub percentages: Option<Percentages>,
+    /// Index of the first failed static site in this directory's order.
+    /// There need not be any mismatch in a concrete ordered trace.
+    pub first_difference: Option<usize>,
+    pub trees: Vec<TreeResult>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Observation {
+    pub site: ObservationKey,
+    /// Index in this side's canonical reference iterator.
+    pub case: usize,
+    pub fields: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub enum Refutation {
+    OccurrenceCondition,
+    Payload,
+    MissingKind,
+    ConflictingOrder,
+}
+
+/// A counterexample to the specified tree correspondence only. In
+/// particular, two sites with different occurrence guards can contribute
+/// the same event to every concrete execution at different locations.
+#[derive(Debug, Serialize)]
+pub struct Witness {
+    pub refutation: Refutation,
+    pub left_sites: Vec<ObservationKey>,
+    pub right_sites: Vec<ObservationKey>,
+    pub input: BTreeMap<String, u64>,
+    /// Selected events in execution order. An empty list means absence.
+    pub left: Vec<Observation>,
+    pub right: Vec<Observation>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub criterion: &'static str,
+    pub verdict: Verdict,
+    pub left: Directory,
+    pub right: Directory,
+    pub witnesses: Vec<Witness>,
+    pub obligations: Vec<String>,
+}
+
+/// Verify directly on two indexed inferences. Each side keeps its own
+/// native event and scope types and resolves its own references.
+pub fn verify(
+    left: &impl ObservationIndex,
+    right: &impl ObservationIndex,
+    contract: &InputContract,
+) -> Report {
+    let mut report = Report::new(Directory::new(left), Directory::new(right));
+    let mut config = smt::Config::new();
+    config.set_param_value("timeout", "10000");
+    config.set_param_value("model", "true");
+    let context = smt::Context::new(config);
+    let result = (|| {
+        let mut solver = solver::Engine::new(&context, contract)?;
+        let l = proof::ProofIndex::prove(&mut solver, left).map_err(|e| format!("left: {e}"))?;
+        let r = proof::ProofIndex::prove(&mut solver, right).map_err(|e| format!("right: {e}"))?;
+        compare::compare(&mut solver, &l, &r, &mut report);
+        Ok::<_, String>(())
+    })();
+    if let Err(reason) = result {
+        report.unresolved(reason);
+    }
+    report
+}
