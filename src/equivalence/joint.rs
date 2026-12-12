@@ -42,6 +42,18 @@ impl Comparison {
     }
 }
 
+// Native request widths are concrete eight-bit values. Check this
+// discriminant before emitting equalities for differently sorted payloads.
+// Leave nonliteral terms to the solver.
+fn byte_width(event: &Observation) -> Option<u8> {
+    let term = event.fields.get("width")?;
+    if let Some(hex) = term.strip_prefix("#x").filter(|digits| digits.len() == 2) {
+        return u8::from_str_radix(hex, 16).ok();
+    }
+    let binary = term.strip_prefix("#b").filter(|digits| digits.len() == 8)?;
+    u8::from_str_radix(binary, 2).ok()
+}
+
 // Event coordinates are retained for diagnosis. Equality uses logical
 // fields in semantic order after ISA-specific projection.
 fn word_eq(a: &[Observation], b: &[Observation]) -> String {
@@ -51,6 +63,11 @@ fn word_eq(a: &[Observation], b: &[Observation]) -> String {
     let mut equal = Vec::new();
     for (x, y) in a.iter().zip(b) {
         if x.kind != y.kind || x.fields.keys().ne(y.fields.keys()) {
+            return "false".into();
+        }
+        if let (Some(a), Some(b)) = (byte_width(x), byte_width(y))
+            && a != b
+        {
             return "false".into();
         }
         for (key, left) in &x.fields {
