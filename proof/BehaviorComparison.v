@@ -89,18 +89,32 @@ Record certificate (P : program X O) (s : summary X O) : Prop := {
 Definition covered (s : summary X O) :=
   forall x, C x = true -> obstruction s x = None.
 
-Lemma exact_outputs P s (cert : certificate P s) (ok : covered s) x
-    (legal : C x = true) z :
+Lemma exact_at P s (cert : certificate P s) x
+    (legal : C x = true) (ok : obstruction s x = None) z :
   P x z <-> exists o, z = Some o /\ In o (outputs s x).
 Proof.
   split.
   - intro H. destruct (accounted _ _ cert x z legal H) as
       [(why & Hu)|(p & Hin & Hg & ->)].
-    + apply ok, clear_iff in legal. destruct legal as [Hnone _]. congruence.
+    + apply clear_iff in ok. destruct ok as [Hnone _]. congruence.
     + exists (output p x). split; [reflexivity|].
       apply outputs_spec. exists p. auto.
   - intros (o & -> & Hin). apply outputs_spec in Hin.
     destruct Hin as (p & Hp & Hg & <-). now apply (supported _ _ cert).
+Qed.
+
+Lemma exact_outputs P s (cert : certificate P s) (ok : covered s) x
+    (legal : C x = true) z :
+  P x z <-> exists o, z = Some o /\ In o (outputs s x).
+Proof. exact (exact_at P s cert x legal (ok x legal) z). Qed.
+
+Lemma exact_member P s (cert : certificate P s) x
+    (legal : C x = true) (ok : obstruction s x = None) o :
+  In o (outputs s x) <-> P x (Some o).
+Proof.
+  rewrite (exact_at P s cert x legal ok). split.
+  - intro Hin. exists o. auto.
+  - intros (v & He & Hv). now injection He as ->.
 Qed.
 
 Lemma all_complete P s (cert : certificate P s) (ok : covered s) :
@@ -199,12 +213,9 @@ Theorem residual_witness P Q s t
   residual s t x = Some o -> witness P Q x o (outputs t x).
 Proof.
   intro H. apply residual_hit in H. destruct H as [Hin Hout].
-  assert (Htarget : forall y, In y (outputs t x) <-> Q x (Some y)).
-  { intro y. rewrite (exact_outputs _ _ ct ht x Hx). split.
-    - intro Hy. exists y. auto.
-    - intros (v & He & Hv). now injection He as ->. }
+  pose proof (exact_member _ _ ct x Hx (ht x Hx)) as Htarget.
   unfold witness. split; [assumption|]. split.
-  - apply (exact_outputs _ _ cs hs x Hx). exists o. auto.
+  - now apply (exact_member _ _ cs x Hx (hs x Hx)).
   - rewrite <- Htarget. split; [assumption|]. split; [|assumption].
     now apply (proj1 (clear_iff t x) (ht x Hx)).
 Qed.

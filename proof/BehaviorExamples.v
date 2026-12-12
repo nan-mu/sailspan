@@ -1,5 +1,6 @@
 From Stdlib Require Import Bool List.
-From Sailspan Require Import BehaviorComparison BehaviorDecision BehaviorTrees BehaviorDivergence.
+From Sailspan Require Import BehaviorComparison BehaviorDecision BehaviorTrees
+  BehaviorDivergence BehaviorReplay.
 Import ListNotations.
 
 (* One input bit and a shared strategy that returns a constant bit to a
@@ -169,3 +170,21 @@ Example rejected_illegal_input :
   check (C := @fst bool bool) (fun _ => Candidate (false,true)) both both =
     Unknown (QueryFailure Domain (BadModel (false,true))).
 Proof. reflexivity. Qed.
+
+Definition verify (a b : source) :=
+  replay obs_eq (runs a) (runs b) (extract a) (extract b)
+    (Some (tree_certificate yes a)) (Some (tree_certificate yes b)).
+
+Example replay_checks_all_opponents :
+  let validate := verify diagonal crossed (false,false) (pair false false) in
+  validate [pair true false; pair false true; pair true false] = true /\
+  validate [pair true false] = false /\
+  validate [pair true false; pair false true; zero] = false.
+Proof. repeat split; reflexivity. Qed.
+
+Example replay_checks_input_and_output :
+  verify extra (only zero) (false,false) one [zero] = true /\
+  verify extra (only zero) (true,false) one [zero] = false /\
+  verify extra (only zero) (false,false) zero [zero] = false /\
+  verify (only one) (unfinished BudgetExhausted) (false,false) one [zero] = false.
+Proof. repeat split; reflexivity. Qed.

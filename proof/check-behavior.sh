@@ -8,7 +8,7 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 
 modules=()
-for module in BehaviorComparison BehaviorDecision BehaviorTrees BehaviorDivergence BehaviorExamples; do
+for module in BehaviorComparison BehaviorDecision BehaviorTrees BehaviorDivergence BehaviorReplay BehaviorExamples; do
   cp "$root/$module.v" .
   echo "Checking $module"
   rocq compile -q -Q . Sailspan "$module.v"
