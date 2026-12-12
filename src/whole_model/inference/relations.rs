@@ -24,8 +24,8 @@ use crate::model::name;
 
 pub type Expression = Exp<Sym>;
 
-/// Numeric Isla symbols may be reused in siblings. The allocating scope is
-/// part of a symbol's identity in the forest.
+/// Isla may reuse native IDs in siblings and independent forests. The scope
+/// identifies their allocation in this process and is preserved by shared prefixes.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct GlobalSymbol {
     pub scope: usize,
@@ -57,6 +57,7 @@ pub struct GlobalRelation {
 
 impl GlobalRelation {
     /// Check a well-typed Boolean expression in this checkpoint's native IDs.
+    /// Callers must establish their origin. Use `check_scoped` to verify identity.
     pub fn check(&self, condition: &Expression) -> Result<SmtResult, String> {
         if !condition
             .variables()
@@ -117,6 +118,7 @@ impl GlobalRelation {
     }
 
     pub(super) fn initial(
+        scope: usize,
         original: BTreeMap<String, Value>,
         state: &MachineState<'_>,
         entities: &Entities,
@@ -127,7 +129,7 @@ impl GlobalRelation {
             symbols: prefix
                 .into_iter()
                 .filter_map(symbol)
-                .map(|native| (native, GlobalSymbol { scope: 0, native }))
+                .map(|native| (native, GlobalSymbol { scope, native }))
                 .collect(),
             state: entities.snapshot(&state.frame),
             provenance: state.provenance.clone().map(Arc::new),
@@ -555,3 +557,7 @@ impl Entities {
 #[cfg(test)]
 #[path = "t01/query.rs"]
 mod query;
+
+#[cfg(test)]
+#[path = "mapping.rs"]
+mod mapping;

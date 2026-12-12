@@ -94,6 +94,28 @@ impl ObservationMode {
         }
     }
 
+    /// Ordinary ordered comparison needs read occurrences from both executions.
+    /// Only the typed eBPF path exports them from the native trace. Empty event
+    /// slots in the other exporters cannot establish that no read occurred.
+    fn missing_read_evidence(self, left: &Loaded<'_>, right: &Loaded<'_>) -> Option<String> {
+        if self.packet_delivery() {
+            return None;
+        }
+        let supported = |loaded: &Loaded<'_>| {
+            matches!(loaded.side.binding.isa, whole_model::Isa::Ebpf)
+                && loaded.model == super::ebpf::IR
+        };
+        let missing = match (supported(left), supported(right)) {
+            (true, true) => return None,
+            (false, true) => "the left side",
+            (true, false) => "the right side",
+            (false, false) => "both sides",
+        };
+        Some(format!(
+            "ordered_trace lacks complete non-stack read evidence on {missing}"
+        ))
+    }
+
     fn project<'a>(
         self,
         capture: &'a CapturedExecution,
@@ -516,6 +538,19 @@ pub fn run(manifest: &Path, replay: Option<&Path>, check: bool) -> Result<()> {
                         }))
                 }
             }
+        }
+        report
+    } else if let Some(detail) = observation.missing_read_evidence(&left, &right) {
+        // Lockstep above proves equality from the transitions themselves.
+        // A saved difference, like a new path comparison, needs both traces.
+        ensure!(saved.is_none() && !check, "undecided: {detail}");
+        let mut report = equivalence::check_contract_only(&contract);
+        if report.obligations.is_empty() {
+            report.obligations.push(Obligation {
+                pc: None,
+                detail,
+                relation: None,
+            });
         }
         report
     } else {

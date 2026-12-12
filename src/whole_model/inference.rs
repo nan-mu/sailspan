@@ -1,7 +1,10 @@
 //! Source graph, feasible instance forest and observation history for linked eBPF.
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque, hash_map::Entry},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use isla_lib::{executor::TaskState, smt::SmtResult};
@@ -68,6 +71,7 @@ pub struct Forest {
     pub arrivals: Vec<Arrival>,
     pub instances: Vec<Instance>,
     pub pending: Vec<Pending>,
+    /// Indexed by the shared request's [`Occurrence::reference`].
     pub helper_keys: BTreeMap<ObservationRef, Vec<HelperKeyProjection>>,
     pub machine_steps: usize,
     composition: crate::equivalence::Composition,
@@ -299,6 +303,8 @@ impl SourceRelation {
         })
     }
 
+    /// Project a structural prefix. Its guards still determine feasibility,
+    /// but only a successful step to the next PC can have a continuation.
     pub fn project(&self, path: &[FactorChoice]) -> Option<SourceProjection<'_>> {
         if path.len() > self.factors.len() {
             return None;
@@ -307,12 +313,19 @@ impl SourceRelation {
         let mut provenance_from = None;
         let mut o: BTreeMap<Slot, FactorChoice> = BTreeMap::new();
         let mut p = Vec::new();
-        for (step, &choice) in self.factors.iter().zip(path) {
+        for (index, (step, &choice)) in self.factors.iter().zip(path).enumerate() {
             if step.instruction.pc != choice.pc {
                 return None;
             }
             let case = step.relation.as_ref()?.cases.get(&choice.case)?;
             let native = case.exits.get(choice.exit)?;
+            if let Some(next) = path.get(index + 1)
+                && (native.fault.is_some()
+                    || native.disposition != Some(0)
+                    || native.target != Some(next.pc))
+            {
+                return None;
+            }
             let mut bindings = BTreeMap::new();
             for &slot in native.reads.keys() {
                 let input_operand = case.input_operand(slot);
@@ -532,8 +545,11 @@ impl Occurrence {
 
 impl Forest {
     /// Key reads from the same helper call, with each read's own guard and state.
+    /// Any instance slot sharing the request resolves to the same projections.
     pub fn helper_key_projections(&self, call: ObservationRef) -> &[HelperKeyProjection] {
-        self.helper_keys.get(&call).map_or(&[], Vec::as_slice)
+        self.occurrence(call)
+            .and_then(|request| self.helper_keys.get(&request.reference))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn observation(&self, reference: ObservationRef) -> Option<&NativeObservation> {
@@ -860,8 +876,15 @@ fn bind_prefix<'value>(
     )
 }
 
+// Entry and exit definitions share one process-wide namespace. Only uniqueness
+// matters here, so the counter need not synchronize any other memory.
+fn fresh_scope() -> Result<usize, String> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .map_err(|_| "global symbol scopes exhausted".to_owned())
+}
+
 fn bind_exit<'a>(
-    scope: &mut usize,
     bindings: &mut LocalBindings,
     id: InstanceId,
     entities: &Entities,
@@ -869,7 +892,7 @@ fn bind_exit<'a>(
     exit: LocalOutput<'a>,
     remaining: usize,
 ) -> Result<Evaluated<'a>, String> {
-    *scope += 1;
+    let scope = fresh_scope()?;
     let (state_values, checkpoint, provenance) = match &exit.transfer {
         Transfer::Continue { state, .. } => (
             entities.snapshot(&state.frame),
@@ -917,7 +940,7 @@ fn bind_exit<'a>(
                             "helper key read lacks its bound call"
                         })?;
                     let relation = bind_prefix(
-                        *scope,
+                        scope,
                         &mut bindings.definitions,
                         input,
                         &local.snapshot,
@@ -947,7 +970,7 @@ fn bind_exit<'a>(
                 continue;
             }
             let relation = bind_prefix(
-                *scope,
+                scope,
                 &mut bindings.definitions,
                 input,
                 &local.snapshot,
@@ -984,8 +1007,14 @@ fn bind_exit<'a>(
                 .insert(key, (local, Arc::clone(&occurrence)));
             observations.push(occurrence);
         }
+        // A failed request has no successful access or observation. Its
+        // terminal fields still need definitions in the output projection.
+        let fault = match &exit.transfer {
+            Transfer::Terminate { fault, .. } => fault.as_ref(),
+            _ => None,
+        };
         OutputRelation::compose(
-            *scope,
+            scope,
             &mut bindings.definitions,
             input,
             checkpoint,
@@ -993,7 +1022,10 @@ fn bind_exit<'a>(
                 .iter()
                 .map(|(&name, value)| (name, Arc::clone(value))),
             provenance,
-            observations.iter().map(|occurrence| &occurrence.event),
+            observations
+                .iter()
+                .map(|occurrence| &occurrence.event)
+                .chain(fault),
             &exit.accesses,
         )
     })();
@@ -1021,7 +1053,7 @@ fn bind_exit<'a>(
             };
             let checkpoint = checkpoint.clone();
             let relation = OutputRelation::pending_prefix(
-                *scope,
+                scope,
                 &mut bindings.definitions,
                 input,
                 &checkpoint,
@@ -1072,7 +1104,12 @@ fn evaluate<'a>(
     original: BTreeMap<String, Value>,
     limits: &Limits,
 ) -> Result<Forest, String> {
-    let global = Arc::new(GlobalRelation::initial(original, &initial, entities));
+    let global = Arc::new(GlobalRelation::initial(
+        fresh_scope()?,
+        original,
+        &initial,
+        entities,
+    ));
     let mut forest = Forest {
         program: LocalProgram::compile(graph, &evaluator, &initial.frame)?,
         entry: Some(Arc::clone(&global)),
@@ -1107,7 +1144,6 @@ fn evaluate<'a>(
         incoming: None,
         migrations: None,
     }]);
-    let mut scope = 0;
     while let Some(WorkItem {
         pc,
         history,
@@ -1158,7 +1194,6 @@ fn evaluate<'a>(
                     location,
                     ..
                 } = bind_exit(
-                    &mut scope,
                     &mut bindings,
                     forest.instances.len(),
                     entities,
@@ -1330,15 +1365,7 @@ fn evaluate<'a>(
                 remaining,
                 location,
                 ..
-            } = bind_exit(
-                &mut scope,
-                &mut bindings,
-                id,
-                entities,
-                &input,
-                exit,
-                remaining,
-            )?;
+            } = bind_exit(&mut bindings, id, entities, &input, exit, remaining)?;
             if let Some(inlet) = &incoming {
                 forest.instances[inlet.predecessor].successors.push(id);
             }
