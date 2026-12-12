@@ -236,18 +236,21 @@ fn native_rv32_histories() {
         map: Some(MapContract {
             id: 1,
             kind: MapKind::Hash,
-            entries: 1,
+            entries: 2,
             value_bytes: 4,
         }),
         ..Limits::default()
     };
     binding.parameter_registers.clear();
-    let pins = BTreeMap::from([("ctx_8".to_owned(), 0x80)]);
+    let pins = BTreeMap::from([("ctx_8".to_owned(), 0x80), ("map_present_1".to_owned(), 0)]);
     let trace = rv32::run(&lookup, None, &binding, &limits, &pins).unwrap();
     assert_eq!(trace.paths.len(), 3);
     let mut hits = Vec::new();
     for path in &trace.paths {
         let inputs = &path.relation.inputs;
+        // Only one slot can be present. Its key needs no distinctness
+        // constraint against the unused backing key in the empty slot.
+        assert!(!path.relation.predicate.contains("(distinct (concat"));
         let length = &inputs["packet_length"];
         if let Outcome::Unresolved { pc, reason } = &path.outcome {
             assert_eq!((*pc, path.steps.len()), (0x8014, 5));
@@ -306,7 +309,6 @@ fn native_rv32_histories() {
     hits.sort_unstable();
     assert_eq!(hits, ["#x00", "#x01"]);
 
-    limits.map.as_mut().unwrap().entries = 2;
     let duplicate = BTreeMap::from([
         ("map_present_0".to_owned(), 1),
         ("map_present_1".to_owned(), 1),
