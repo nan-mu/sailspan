@@ -322,6 +322,130 @@ fn native_io_table() {
     }
 }
 
+// Check which guarded alternative was selected even when two exits
+// expose the same operands (notably the two lookup outcomes).
+fn same_exit(a: &NativeExit, b: &NativeExit, label: &str) {
+    assert_eq!(
+        (a.target, a.taken, &a.fault, a.disposition),
+        (b.target, b.taken, &b.fault, b.disposition),
+        "{label} direction"
+    );
+    assert_eq!(a.reads, b.reads, "{label} reads");
+    assert_eq!(a.writes, b.writes, "{label} writes");
+    assert_eq!(
+        a.definitions.len(),
+        b.definitions.len(),
+        "{label} definitions"
+    );
+    assert!(
+        a.definitions
+            .iter()
+            .zip(&b.definitions)
+            .all(|(x, y)| same_def(x, y)),
+        "{label} guarded definitions"
+    );
+    fn memory(m: &NativeMemory) -> (&MemoryKey, AccessRule, &Value, &Value, Option<u64>) {
+        (&m.key, m.rule, &m.address, &m.value, m.lookup_map)
+    }
+    assert_eq!(
+        a.memory.as_ref().map(memory),
+        b.memory.as_ref().map(memory),
+        "{label} access"
+    );
+    assert_eq!(
+        a.candidates.len(),
+        b.candidates.len(),
+        "{label} observations"
+    );
+    for (x, y) in a.candidates.iter().zip(&b.candidates) {
+        assert_eq!(
+            (
+                x.kind,
+                x.ordinal,
+                x.prefix_definitions,
+                x.marker,
+                &x.payload,
+                &x.key,
+                x.hit
+            ),
+            (
+                y.kind,
+                y.ordinal,
+                y.prefix_definitions,
+                y.marker,
+                &y.payload,
+                &y.key,
+                y.hit
+            ),
+            "{label} observation"
+        );
+    }
+}
+
+// A descendant may retain a separate copy of any earlier migration. Use
+// the hand-derived edge to select the instruction, then check the actual
+// case and guarded exit, even if the factor number itself is unchanged.
+pub(super) fn check_migration(
+    program: &LocalProgram,
+    step: &MigrationStep,
+    edge: Edge,
+    label: &str,
+) {
+    assert_eq!(step.edge, edge, "{label} edge");
+    let taken = match edge.arm {
+        Arm::Sequential => {
+            assert!(
+                step.relation.is_none() && step.factor.is_none(),
+                "{label} sequential edge with a native jump"
+            );
+            return;
+        }
+        Arm::Taken => Some(true),
+        Arm::Fallthrough => Some(false),
+        Arm::Jump => None,
+        Arm::Unresolved => panic!("{label} unresolved edge"),
+    };
+    let choice = step
+        .factor
+        .unwrap_or_else(|| panic!("{label} missing migration choice"));
+    assert_eq!(
+        (choice.pc, choice.case),
+        (edge.source, 0),
+        "{label} migration choice"
+    );
+    let expected = &program.migrations[&edge.source]
+        .relation
+        .as_ref()
+        .unwrap()
+        .cases[&0];
+    let case = step
+        .relation
+        .as_ref()
+        .and_then(|r| r.cases.get(&choice.case))
+        .unwrap_or_else(|| panic!("{label} missing migration relation or case"));
+    assert_eq!(case.inputs, expected.inputs, "{label} migration inputs");
+    assert_eq!(
+        case.lookup_operands, expected.lookup_operands,
+        "{label} lookup bindings"
+    );
+    for &slot in expected.inputs.keys() {
+        assert_eq!(
+            case.entity(slot),
+            expected.entity(slot),
+            "{label} entity {slot:?}"
+        );
+    }
+    let (index, reference) = retired(expected)
+        .find(|(_, e)| e.disposition == Some(0) && e.target == edge.target && e.taken == taken)
+        .unwrap_or_else(|| panic!("{label} no matching native exit"));
+    assert_eq!(choice.exit, index, "{label} migration exit");
+    let exit = case
+        .exits
+        .get(choice.exit)
+        .unwrap_or_else(|| panic!("{label} missing exit {}", choice.exit));
+    same_exit(exit, reference, label);
+}
+
 fn verify_projection(
     issue: &str,
     slots: &Slots,
@@ -346,10 +470,7 @@ fn verify_projection(
             "{label} choice"
         );
         let case = &src.factors[index].relation.as_ref().unwrap().cases[&row.tag];
-        assert!(
-            std::ptr::eq(factor.native, &case.exits[choice.exit]),
-            "{label} selected wrong exit"
-        );
+        same_exit(factor.native, &case.exits[choice.exit], &label);
         verify_slots(&label, row, slots, case, factor.native);
         assert_eq!(factor.provenance_from, previous, "{label} provenance");
         let mut bindings = BTreeMap::new();

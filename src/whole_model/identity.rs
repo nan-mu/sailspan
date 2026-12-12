@@ -94,6 +94,9 @@ pub fn equal_ebpf_steps(
     if left.instructions.len() != right.instructions.len() {
         return Err("instruction counts differ".into());
     }
+    // Only the typed executor seeds Registers::entry with per-PC read-only
+    // bindings. A literal LDDW can have the same bits as a relocated pointer.
+    let typed = left_ir == super::ebpf::IR;
     for ((left_pc, left), (right_pc, right)) in left.instructions.iter().zip(&right.instructions) {
         if left_pc != right_pc
             || left.word != right.word
@@ -105,9 +108,92 @@ pub fn equal_ebpf_steps(
                 "transition operands differ or are unresolved at {left_pc:#x}/{right_pc:#x}"
             ));
         }
+        if typed && left.read_only_offset != right.read_only_offset {
+            return Err(format!("read-only pointer binding differs at {left_pc:#x}"));
+        }
     }
     Ok(EqualStep {
         entry_pc: left.entry,
         instructions: left.instructions.len(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::whole_model::{ebpf, execute};
+    use object::{
+        Architecture, BinaryFormat, Endianness, RelocationFlags, SectionKind,
+        elf::R_BPF_64_64,
+        write::{Object, Relocation},
+    };
+
+    // Both LDDWs load the same address after linking. Move the only relocation
+    // between r2 and r3 so both images still have the same read-only object.
+    fn read_only_elf(relocate_r2: bool) -> Vec<u8> {
+        let mut elf = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::Little);
+        let code = elf.add_section(vec![], b"xdp".to_vec(), SectionKind::Text);
+        let data = elf.add_section(vec![], b".rodata".to_vec(), SectionKind::ReadOnlyData);
+        elf.append_section_data(data, &[2], 1);
+        let symbol = elf.section_symbol(data);
+        // LDDW r2, LDDW r3, r0 = *(u8 *)(r2 + 0), EXIT.
+        let mut words = [0x0218u64, 0, 0x0318, 0, 0x2071, 0x95];
+        let (offset, literal_slot) = if relocate_r2 { (0, 2) } else { (16, 0) };
+        // Under the default binding the read-only object starts at 0x4000.
+        words[literal_slot] |= 0x4000 << 32;
+        elf.append_section_data(code, words.map(u64::to_le_bytes).as_flattened(), 8);
+        elf.add_relocation(
+            code,
+            Relocation {
+                offset,
+                symbol,
+                addend: 0,
+                flags: RelocationFlags::Elf {
+                    r_type: R_BPF_64_64,
+                },
+            },
+        )
+        .unwrap();
+        elf.write().unwrap()
+    }
+
+    #[test]
+    fn typed_steps_require_the_same_read_only_pointer_bindings() {
+        let binding = Binding::new(Isa::Ebpf, "xdp".into());
+        let limits = Limits {
+            packet_capacity: 0,
+            ..Limits::default()
+        };
+        let pointer = read_only_elf(true);
+        let scalar = read_only_elf(false);
+        let run = |bytes| execute(ebpf::IR, bytes, &binding, &limits, None).unwrap();
+        let loaded = run(&pointer);
+        assert!(loaded.obligations.is_empty());
+        assert_eq!(loaded.paths.len(), 1);
+        let events = &loaded.paths[0].observations;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, "rodata_read");
+        assert_eq!(events[1].kind, "finish");
+        // A missing pointer binding leaves the access unresolved.
+        let pending = run(&scalar);
+        assert!(pending.paths.is_empty());
+        assert!(
+            pending
+                .obligations
+                .iter()
+                .any(|o| o.detail.contains("no XDP pointer provenance for r2"))
+        );
+
+        let compare = |ir, right| {
+            equal_ebpf_steps(
+                (ir, &pointer, &binding, None),
+                (ir, right, &binding, None),
+                &limits,
+            )
+        };
+        compare(ebpf::IR, &pointer).unwrap();
+        // The address-based model consumes the same linked words on both sides.
+        compare(include_str!("../../model/ebpf-xdp.ir"), &scalar).unwrap();
+        compare(ebpf::IR, &scalar).unwrap_err();
+    }
 }
