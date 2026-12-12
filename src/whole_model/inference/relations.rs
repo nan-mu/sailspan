@@ -487,13 +487,18 @@ impl Entities {
             .collect()
     }
 
-    pub(in crate::whole_model::local) fn apply_write(
+    pub(in crate::whole_model::local) fn apply_prefix_write(
         &self,
         state: &mut BTreeMap<&'static str, Arc<Value>>,
         register: Name,
         value: &Value,
     ) {
-        if let Some(&(key, _)) = self.registers.iter().find(|&&(_, id)| id == register) {
+        // save_ebpf_state exports PC and GPRs together. A prefix without a
+        // resolved successor still uses the incoming register bindings and
+        // dirty mask, while keeping effects such as completed memory writes.
+        if let Some(&(key, _)) = self.registers.iter().find(|&&(_, id)| id == register)
+            && !matches!(key, "xdp_pc" | "xdp_regs" | "ebpf_dirty_gprs")
+        {
             state.insert(key, Arc::new(value.clone()));
         }
     }

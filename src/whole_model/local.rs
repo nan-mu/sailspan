@@ -830,7 +830,7 @@ impl<'a> Evaluator<'a, '_> {
             if let Event::WriteReg(register, path, value) = event
                 && path.is_empty()
             {
-                entities.apply_write(&mut state, *register, value);
+                entities.apply_prefix_write(&mut state, *register, value);
             }
         }
         RelationState {
