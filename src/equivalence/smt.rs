@@ -5,7 +5,7 @@ use std::{
     process::Command,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Expr {
     Atom(String),
     List(Vec<Expr>),
@@ -52,7 +52,7 @@ impl Expr {
             Self::List(items) => items.iter_mut().for_each(|item| item.rename(names)),
         }
     }
-    fn atoms(&self, names: &mut BTreeSet<String>) {
+    pub(super) fn atoms(&self, names: &mut BTreeSet<String>) {
         match self {
             Self::Atom(s) => {
                 names.insert(s.clone());
@@ -232,40 +232,6 @@ pub(super) struct BoundRelation {
 }
 
 impl BoundRelation {
-    /// Close all live private constants over both the path guard and
-    /// the *same* candidate word. Only names from this path are bound.
-    /// Flatten nullary definitions as typed equations to avoid nesting
-    /// one let per symbolic step in long machine paths.
-    pub(super) fn exists_joint(&self, equal: &str) -> Result<String, String> {
-        let body = and(&[self.predicate.clone(), equal.to_owned()]);
-        let mut binders = Vec::new();
-        let mut constraints = vec![body.clone()];
-        for command in parse(&slice(&self.commands, &[body])?)? {
-            match command.list()? {
-                [kind, name, sort] if kind.atom()? == "declare-const" => {
-                    binders.push(format!("({name} {sort})"));
-                }
-                [kind, name, args, sort, value]
-                    if kind.atom()? == "define-fun" && args.list()?.is_empty() =>
-                {
-                    binders.push(format!("({name} {sort})"));
-                    constraints.push(format!("(= {name} {value})"));
-                }
-                [kind, _, _] if kind.atom()? == "declare-datatype" => {}
-                _ => return Err(format!("unsupported joint path binding {command}")),
-            }
-        }
-        if binders.is_empty() {
-            Ok(and(&constraints))
-        } else {
-            Ok(format!(
-                "(exists ({}) {})",
-                binders.join(" "),
-                and(&constraints)
-            ))
-        }
-    }
-
     pub fn resolve(&self, value: &str) -> Result<String, String> {
         let mut expr = term(value)?;
         expr.rename(&self.names);
@@ -377,13 +343,21 @@ impl BoundRelation {
             project_constructor_domains(&predicate, &declarations, &definitions, observed);
         let mut live = BTreeSet::new();
         predicate.atoms(&mut live);
-        let mut coverage = predicate.to_string();
+        let predicate = predicate.to_string();
+        let mut lets = Vec::new();
         for (name, value) in definitions.iter().rev() {
             if live.contains(name) {
                 value.atoms(&mut live);
-                coverage = format!("(let (({name} {value})) {coverage})");
+                lets.push(format!("(let (({name} {value})) "));
             }
         }
+        // Build the nested term once instead of copying the suffix on every step.
+        let mut coverage = String::new();
+        for binding in lets.iter().rev() {
+            coverage.push_str(binding);
+        }
+        coverage.push_str(&predicate);
+        coverage.extend(std::iter::repeat_n(')', lets.len()));
         let quantified = declarations
             .into_iter()
             .filter(|(name, _)| live.contains(name))
@@ -394,7 +368,7 @@ impl BoundRelation {
         }
         Ok(Self {
             commands: format!("{standalone}{global}"),
-            predicate: predicate.to_string(),
+            predicate,
             coverage,
             names,
         })
