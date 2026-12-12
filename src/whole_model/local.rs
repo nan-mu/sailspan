@@ -100,6 +100,7 @@ struct LocalOutput<'a> {
     transfer: Transfer<'a>,
     observations: Vec<Observation>,
     native_observations: Vec<Arc<LocalObservation>>,
+    helper_keys: Vec<Arc<LocalHelperKey>>,
     helper_calls: Vec<HelperCallSite>,
     accesses: Vec<BoundAccess>,
     factors: Vec<native::FactorChoice>,
@@ -115,6 +116,25 @@ struct LocalObservation {
     helper: Option<super::helper::HelperSnapshot>,
     helper_read: Option<super::helper::HelperRead>,
     snapshot: Arc<ObservationState>,
+}
+
+struct LocalHelperKey {
+    call: Arc<LocalObservation>,
+    map_id: Value,
+    read: super::helper::HelperRead,
+    snapshot: Arc<ObservationState>,
+}
+
+#[derive(Default)]
+struct HelperPrefixes {
+    observations: BTreeMap<*const Event<B129>, Arc<LocalObservation>>,
+    keys: BTreeMap<*const Event<B129>, Arc<LocalHelperKey>>,
+}
+
+#[derive(Default)]
+struct HelperTrace {
+    observations: Vec<Arc<LocalObservation>>,
+    keys: Vec<Arc<LocalHelperKey>>,
 }
 
 struct ObservationState {
@@ -287,19 +307,21 @@ impl<'a> Evaluator<'a, '_> {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             0,
         )];
         let mut steps = steps.peekable();
         while let Some((step, relation)) = steps.next() {
             let next_address = steps.peek().map(|&((pc, _, _), _)| pc);
             let mut next = Vec::new();
-            for (input, prefix, native, calls, accesses, factors, steps) in frontier {
+            for (input, prefix, native, keys, calls, accesses, factors, steps) in frontier {
                 let remaining = input.remaining_steps;
                 for mut output in self.instruction_step(step, relation, input, |_, _| Ok(()))? {
                     output.observations.splice(..0, prefix.iter().cloned());
                     output
                         .native_observations
                         .splice(..0, native.iter().cloned());
+                    output.helper_keys.splice(..0, keys.iter().cloned());
                     output.helper_calls.splice(..0, calls.iter().cloned());
                     output.accesses.splice(..0, accesses.iter().cloned());
                     output.factors.splice(..0, factors.iter().copied());
@@ -317,6 +339,7 @@ impl<'a> Evaluator<'a, '_> {
                                 },
                                 output.observations,
                                 output.native_observations,
+                                output.helper_keys,
                                 output.helper_calls,
                                 output.accesses,
                                 output.factors,
@@ -383,6 +406,7 @@ impl<'a> Evaluator<'a, '_> {
             },
             observations: Vec::new(),
             native_observations: Vec::new(),
+            helper_keys: Vec::new(),
             helper_calls: Vec::new(),
             accesses: Vec::new(),
             factors: Vec::new(),
@@ -453,7 +477,7 @@ impl<'a> Evaluator<'a, '_> {
         };
         let prefix = fresh_domains::sat_prefix(&input.state.checkpoint);
         let helper = self.inference_interface.is_some() && word as u8 == 0x85;
-        let mut helper_prefixes = BTreeMap::new();
+        let mut helper_prefixes = HelperPrefixes::default();
         let mut direct_prefixes = BTreeMap::new();
         let arguments = [bv(self.isa, 8), bv(word, 64), bv(extra, 64)];
         let mut consume = |outcome: Result<(Value, Frame<'a>), String>,
@@ -469,7 +493,7 @@ impl<'a> Evaluator<'a, '_> {
                 return Ok(None);
             }
             let checkpoint = smt::checkpoint(solver);
-            let helper_observations = if helper && status != SmtResult::Unsat {
+            let helper_trace = if helper {
                 self.helper_observations(
                     address,
                     location,
@@ -479,11 +503,12 @@ impl<'a> Evaluator<'a, '_> {
                     &mut helper_prefixes,
                 )?
             } else {
-                Vec::new()
+                HelperTrace::default()
             };
             let fail = |detail, checkpoint, state: &MachineState<'a>| {
                 let mut output = fail(detail, checkpoint, state);
-                output.native_observations = helper_observations.clone();
+                output.native_observations = helper_trace.observations.clone();
+                output.helper_keys = helper_trace.keys.clone();
                 output
             };
             if status == SmtResult::Unknown {
@@ -606,7 +631,7 @@ impl<'a> Evaluator<'a, '_> {
                 .map(|(event, _)| event.render())
                 .collect::<Result<_, _>>()?;
             let terminal = native.iter().any(|(_, terminal)| *terminal);
-            let mut native_observations = helper_observations.clone();
+            let mut native_observations = helper_trace.observations.clone();
             if self.inference_interface.is_some() {
                 native.retain(|(event, _)| !event.is_fault());
                 if helper {
@@ -664,6 +689,7 @@ impl<'a> Evaluator<'a, '_> {
                 transfer,
                 observations,
                 native_observations,
+                helper_keys: helper_trace.keys,
                 helper_calls,
                 accesses: access.into_iter().collect(),
                 factors: Vec::new(),
@@ -770,8 +796,8 @@ impl<'a> Evaluator<'a, '_> {
         input: &MachineState<'a>,
         full: &Checkpoint<B129>,
         status: SmtResult,
-        shared_prefixes: &mut BTreeMap<*const Event<B129>, Arc<LocalObservation>>,
-    ) -> Result<Vec<Arc<LocalObservation>>, String> {
+        shared: &mut HelperPrefixes,
+    ) -> Result<HelperTrace, String> {
         let entities = self.inference_interface.expect("inference helper");
         let site_reg = name(self.shared, "xdp_helper_site")?;
         let key_reg = name(self.shared, "xdp_helper_key")?;
@@ -783,7 +809,8 @@ impl<'a> Evaluator<'a, '_> {
         let mut state = entities.snapshot(&input.frame);
         let mut offset = None;
         let mut helper_read = None;
-        let mut observations = Vec::new();
+        let mut call = None;
+        let mut trace = HelperTrace::default();
         for (index, &event) in events.iter().rev().enumerate() {
             if matches!(event, Event::Smt(..)) {
                 solver.add_event(event.clone());
@@ -798,6 +825,28 @@ impl<'a> Evaluator<'a, '_> {
             if *register == offset_reg {
                 offset = Some(value);
             }
+            if *register != site_reg && *register != key_reg && *register != self.events[1] {
+                continue;
+            }
+            let identity = std::ptr::from_ref(event);
+            if status != SmtResult::Sat
+                && !shared.observations.contains_key(&identity)
+                && !shared.keys.contains_key(&identity)
+                && solver.check_sat(SourceLoc::unknown()) != SmtResult::Sat
+            {
+                continue;
+            }
+            let mut snapshot = || {
+                Arc::new(ObservationState {
+                    checkpoint: smt::checkpoint(&mut solver),
+                    cut: Some((full.clone(), events.len() - index - 1)),
+                    state: RelationState {
+                        entities: state.clone(),
+                        provenance: input.provenance.clone(),
+                    },
+                })
+            };
+            let mut read_snapshot = None;
             if *register == key_reg {
                 let object = match object {
                     Some(1) => LogicalObject::Packet,
@@ -805,7 +854,7 @@ impl<'a> Evaluator<'a, '_> {
                     Some(4) => LogicalObject::ReadOnly,
                     _ => return Err("helper key read has no supported Sail object".into()),
                 };
-                helper_read = Some(super::helper::HelperRead {
+                let read = super::helper::HelperRead {
                     key: MemoryKey {
                         object,
                         start: offset
@@ -814,11 +863,33 @@ impl<'a> Evaluator<'a, '_> {
                         width: 4,
                     },
                     value: value.clone(),
-                });
+                };
+                if let Some(call) = &call {
+                    let projection = if let Some(projection) = shared.keys.get(&identity) {
+                        Arc::clone(projection)
+                    } else {
+                        let map_id = state
+                            .get("xdp_map_id")
+                            .ok_or("helper key read lacks its Sail map identity")?;
+                        let projection = Arc::new(LocalHelperKey {
+                            call: Arc::clone(call),
+                            map_id: map_id.as_ref().clone(),
+                            read: read.clone(),
+                            snapshot: snapshot(),
+                        });
+                        shared.keys.insert(identity, Arc::clone(&projection));
+                        projection
+                    };
+                    read_snapshot = Some(Arc::clone(&projection.snapshot));
+                    trace.keys.push(projection);
+                }
+                helper_read = Some(read);
             }
-            let address = std::ptr::from_ref(event);
-            if let Some(observation) = shared_prefixes.get(&address) {
-                observations.push(Arc::clone(observation));
+            if let Some(observation) = shared.observations.get(&identity) {
+                if *register == site_reg {
+                    call = Some(Arc::clone(observation));
+                }
+                trace.observations.push(Arc::clone(observation));
                 continue;
             }
             let (event, key, helper) = if *register == site_reg {
@@ -867,30 +938,22 @@ impl<'a> Evaluator<'a, '_> {
             } else {
                 continue;
             };
-            if status != SmtResult::Sat && solver.check_sat(SourceLoc::unknown()) != SmtResult::Sat
-            {
-                continue;
-            }
             let observation = Arc::new(LocalObservation {
                 pc,
-                ordinal: observations.len(),
+                ordinal: trace.observations.len(),
                 event,
                 key,
                 helper,
                 helper_read: helper_read.clone(),
-                snapshot: Arc::new(ObservationState {
-                    checkpoint: smt::checkpoint(&mut solver),
-                    cut: Some((full.clone(), events.len() - index - 1)),
-                    state: RelationState {
-                        entities: state.clone(),
-                        provenance: input.provenance.clone(),
-                    },
-                }),
+                snapshot: read_snapshot.unwrap_or_else(snapshot),
             });
-            shared_prefixes.insert(address, Arc::clone(&observation));
-            observations.push(observation);
+            if *register == site_reg {
+                call = Some(Arc::clone(&observation));
+            }
+            shared.observations.insert(identity, Arc::clone(&observation));
+            trace.observations.push(observation);
         }
-        Ok(observations)
+        Ok(trace)
     }
 }
 

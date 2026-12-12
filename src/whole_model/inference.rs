@@ -8,7 +8,8 @@ use isla_lib::{executor::TaskState, smt::SmtResult};
 use serde::Serialize;
 
 use super::{
-    Evaluator, Frame, LocalInput, LocalObservation, LocalOutput, MachineState, Transfer,
+    Evaluator, Frame, LocalHelperKey, LocalInput, LocalObservation, LocalOutput, MachineState,
+    ObservationState, Transfer,
     fresh_domains,
 };
 use crate::{
@@ -56,6 +57,7 @@ pub struct Forest {
     pub entry: Option<Arc<GlobalRelation>>,
     pub instances: Vec<Instance>,
     pub pending: Vec<Pending>,
+    pub helper_keys: BTreeMap<ObservationRef, Vec<HelperKeyProjection>>,
     pub machine_steps: usize,
 }
 
@@ -287,6 +289,19 @@ pub struct Occurrence {
     pub relation: OutputRelation,
 }
 
+/// The arguments of a map lookup at its successful Sail key-read prefix.
+pub struct HelperKeyProjection {
+    pub map_id: Value,
+    pub read: HelperRead,
+    pub relation: OutputRelation,
+}
+
+impl HelperKeyProjection {
+    pub fn logical_arguments(&self) -> (&Value, &Value) {
+        (&self.map_id, &self.read.value)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct ObservationRef {
     pub instance: InstanceId,
@@ -303,6 +318,11 @@ pub struct ObservationTree {
 }
 
 impl Forest {
+    /// Key reads from the same helper call, with each read's own guard and state.
+    pub fn helper_key_projections(&self, call: ObservationRef) -> &[HelperKeyProjection] {
+        self.helper_keys.get(&call).map_or(&[], Vec::as_slice)
+    }
+
     pub fn observation(&self, reference: ObservationRef) -> Option<&NativeObservation> {
         Some(&self.occurrence(reference)?.event)
     }
@@ -487,6 +507,40 @@ struct Evaluated<'a> {
 struct LocalBindings {
     definitions: Definitions,
     observations: HashMap<*const LocalObservation, (Arc<LocalObservation>, Arc<Occurrence>)>,
+    helper_prefixes: HashMap<*const LocalHelperKey, Arc<LocalHelperKey>>,
+    helper_keys: BTreeMap<ObservationRef, Vec<HelperKeyProjection>>,
+}
+
+fn bind_prefix<'value>(
+    scope: usize,
+    definitions: &mut Definitions,
+    input: &InputRelation,
+    snapshot: &ObservationState,
+    values: impl IntoIterator<Item = &'value Value>,
+) -> Result<OutputRelation, String> {
+    let checkpoint = &snapshot.checkpoint;
+    let events = match &snapshot.cut {
+        Some((full, trailing)) => {
+            let events = suffix(input.global.checkpoint(), full)?;
+            events.get(*trailing..).ok_or("invalid observation cut")?.to_vec()
+        }
+        None => suffix(input.global.checkpoint(), checkpoint)?,
+    };
+    OutputRelation::compose_prefix(
+        scope,
+        definitions,
+        input,
+        checkpoint,
+        &events,
+        snapshot
+            .state
+            .entities
+            .iter()
+            .map(|(&key, value)| (key, Arc::clone(value))),
+        snapshot.state.provenance.as_ref(),
+        values,
+        &[],
+    )
 }
 
 fn bind_exit<'a>(
@@ -531,32 +585,12 @@ fn bind_exit<'a>(
                 observations.push(Arc::clone(occurrence));
                 continue;
             }
-            let checkpoint = &local.snapshot.checkpoint;
-            let events = match &local.snapshot.cut {
-                Some((full, trailing)) => {
-                    let events = suffix(input.global.checkpoint(), full)?;
-                    events
-                        .get(*trailing..)
-                        .ok_or("invalid observation cut")?
-                        .to_vec()
-                }
-                None => suffix(input.global.checkpoint(), checkpoint)?,
-            };
-            let relation = OutputRelation::compose_prefix(
+            let relation = bind_prefix(
                 *scope,
                 &mut bindings.definitions,
                 input,
-                checkpoint,
-                &events,
-                local
-                    .snapshot
-                    .state
-                    .entities
-                    .iter()
-                    .map(|(&key, value)| (key, Arc::clone(value))),
-                local.snapshot.state.provenance.as_ref(),
-                [&local.event],
-                &[],
+                &local.snapshot,
+                local.event.fields.values(),
             )
             .map_err(|detail| format!("{} at {:#x}: {detail}", local.event.kind, local.pc))?;
             let occurrence = Arc::new(Occurrence {
@@ -576,6 +610,32 @@ fn bind_exit<'a>(
                 .observations
                 .insert(key, (local, Arc::clone(&occurrence)));
             observations.push(occurrence);
+        }
+        for local in exit.helper_keys {
+            let prefix = Arc::as_ptr(&local);
+            if bindings.helper_prefixes.contains_key(&prefix) {
+                continue;
+            }
+            let (_, call) = bindings
+                .observations
+                .get(&Arc::as_ptr(&local.call))
+                .ok_or("helper key read lacks its bound call")?;
+            let relation = bind_prefix(
+                *scope,
+                &mut bindings.definitions,
+                input,
+                &local.snapshot,
+                [&local.map_id, &local.read.key.start, &local.read.value],
+            )
+            .map_err(|detail| format!("helper key read at {:#x}: {detail}", call.pc))?;
+            bindings.helper_keys.entry(call.reference).or_default().push(
+                HelperKeyProjection {
+                    map_id: local.map_id.clone(),
+                    read: local.read.clone(),
+                    relation,
+                },
+            );
+            bindings.helper_prefixes.insert(prefix, local);
         }
         OutputRelation::compose(
             *scope,
@@ -894,6 +954,7 @@ fn evaluate<'a>(
                 migrations: migrations.clone(),
             });
         }
+        forest.helper_keys.extend(bindings.helper_keys);
     }
     forest.machine_steps = limits.max_paths - evaluator.remaining_expansions;
     Ok(forest)

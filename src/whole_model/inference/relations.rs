@@ -178,12 +178,12 @@ impl OutputRelation {
             &events,
             state_values,
             provenance,
-            observations,
+            observations.into_iter().flat_map(|event| event.fields.values()),
             accesses,
         )
     }
 
-    pub(super) fn compose_prefix<'obs>(
+    pub(super) fn compose_prefix<'value>(
         scope: usize,
         definitions_by_event: &mut Definitions,
         input: &InputRelation,
@@ -191,7 +191,7 @@ impl OutputRelation {
         events: &[&Event<B129>],
         state_values: impl IntoIterator<Item = (&'static str, Arc<Value>)>,
         provenance: Option<&Registers>,
-        observations: impl IntoIterator<Item = &'obs NativeObservation>,
+        projected_values: impl IntoIterator<Item = &'value Value>,
         accesses: &[BoundAccess],
     ) -> Result<Self, String> {
         let mut mapping = input.mapping.clone();
@@ -234,13 +234,11 @@ impl OutputRelation {
         for value in updates
             .values()
             .map(Arc::as_ref)
-            .chain(
-                observations
-                    .into_iter()
-                    .flat_map(|event| event.fields.values()),
-            )
             .chain(accesses.iter().flat_map(access_values))
         {
+            value.collect_symbolic_variables(&mut used);
+        }
+        for value in projected_values {
             value.collect_symbolic_variables(&mut used);
         }
         let mut p = HashMap::new();
