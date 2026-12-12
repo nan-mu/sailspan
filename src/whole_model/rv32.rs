@@ -222,14 +222,26 @@ fn project(
         && call.kind == "helper_call"
         && lookup.kind == "map_lookup"
     {
+        let site = attempt
+            .as_ref()
+            .and_then(|a| a.helper.as_ref())
+            .ok_or("lookup without a fresh helper request")?;
+        let map_read = helper::map_read(shared, frame, offset)?
+            .map(|read| read.render())
+            .transpose()?;
         helper_read = Some(memory::lookup_key(
             shared,
             frame,
             solver,
+            site,
+            map_read.as_ref(),
             &lookup.fields["key"],
         )?);
         for key in ["map_id", "key"] {
             call.fields.insert(key.into(), lookup.fields[key].clone());
+        }
+        if let Some(read) = map_read {
+            observations.insert(1, read);
         }
     }
     let access = memory::request(shared, frame, solver, &observations)?;

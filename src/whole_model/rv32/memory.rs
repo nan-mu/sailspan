@@ -164,6 +164,8 @@ pub(super) fn lookup_key(
     shared: &State,
     frame: &Frame,
     solver: &mut Solver<B129>,
+    call: &HelperCallSite,
+    map_read: Option<&Observation>,
     key: &str,
 ) -> Result<Access, String> {
     let Value::Struct(site) = field(shared, frame, "xdp_helper_site")? else {
@@ -173,14 +175,28 @@ pub(super) fn lookup_key(
         return Err("missing helper arguments".into());
     };
     let address = args.get(1).ok_or("missing key pointer")?;
-    let (object, offset) = locate(shared, frame, solver, address, 4)?;
+    if call.id != 1 || call.arguments[1] != value_expr(address)? {
+        return Err("lookup disagrees with the current helper request".into());
+    }
+    let (object, offset, value) = if let Some(read) = map_read {
+        // The returned frame's latest pointer and key describe the *new*
+        // lookup, even on a miss. Only the saved read identifies its source.
+        (
+            Object::MapValue,
+            read.fields["offset"].clone(),
+            read.fields["value"].clone(),
+        )
+    } else {
+        let (object, offset) = locate(shared, frame, solver, address, 4)?;
+        (object, offset, format!("((_ zero_extend 32) {key})"))
+    };
     Ok(Access {
         object,
         offset,
         completed: true,
         write: false,
         bytes: 4,
-        address: value_expr(address)?,
-        value: format!("((_ zero_extend 32) {key})"),
+        address: call.arguments[1].clone(),
+        value,
     })
 }

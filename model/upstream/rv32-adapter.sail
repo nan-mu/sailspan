@@ -48,9 +48,8 @@ function rv32_dispatch_helper(link : bits(64), word : bits(64)) -> unit = {
     zero_extend(X(Regno(15))), zero_extend(X(Regno(14))), zero_extend(X(Regno(13))),
     zero_extend(X(Regno(12))), zero_extend(X(Regno(11)))];
 
-  // xdp_lookup validates the handle and requires the entire four-byte key
-  // to fit in the caller frame, packet or read-only data. The frame bound
-  // above keeps the dispatcher's private stack out of the caller frame.
+  // xdp_lookup checks the handle and the complete key interval. The frame
+  // bound above keeps the dispatcher's private stack out of the caller frame.
   let id : bits(64) = zero_extend(X(Regno(10)));
   let result = invoke_helper(id,args,frame_base,frame_top,0x20,word);
   X(Regno(10)) = trunc(result);

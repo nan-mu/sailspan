@@ -67,8 +67,15 @@ key pointer. The public observation includes the logical map ID and key
 from the Sail lookup event. The snapshot's physical pointer values and
 unused argument slots are available for diagnosis. The map's key is a
 little-endian 32-bit value read from the stack, bound
-read-only data, or four in-bounds packet bytes. Lookup returns zero on a miss or an address into the selected
-entry on a hit. The contract binds one logical map, with up to 256 densely
+read-only data, or four in-bounds packet bytes. The upstream RV32 model
+also accepts a physical key address when the most recent lookup hit and
+all four bytes lie inside that entry's value. Sail reads the current bytes
+and saves the source entry's keyed read in `xdp_helper_map_read`. The trace
+places this `map_read` between the invocation and result. Both carry the
+newly read key, including on a miss.
+
+Lookup returns zero on a miss or an address into the selected entry on a
+hit. The contract binds one logical map, with up to 256 densely
 indexed array or hash entries. Present hash keys are unique. The lookup scans
 all active slots and records the matching slot and key. An access through the
 latest result can reuse that key because membership and keys remain fixed
