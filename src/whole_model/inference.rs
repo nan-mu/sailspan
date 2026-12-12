@@ -699,6 +699,24 @@ fn evaluate<'a>(
         entry: Some(Arc::clone(&global)),
         ..Forest::default()
     };
+    match global.check(&Expression::Bool(true))? {
+        SmtResult::Unsat => return Ok(forest),
+        SmtResult::Unknown => {
+            let location = evaluator.image.instructions[&graph.entry].file_offset;
+            let input = InputRelation::bind(global);
+            forest.pending.push(Pending {
+                instance: None,
+                location,
+                edge: None,
+                migrations: None,
+                detail: "Isla solver returned unknown for the XDP entry".into(),
+                helper_attempt: None,
+                condition: OutputRelation::identity(&input),
+            });
+            return Ok(forest);
+        }
+        SmtResult::Sat => {}
+    }
     let mut queue = VecDeque::from([Arrival {
         pc: graph.entry,
         state: initial,
