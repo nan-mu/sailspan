@@ -5,14 +5,7 @@
 //! Sail supplies the actual request. Bindings constrain its object, not its value.
 use std::{collections::BTreeMap, sync::Arc};
 
-use isla_lib::{
-    bitvector::b129::B129,
-    smt::{
-        SmtResult, Solver,
-        smtlib::{Exp, bits64},
-    },
-    source_loc::SourceLoc,
-};
+use isla_lib::{bitvector::b129::B129, smt::Checkpoint};
 use object::{Object, ObjectSection, SectionIndex};
 
 use super::image::Image;
@@ -20,7 +13,9 @@ use super::{
     Binding, Frame, Isa, Limits, MapBinding, MapContract, MapKind, State, Value, as_u64, bv, name,
     reg,
 };
-use crate::{equivalence::Execution, program, relation::value_smt};
+use crate::{equivalence::Execution, program};
+
+mod bindings;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -228,6 +223,8 @@ pub struct BoundAccess {
     pub offset: Value,
     /// Effective data in Sail's trace scope. A failed packet read has no data.
     pub data: Option<Value>,
+    /// For lookup this is the submitted key. The identity of a map-backed
+    /// key buffer belongs to its earlier lookup in `origin`.
     pub key: Option<Value>,
 }
 
@@ -257,10 +254,15 @@ impl BoundAccess {
             ObjectId::Context => LogicalObject::Context,
             ObjectId::Stack => LogicalObject::Stack,
             ObjectId::ReadOnly => LogicalObject::ReadOnly,
-            ObjectId::MapValue(id) => LogicalObject::MapValue {
-                id,
-                business_key: self.key.clone()?,
-            },
+            ObjectId::MapValue(id) => {
+                let PointerOrigin::Lookup { key, .. } = self.origin.as_ref() else {
+                    return None;
+                };
+                LogicalObject::MapValue {
+                    id,
+                    business_key: key.clone(),
+                }
+            }
         };
         Some(MemoryKey {
             object,
@@ -304,6 +306,8 @@ pub struct StackWrite {
     pub instruction: u64,
     pub offset: Value,
     pub width: u8,
+    /// The bytes committed by the native request, in the same scope as offset.
+    pub data: Value,
     pub binding: Option<Register>,
     previous: Option<Arc<StackWrite>>,
 }
@@ -323,6 +327,24 @@ pub(super) struct Prepared {
     access: Option<(AccessRule, Pointer, Value)>,
 }
 
+/// A completed native step may have several disjoint provenance cases.
+/// Unknown feasibility belongs to the individual guarded checkpoint.
+pub(super) struct Advance {
+    pub checkpoint: Checkpoint<B129>,
+    pub registers: Registers,
+    pub unresolved: Option<String>,
+}
+
+impl Advance {
+    fn resolved(registers: Registers, checkpoint: &Checkpoint<B129>) -> Self {
+        Self {
+            checkpoint: checkpoint.clone(),
+            registers,
+            unresolved: None,
+        }
+    }
+}
+
 fn gprs<'a>(shared: &State<'_>, frame: &'a Frame<'_>) -> Result<&'a [Value], String> {
     match reg(frame, name(shared, "xdp_regs")?) {
         Some(Value::Vector(v)) if v.len() >= 11 => Ok(&v[..11]),
@@ -339,70 +361,6 @@ impl Registers {
         std::iter::successors(self.stack_writes.as_deref(), |write| {
             write.previous.as_deref()
         })
-    }
-
-    fn stack_binding(
-        &self,
-        offset: &Value,
-        solver: &mut Solver<B129>,
-    ) -> Result<Option<&Register>, String> {
-        let start = value_smt(offset)?;
-        let end = Exp::Bvadd(Box::new(start.clone()), Box::new(bits64(8, 64)));
-        let mut uncovered = Exp::Bool(true);
-        let loc = SourceLoc::unknown();
-        for write in self.stack_writes() {
-            if uncovered == Exp::Bool(false) {
-                break;
-            }
-            // Signed offsets lie in the active frame on this successful path.
-            let (same_start, disjoint) = if offset == &write.offset {
-                (Exp::Bool(true), Exp::Bool(false))
-            } else if let (Some(start), Some(write_start)) = (as_u64(offset), as_u64(&write.offset))
-            {
-                let start = start as i64;
-                let write_start = write_start as i64;
-                (
-                    Exp::Bool(false),
-                    Exp::Bool(
-                        start + 8 <= write_start || write_start + i64::from(write.width) <= start,
-                    ),
-                )
-            } else {
-                let write_start = value_smt(&write.offset)?;
-                let write_end = Exp::Bvadd(
-                    Box::new(write_start.clone()),
-                    Box::new(bits64(write.width.into(), 64)),
-                );
-                (
-                    Exp::Eq(Box::new(start.clone()), Box::new(write_start.clone())),
-                    Exp::Or(
-                        Box::new(Exp::Bvsle(Box::new(end.clone()), Box::new(write_start))),
-                        Box::new(Exp::Bvsle(Box::new(write_end), Box::new(start.clone()))),
-                    ),
-                )
-            };
-            if let Some(binding) = &write.binding {
-                let reaches = Exp::And(Box::new(uncovered.clone()), Box::new(same_start)).eval();
-                if reaches != Exp::Bool(false) {
-                    let excluded = Exp::Not(Box::new(reaches.clone()));
-                    if reaches == Exp::Bool(true)
-                        || solver.check_sat_with(&excluded, loc) == SmtResult::Unsat
-                    {
-                        return Ok(Some(binding));
-                    }
-                    if !matches!(binding, Register::Scalar(_))
-                        && solver.check_sat_with(&reaches, loc) != SmtResult::Unsat
-                    {
-                        return Err(format!(
-                            "stack load might recover the binding written at {:#x}",
-                            write.instruction
-                        ));
-                    }
-                }
-            }
-            uncovered = Exp::And(Box::new(uncovered), Box::new(disjoint)).eval();
-        }
-        Ok(None)
     }
 
     pub(super) fn entry(image: &Image, binding: &Binding, map: Option<&MapContract>) -> Self {
@@ -445,9 +403,13 @@ impl Registers {
         }
         // A call is observable even when the environment cannot resolve its arguments.
         // Tag zero dispatches to the refusal path after the native request.
-        let selector = selector.filter(|rule| rule.direction != Direction::LookupKey ||
-            matches!(self.gpr[1], Register::Map(_)) && matches!(&self.gpr[2], Register::Pointer(p)
-                if !p.packet_end && matches!(p.object, ObjectId::Stack | ObjectId::Packet | ObjectId::ReadOnly)));
+        let selector = selector.filter(|rule| {
+            rule.direction != Direction::LookupKey
+                || matches!(self.gpr[1], Register::Map(_))
+                    && matches!(&self.gpr[2], Register::Pointer(p)
+                        if !p.packet_end && matches!(p.object, ObjectId::Stack | ObjectId::Packet
+                            | ObjectId::ReadOnly | ObjectId::MapValue(_)))
+        });
         let access = selector
             .map(|rule| {
                 let Some(Register::Pointer(pointer)) = self.gpr.get(rule.base_register) else {
@@ -500,8 +462,8 @@ impl Registers {
         file_offset: u64,
         memory: Option<&Value>,
         lookup_hit: Option<bool>,
-        solver: &mut Solver<B129>,
-    ) -> Result<(Self, Option<BoundAccess>), String> {
+        checkpoint: &Checkpoint<B129>,
+    ) -> Result<(Vec<Advance>, Option<BoundAccess>), String> {
         let mut next = self.clone();
         let opcode = step.word as u8;
         let dst = ((step.word >> 8) & 0xf) as usize;
@@ -513,22 +475,22 @@ impl Registers {
                 step.address
             ));
         }
-        let scalar = Register::Scalar(None);
-        let native = |register| -> Result<Value, String> {
-            reg(after, name(shared, register)?)
-                .cloned()
-                .ok_or_else(|| format!("Sail did not supply {register}"))
+        let scalar = || -> Result<Register, String> {
+            Ok(Register::Scalar(
+                as_u64(&gprs(shared, after)?[dst]).map(|v| v as i64),
+            ))
         };
-        let mut access = None;
-        if let Some((rule, pointer, base)) = &step.access {
+        let access = if let Some((rule, pointer, base)) = &step.access {
+            let data = memory.ok_or("successful memory operation lacks a native request")?;
             let offset = pointer.constant.wrapping_add(i64::from(rule.displacement));
-            let effective_offset = native("xdp_object_offset")?;
+            let effective_offset = reg(after, name(shared, "xdp_object_offset")?)
+                .ok_or("Sail did not supply xdp_object_offset")?;
             let key = match (rule.direction, pointer.origin.as_ref()) {
-                (Direction::LookupKey, _) => Some(native("xdp_last_map_key")?),
+                (Direction::LookupKey, _) => Some(data.clone()),
                 (_, PointerOrigin::Lookup { key, .. }) => Some(key.clone()),
                 _ => None,
             };
-            access = Some(BoundAccess {
+            let access = BoundAccess {
                 instruction: step.address,
                 file_offset,
                 rule: *rule,
@@ -538,44 +500,20 @@ impl Registers {
                 variable_offset: pointer.terms.clone(),
                 base: base.clone(),
                 offset: effective_offset.clone(),
-                data: Some(
-                    memory
-                        .ok_or("successful memory operation lacks a native request")?
-                        .clone(),
-                ),
-                key: key.clone(),
-            });
+                data: Some(data.clone()),
+                key,
+            };
             match rule.direction {
                 Direction::Read => {
-                    next.gpr[dst] = match pointer.object {
-                        ObjectId::Context if rule.width == 4 => {
-                            match context_pointer_offset(&effective_offset, solver)? {
-                                Some(offset) => {
-                                    let mut p = Pointer::new(
-                                        ObjectId::Packet,
-                                        PointerOrigin::ContextField {
-                                            instruction: step.address,
-                                            offset,
-                                        },
-                                    );
-                                    p.packet_end = offset == 4;
-                                    Register::Pointer(p)
-                                }
-                                None => scalar,
-                            }
-                        }
-                        ObjectId::Stack if rule.width == 8 => self
-                            .stack_binding(&effective_offset, solver)?
-                            .cloned()
-                            .unwrap_or(scalar),
-                        _ => scalar,
-                    };
+                    let branches = bindings::load(next, dst, scalar()?, &access, checkpoint)?;
+                    return Ok((branches, Some(access)));
                 }
                 Direction::Write if pointer.object == ObjectId::Stack => {
                     next.stack_writes = Some(Arc::new(StackWrite {
                         instruction: step.address,
-                        offset: effective_offset,
+                        offset: effective_offset.clone(),
                         width: rule.width,
+                        data: data.clone(),
                         binding: (rule.width == 8 && opcode & 7 == 3)
                             .then(|| self.gpr[src].clone()),
                         previous: self.stack_writes.clone(),
@@ -593,7 +531,7 @@ impl Registers {
                             ObjectId::MapValue(id),
                             PointerOrigin::Lookup {
                                 instruction: step.address,
-                                key: key.ok_or("missing Sail lookup key")?,
+                                key: data.clone(),
                                 result: gprs(shared, after)?[0].clone(),
                             },
                         )),
@@ -601,6 +539,7 @@ impl Registers {
                     };
                 }
             }
+            Some(access)
         } else {
             match opcode {
                 0x18 => {
@@ -614,100 +553,57 @@ impl Registers {
                         );
                         pointer.constant = offset as i64;
                         Register::Pointer(pointer)
-                    } else if let Some((handle, id)) = self.map
-                        && src == 1
-                        && handle == value
-                    {
+                    } else if src == 1 {
+                        let Some((_, id)) = self.map.filter(|&(handle, _)| handle == value) else {
+                            return Err(format!("unbound map FD at {:#x}", step.address));
+                        };
                         Register::Map(id)
                     } else {
-                        Register::Scalar(Some(value as i64))
+                        scalar()?
                     };
                 }
                 0xbf if (step.word >> 16) as u16 == 0 => next.gpr[dst] = self.gpr[src].clone(),
-                0xbf => {
-                    next.gpr[dst] =
-                        Register::Scalar(as_u64(&gprs(shared, after)?[dst]).map(|v| v as i64));
-                }
-                0xb7 => next.gpr[dst] = Register::Scalar(Some(imm)),
-                0xb4 => next.gpr[dst] = Register::Scalar(Some(i64::from(imm as u32))),
-                0x07 | 0x0f | 0x17 | 0x1f => {
-                    let subtract = opcode & 0x10 != 0;
-                    // ADD64 is commutative. The verifier also permits a scalar
-                    // destination and pointer source. Read both before overwriting dst.
-                    let (base, offset) = if opcode == 0x0f
-                        && matches!(self.gpr[dst], Register::Scalar(_))
-                        && matches!(self.gpr[src], Register::Pointer(_))
-                    {
-                        (src, dst)
+                0x07 | 0x17 => {
+                    next.gpr[dst] = if let Register::Pointer(pointer) = &self.gpr[dst] {
+                        let mut pointer = pointer.clone();
+                        pointer.constant = if opcode == 0x17 {
+                            pointer.constant.wrapping_sub(imm)
+                        } else {
+                            pointer.constant.wrapping_add(imm)
+                        };
+                        Register::Pointer(pointer)
                     } else {
-                        (dst, src)
-                    };
-                    let constant = if opcode & 8 == 0 {
-                        Some(imm)
-                    } else if let Register::Scalar(constant) = self.gpr[offset] {
-                        constant
-                    } else {
-                        next.gpr[dst] = scalar;
-                        return Ok((next, access));
-                    };
-                    next.gpr[dst] = match (&self.gpr[base], constant) {
-                        (Register::Pointer(pointer), constant) => {
-                            let mut pointer = pointer.clone();
-                            if let Some(constant) = constant {
-                                pointer.constant = pointer.constant.wrapping_add(if subtract {
-                                    constant.wrapping_neg()
-                                } else {
-                                    constant
-                                });
-                            } else {
-                                pointer.terms.push(OffsetTerm {
-                                    instruction: step.address,
-                                    register: offset,
-                                    subtract,
-                                    operand: gprs(shared, before)?[offset].clone(),
-                                });
-                            }
-                            Register::Pointer(pointer)
-                        }
-                        (Register::Scalar(Some(left)), Some(right)) => {
-                            Register::Scalar(Some(if subtract {
-                                left.wrapping_sub(right)
-                            } else {
-                                left.wrapping_add(right)
-                            }))
-                        }
-                        _ => scalar,
+                        scalar()?
                     };
                 }
-                _ if matches!(opcode & 7, 4 | 7) => next.gpr[dst] = scalar,
+                0x0f | 0x1f => {
+                    // ADD64 accepts a pointer in either position. Keep the actual
+                    // scalar register and its pre-write value even if concrete.
+                    let operands = match (&self.gpr[dst], &self.gpr[src]) {
+                        (Register::Pointer(p), Register::Scalar(_)) => Some((p, src)),
+                        (Register::Scalar(_), Register::Pointer(p)) if opcode == 0x0f => {
+                            Some((p, dst))
+                        }
+                        _ => None,
+                    };
+                    next.gpr[dst] = if let Some((pointer, offset)) = operands {
+                        let mut pointer = pointer.clone();
+                        pointer.terms.push(OffsetTerm {
+                            instruction: step.address,
+                            register: offset,
+                            subtract: opcode == 0x1f,
+                            operand: gprs(shared, before)?[offset].clone(),
+                        });
+                        Register::Pointer(pointer)
+                    } else {
+                        scalar()?
+                    };
+                }
+                _ if matches!(opcode & 7, 4 | 7) => next.gpr[dst] = scalar()?,
                 _ => {}
             }
-        }
-        Ok((next, access))
+            None
+        };
+        Ok((vec![Advance::resolved(next, checkpoint)], access))
     }
-}
-
-fn context_pointer_offset(
-    offset: &Value,
-    solver: &mut Solver<B129>,
-) -> Result<Option<i64>, String> {
-    if let Some(offset) = as_u64(offset) {
-        return Ok(matches!(offset, 0 | 4).then_some(offset as i64));
-    }
-    let offset = value_smt(offset)?;
-    let loc = SourceLoc::unknown();
-    let mut possible_field = false;
-    for field in [0, 4] {
-        let is_field = Exp::Eq(Box::new(offset.clone()), Box::new(bits64(field, 64)));
-        if solver.check_sat_with(&is_field, loc) != SmtResult::Unsat {
-            if solver.check_sat_with(&Exp::Not(Box::new(is_field)), loc) == SmtResult::Unsat {
-                return Ok(Some(field as i64));
-            }
-            possible_field = true;
-        }
-    }
-    if possible_field {
-        return Err("context load has no determined packet pointer field".into());
-    }
-    Ok(None)
 }
