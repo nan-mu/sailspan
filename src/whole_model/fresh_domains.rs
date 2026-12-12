@@ -28,7 +28,7 @@ fn binding(def: &Def) -> Option<Sym> {
 
 /// Isla's union tag constraints have a nonempty right-associated OR of
 /// equalities. All equalities must constrain the same freshly declared tag.
-fn constructor_domain(mut exp: &Exp<Sym>) -> Option<Sym> {
+pub(in crate::whole_model) fn constructor_domain(mut exp: &Exp<Sym>) -> Option<Sym> {
     let mut tag = None;
     while let Exp::Or(equality, rest) = exp {
         let Exp::Eq(lhs, rhs) = equality.as_ref() else {

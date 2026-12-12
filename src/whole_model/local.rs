@@ -25,7 +25,7 @@ use crate::{
 };
 
 #[path = "fresh_domains.rs"]
-mod fresh_domains;
+pub(super) mod fresh_domains;
 #[path = "inference.rs"]
 pub mod inference;
 #[path = "local_native.rs"]
@@ -221,7 +221,7 @@ impl PacketRegisters {
         })
     }
 
-    fn capture(&self, frame: &Frame<'_>) -> Result<PacketExit, String> {
+    pub(super) fn capture(&self, frame: &Frame<'_>) -> Result<PacketExit, String> {
         self.capture_with(|id| reg(frame, id))
     }
 

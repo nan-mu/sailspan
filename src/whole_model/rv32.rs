@@ -8,7 +8,12 @@ use std::collections::BTreeMap;
 use isla_lib::{
     bitvector::b129::B129,
     executor::TaskState,
-    smt::{self, Checkpoint, SmtResult, Solver},
+    ir::UVal,
+    simplify::{WriteOpts, write_events_with_opts},
+    smt::{
+        self, Checkpoint, Event, SmtResult, Solver,
+        smtlib::{Def, Exp},
+    },
     source_loc::SourceLoc,
 };
 use serde::Serialize;
@@ -16,19 +21,25 @@ use sha2::{Digest, Sha256};
 
 pub use super::{Binding, Isa, Limits, MapBinding, MapContract, MapKind};
 use super::{
-    Frame, InitialMode, State, Value, as_u64, bv, checked_image, helper, image::Image, name,
-    observation, reg, with_initial,
+    Frame, InitialMode, State, Value, as_u64, bv, checked_image, helper, image::Image,
+    local::PacketRegisters, name, observation, reg, with_initial,
 };
 use crate::{
-    equivalence::{HelperCallSite, Observation},
+    equivalence::{HelperCallSite, Observation, PacketExit},
     model::{collect_model, panic_detail},
     relation::{self, Inputs, Relation, value_expr},
 };
+
+mod checkpoint;
+mod memory;
+pub use memory::{Access, Object};
 
 const IR: &str = include_str!("../../model/rv32-xdp.ir");
 
 #[derive(Debug, Serialize)]
 pub struct Trace {
+    pub binding: Binding,
+    pub limits: Limits,
     pub model_sha256: String,
     pub image_sha256: String,
     pub layout_sha256: Option<String>,
@@ -49,7 +60,12 @@ pub struct Instruction {
 #[derive(Debug, Serialize)]
 pub struct Path {
     pub steps: Vec<Step>,
+    /// Effects observed during a failed step, separate from the completed prefix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<Attempt>,
     pub outcome: Outcome,
+    /// XDP objects at the end of the recorded prefix, taken from Sail.
+    pub state: PacketExit,
     /// All SMT terms in this path share this scope. Scopes are independent
     /// even when sibling histories use the same local variable numbers.
     pub relation: Relation,
@@ -63,20 +79,33 @@ pub enum Outcome {
     Unresolved { pc: u64, reason: String },
 }
 
+#[derive(Debug, Serialize)]
+pub struct Attempt {
+    pub registers: Vec<RegisterAccess>,
+    pub guards: Vec<String>,
+    pub helper: Option<HelperCallSite>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Step {
     pub pc: u64,
     pub next_pc: String,
+    /// Conditions for actual Isla forks in this step, in execution order.
+    /// The complete conjunction, including entry assumptions, is in relation.
+    pub guards: Vec<String>,
+    pub registers: Vec<RegisterAccess>,
+    /// Data request issued by the instruction itself.
     pub access: Option<Access>,
+    /// Dereference by the dispatched helper, independent of instruction loads.
+    pub helper_read: Option<Access>,
     pub observations: Vec<Observation>,
     pub helper: Option<HelperCallSite>,
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct Access {
+pub struct RegisterAccess {
+    pub index: u8,
     pub write: bool,
-    pub address: String,
-    pub bytes: u8,
     pub value: String,
 }
 
@@ -96,9 +125,9 @@ pub fn run(
         return Err("packet capacity exceeds the Sail model".into());
     }
     let image = checked_image(machine, binding, limits, layout)?;
-    let mut instructions = BTreeMap::new();
-    let (mut paths, (pinned, declarations, conditions)) =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+
+    let ((instructions, mut paths), (pinned, declarations, conditions)) =
+        std::panic::catch_unwind(|| {
             with_initial(
                 IR,
                 &image,
@@ -107,19 +136,25 @@ pub fn run(
                 Some(pins),
                 InitialMode::UpstreamVector,
                 |shared, inputs, _, _, state| {
-                    let checkpoint = state.checkpoint().clone();
+                    let checkpoint = entry_constraints(
+                        shared,
+                        &state.frame,
+                        state.checkpoint().clone(),
+                        limits,
+                    )?;
+                    let packet = PacketRegisters::new(shared, limits, inputs, Some(pins))?;
                     walk(
                         shared,
                         inputs,
                         &image,
                         limits,
-                        &mut instructions,
+                        &packet,
                         state.frame,
                         checkpoint,
                     )
                 },
             )
-        }))
+        })
         .map_err(panic_detail)??;
     if !pinned.is_empty() {
         for path in &mut paths {
@@ -131,6 +166,8 @@ pub fn run(
     }
     let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
     Ok(Trace {
+        binding: binding.clone(),
+        limits: limits.clone(),
         model_sha256: digest(IR.as_bytes()),
         image_sha256: digest(machine),
         layout_sha256: layout.map(|s| digest(s.as_bytes())),
@@ -143,43 +180,15 @@ fn field<'a>(shared: &State, frame: &'a Frame, id: &str) -> Result<&'a Value, St
     reg(frame, name(shared, id)?).ok_or_else(|| format!("missing RV32 register {id}"))
 }
 
-fn access(shared: &State, frame: &Frame) -> Result<Option<Access>, String> {
-    let get = |id| field(shared, frame, id);
-    match get("rv32_data_seen")? {
-        Value::Bool(false) => return Ok(None),
-        Value::Bool(true) => {}
-        _ => return Err("symbolic RV32 request status".into()),
-    }
-    let Value::Enum(kind) = get("rv32_request_kind_reg")? else {
-        return Err("symbolic RV32 request kind".into());
-    };
-    let member = shared.type_info.enums[&kind.enum_id.to_name()][kind.member];
-    let write = if member == name(shared, "RV32_Store")? {
-        true
-    } else if member == name(shared, "RV32_Load")? {
-        false
-    } else {
-        return Err("incomplete RV32 data request".into());
-    };
-    let Value::I64(bytes @ 1..=8) = get("rv32_request_width")? else {
-        return Err("invalid RV32 request width".into());
-    };
-    Ok(Some(Access {
-        write,
-        address: value_expr(get("rv32_request_address")?)?,
-        bytes: *bytes as u8,
-        value: value_expr(get("rv32_request_data")?)?,
-    }))
-}
-
 fn project(
     shared: &State,
     frame: &Frame,
     pc: u64,
     offset: u64,
+    solver: &mut Solver<B129>,
+    attempt: &mut Option<Attempt>,
 ) -> Result<(Step, Option<Outcome>), String> {
     let mut observations = Vec::new();
-    let mut helper = None;
     let mut outcome = None;
     for id in ["xdp_event", "xdp_event2"] {
         if let Some((event, terminal)) =
@@ -197,11 +206,30 @@ fn project(
                     }
                 });
             }
-            if event.kind == "helper_call" {
-                helper = Some(helper::snapshot(shared, frame, offset)?);
-            }
             observations.push(event);
         }
+    }
+    let mut helper_read = None;
+    if let [call, lookup] = observations.as_mut_slice()
+        && call.kind == "helper_call"
+        && lookup.kind == "map_lookup"
+    {
+        helper_read = Some(memory::lookup_key(
+            shared,
+            frame,
+            solver,
+            &lookup.fields["key"],
+        )?);
+        for key in ["map_id", "key"] {
+            call.fields.insert(key.into(), lookup.fields[key].clone());
+        }
+    }
+    let access = memory::request(shared, frame, solver, &observations)?;
+    if let Some(read) = helper_read.as_ref().or(access.as_ref())
+        && let Some(event) = read.observation(offset)
+    {
+        // A helper reads its key between the request and lookup result.
+        observations.insert(usize::from(helper_read.is_some()), event);
     }
     let next = field(shared, frame, "xdp_pc")?;
     if as_u64(next).is_none() && outcome.is_none() {
@@ -210,11 +238,20 @@ fn project(
             reason: "symbolic successor PC".into(),
         });
     }
+    let next_pc = value_expr(next)?;
+    let Attempt {
+        registers,
+        guards,
+        helper,
+    } = attempt.take().ok_or("missing step trace")?;
     Ok((
         Step {
             pc,
-            next_pc: value_expr(next)?,
-            access: access(shared, frame)?,
+            next_pc,
+            registers,
+            guards,
+            access,
+            helper_read,
             observations,
             helper,
         },
@@ -223,6 +260,7 @@ fn project(
 }
 
 fn finish(
+    packet: &PacketRegisters,
     shared: &State,
     inputs: &Inputs,
     frame: &Frame,
@@ -232,13 +270,19 @@ fn finish(
 ) -> Result<Path, String> {
     let ctx = smt::Context::new(smt::Config::new());
     let solver = Solver::from_checkpoint(&ctx, checkpoint);
-    let mut outputs = BTreeMap::new();
+    // The upstream register file represents x0 by a Sail let binding.
+    let Some(UVal::Init(zero)) = frame.lets().get(&name(shared, "zero_reg")?) else {
+        return Err("missing RV32 zero register".into());
+    };
+    let mut outputs = BTreeMap::from([("x0".into(), zero.clone())]);
     for register in (1..=31).map(|i| format!("x{i}")).chain(["PC".into()]) {
         outputs.insert(register.clone(), field(shared, frame, &register)?.clone());
     }
     let relation = relation::capture(shared, &solver, inputs, &outputs)?;
     Ok(Path {
+        state: packet.capture(frame)?,
         steps,
+        attempt: None,
         outcome,
         relation,
     })
@@ -249,10 +293,11 @@ fn walk<'a>(
     inputs: &Inputs,
     image: &Image,
     limits: &Limits,
-    instructions: &mut BTreeMap<u64, Instruction>,
+    packet: &PacketRegisters,
     frame: Frame<'a>,
     checkpoint: Checkpoint<B129>,
-) -> Result<Vec<Path>, String> {
+) -> Result<(BTreeMap<u64, Instruction>, Vec<Path>), String> {
+    let mut instructions = BTreeMap::new();
     let mut paths = Vec::new();
     let mut pending = vec![(frame, checkpoint, Vec::new())];
     while let Some((mut frame, checkpoint, steps)) = pending.pop() {
@@ -270,6 +315,7 @@ fn walk<'a>(
         };
         if let Some(reason) = issue {
             paths.push(finish(
+                packet,
                 shared,
                 inputs,
                 &frame,
@@ -297,6 +343,7 @@ fn walk<'a>(
                 );
             }
         }
+        let prefix = checkpoint.trace().as_ref().map_or(0, |t| t.to_vec().len());
         let results = collect_model(
             shared,
             &frame,
@@ -310,7 +357,28 @@ fn walk<'a>(
                     SmtResult::Unknown => Err("Isla solver returned unknown".into()),
                     SmtResult::Sat => result,
                 };
-                Some((result, smt::checkpoint(solver)))
+                let mut attempt = None;
+                let result = (|| {
+                    attempt = Some(effects(shared, solver, prefix, insn.file_offset)?);
+                    let (ret, next) = result?;
+                    if let Some((value, loc)) = next.get_exception() {
+                        return Err(format!(
+                            "Sail exception at {loc}: {}",
+                            value.to_string(shared)
+                        ));
+                    }
+                    if !matches!(ret, Value::Unit) {
+                        return Err("xdp_step did not return unit".into());
+                    }
+                    let (step, outcome) =
+                        project(shared, &next, pc, insn.file_offset, solver, &mut attempt)?;
+                    Ok((next, step, outcome))
+                })();
+                let checkpoint = match &result {
+                    Ok((next, ..)) => checkpoint::compact(shared, inputs, next, solver),
+                    Err(_) => smt::checkpoint(solver),
+                };
+                Some((result, checkpoint, attempt))
             },
         )?
         .into_iter()
@@ -323,6 +391,7 @@ fn walk<'a>(
                 "path budget exhausted"
             };
             paths.push(finish(
+                packet,
                 shared,
                 inputs,
                 &frame,
@@ -334,41 +403,145 @@ fn walk<'a>(
         }
         let mut prefix = Some(steps);
         let n = results.len();
-        for (i, (result, checkpoint)) in results.into_iter().enumerate() {
+        for (i, (result, checkpoint, attempt)) in results.into_iter().enumerate() {
             let mut steps = if i + 1 == n {
                 prefix.take().unwrap()
             } else {
                 prefix.as_ref().unwrap().clone()
             };
-            let result = result.and_then(|(ret, next)| {
-                if let Some((value, loc)) = next.get_exception() {
-                    return Err(format!(
-                        "Sail exception at {loc}: {}",
-                        value.to_string(shared)
-                    ));
-                }
-                if !matches!(ret, Value::Unit) {
-                    return Err("xdp_step did not return unit".into());
-                }
-                let (step, outcome) = project(shared, &next, pc, insn.file_offset)?;
-                steps.push(step);
-                Ok((next, outcome))
-            });
             match result {
-                Ok((next, None)) => pending.push((next, checkpoint, steps)),
-                Ok((next, Some(outcome))) => {
-                    paths.push(finish(shared, inputs, &next, checkpoint, steps, outcome)?)
+                Ok((next, step, outcome)) => {
+                    steps.push(step);
+                    if let Some(outcome) = outcome {
+                        paths.push(finish(
+                            packet, shared, inputs, &next, checkpoint, steps, outcome,
+                        )?);
+                    } else {
+                        pending.push((next, checkpoint, steps));
+                    }
                 }
-                Err(reason) => paths.push(finish(
-                    shared,
-                    inputs,
-                    &frame,
-                    checkpoint,
-                    steps,
-                    unresolved(reason),
-                )?),
+                Err(reason) => {
+                    let mut path = finish(
+                        packet,
+                        shared,
+                        inputs,
+                        &frame,
+                        checkpoint,
+                        steps,
+                        unresolved(reason),
+                    )?;
+                    path.attempt = attempt;
+                    paths.push(path);
+                }
             }
         }
     }
-    Ok(paths)
+    Ok((instructions, paths))
+}
+
+/// Hash lookup in the pinned RV image uses distinct present keys. Empty
+/// slots impose no restrictions on their backing key bytes.
+fn entry_constraints(
+    shared: &State,
+    frame: &Frame,
+    checkpoint: Checkpoint<B129>,
+    limits: &Limits,
+) -> Result<Checkpoint<B129>, String> {
+    let Some(map) = &limits.map else {
+        return Ok(checkpoint);
+    };
+    if !matches!(map.kind, MapKind::Hash) || map.entries < 2 {
+        return Ok(checkpoint);
+    }
+    let (Value::Vector(keys), Value::Vector(present)) = (
+        field(shared, frame, "xdp_map_keys")?,
+        field(shared, frame, "xdp_map_present")?,
+    ) else {
+        return Err("missing Sail hash table".into());
+    };
+    let tags = (0..map.entries)
+        .map(|i| super::maps::hash_address(i, &keys[i], &present[i]))
+        .collect::<Result<_, _>>()?;
+    let ctx = smt::Context::new(smt::Config::new());
+    let mut solver = Solver::from_checkpoint(&ctx, checkpoint);
+    solver.assert(Exp::Distinct(tags));
+    match solver.check_sat(SourceLoc::unknown()) {
+        SmtResult::Sat => Ok(smt::checkpoint(&mut solver)),
+        SmtResult::Unsat => Err("inconsistent initial hash map".into()),
+        SmtResult::Unknown => Err("could not establish hash map consistency".into()),
+    }
+}
+
+/// Only architectural GPR accesses inside try_step belong to the instruction.
+/// The adapter also inspects the link register after every retirement.
+fn effects(
+    shared: &State,
+    solver: &Solver<B129>,
+    prefix: usize,
+    offset: u64,
+) -> Result<Attempt, String> {
+    let trace = solver.trace().to_vec();
+    let n = trace.len().checked_sub(prefix).ok_or("short Isla trace")?;
+    let mut registers = Vec::new();
+    let mut guards = Vec::new();
+    let mut helper = None;
+    let mut active = false;
+    let mut events = trace[..n].iter().rev().copied();
+    while let Some(event) = events.next() {
+        match event {
+            // The site register persists across steps. Only an actual write
+            // in this instruction establishes a fresh helper request.
+            Event::WriteReg(id, _, site) if shared.symtab.to_str(*id) == "zxdp_helper_site" => {
+                helper = Some(helper::snapshot_value(shared, site, offset)?);
+            }
+            Event::WriteReg(id, _, Value::Bool(enabled))
+                if shared.symtab.to_str(*id) == "zrv32_observe_gprs" =>
+            {
+                active = *enabled
+            }
+            Event::ReadReg(id, _, v) | Event::WriteReg(id, _, v) if active => {
+                if let Some(index) = shared
+                    .symtab
+                    .to_str(*id)
+                    .strip_prefix("zx")
+                    .and_then(|s| s.parse().ok())
+                {
+                    registers.push(RegisterAccess {
+                        index,
+                        write: matches!(event, Event::WriteReg(..)),
+                        value: value_expr(v)?,
+                    });
+                }
+            }
+            Event::Fork(..) => {
+                let Some(assertion @ Event::Smt(Def::Assert(_), ..)) = events.next() else {
+                    return Err("Isla fork without its assertion".into());
+                };
+                let mut bytes = Vec::new();
+                write_events_with_opts(
+                    &mut bytes,
+                    std::slice::from_ref(assertion),
+                    shared,
+                    &WriteOpts::smtlib(),
+                )
+                .map_err(|err| err.to_string())?;
+                let clause = std::str::from_utf8(&bytes)
+                    .map_err(|err| err.to_string())?
+                    .trim();
+                guards.push(
+                    clause
+                        .strip_prefix("(assert ")
+                        .and_then(|s| s.strip_suffix(')'))
+                        .ok_or("malformed fork assertion")?
+                        .to_owned(),
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(Attempt {
+        registers,
+        guards,
+        helper,
+    })
 }

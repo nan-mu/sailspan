@@ -26,11 +26,11 @@ use crate::{
 };
 
 pub mod ebpf;
-pub mod rv32;
 mod helper;
 mod identity;
 pub(crate) mod image;
 mod jit;
+pub mod rv32;
 pub use jit::{JitMemory, JitRule, JitValidation, validate_jit_steps};
 mod local;
 pub use identity::{EqualStep, equal_ebpf_steps};
