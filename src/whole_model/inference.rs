@@ -44,6 +44,7 @@ pub(super) use relations::suffix;
 pub use relations::{Expression, GlobalRelation, GlobalSymbol, InputRelation, OutputRelation};
 
 pub type InstanceId = usize;
+pub type ArrivalId = usize;
 
 pub struct Inference {
     pub graph: SourceGraph,
@@ -54,6 +55,9 @@ pub struct Inference {
 pub struct Forest {
     pub program: LocalProgram,
     pub entry: Option<Arc<GlobalRelation>>,
+    /// First segments reached from the single program entry, possibly after jumps.
+    pub first_arrivals: BTreeSet<ArrivalId>,
+    pub arrivals: Vec<Arrival>,
     pub instances: Vec<Instance>,
     pub pending: Vec<Pending>,
     pub helper_keys: BTreeMap<ObservationRef, Vec<HelperKeyProjection>>,
@@ -61,7 +65,28 @@ pub struct Forest {
     composition: crate::equivalence::Composition,
 }
 
+/// A source reached by one sequence of migration directions. A loop extends
+/// the sequence even when it reproduces the same register and memory values.
+pub struct Arrival {
+    pub source: Address,
+    pub predecessor: Option<ArrivalId>,
+    pub successors: BTreeSet<ArrivalId>,
+    pub cases: Vec<ArrivalCase>,
+}
+
+/// Distinct symbolic inputs with the same control history retain their own
+/// predecessor result, migration conditions and matching segment outputs.
+pub struct ArrivalCase {
+    pub input: Arc<InputRelation>,
+    pub predecessor: Option<InstanceId>,
+    pub migrations: Option<Arc<MigrationStep>>,
+    pub results: Vec<InstanceId>,
+}
+
+/// One result of a segment, including fault and unresolved prefixes.
 pub struct Instance {
+    pub arrival: ArrivalId,
+    pub arrival_case: usize,
     pub source: Address,
     pub input: Arc<InputRelation>,
     pub output: OutputRelation,
@@ -176,6 +201,9 @@ impl BaseTask {
         source: Address,
         program: &'a LocalProgram,
     ) -> Option<&'a SourceRelation> {
+        if self.source != source {
+            return None;
+        }
         let relation = program.sources.get(&source)?;
         self.candidates
             .iter()
@@ -395,6 +423,7 @@ impl LocalProgram {
 }
 
 pub struct Pending {
+    pub arrival: Option<ArrivalId>,
     pub instance: Option<InstanceId>,
     pub location: u64,
     pub edge: Option<Edge>,
@@ -439,6 +468,8 @@ pub struct ObservationRef {
 /// its original instance and index, including occurrences before a leaf.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct ObservationTree {
+    /// Logical segment references shared across queries, including all ancestors.
+    pub arrivals: BTreeSet<ArrivalId>,
     pub instances: BTreeSet<InstanceId>,
     pub leaves: Vec<ObservationRef>,
     /// Matching cases for each corresponding leaf, in the same order.
@@ -463,49 +494,20 @@ pub struct ObservationCase<'a> {
 
 #[derive(PartialEq, Eq, Hash)]
 struct ObservationSite {
-    history: Option<usize>,
-    source: Address,
+    arrival: ArrivalId,
     pc: Address,
     ordinal: usize,
     kind: &'static str,
 }
 
-#[derive(Default)]
-struct MigrationHistories {
-    edges: HashMap<(Option<usize>, Edge), usize>,
-    steps: HashMap<*const MigrationStep, usize>,
-}
-
-impl MigrationHistories {
-    fn site(&mut self, instance: &Instance, occurrence: &Occurrence) -> ObservationSite {
+impl Occurrence {
+    fn site(&self, arrival: ArrivalId) -> ObservationSite {
         ObservationSite {
-            history: self.identify(instance.migrations.as_deref()),
-            source: instance.source,
-            pc: occurrence.pc,
-            ordinal: occurrence.ordinal,
-            kind: occurrence.event.kind,
+            arrival,
+            pc: self.pc,
+            ordinal: self.ordinal,
+            kind: self.event.kind,
         }
-    }
-
-    fn identify(&mut self, mut step: Option<&MigrationStep>) -> Option<usize> {
-        let mut suffix = Vec::new();
-        let mut history = loop {
-            let Some(migration) = step else {
-                break None;
-            };
-            if let Some(&id) = self.steps.get(&std::ptr::from_ref(migration)) {
-                break Some(id);
-            }
-            suffix.push(migration);
-            step = migration.previous.as_deref();
-        };
-        for step in suffix.into_iter().rev() {
-            let next = self.edges.len();
-            let id = *self.edges.entry((history, step.edge)).or_insert(next);
-            self.steps.insert(std::ptr::from_ref(step), id);
-            history = Some(id);
-        }
-        history
     }
 }
 
@@ -530,13 +532,17 @@ impl Forest {
     /// Each symbolic case represented by the same logical leaf.
     pub fn occurrence_cases(&self, leaf: ObservationRef) -> Option<Vec<ObservationCase<'_>>> {
         let leaf = self.occurrence(leaf)?;
-        let mut migrations = MigrationHistories::default();
-        let site = migrations.site(&self.instances[leaf.reference.instance], leaf);
+        let arrival = self.instances[leaf.reference.instance].arrival;
+        let site = leaf.site(arrival);
         let mut cases = Vec::new();
-        for (id, instance) in self.instances.iter().enumerate() {
-            for occurrence in &instance.observations {
+        for &id in self.arrivals[arrival]
+            .cases
+            .iter()
+            .flat_map(|case| &case.results)
+        {
+            for occurrence in &self.instances[id].observations {
                 let reference = occurrence.reference;
-                if id == reference.instance && migrations.site(instance, occurrence) == site {
+                if id == reference.instance && occurrence.site(arrival) == site {
                     cases.push(ObservationCase {
                         occurrence,
                         history: self.history(reference)?,
@@ -570,19 +576,19 @@ impl Forest {
         mut select: impl FnMut(&Instance, &Occurrence) -> bool,
     ) -> ObservationTree {
         let mut tree = ObservationTree {
+            arrivals: BTreeSet::new(),
             instances: BTreeSet::new(),
             leaves: Vec::new(),
             cases: Vec::new(),
             pending: (0..self.pending.len()).collect(),
         };
         let mut selected = HashMap::<_, usize>::new();
-        let mut migrations = MigrationHistories::default();
         for (id, instance) in self.instances.iter().enumerate() {
             for native in &instance.observations {
                 if id != native.reference.instance || !select(instance, native) {
                     continue;
                 }
-                match selected.entry(migrations.site(instance, native)) {
+                match selected.entry(native.site(instance.arrival)) {
                     Entry::Occupied(existing) => {
                         tree.cases[*existing.get()].push(native.reference);
                     }
@@ -597,6 +603,7 @@ impl Forest {
                     if !tree.instances.insert(id) {
                         break;
                     }
+                    tree.arrivals.insert(self.instances[id].arrival);
                     current = self.instances[id]
                         .predecessor
                         .as_ref()
@@ -730,8 +737,58 @@ fn load(machine: &[u8], limits: &Limits) -> Result<(Binding, Limits, Image), Str
     Ok((binding, limits, image))
 }
 
-struct Arrival<'a> {
+/// The empty history is the program entry. Interning edge extensions keeps
+/// equal-target branch arms distinct without copying the entire path.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct History(usize);
+
+#[derive(Default)]
+struct Histories {
+    steps: HashMap<(History, Edge), History>,
+    arrivals: HashMap<(History, Address), ArrivalId>,
+}
+
+impl Histories {
+    fn extend(&mut self, previous: History, edge: Edge) -> History {
+        let next = History(self.steps.len() + 1);
+        *self.steps.entry((previous, edge)).or_insert(next)
+    }
+
+    fn arrive(
+        &mut self,
+        arrivals: &mut Vec<Arrival>,
+        first: &mut BTreeSet<ArrivalId>,
+        history: History,
+        source: Address,
+        predecessor: Option<ArrivalId>,
+        case: ArrivalCase,
+    ) -> (ArrivalId, usize) {
+        let id = *self.arrivals.entry((history, source)).or_insert_with(|| {
+            let id = arrivals.len();
+            arrivals.push(Arrival {
+                source,
+                predecessor,
+                successors: BTreeSet::new(),
+                cases: Vec::new(),
+            });
+            if let Some(parent) = predecessor {
+                arrivals[parent].successors.insert(id);
+            } else {
+                first.insert(id);
+            }
+            id
+        });
+        let arrival = &mut arrivals[id];
+        debug_assert_eq!(arrival.predecessor, predecessor);
+        let index = arrival.cases.len();
+        arrival.cases.push(case);
+        (id, index)
+    }
+}
+
+struct WorkItem<'a> {
     pc: Address,
+    history: History,
     state: MachineState<'a>,
     remaining: usize,
     global: Arc<GlobalRelation>,
@@ -1003,6 +1060,7 @@ fn evaluate<'a>(
             let location = evaluator.image.instructions[&graph.entry].file_offset;
             let input = InputRelation::bind(global);
             forest.pending.push(Pending {
+                arrival: None,
                 instance: None,
                 location,
                 edge: None,
@@ -1015,8 +1073,10 @@ fn evaluate<'a>(
         }
         SmtResult::Sat => {}
     }
-    let mut queue = VecDeque::from([Arrival {
+    let mut histories = Histories::default();
+    let mut queue = VecDeque::from([WorkItem {
         pc: graph.entry,
+        history: History::default(),
         state: initial,
         remaining: limits.max_steps,
         global,
@@ -1024,8 +1084,9 @@ fn evaluate<'a>(
         migrations: None,
     }]);
     let mut scope = 0;
-    while let Some(Arrival {
+    while let Some(WorkItem {
         pc,
+        history,
         mut state,
         remaining,
         global,
@@ -1129,6 +1190,7 @@ fn evaluate<'a>(
                 };
                 if let Some(detail) = detail {
                     forest.pending.push(Pending {
+                        arrival: predecessor.map(|id| forest.instances[id].arrival),
                         instance: predecessor,
                         location,
                         edge,
@@ -1152,8 +1214,9 @@ fn evaluate<'a>(
                     input: Arc::clone(&input),
                     output: Arc::clone(&output),
                 });
-                queue.push_back(Arrival {
+                queue.push_back(WorkItem {
                     pc: edge.target.ok_or("feasible migration lacks a target")?,
+                    history: histories.extend(history, edge),
                     state: *state,
                     remaining,
                     global: Arc::clone(&output.global),
@@ -1196,8 +1259,35 @@ fn evaluate<'a>(
             .available(source.entry, &forest.program)
             .ok_or_else(|| format!("base task lacks the source relation at {pc:#x}"))?;
         let input = InputRelation::bind_operands(global, &program.operands, entities)?;
+        let predecessor = incoming.as_ref().map(|inlet| inlet.predecessor);
+        let (arrival, arrival_case) = histories.arrive(
+            &mut forest.arrivals,
+            &mut forest.first_arrivals,
+            history,
+            pc,
+            predecessor.map(|id| forest.instances[id].arrival),
+            ArrivalCase {
+                input: Arc::clone(&input),
+                predecessor,
+                migrations: migrations.clone(),
+                results: Vec::new(),
+            },
+        );
         forest.composition.node_evaluations += 1;
-        for exit in program.apply(&mut evaluator, local, &input)? {
+        let exits = program.apply(&mut evaluator, local, &input)?;
+        if exits.is_empty() {
+            forest.pending.push(Pending {
+                arrival: Some(arrival),
+                instance: None,
+                location: evaluator.image.instructions[&pc].file_offset,
+                edge: None,
+                migrations: migrations.clone(),
+                detail: "reachable source has no execution result".into(),
+                helper_attempt: None,
+                condition: OutputRelation::identity(&input),
+            });
+        }
+        for exit in exits {
             forest.composition.node_relations += 1;
             let id = forest.instances.len();
             let Evaluated {
@@ -1228,6 +1318,7 @@ fn evaluate<'a>(
             } = &transfer
             {
                 forest.pending.push(Pending {
+                    arrival: Some(arrival),
                     instance: Some(id),
                     location,
                     edge: None,
@@ -1237,7 +1328,12 @@ fn evaluate<'a>(
                     condition: relation.clone(),
                 });
             }
+            forest.arrivals[arrival].cases[arrival_case]
+                .results
+                .push(id);
             forest.instances.push(Instance {
+                arrival,
+                arrival_case,
                 source: source.entry,
                 input: Arc::clone(&input),
                 output: relation.clone(),
@@ -1265,6 +1361,7 @@ fn evaluate<'a>(
                 graph.tasks.contains_key(target) || graph.migrations.contains_key(target)
             }) else {
                 forest.pending.push(Pending {
+                    arrival: Some(arrival),
                     instance: Some(id),
                     location,
                     edge,
@@ -1278,20 +1375,24 @@ fn evaluate<'a>(
             let edge = edge.ok_or("sequential transfer lacks an edge")?;
             let connector_input = InputRelation::bind(Arc::clone(&relation.global));
             let connector_output = Arc::new(OutputRelation::identity(&connector_input));
-            let migrations = if graph.sources.contains_key(&target) {
-                Some(Arc::new(MigrationStep {
-                    previous: migrations.clone(),
-                    edge,
-                    relation: None,
-                    factor: None,
-                    input: Arc::clone(&connector_input),
-                    output: Arc::clone(&connector_output),
-                }))
+            let (history, migrations) = if graph.sources.contains_key(&target) {
+                (
+                    histories.extend(history, edge),
+                    Some(Arc::new(MigrationStep {
+                        previous: migrations.clone(),
+                        edge,
+                        relation: None,
+                        factor: None,
+                        input: Arc::clone(&connector_input),
+                        output: Arc::clone(&connector_output),
+                    })),
+                )
             } else {
-                migrations.clone()
+                (history, migrations.clone())
             };
-            queue.push_back(Arrival {
+            queue.push_back(WorkItem {
                 pc: target,
+                history,
                 state: *state,
                 remaining,
                 global: Arc::clone(&relation.global),

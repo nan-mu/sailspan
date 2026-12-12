@@ -115,9 +115,11 @@ pub struct SourceGraph {
     pub tasks: BTreeMap<Address, BaseTask>,
 }
 
-/// A set of candidate sites sharing the reverse reachability slice of a source.
+/// The source address resolves to its complete ordered native candidates
+/// and exits through BaseTask::available. Site addresses are only an index.
 #[derive(Debug, Serialize)]
 pub struct BaseTask {
+    pub source: Address,
     pub candidates: Vec<Address>,
     pub ancestors: BTreeSet<Address>,
 }
@@ -296,6 +298,7 @@ impl SourceGraph {
                 (
                     source.entry,
                     BaseTask {
+                        source: source.entry,
                         candidates: source
                             .candidates
                             .iter()
