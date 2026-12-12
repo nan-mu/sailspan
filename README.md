@@ -34,19 +34,21 @@ helper calls, a packet fault and both exploration budgets.
 These checks concern execution under the eBPF XDP model. Linux verifier
 acceptance, comparisons across architectures and Rocq proofs are separate.
 
-## Trace RV32IMC machine code
+## Infer RV32IMC observation trees
 
-Run a 14-byte program with a symbolic register through the checked-in
-upstream Sail model and Isla. The two histories take different branches
-across mixed 16-bit and 32-bit instructions.
+[`sailspan::rv32::infer`](src/whole_model/rv32/forest.rs) runs the pinned
+Sail model on raw little-endian code or an XPost image with its layout.
+Each tree is keyed by file offset, static action slot and observation kind.
+A lookup uses slot 0 for its request, 1 for a public key read and 2 for its
+result. A private stack key leaves slot 1 empty. Each occurrence borrows
+its native Isla definitions from the checkpoint at that marker.
+
+Install LLVM with the RISC-V target and put `llvm-mc` on PATH to run the
+[assembly-based tests](tests/rv32_forest.rs).
 
 ```sh
-cargo run --locked --release --example rv32_trace > trace.json
-cargo test --locked --release --test rv32
+cargo test --locked --release --test rv32 --test rv32_forest --test rv32_lookup
 ```
-
-The [RV32 trace guide](docs/rv32-trace.md) shows how to load published
-XPost images, inspect each step and check a path predicate with Z3.
 
 ## Verify a program pair
 

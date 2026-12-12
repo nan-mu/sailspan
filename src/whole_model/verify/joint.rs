@@ -1,6 +1,5 @@
 //! Machine-only entry point for two-sided inclusion. Never accept path
 //! expressions, proof flags or solver responses from a previous run.
-mod rv;
 pub use super::packet_delivery::FaultPolicy;
 use super::{Loaded, ObservationMode, Pair, concrete, contract, packet_delivery};
 use crate::{
@@ -22,7 +21,7 @@ fn execute(
 ) -> Result<CapturedExecution, String> {
     let binding = &side.side.binding;
     if matches!(binding.isa, Isa::Rv32) {
-        return rv::capture(side, limits, pins);
+        return Err("joint comparison requires the typed eBPF model on both sides".into());
     }
     if side.model != ebpf::IR {
         return Err("ordered reads and effects require the pinned typed eBPF model".into());
