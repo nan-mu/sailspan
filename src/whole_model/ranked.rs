@@ -737,5 +737,4 @@ fn prove_ranked(
         )
     })
     .map_err(panic_detail)?
-    .map(|(proof, _)| proof)
 }

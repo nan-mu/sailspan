@@ -23,7 +23,7 @@ use crate::{
 };
 
 #[path = "fresh_domains.rs"]
-mod fresh_domains;
+pub(super) mod fresh_domains;
 #[path = "inference.rs"]
 pub mod inference;
 #[path = "local_native.rs"]

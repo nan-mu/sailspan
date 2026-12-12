@@ -434,7 +434,6 @@ fn prove_termination(
                 })
             },
         )
-        .map(|(proof, _)| proof)
     })
     .map_err(panic_detail)?
 }

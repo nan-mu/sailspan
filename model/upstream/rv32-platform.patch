@@ -99,6 +99,13 @@
 +++ b/core/regs.sail
 @@ -146,0 +147 @@
 +  rv32_read_gpr(r);
+--- a/extensions/I/base_insts.sail
++++ b/extensions/I/base_insts.sail
+@@ -158,0 +159 @@
++  let dirty_before = rv32_dirty_read;
+@@ -167,0 +169,2 @@
++  if op == ADDI & imm == zeros() & not(dirty_before) then
++    rv32_finish_copy(unsigned(regidx_bits(rd)));
 --- a/extensions/I/jalr_seq.sail
 +++ b/extensions/I/jalr_seq.sail
 @@ -21,0 +22 @@

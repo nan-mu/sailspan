@@ -140,7 +140,7 @@ fn with_linked<T>(
     pins: Option<&BTreeMap<String, u64>>,
     run: impl FnOnce(Execution<'_, '_>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let (result, _) = with_initial(
+    with_initial(
         ebpf::IR,
         image,
         binding,
@@ -152,8 +152,7 @@ fn with_linked<T>(
                 image, binding, limits, pins, shared, original, isa, pc, state, run,
             )
         },
-    )?;
-    Ok(result)
+    )
 }
 
 impl<'ir, 'run> Execution<'ir, 'run> {
