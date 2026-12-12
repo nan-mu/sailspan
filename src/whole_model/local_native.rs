@@ -226,17 +226,78 @@ pub struct NativeCase {
     shared_prefixes: BTreeSet<usize>,
 }
 
+/// A PC fixes the linked instruction within one capture. The prepared object
+/// tag selects its interface. Rebind the operands and replay every exit on
+/// each visit, even when the same PC and tag recur.
+pub(super) struct RelationCache<'a> {
+    template: Frame<'a>,
+    relations: BTreeMap<(u64, u64), Arc<NativeRelation>>,
+}
+
+impl<'a> RelationCache<'a> {
+    pub(super) fn new(template: &Frame<'a>) -> Self {
+        Self {
+            template: unfreeze_frame(&freeze_frame(template)),
+            relations: BTreeMap::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn compiled_cases(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.relations
+            .iter()
+            .flat_map(|(&(pc, _), relation)| relation.cases.keys().map(move |&tag| (pc, tag)))
+    }
+
+    pub(super) fn get(&self, choice: &FactorChoice) -> Option<&Arc<NativeRelation>> {
+        self.relations.get(&(choice.pc, choice.case))
+    }
+
+    pub(super) fn resolve(
+        &mut self,
+        shared: &State<'a>,
+        task: &TaskState<B129>,
+        input: &MachineState<'a>,
+        pc: u64,
+        word: u64,
+        arguments: &[Value],
+    ) -> Result<&NativeRelation, String> {
+        use std::collections::btree_map::Entry;
+        let tag = NativeRelation::tag(shared, input)?;
+        let relation = match self.relations.entry((pc, tag)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(NativeRelation::compile(
+                shared,
+                &self.template,
+                task,
+                pc,
+                word,
+                Some(tag),
+                arguments,
+            )?),
+        };
+        Ok(relation)
+    }
+}
+
 impl NativeRelation {
+    fn tag(shared: &State<'_>, input: &MachineState<'_>) -> Result<u64, String> {
+        reg(&input.frame, name(shared, "xdp_ebpf_object")?)
+            .and_then(as_u64)
+            .ok_or_else(|| "missing prepared XDP object tag".into())
+    }
+
     pub(super) fn compile<'a>(
         shared: &State<'a>,
         template: &Frame<'a>,
         task: &TaskState<B129>,
         address: u64,
         word: u64,
-        selector: Option<ebpf::AccessRule>,
+        selected: Option<u64>,
         arguments: &[Value],
     ) -> Result<Arc<Self>, String> {
         use ebpf::{Direction, ObjectId::*};
+        let selector = ebpf::AccessRule::decode(word);
         let objects: &[ebpf::ObjectId] = match selector {
             Some(rule) if rule.direction == Direction::LookupKey => {
                 &[Packet, Stack, ReadOnly, MapValue(0)]
@@ -250,6 +311,7 @@ impl NativeRelation {
             .iter()
             .map(|object| object.tag())
             .chain(unbound.then_some(0))
+            .filter(|&tag| selected.is_none_or(|requested| requested == tag))
             .map(|tag| {
                 Ok((
                     tag,
@@ -276,9 +338,7 @@ impl NativeRelation {
             &mut Solver<B129>,
         ) -> T,
     ) -> Result<NativeReplay<'_, T>, String> {
-        let tag = reg(&input.frame, name(shared, "xdp_ebpf_object")?)
-            .and_then(as_u64)
-            .ok_or("missing prepared XDP object tag")?;
+        let tag = Self::tag(shared, input)?;
         let case = self
             .cases
             .get(&tag)
@@ -733,23 +793,19 @@ impl NativeCase {
             .iter()
             .map(|(&slot, &symbol)| {
                 let operand = self.input_operand(slot);
-                let value = if let Some(reaching) =
+                if let Some(reaching) =
                     reaching.filter(|reaching| operand.inherited(reaching.written))
                 {
-                    reaching
-                        .entry
-                        .operand_value(operand)
-                        .ok_or("selected instruction operand has no reaching entry value")?
-                } else {
-                    match operand {
-                        InputOperand::Provenance => {
-                            return Err("structured binding used as a Sail value".into());
-                        }
-                        InputOperand::Frame(slot) => slot.read(&input.frame)?,
-                        InputOperand::Lookup { pointer, .. } => pointer
-                            .value(input.provenance.as_ref())
-                            .ok_or("map value operand has no reaching lookup")?,
+                    return Ok((symbol, reaching.value(operand)?));
+                }
+                let value = match operand {
+                    InputOperand::Provenance => {
+                        return Err("structured binding used as a Sail value".into());
                     }
+                    InputOperand::Frame(slot) => slot.read(&input.frame)?,
+                    InputOperand::Lookup { pointer, .. } => pointer
+                        .value(input.provenance.as_ref())
+                        .ok_or("map value operand has no reaching lookup")?,
                 };
                 Ok((symbol, value.clone()))
             })

@@ -182,37 +182,41 @@ impl InputRelation {
         let operands = interface
             .inputs
             .iter()
-            .map(|&operand| {
-                let value = match operand {
-                    InputOperand::Provenance => BoundOperand::Provenance(Arc::clone(
-                        global
-                            .provenance
-                            .as_ref()
-                            .ok_or("missing XDP entry bindings")?,
-                    )),
-                    InputOperand::Frame(slot) => {
-                        let value = entities
-                            .registers
-                            .iter()
-                            .find_map(|&(entity, register)| {
-                                (register == slot.register).then_some(entity)
-                            })
-                            .and_then(|entity| global.state.get(entity))
-                            .ok_or("source operand is absent from its global frame")?;
-                        BoundOperand::Value(match slot.index {
-                            None => Arc::clone(value),
-                            Some(_) => Arc::new(slot.select(value)?.clone()),
-                        })
-                    }
-                    InputOperand::Lookup { pointer, .. } => pointer
-                        .value(global.provenance.as_deref())
-                        .map(|value| BoundOperand::Value(Arc::new(value.clone())))
-                        .unwrap_or(BoundOperand::NoLookup),
-                };
-                Ok((operand, value))
-            })
+            .map(|&operand| Ok((operand, Self::bind_operand(&global, operand, entities)?)))
             .collect::<Result<_, String>>()?;
         Ok(Self::with_operands(global, operands))
+    }
+
+    pub(in crate::whole_model::local) fn bind_operand(
+        global: &GlobalRelation,
+        operand: InputOperand,
+        entities: &Entities,
+    ) -> Result<BoundOperand, String> {
+        let value = match operand {
+            InputOperand::Provenance => BoundOperand::Provenance(Arc::clone(
+                global
+                    .provenance
+                    .as_ref()
+                    .ok_or("missing XDP entry bindings")?,
+            )),
+            InputOperand::Frame(slot) => {
+                let value = entities
+                    .registers
+                    .iter()
+                    .find_map(|&(entity, register)| (register == slot.register).then_some(entity))
+                    .and_then(|entity| global.state.get(entity))
+                    .ok_or("source operand is absent from its global frame")?;
+                BoundOperand::Value(match slot.index {
+                    None => Arc::clone(value),
+                    Some(_) => Arc::new(slot.select(value)?.clone()),
+                })
+            }
+            InputOperand::Lookup { pointer, .. } => pointer
+                .value(global.provenance.as_deref())
+                .map(|value| BoundOperand::Value(Arc::new(value.clone())))
+                .unwrap_or(BoundOperand::NoLookup),
+        };
+        Ok(value)
     }
 
     fn with_operands(

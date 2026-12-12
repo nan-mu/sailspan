@@ -9,8 +9,8 @@ use isla_lib::{
 };
 
 use super::{
-    Binding, BoundAccess, GlobalRelation, Image, Limits, MachineState, SourceGraph, State,
-    from_entry,
+    Binding, BoundAccess, GlobalRelation, Image, Limits, MachineState, RelationCache, SourceGraph,
+    State, from_entry,
 };
 use crate::{
     equivalence::{CapturedExecution, CompletedPath, Obligation, Path},
@@ -33,11 +33,30 @@ pub(in crate::whole_model) fn capture_linked<'a>(
 ) -> Result<(CapturedExecution, Vec<Vec<BoundAccess>>), String> {
     let graph = SourceGraph::build(image);
     let forest = from_entry(
-        &graph, image, binding, limits, pins, shared, inputs, isa, pc, state,
+        Some(&mut RelationCache::new(&state.frame)),
+        &graph,
+        image,
+        binding,
+        limits,
+        pins,
+        shared,
+        inputs,
+        isa,
+        pc,
+        state,
     )?;
     let packet = capture_packet
         .then(|| PacketRegisters::new(shared, limits, inputs, pins))
         .transpose()?;
+    render(shared, inputs, packet.as_ref(), &forest)
+}
+
+fn render(
+    shared: &State<'_>,
+    inputs: &Inputs,
+    packet: Option<&PacketRegisters>,
+    forest: &super::Forest,
+) -> Result<(CapturedExecution, Vec<Vec<BoundAccess>>), String> {
     let mut result = CapturedExecution::default();
     result.execution.composition = forest.composition.clone();
     let mut accesses = Vec::new();
@@ -96,7 +115,6 @@ pub(in crate::whole_model) fn capture_linked<'a>(
             observations.push(fault.render()?);
         }
         let packet_exit = packet
-            .as_ref()
             .map(|packet| {
                 packet.capture_with(|register| {
                     let key = isla_lib::zencode::decode(shared.symtab.to_str(register));
@@ -117,3 +135,7 @@ pub(in crate::whole_model) fn capture_linked<'a>(
     }
     Ok((result, accesses))
 }
+
+#[cfg(test)]
+#[path = "export_tests.rs"]
+mod tests;

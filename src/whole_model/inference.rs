@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use super::{
     Frame, LocalHelperKey, LocalInput, LocalObservation, LocalOutput, LocalRecord, MachineState,
-    ObservationState, ReachingInputs, Transfer, fresh_domains,
+    ObservationState, ReachingInputs, Transfer, fresh_domains, native::RelationCache,
 };
 use crate::{
     model::comparison_taken_in,
@@ -356,6 +356,7 @@ impl SourceRelation {
 
     fn apply<'a>(
         &self,
+        cache: Option<&mut RelationCache<'a>>,
         evaluator: &mut Evaluator<'a, '_>,
         mut input: LocalInput<'a>,
         bound: &InputRelation,
@@ -367,6 +368,7 @@ impl SourceRelation {
                 .map(|step| (step.operands(), step.relation.as_deref())),
             input,
             Some((bound, &self.operands)),
+            cache,
         )
     }
 }
@@ -386,19 +388,31 @@ impl LocalProgram {
         evaluator: &Evaluator<'a, '_>,
         frame: &Frame<'a>,
     ) -> Result<Self, String> {
+        Self::build(graph, evaluator, Some(frame))
+    }
+
+    // Capture still needs every selector and edge. Its formal inputs become
+    // known when a prepared instruction selects a native case.
+    fn build<'a>(
+        graph: &SourceGraph,
+        evaluator: &Evaluator<'a, '_>,
+        template: Option<&Frame<'a>>,
+    ) -> Result<Self, String> {
         let compile = |&instruction: &SailInstruction| {
             let SailInstruction {
                 pc, word, extra, ..
             } = instruction;
             let selector = ebpf::AccessRule::decode(word);
-            let relation = if evaluator.image.instructions[&pc].unresolved.is_none() {
+            let relation = if let Some(frame) = template
+                && evaluator.image.instructions[&pc].unresolved.is_none()
+            {
                 Some(NativeRelation::compile(
                     evaluator.shared,
                     frame,
                     &evaluator.task,
                     pc,
                     word,
-                    selector,
+                    None,
                     &[bv(evaluator.isa, 8), bv(word, 64), bv(extra, 64)],
                 )?)
             } else {
@@ -696,7 +710,7 @@ fn analyze_linked(
         InitialMode::VectorBranches,
         |shared, original, isa, pc, state| {
             from_entry(
-                graph, image, binding, limits, pins, shared, original, isa, pc, state,
+                None, graph, image, binding, limits, pins, shared, original, isa, pc, state,
             )
         },
     )?;
@@ -705,6 +719,7 @@ fn analyze_linked(
 
 #[allow(clippy::too_many_arguments)]
 fn from_entry<'a>(
+    cache: Option<&mut RelationCache<'a>>,
     graph: &SourceGraph,
     image: &Image,
     binding: &Binding,
@@ -740,7 +755,7 @@ fn from_entry<'a>(
         task: TaskState::new().with_zero_announce_exit(false),
         remaining_expansions: limits.max_paths,
     };
-    evaluate(graph, &entities, evaluator, state, original, limits)
+    evaluate(cache, graph, &entities, evaluator, state, original, limits)
 }
 
 #[path = "inference/export.rs"]
@@ -1079,6 +1094,7 @@ fn bind_exit<'a>(
 }
 
 fn evaluate<'a>(
+    mut cache: Option<&mut RelationCache<'a>>,
     graph: &SourceGraph,
     entities: &Entities,
     mut evaluator: Evaluator<'a, '_>,
@@ -1093,7 +1109,11 @@ fn evaluate<'a>(
         entities,
     ));
     let mut forest = Forest {
-        program: LocalProgram::compile(graph, &evaluator, &initial.frame)?,
+        program: if cache.is_some() {
+            LocalProgram::build(graph, &evaluator, None)?
+        } else {
+            LocalProgram::compile(graph, &evaluator, &initial.frame)?
+        },
         entry: Some(Arc::clone(&global)),
         ..Forest::default()
     };
@@ -1154,17 +1174,21 @@ fn evaluate<'a>(
             );
             let written = BTreeSet::new();
             let mut bindings = LocalBindings::default();
-            for exit in evaluator.instruction_step(
+            let deferred = cache.as_ref().map(|_| entities);
+            let exits = evaluator.instruction_step(
                 operation.operands(),
                 operation.relation.as_deref(),
+                cache.as_deref_mut(),
                 local,
                 Some(ReachingInputs {
                     entry: &input,
+                    deferred,
                     interface: &operation.operands,
                     written: &written,
                 }),
                 |_, _| Ok(()),
-            )? {
+            )?;
+            for exit in exits {
                 forest.composition.boundary_relations += 1;
                 let Evaluated {
                     transfer,
@@ -1189,6 +1213,11 @@ fn evaluate<'a>(
                     ));
                 }
                 let predecessor = incoming.as_ref().map(|inlet| inlet.predecessor);
+                let choice = factors.first().or(attempted_factor.as_ref());
+                let compiled = operation
+                    .relation
+                    .as_ref()
+                    .or_else(|| cache.as_ref()?.get(choice?));
                 let edge = match &transfer {
                     Transfer::Continue { target, .. } => identify_edge(
                         &migration.edges,
@@ -1198,19 +1227,9 @@ fn evaluate<'a>(
                         *target,
                     )?,
                     Transfer::Unresolved { .. } => {
-                        let native =
-                            factors
-                                .first()
-                                .or(attempted_factor.as_ref())
-                                .and_then(|factor| {
-                                    operation
-                                        .relation
-                                        .as_ref()?
-                                        .cases
-                                        .get(&factor.case)?
-                                        .exits
-                                        .get(factor.exit)
-                                });
+                        let native = choice.and_then(|factor| {
+                            compiled?.cases.get(&factor.case)?.exits.get(factor.exit)
+                        });
                         native.and_then(|exit| unresolved_edge(&migration.edges, exit))
                     }
                     Transfer::Terminate { .. } => None,
@@ -1257,7 +1276,7 @@ fn evaluate<'a>(
                 let step = Arc::new(MigrationStep {
                     previous: migrations.clone(),
                     edge,
-                    relation: operation.relation.clone(),
+                    relation: compiled.cloned(),
                     factor: factors.first().copied(),
                     input: Arc::clone(&input),
                     output: Arc::clone(&output),
@@ -1322,7 +1341,7 @@ fn evaluate<'a>(
             },
         );
         forest.composition.node_evaluations += 1;
-        let exits = program.apply(&mut evaluator, local, &input)?;
+        let exits = program.apply(cache.as_deref_mut(), &mut evaluator, local, &input)?;
         if exits.is_empty() {
             forest.pending.push(Pending {
                 arrival: Some(arrival),

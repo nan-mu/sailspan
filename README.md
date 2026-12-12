@@ -13,7 +13,7 @@ Sail input and Isla revision. No model rebuild or eBPF compiler is needed.
 cargo test --locked -- --nocapture
 ```
 
-All seven checks share [T01](tests/common/mod.rs), a little-endian eBPF
+The seven inference checks share [T01](tests/common/mod.rs), a little-endian eBPF
 ELF built in memory. It has 36 instructions in 37 slots, a bounded loop,
 a store targeting either the packet or the private stack, and a lookup
 in a single-entry hash map. The [six unit checks](src/whole_model/inference/t01.rs)
@@ -23,6 +23,13 @@ The [integration check](tests/t01.rs) calls
 `sailspan::whole_model::inference::analyze_xdp` through the public API.
 With packet lengths from 0 through 32 bytes, expect 17 exit histories
 and eight lookup requests, each with hit and miss outcomes.
+
+The [path export checks](src/whole_model/inference/export_tests.rs) compare
+the complete program from inference with on-demand compilation. Typed eBPF
+path capture compiles a Sail relation once per reached instruction and
+prepared object tag within a run. Each visit binds its own inputs and
+replays the native exits. The checks cover loop revisits, pointer origins,
+helper calls, a packet fault and both exploration budgets.
 
 These checks concern execution under the eBPF XDP model. Linux verifier
 acceptance, comparisons across architectures and Rocq proofs are separate.
