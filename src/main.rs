@@ -301,6 +301,17 @@ fn analyze(args: &[PathBuf]) -> Result<()> {
 
 fn dispatch(args: &[PathBuf]) -> Result<()> {
     match args {
+        [cmd, manifest, options @ ..] if cmd == Path::new("compare") => {
+            let include_paths = match options {
+                [] => false,
+                [flag] if flag == Path::new("--expressions") => true,
+                _ => bail!("usage: sailspan compare PAIR.json [--expressions]"),
+            };
+            let result = sailspan::whole_model::compare_pair(manifest, include_paths)?;
+            serde_json::to_writer_pretty(std::io::stdout().lock(), &result)?;
+            println!();
+            Ok(())
+        }
         [cmd, manifest] if cmd == Path::new("coverage") => {
             sailspan::whole_model::packet_length_coverage(manifest)
         }

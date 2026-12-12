@@ -1,5 +1,6 @@
 //! Compare ordered observations from two independently executed models.
 pub(crate) mod coverage;
+pub(crate) mod joint;
 mod smt;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -232,6 +232,40 @@ pub(super) struct BoundRelation {
 }
 
 impl BoundRelation {
+    /// Close all live private constants over both the path guard and
+    /// the *same* candidate word. Only names from this path are bound.
+    /// Flatten nullary definitions as typed equations to avoid nesting
+    /// one let per symbolic step in long machine paths.
+    pub(super) fn exists_joint(&self, equal: &str) -> Result<String, String> {
+        let body = and(&[self.predicate.clone(), equal.to_owned()]);
+        let mut binders = Vec::new();
+        let mut constraints = vec![body.clone()];
+        for command in parse(&slice(&self.commands, &[body])?)? {
+            match command.list()? {
+                [kind, name, sort] if kind.atom()? == "declare-const" => {
+                    binders.push(format!("({name} {sort})"));
+                }
+                [kind, name, args, sort, value]
+                    if kind.atom()? == "define-fun" && args.list()?.is_empty() =>
+                {
+                    binders.push(format!("({name} {sort})"));
+                    constraints.push(format!("(= {name} {value})"));
+                }
+                [kind, _, _] if kind.atom()? == "declare-datatype" => {}
+                _ => return Err(format!("unsupported joint path binding {command}")),
+            }
+        }
+        if binders.is_empty() {
+            Ok(and(&constraints))
+        } else {
+            Ok(format!(
+                "(exists ({}) {})",
+                binders.join(" "),
+                and(&constraints)
+            ))
+        }
+    }
+
     pub fn resolve(&self, value: &str) -> Result<String, String> {
         let mut expr = term(value)?;
         expr.rename(&self.names);
