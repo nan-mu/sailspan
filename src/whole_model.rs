@@ -25,6 +25,8 @@ use crate::{
     relation::{self, Inputs},
 };
 
+#[cfg(test)]
+mod binding_tests;
 pub mod ebpf;
 mod helper;
 mod identity;
@@ -120,6 +122,12 @@ pub struct Limits {
     pub max_steps: usize,
     pub max_paths: usize,
     pub map: Option<MapContract>,
+}
+
+impl Limits {
+    fn packet_extent(&self) -> u64 {
+        self.packet_capacity.max(LEGACY_PACKET_EXTENT) as u64
+    }
 }
 
 impl Default for Limits {
@@ -240,6 +248,12 @@ fn execute_for(
 }
 
 fn validate_binding(binding: &Binding, limits: &Limits, machine_len: usize) -> Result<(), String> {
+    // eBPF PCs are linked from zero and helper calls use static IDs.
+    if matches!(binding.isa, Isa::Ebpf)
+        && (binding.code_base != 0 || binding.lookup_target.is_some())
+    {
+        return Err("eBPF requires code_base zero and no lookup_target".into());
+    }
     if limits
         .parameters
         .keys()
@@ -266,9 +280,9 @@ fn validate_binding(binding: &Binding, limits: &Limits, machine_len: usize) -> R
         .stack_top
         .checked_sub(STACK_SIZE as u64)
         .ok_or("stack base underflows")?;
-    let packet_end = binding
+    let reserved_end = binding
         .packet_base
-        .checked_add(limits.packet_capacity.max(LEGACY_PACKET_EXTENT) as u64)
+        .checked_add(limits.packet_extent())
         .ok_or("packet end overflows")?;
     let ctx_end = binding
         .ctx_base
@@ -276,7 +290,7 @@ fn validate_binding(binding: &Binding, limits: &Limits, machine_len: usize) -> R
         .ok_or("context end overflows")?;
     let mut objects = vec![
         (stack_base, binding.stack_top),
-        (binding.packet_base, packet_end),
+        (binding.packet_base, reserved_end),
         (binding.ctx_base, ctx_end),
     ];
     match (&limits.map, &binding.map) {
@@ -304,13 +318,18 @@ fn validate_binding(binding: &Binding, limits: &Limits, machine_len: usize) -> R
     if objects[0].0 == 0 || objects.windows(2).any(|pair| pair[0].1 > pair[1].0) {
         return Err("entry objects overlap or use the null address".into());
     }
-    if packet_end > u64::from(u32::MAX) {
+    // Half-open ranges may include byte 0xffff_ffff. The actual data_end
+    // and RV32 stack top must themselves fit in 32-bit fields.
+    const END_32: u64 = 1 << 32;
+    // The checked reservation covers every permitted packet length.
+    let max_data_end = binding.packet_base + limits.packet_capacity as u64;
+    if reserved_end > END_32 || max_data_end >= END_32 {
         return Err("packet bounds exceed the context pointer width".into());
     }
-    if matches!(binding.isa, Isa::Rv32) && objects.last().unwrap().1 > u64::from(u32::MAX) {
-        return Err("entry object addresses exceed the RV32 address range".into());
-    }
     if matches!(binding.isa, Isa::Rv32) {
+        if binding.stack_top >= END_32 || objects.iter().any(|&(_, end)| end > END_32) {
+            return Err("entry object addresses exceed the RV32 address range".into());
+        }
         let image_end = binding
             .code_base
             .checked_add(machine_len as u64)
@@ -322,9 +341,10 @@ fn validate_binding(binding: &Binding, limits: &Limits, machine_len: usize) -> R
             return Err("RV32 image overlaps an XDP object".into());
         }
         if binding.lookup_target.is_some_and(|target| {
-            objects
-                .iter()
-                .any(|&(start, end)| (start..end).contains(&target))
+            binding.map.as_ref().is_some_and(|map| map.handle == target)
+                || objects
+                    .iter()
+                    .any(|&(start, end)| (start..end).contains(&target))
         }) {
             return Err("RV32 helper target overlaps an XDP object".into());
         }
@@ -716,11 +736,9 @@ fn with_initial<T>(
     }
 
     if let Some(reg) = extent_register {
-        frame.regs_mut().assign(
-            reg,
-            bv(limits.packet_capacity.max(LEGACY_PACKET_EXTENT) as u64, 64),
-            shared,
-        );
+        frame
+            .regs_mut()
+            .assign(reg, bv(limits.packet_extent(), 64), shared);
     }
     if let Ok(id) = name(shared, "xdp_stack_initialized") {
         frame

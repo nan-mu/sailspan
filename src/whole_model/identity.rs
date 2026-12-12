@@ -1,7 +1,7 @@
 //! A structural lockstep lemma for two mapless loaded eBPF programs.
 use serde::Serialize;
 
-use super::{Binding, Isa, Limits, image::Image};
+use super::{Binding, Isa, Limits, checked_image};
 
 /// A match of the transition inputs. Termination and model support are
 /// separate obligations for any full-domain verdict.
@@ -29,12 +29,6 @@ pub fn equal_ebpf_steps(
     if left_ir != right_ir
         || !matches!((left.isa, right.isa), (Isa::Ebpf, Isa::Ebpf))
         || limits.map.is_some()
-        || left.map.is_some()
-        || right.map.is_some()
-        || left.lookup_target.is_some()
-        || right.lookup_target.is_some()
-        || left.code_base != 0
-        || right.code_base != 0
         || left.packet_base != right.packet_base
         || left.ctx_base != right.ctx_base
         || left.stack_top != right.stack_top
@@ -42,52 +36,8 @@ pub fn equal_ebpf_steps(
     {
         return Err("shared mapless eBPF transition inputs required".into());
     }
-    // Validate both bindings, including the actual contract's packet extent.
-    // This check is independent of the Sail backing vector's capacity.
-    let end = left
-        .packet_base
-        .checked_add(
-            limits
-                .packet_capacity
-                .try_into()
-                .map_err(|_| "packet extent overflow")?,
-        )
-        .ok_or("packet extent overflow")?;
-    let ctx_end = left
-        .ctx_base
-        .checked_add(16)
-        .ok_or("context extent overflow")?;
-    let stack_base = left
-        .stack_top
-        .checked_sub(super::STACK_SIZE as u64)
-        .ok_or("stack extent underflow")?;
-    let mut objects = [
-        (left.packet_base, end),
-        (left.ctx_base, ctx_end),
-        (stack_base, left.stack_top),
-    ];
-    objects.sort_unstable();
-    if objects[0].0 == 0
-        || objects.windows(2).any(|pair| pair[0].1 > pair[1].0)
-        || end > u64::from(u32::MAX)
-    {
-        return Err("packet, context and stack binding is invalid".into());
-    }
-    let mut registers = std::collections::BTreeSet::new();
-    if limits.parameters.keys().ne(left.parameter_registers.keys())
-        || limits.parameters.iter().any(|(name, width)| {
-            let reg = left.parameter_registers[name];
-            name.is_empty()
-                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                || !(1..=64).contains(width)
-                || !(2..10).contains(&reg)
-                || !registers.insert(reg)
-        })
-    {
-        return Err("eBPF parameter binding is invalid".into());
-    }
-    let left = Image::load_with_layout(left_bytes, left, left_layout, None)?;
-    let right = Image::load_with_layout(right_bytes, right, right_layout, None)?;
+    let left = checked_image(left_bytes, left, limits, left_layout)?;
+    let right = checked_image(right_bytes, right, limits, right_layout)?;
     if left.entry != right.entry || left.rodata != right.rodata {
         return Err("entry PC or read-only data differs".into());
     }

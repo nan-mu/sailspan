@@ -339,6 +339,14 @@ impl Image {
                 "RV32 image must be halfword aligned and fit below the return sentinel".into(),
             );
         }
+        // Raw images are entirely executable. Portable layouts bind the
+        // handle to a checked placeholder in a separate maps region.
+        if layout.is_none()
+            && let Some(map) = &binding.map
+            && (binding.code_base..end).contains(&map.handle)
+        {
+            return Err("RV32 map handle overlaps executable code".into());
+        }
         if let Some(target) = binding.lookup_target
             && (if target == 0 {
                 binding.code_base != 0 || layout.is_none()
