@@ -1,4 +1,7 @@
+mod scope;
+
 use crate::relation::Relation;
+use scope::{Scope, Sort, Symbol, identifier};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
@@ -42,14 +45,10 @@ impl Expr {
             _ => Err("expected SMT list".into()),
         }
     }
-    fn rename(&mut self, names: &BTreeMap<String, String>) {
+    fn list_mut(&mut self) -> Result<&mut [Self], String> {
         match self {
-            Self::Atom(s) => {
-                if let Some(name) = names.get(s) {
-                    s.clone_from(name);
-                }
-            }
-            Self::List(items) => items.iter_mut().for_each(|item| item.rename(names)),
+            Self::List(items) => Ok(items),
+            _ => Err("expected SMT list".into()),
         }
     }
     fn atoms(&self, names: &mut BTreeSet<String>) {
@@ -228,7 +227,7 @@ pub(super) struct BoundRelation {
     pub commands: String,
     pub predicate: String,
     pub coverage: String,
-    names: BTreeMap<String, String>,
+    scope: Scope,
 }
 
 impl BoundRelation {
@@ -267,9 +266,7 @@ impl BoundRelation {
     }
 
     pub fn resolve(&self, value: &str) -> Result<String, String> {
-        let mut expr = term(value)?;
-        expr.rename(&self.names);
-        Ok(expr.to_string())
+        Ok(self.scope.observable(value)?.to_string())
     }
 
     pub fn new(
@@ -278,100 +275,72 @@ impl BoundRelation {
         inputs: &BTreeMap<String, String>,
         observable_terms: &[&str],
     ) -> Result<Self, String> {
-        let commands = parse(&relation.smtlib)?;
-        let mut names = BTreeMap::new();
-        let mut bound = BTreeMap::new();
-        let mut bound_inputs = BTreeSet::new();
         if relation.inputs.keys().ne(inputs.keys()) {
             return Err("model path and contract disagree on logical inputs".into());
         }
+        let namespace = format!("{prefix}_");
+        let mut bound = BTreeMap::new();
         for (name, value) in &relation.inputs {
-            let symbol = term(value)?.atom()?.to_owned();
+            if identifier(name)? != name || name.starts_with(&namespace) {
+                return Err(format!("invalid or conflicting logical input {name}"));
+            }
+            let symbol = identifier(term(value)?.atom()?)?.to_owned();
             if bound.insert(symbol, name.clone()).is_some() {
                 return Err("distinct logical inputs share one model symbol".into());
             }
         }
-        for command in &commands {
-            let items = command.list()?;
-            match items {
-                [kind, name, ..] => {
-                    let name = name.atom()?;
-                    if names
-                        .insert(name.to_owned(), format!("{prefix}_{}", names.len()))
-                        .is_some()
-                    {
-                        return Err(format!("duplicate SMT definition {name}"));
-                    }
-                    if kind.atom()? == "declare-datatype" {
-                        for constructor in items.get(2).ok_or("missing SMT constructors")?.list()? {
-                            let [constructor] = constructor.list()? else {
-                                return Err("only enum datatypes are supported".into());
-                            };
-                            let constructor = constructor.atom()?.to_owned();
-                            if names
-                                .insert(constructor.clone(), format!("{prefix}_{}", names.len()))
-                                .is_some()
-                            {
-                                return Err(format!("duplicate SMT constructor {constructor}"));
-                            }
-                        }
-                    }
-                }
-                _ => return Err("unexpected SMT definition".into()),
-            }
-        }
-        for (symbol, input) in &bound {
-            if let Some(name) = names.get_mut(symbol) {
-                name.clone_from(input);
-            }
-        }
+
+        let mut scope = Scope::new(prefix);
         let mut declarations = Vec::new();
         let mut definitions = Vec::new();
         let mut standalone = String::new();
         let mut global = String::new();
-        for mut command in commands {
-            let items = command.list()?;
-            match items {
+        for mut command in parse(&relation.smtlib)? {
+            match command.list_mut()? {
                 [kind, symbol, sort] if kind.atom()? == "declare-const" => {
-                    if let Some(input) = bound.get(symbol.atom()?) {
-                        if sort.to_string() != inputs[input] {
+                    let ty = scope.sort(sort)?;
+                    let input = bound.remove(identifier(symbol.atom()?)?);
+                    if let Some(input) = input {
+                        if sort.to_string() != inputs[&input] {
                             return Err(format!("model binding has wrong sort for {input}"));
                         }
-                        bound_inputs.insert(input.clone());
+                        scope.bind(symbol, Symbol::Value(ty), Some(input))?;
                         continue;
                     }
-                    let mut sort = sort.clone();
-                    sort.rename(&names);
-                    declarations.push((names[symbol.atom()?].clone(), sort));
+                    scope.bind(symbol, Symbol::Value(ty), None)?;
+                    declarations.push((symbol.atom()?.to_owned(), sort.clone()));
                 }
-                [kind, name, args, _, value]
+                [kind, name, args, sort, value]
                     if kind.atom()? == "define-fun" && args.list()?.is_empty() =>
                 {
-                    let mut value = value.clone();
-                    value.rename(&names);
-                    definitions.push((names[name.atom()?].clone(), value));
+                    // Resolve before binding. This enforces the dependency order
+                    // used by projection, coverage and reverse slicing.
+                    let ty = scope.sort(sort)?;
+                    if scope.resolve(value)? != ty {
+                        return Err(format!("wrong SMT definition sort for {name}"));
+                    }
+                    scope.bind(name, Symbol::Value(ty), None)?;
+                    definitions.push((name.atom()?.to_owned(), value.clone()));
                 }
-                [kind, _, _] if kind.atom()? == "declare-datatype" => {
-                    let mut renamed = command.clone();
-                    renamed.rename(&names);
-                    standalone.push_str(&format!("{renamed}\n"));
+                [kind, name, constructors] if kind.atom()? == "declare-datatype" => {
+                    scope.datatype(name, constructors)?;
+                    standalone.push_str(&format!("{command}\n"));
                     continue;
                 }
                 _ => return Err(format!("unsupported path SMT command {command}")),
             }
-            command.rename(&names);
             global.push_str(&format!("{command}\n"));
         }
-        if bound_inputs.len() != inputs.len() {
+        if !bound.is_empty() {
             return Err("model binding must name a declared input symbol".into());
         }
         let mut predicate = term(&relation.predicate)?;
-        predicate.rename(&names);
+        if scope.resolve(&mut predicate)? != Sort::Bool {
+            return Err("expected Boolean path predicate".into());
+        }
         let mut observed = BTreeSet::new();
         for value in observable_terms {
-            let mut value = term(value)?;
-            value.rename(&names);
-            value.atoms(&mut observed);
+            scope.observable(value)?.atoms(&mut observed);
         }
         let predicate =
             project_constructor_domains(&predicate, &declarations, &definitions, observed);
@@ -396,7 +365,7 @@ impl BoundRelation {
             commands: format!("{standalone}{global}"),
             predicate: predicate.to_string(),
             coverage,
-            names,
+            scope,
         })
     }
 }
@@ -436,14 +405,7 @@ pub(super) fn values(output: &str, count: usize) -> Result<Vec<String>, String> 
                 return Err("unexpected z3 value pair".into());
             };
             let value = value.atom()?;
-            let literal = matches!(value, "true" | "false")
-                || value.strip_prefix("#x").is_some_and(|digits| {
-                    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit())
-                })
-                || value.strip_prefix("#b").is_some_and(|digits| {
-                    !digits.is_empty() && digits.bytes().all(|b| matches!(b, b'0' | b'1'))
-                });
-            if !literal {
+            if scope::literal(value).is_none() {
                 return Err(format!("expected scalar observation or input, got {pair}"));
             }
             Ok(value.to_owned())
@@ -484,3 +446,6 @@ pub(super) fn slice(script: &str, terms: &[String]) -> Result<String, String> {
     kept.reverse();
     Ok(kept.join("\n") + "\n")
 }
+
+#[cfg(test)]
+mod tests;
