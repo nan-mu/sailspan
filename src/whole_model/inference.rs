@@ -877,7 +877,19 @@ fn evaluate<'a>(
                         &relation,
                         *target,
                     )?,
-                    _ => None,
+                    Transfer::Unresolved { .. } => {
+                        let native = factors.first().and_then(|factor| {
+                            operation
+                                .relation
+                                .as_ref()?
+                                .cases
+                                .get(&factor.case)?
+                                .exits
+                                .get(factor.exit)
+                        });
+                        native.and_then(|exit| unresolved_edge(&migration.edges, exit))
+                    }
+                    Transfer::Terminate { .. } => None,
                 };
                 let detail = match &transfer {
                     Transfer::Continue { target, .. } => match edge.and_then(|edge| edge.target) {
@@ -1110,6 +1122,19 @@ fn identify_edge(
             .copied()
             .find(|edge| edge.target == target && edge.target.is_some()))
     }
+}
+
+fn unresolved_edge(edges: &[Edge], exit: &NativeExit) -> Option<Edge> {
+    let target = exit.target?;
+    let arm = exit
+        .taken
+        .map(|taken| if taken { Arm::Taken } else { Arm::Fallthrough });
+    let mut edges = edges
+        .iter()
+        .copied()
+        .filter(|edge| edge.target == Some(target) && arm.is_none_or(|arm| edge.arm == arm));
+    let edge = edges.next()?;
+    edges.next().is_none().then_some(edge)
 }
 
 fn clone_inlet(inlet: &Incoming) -> Incoming {
