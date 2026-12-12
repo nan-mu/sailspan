@@ -9,12 +9,14 @@ use isla_lib::ir::{AssertionMode, BitsSegment, IRTypeInfo, Name, SharedState, Sy
 use isla_lib::ir_lexer::new_ir_lexer;
 use isla_lib::ir_parser::IrParser;
 use isla_lib::smt::smtlib::{Exp, Ty};
-use isla_lib::smt::{self, Checkpoint, SmtResult, Solver, Sym};
+use isla_lib::smt::{self, Checkpoint, SmtResult, Solver};
 use isla_lib::source_loc::SourceLoc;
 use isla_lib::zencode;
 use serde::Serialize;
 
 use crate::relation::{self, Inputs, Relation};
+
+pub(crate) mod memory;
 
 #[cfg(test)]
 mod tests;
@@ -83,6 +85,7 @@ fn analyze_ir(ir: &str, items: &[Item]) -> Result<Vec<ItemResult>, String> {
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
     let types = IRTypeInfo::new(&defs);
+    symbols.intern(memory::LOCAL);
     let pc = symbols.get("zPC").ok_or("model lacks PC register")?;
     let mut config = local_config(pc);
     trace_comparisons(&symbols, &mut config);
@@ -342,7 +345,6 @@ pub(crate) fn comparison_taken_in<'a>(
 struct Branch<'a> {
     frame: Frame<'a>,
     checkpoint: Checkpoint<B129>,
-    memory: Sym,
 }
 
 type ModelExit<'a> = Result<(Value, Frame<'a>), String>;
@@ -540,10 +542,7 @@ fn run_entry<'a>(
         &item.steps[0],
         caller,
     )?;
-    let memory = solver.declare_const(
-        Ty::Array(Box::new(Ty::BitVec(64)), Box::new(Ty::BitVec(8))),
-        SourceLoc::unknown(),
-    );
+    let memory = memory::install_local(shared, &mut frame, &mut solver)?;
     inputs.insert("memory".into(), memory);
     for s in &item.steps {
         if s.symbolic_call_operand {
@@ -555,7 +554,6 @@ fn run_entry<'a>(
     let mut active = vec![Branch {
         frame,
         checkpoint: smt::checkpoint(&mut solver),
-        memory,
     }];
     let mut completed = vec![];
     let mut ids = vec![];
@@ -566,7 +564,6 @@ fn run_entry<'a>(
         for branch in active {
             let ctx = smt::Context::new(smt::Config::new());
             let mut solver = Solver::from_checkpoint(&ctx, branch.checkpoint);
-            let event_count = solver.trace().to_vec().len();
             solver.add_event(smt::Event::Instr(Val::I64(
                 i64::try_from(step.id).map_err(|_| "instruction ID overflow")?,
             )));
@@ -590,7 +587,6 @@ fn run_entry<'a>(
             for (outcome, cp) in paths {
                 let ctx = smt::Context::new(smt::Config::new());
                 let mut solver = Solver::from_checkpoint(&ctx, cp);
-                let mem = relation::apply_memory(&mut solver, branch.memory, event_count)?;
                 match solver.check_sat(SourceLoc::unknown()) {
                     SmtResult::Unsat => continue,
                     SmtResult::Unknown => {
@@ -653,13 +649,11 @@ fn run_entry<'a>(
                             next.push(Branch {
                                 frame,
                                 checkpoint: smt::checkpoint(&mut solver),
-                                memory: mem,
                             });
                             continue;
                         } else if output.result == "Illegal_Instruction" {
                             output.error = Some(output.detail.clone());
                         }
-                        regs.insert("memory".into(), Val::Symbolic(mem));
                         output.relation = Some(relation::capture(shared, &solver, &inputs, &regs)?);
                     }
                     Err(err) => {

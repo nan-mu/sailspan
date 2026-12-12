@@ -1,0 +1,254 @@
+//! Sequential memory for the native eBPF read_mem and write_mem primops.
+//! Follows isla-testgen's private SeqMemory (ee2d7ef, src/execution.rs).
+//! The frame owns the current array symbol. Isla clones it on forks and
+//! new calls, and the matching checkpoint carries its definition.
+use isla_lib::{
+    bitvector::{BV, b129::B129},
+    ir::{Name, Val},
+    memory::{MemoryCallbacks, Region},
+    smt::{
+        Event, ReadOpts, Solver, Sym, WriteOpts,
+        smtlib::{Exp, Ty, bits64},
+    },
+    source_loc::SourceLoc,
+};
+
+use super::{Frame, State, Value, name};
+use crate::relation::value_smt;
+
+/// Trace-only name for the flat array in the local instruction interface.
+pub(crate) const LOCAL: &str = "sailspan.local.memory";
+
+pub(super) fn install_local(
+    shared: &State,
+    frame: &mut Frame,
+    solver: &mut Solver<B129>,
+) -> Result<Sym, String> {
+    let register = shared
+        .symtab
+        .get(LOCAL)
+        .ok_or("missing local memory name")?;
+    let version = solver.declare_const(
+        Ty::Array(Box::new(Ty::BitVec(64)), Box::new(Ty::BitVec(8))),
+        SourceLoc::unknown(),
+    );
+    frame.memory_mut().set_client_info(Box::new(Sequential {
+        register,
+        version,
+        layout: Layout::Flat,
+    }));
+    Ok(version)
+}
+
+type Array = (&'static str, u32);
+
+fn xdp_storage(tag: u64) -> Result<Option<(Array, &'static str)>, String> {
+    Ok(match tag {
+        0 => None,
+        1 => Some((("xdp_packet", 8), "xdp_packet_base")),
+        2 => Some((("xdp_ctx_extra", 8), "xdp_ctx_base")),
+        3 => Some((("xdp_stack", 8), "xdp_stack_top")),
+        4 => Some((("xdp_rodata", 8), "xdp_rodata_base")),
+        5 => Some((("xdp_map_values", 64), "xdp_map_values_base")),
+        _ => return Err(format!("unknown XDP memory object {tag}")),
+    })
+}
+
+/// Formal storage register and element width for the selected object.
+pub(crate) fn xdp_array(tag: u64) -> Result<Option<Array>, String> {
+    Ok(xdp_storage(tag)?.map(|(array, _)| array))
+}
+
+/// Each formal XDP case binds the operand's object before Sail computes
+/// the address and checks the access. A fault before the primop has no effect.
+pub(crate) fn install_xdp(shared: &State, frame: &mut Frame, tag: u64) -> Result<(), String> {
+    let Some(((array, width), origin)) = xdp_storage(tag)? else {
+        return Ok(());
+    };
+    let register = name(shared, array)?;
+    let Some(&Val::Symbolic(version)) = frame.regs().get_last_if_initialized(register) else {
+        return Err(format!("missing formal array {array}"));
+    };
+    let Some(Val::Bits(base)) = frame.regs().get_last_if_initialized(name(shared, origin)?) else {
+        return Err(format!("missing concrete XDP binding {origin}"));
+    };
+    let base = base.lower_u64();
+    let layout = match (tag, width) {
+        (3, _) => Layout::Bytes(
+            base.checked_sub(crate::whole_model::STACK_SIZE as u64)
+                .ok_or("XDP stack base underflow")?,
+        ),
+        (_, 64) => Layout::MapValues(base),
+        _ => Layout::Bytes(base),
+    };
+    frame.memory_mut().set_client_info(Box::new(Sequential {
+        register,
+        version,
+        layout,
+    }));
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Layout {
+    Flat,
+    Bytes(u64),
+    MapValues(u64),
+}
+
+#[derive(Debug, Clone)]
+struct Sequential {
+    register: Name,
+    version: Sym,
+    layout: Layout,
+}
+
+type Term = Exp<Sym>;
+
+struct Byte {
+    index: Term,
+    /// Only map storage packs eight byte lanes into one 64-bit element.
+    shift: Option<Term>,
+}
+
+impl Layout {
+    fn byte(self, address: &Term, i: u32) -> Byte {
+        let address = if i == 0 {
+            address.clone()
+        } else {
+            Exp::Bvadd(Box::new(address.clone()), Box::new(bits64(i.into(), 64)))
+        };
+        let base = match self {
+            Self::Flat => {
+                return Byte {
+                    index: address,
+                    shift: None,
+                };
+            }
+            Self::Bytes(base) | Self::MapValues(base) => base,
+        };
+        let offset = Exp::Bvsub(Box::new(address), Box::new(bits64(base, 64)));
+        let (index, shift) = if matches!(self, Self::MapValues(_)) {
+            let slot = Exp::Bvlshr(Box::new(offset.clone()), Box::new(bits64(3, 64)));
+            let lane = Exp::Bvand(Box::new(offset), Box::new(bits64(7, 64)));
+            let shift = Exp::Bvshl(Box::new(lane), Box::new(bits64(3, 64)));
+            (slot, Some(shift))
+        } else {
+            (offset, None)
+        };
+        Byte {
+            index: Exp::ZeroExtend(64, Box::new(index)),
+            shift,
+        }
+    }
+}
+
+impl Byte {
+    // Keep Select and Store as named operations on named arrays so a formal
+    // relation can bind each operation to the arrival's Sail vector.
+    fn select(&self, solver: &mut Solver<B129>, version: Sym) -> Term {
+        let select = Exp::Select(Box::new(Exp::Var(version)), Box::new(self.index.clone()));
+        Exp::Var(solver.define_const(select, SourceLoc::unknown()))
+    }
+
+    fn read(self, solver: &mut Solver<B129>, version: Sym) -> Term {
+        let value = self.select(solver, version);
+        match self.shift {
+            None => value,
+            Some(shift) => {
+                let shifted = Exp::Bvlshr(Box::new(value), Box::new(shift));
+                Exp::Extract(7, 0, Box::new(shifted))
+            }
+        }
+    }
+
+    fn store(self, solver: &mut Solver<B129>, version: Sym, byte: Term) -> Sym {
+        let element = if let Some(shift) = &self.shift {
+            let align = |x| Exp::Bvshl(Box::new(x), Box::new(shift.clone()));
+            let preserve = Exp::Bvnot(Box::new(align(bits64(0xff, 64))));
+            let old = self.select(solver, version);
+            let retained = Exp::Bvand(Box::new(old), Box::new(preserve));
+            let inserted = align(Exp::ZeroExtend(56, Box::new(byte)));
+            Exp::Bvor(Box::new(retained), Box::new(inserted))
+        } else {
+            byte
+        };
+        let update = Exp::Store(
+            Box::new(Exp::Var(version)),
+            Box::new(self.index),
+            Box::new(element),
+        );
+        solver.define_const(update, SourceLoc::unknown())
+    }
+}
+
+impl MemoryCallbacks<B129> for Sequential {
+    fn symbolic_read(
+        &self,
+        _: &[Region<B129>],
+        solver: &mut Solver<B129>,
+        value: &Value,
+        _: &Value,
+        address: &Value,
+        bytes: u32,
+        tag: &Option<Value>,
+        _: &ReadOpts,
+    ) {
+        assert!(tag.is_none(), "unexpected tagged eBPF read");
+        let address = value_smt(address).expect("bitvector memory address");
+        let read = (0..bytes)
+            .map(|i| self.layout.byte(&address, i).read(solver, self.version))
+            .reduce(|low, high| Exp::Concat(Box::new(high), Box::new(low)))
+            .expect("nonempty eBPF read");
+        solver.assert_eq(value_smt(value).expect("symbolic read result"), read);
+    }
+
+    fn symbolic_write(
+        &mut self,
+        _: &[Region<B129>],
+        solver: &mut Solver<B129>,
+        success: Sym,
+        _: &Value,
+        address: &Value,
+        data: &Value,
+        bytes: u32,
+        tag: &Option<Value>,
+        _: &WriteOpts,
+    ) {
+        assert!(
+            tag.is_none() && bytes > 0,
+            "unexpected tagged or empty eBPF write"
+        );
+        let address = value_smt(address).expect("bitvector memory address");
+        let data = value_smt(data).expect("bitvector write data");
+        // The local interface has total flat memory. In XDP only a permitted
+        // in-bounds write reaches this callback. Neither has spurious failure.
+        solver.assert_eq(Exp::Var(success), Exp::Bool(true));
+        for i in 0..bytes {
+            let byte = Exp::Extract(8 * i + 7, 8 * i, Box::new(data.clone()));
+            self.version = self
+                .layout
+                .byte(&address, i)
+                .store(solver, self.version, byte);
+        }
+        // Isla exposes no getter for the callback. Export only the committed
+        // binding, before Isla emits WriteMem, for consumers of the trace.
+        solver.add_event(Event::WriteReg(
+            self.register,
+            Vec::new(),
+            Val::Symbolic(self.version),
+        ));
+    }
+
+    fn symbolic_write_tag(
+        &mut self,
+        _: &[Region<B129>],
+        _: &mut Solver<B129>,
+        _: Sym,
+        _: &Value,
+        _: &Value,
+        _: &Value,
+    ) {
+        unreachable!("eBPF has no tag writes")
+    }
+}

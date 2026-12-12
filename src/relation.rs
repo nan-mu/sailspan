@@ -8,7 +8,7 @@ use isla_lib::{
     simplify::{WriteOpts, write_bits, write_events_with_opts},
     smt::{
         Event, Solver, Sym,
-        smtlib::{Def, Exp, bits64},
+        smtlib::{Def, Exp},
     },
     source_loc::SourceLoc,
     zencode,
@@ -25,7 +25,7 @@ pub struct Relation {
     pub predicate: String,
     pub inputs: BTreeMap<String, String>,
     pub registers: BTreeMap<String, String>,
-    /// A model error can occur before the executor returns an output frame.
+    /// Latest array version when the local memory backend is in use.
     pub memory: Option<String>,
     pub accesses: Vec<Access>,
 }
@@ -57,81 +57,6 @@ pub(crate) fn value_smt(value: &Val<B129>) -> Result<Exp<Sym>, String> {
             .ok_or("empty mixed bitvector")?;
     }
     smt_value(value, SourceLoc::unknown()).map_err(|e| e.to_string())
-}
-
-fn byte_address(base: &Exp<Sym>, offset: u32) -> Box<Exp<Sym>> {
-    if offset == 0 {
-        Box::new(base.clone())
-    } else {
-        Box::new(Exp::Bvadd(
-            Box::new(base.clone()),
-            Box::new(bits64(offset.into(), 64)),
-        ))
-    }
-}
-
-/// Extend this path's array memory by *new* architectural events. Isla supplies
-/// each event's address, width, value, and write-success bit. Each successor
-/// inherits the resulting memory symbol together with its solver checkpoint.
-pub fn apply_memory(
-    solver: &mut Solver<B129>,
-    mut memory: Sym,
-    previous_events: usize,
-) -> Result<Sym, String> {
-    let trace = solver.trace().to_vec();
-    if previous_events > trace.len() {
-        return Err("solver trace does not contain the predecessor checkpoint".into());
-    }
-    let events: Vec<_> = trace
-        .into_iter()
-        .rev()
-        .skip(previous_events)
-        .filter(|e| matches!(e, Event::ReadMem { .. } | Event::WriteMem { .. }))
-        .cloned()
-        .collect();
-
-    for event in events {
-        match event {
-            Event::ReadMem {
-                value,
-                address,
-                bytes,
-                tag_value: None,
-                ..
-            } if bytes > 0 => {
-                let base = value_smt(&address)?;
-                let read = (0..bytes)
-                    .map(|i| Exp::Select(Box::new(Exp::Var(memory)), byte_address(&base, i)))
-                    .reduce(|low, high| Exp::Concat(Box::new(high), Box::new(low)))
-                    .unwrap();
-                solver.assert(Exp::Eq(Box::new(value_smt(&value)?), Box::new(read)));
-            }
-            Event::WriteMem {
-                value: success,
-                address,
-                data,
-                bytes,
-                tag_value: None,
-                ..
-            } if bytes > 0 => {
-                let base = value_smt(&address)?;
-                let data = value_smt(&data)?;
-                let mut updated = Exp::Var(memory);
-                for i in 0..bytes {
-                    let byte = Exp::Extract(i * 8 + 7, i * 8, Box::new(data.clone()));
-                    updated = Exp::Store(Box::new(updated), byte_address(&base, i), Box::new(byte));
-                }
-                let committed = Exp::Ite(
-                    Box::new(Exp::Var(success)),
-                    Box::new(updated),
-                    Box::new(Exp::Var(memory)),
-                );
-                memory = solver.define_const(committed, SourceLoc::unknown());
-            }
-            _ => return Err("unsupported tagged or zero-width memory event".into()),
-        }
-    }
-    Ok(memory)
 }
 
 pub fn value_expr(value: &Val<B129>) -> Result<String, String> {
@@ -167,6 +92,8 @@ pub fn capture(
     let mut accesses = Vec::new();
     let mut definitions = Vec::new();
     let mut smtlib = String::new();
+    let local = shared.symtab.get(crate::model::memory::LOCAL);
+    let mut memory = local.and_then(|_| inputs.get("memory").copied());
     for event in solver.trace().to_vec().into_iter().rev() {
         match event {
             // Isla's SMT-only writer omits algebraic datatype declarations.
@@ -193,6 +120,11 @@ pub fn capture(
             }
             Event::Smt(..) => definitions.push(event.clone()),
             Event::Instr(Val::I64(id)) => instruction_id = Some(*id),
+            Event::WriteReg(id, path, Val::Symbolic(version))
+                if Some(*id) == local && path.is_empty() =>
+            {
+                memory = Some(*version);
+            }
             Event::ReadMem {
                 address,
                 bytes,
@@ -251,7 +183,9 @@ pub fn capture(
         .iter()
         .map(|(name, v)| Ok((name.clone(), value_expr(v)?)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
-    let memory = registers.remove("memory");
+    let memory = registers
+        .remove("memory")
+        .or_else(|| memory.map(|v| format!("v{v}")));
     Ok(Relation {
         smtlib,
         predicate,
