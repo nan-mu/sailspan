@@ -12,6 +12,29 @@ Definition matches x y :=
 Definition stops x y :=
   forall o, terminal A x o -> finishes B y o.
 
+(* After the first event a segment may inspect further source choices
+   before selecting a target path. P is the set of target states reachable
+   by exactly the events accumulated so far. Inspection is inductive, so
+   the pending events cannot be postponed forever, even on a silent loop. *)
+Inductive replay : L -> (R -> Prop) -> Prop :=
+| commit x (P : R -> Prop) u y :
+    P u -> silent B u y -> rel x y -> replay x P
+| inspect x (P : R -> Prop) :
+    (forall o, terminal A x o -> exists u, P u /\ finishes B u o) ->
+    (forall t, step A x None t -> replay t P) ->
+    (forall e t, step A x (Some e) t ->
+      replay t (fun v => exists u, P u /\ emits B u e v)) ->
+    replay x P.
+
+Definition plans x y :=
+  forall e t, step A x (Some e) t -> replay t (emits B y e).
+
+Lemma immediate x y : matches x y -> plans x y.
+Proof.
+  intros H e t He. destruct (H e t He) as (u & v & Hu & Hv & Hr).
+  eapply commit; eassumption.
+Qed.
+
 Scheme All for or.
 
 (* The induction is important. On every silent source branch we must
@@ -20,7 +43,7 @@ Scheme All for or.
 Inductive segment (x : L) (y : R) : Prop :=
 | expand :
     stops x y ->
-    matches x y ->
+    plans x y ->
     (forall x', step A x None x' ->
       segment x' y \/ exists y', positive B y y' /\ rel x' y') ->
     segment x y.
@@ -40,7 +63,7 @@ Lemma ranked_simulation {D : Type} (ltD : D -> D -> Prop)
 Proof.
   intros x y. remember (rank x y) as d. revert x Heqd.
   induction d as [d IH] using (well_founded_ind wf). intros x Heq Hr. subst d.
-  constructor; [now apply ends|now apply events|].
+  constructor; [now apply ends|now apply immediate, events|].
   intros x' Hs. destruct (internal x y Hr x' Hs) as [[Hrel Hlt]|H].
   - left. exact (IH _ Hlt x' eq_refl Hrel).
   - now right.
@@ -74,18 +97,8 @@ Proof.
   exists w. split; [eapply silent_trans; eauto|exact Hstop].
 Qed.
 
-Lemma lift_event x y e t : aligned x y -> emits A x e t ->
-  exists u, emits B y e u /\ aligned t u.
-Proof.
-  intros H (s & Hs & He).
-  destruct (lift_silent x s Hs y H) as (v & Hv & [_ events _]).
-  destruct (events e t He) as (u & w & Hu & Hw & Hr).
-  exists u. split; [eapply silent_emits; eauto|].
-  exists w. split; [exact Hw|now apply sim].
-Qed.
-
-(* Structural descent through the segment pays for all zero-step matches
-   before producing one actual target transition. *)
+(* Induction on the segment bounds the number of zero-step matches
+   before the next target transition along this particular run. *)
 Lemma segment_progress : forall x y, segment x y -> spins A x ->
   exists u t, step B y None u /\ aligned t u /\ spins A t.
 Proof.
@@ -105,14 +118,50 @@ Proof.
   - apply (spin Hs). apply (IH x u); [now exists t|exact Hspin].
 Qed.
 
-Theorem lift_execution : forall x y b, aligned x y ->
-  executes A x b -> executes B y b.
+(* Store a finite, already matched prefix in the coinduction invariant.
+   The recursive call can then emit its events one at a time. *)
+Inductive scheduled : R -> behavior E V F -> Prop :=
+| resume x y b : aligned x y -> executes A x b -> scheduled y b
+| complete y o : finishes B y o -> scheduled y (Ended o)
+| prepend y e u b : emits B y e u -> scheduled u b -> scheduled y (Event e b).
+
+Lemma replay_sound x P (H : replay x P) :
+  forall b, executes A x b -> exists y, P y /\ scheduled y b.
 Proof.
-  cofix IH. intros x y b H G. destruct G as [x o P|x P|x e t b P Q].
-  - exact (finish (lift_finish x y o H P)).
-  - exact (diverge (lift_spin x y H P)).
-  - destruct (lift_event x y e t H P) as (u & Hu & Ha).
-    exact (produce Hu (IH t u b Ha Q)).
+  induction H as [x P u y Hu Hy Hr|x P stop _ silentIH _ eventIH]; intros b G.
+  - exists u. split; [exact Hu|]. apply (resume x); [|exact G].
+    exists y. split; [exact Hy|now apply sim].
+  - destruct (expose A x b G) as [(o & Ho & ->)|[(t & Ht & H)|(e & t & tail & He & H & ->)]].
+    + destruct (stop o Ho) as (u & Hu & K). exists u. split; [exact Hu|now apply complete].
+    + exact (silentIH t Ht b H).
+    + destruct (eventIH e t He tail H) as (v & (u & Hu & Hv) & K).
+      exists u. split; [exact Hu|]. eapply prepend; eassumption.
+Qed.
+
+Lemma lift_event x y e t b : aligned x y -> emits A x e t -> executes A t b ->
+  exists u, emits B y e u /\ scheduled u b.
+Proof.
+  intros H (s & Hs & He) G.
+  destruct (lift_silent x s Hs y H) as (v & Hv & [_ events _]).
+  destruct (replay_sound t _ (events e t He) b G) as (u & Hu & K).
+  exists u. split; [eapply silent_emits; eauto|exact K].
+Qed.
+
+Lemma scheduled_sound : forall y b, scheduled y b -> executes B y b.
+Proof.
+  cofix IH. intros y b K. destruct K as [x y b H G|y o K|y e u b P Q].
+  - destruct G as [x o P|x P|x e t b P Q].
+    + exact (finish (lift_finish x y o H P)).
+    + exact (diverge (lift_spin x y H P)).
+    + destruct (lift_event x y e t b H P Q) as (u & Hu & Ha).
+      exact (produce Hu (IH u b Ha)).
+  - exact (finish K).
+  - exact (produce P (IH u b Q)).
+Qed.
+
+Theorem lift_execution x y b : aligned x y -> executes A x b -> executes B y b.
+Proof.
+  intros H G. apply scheduled_sound. exact (resume x y b H G).
 Qed.
 
 Definition covers (allowed : I -> Prop) :=
@@ -141,6 +190,7 @@ Proof.
 Qed.
 
 Print Assumptions ranked_simulation.
+Print Assumptions replay_sound.
 Print Assumptions lift_spin.
 Print Assumptions lift_execution.
 Print Assumptions behavior_inclusion.

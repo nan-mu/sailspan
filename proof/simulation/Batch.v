@@ -88,7 +88,7 @@ Proof.
   destruct n as [|[|n]].
   - constructor.
     + intros o [_ H]. exact (False_rect _ (H _ _ (report a))).
-    + intros e u H. inversion H; subst e u.
+    + apply immediate. intros e u H. inversion H; subst e u.
       exists (Flush a), (Choose a). split.
       * exists (Batch 0 a). split; [constructor|apply publish].
       * split; [exact (more (M:=double) (flush a) (stay _))|constructor].

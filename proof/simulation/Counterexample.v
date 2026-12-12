@@ -4,7 +4,7 @@ From Sailspan.simulation Require Import Behavior Simulation.
    the empty one, may re-establish the relation immediately. *)
 Definition unranked {I L R E V F} (A : machine I L E V F) (B : machine I R E V F)
     (rel : L -> R -> Prop) :=
-  forall x y, rel x y -> stops A B x y /\ matches A B rel x y /\
+  forall x y, rel x y -> stops A B x y /\ plans A B rel x y /\
     forall x', step A x None x' -> exists y', silent B y y' /\ rel x' y'.
 
 Inductive phase := Ready | Complete.
@@ -31,7 +31,7 @@ Proof.
     + exists Complete. split; [constructor|].
       split; [exact Ho|intros a t G; inversion G].
   - split.
-    + intros e u H. inversion H; subst.
+    + apply immediate. intros e u H. inversion H; subst.
       exists Complete, Complete. split.
       * exists Ready. split; [constructor|apply send].
       * split; [constructor|reflexivity].

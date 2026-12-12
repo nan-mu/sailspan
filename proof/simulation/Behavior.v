@@ -27,6 +27,11 @@ Arguments Ended {E V F}.
 Arguments Diverged {E V F}.
 Arguments Event {E V F}.
 
+(* One observation exposes the head of a cofixed behavior. *)
+Lemma unfold_behavior {E V F} (b : behavior E V F) :
+  b = match b with Ended o => Ended o | Diverged => Diverged | Event e t => Event e t end.
+Proof. destruct b; reflexivity. Qed.
+
 Section Execution.
 Context {I S E V F : Type} (M : machine I S E V F).
 
@@ -50,6 +55,22 @@ CoInductive executes : S -> behavior E V F -> Prop :=
 | finish s o : finishes s o -> executes s (Ended o)
 | diverge s : spins s -> executes s Diverged
 | produce s e t b : emits s e t -> executes t b -> executes s (Event e b).
+
+(* Peel exactly one original transition, even in a silent infinite run. *)
+Lemma expose s b : executes s b ->
+  (exists o, terminal s o /\ b = Ended o) \/
+  (exists t, step M s None t /\ executes t b) \/
+  (exists e t tail, step M s (Some e) t /\ executes t tail /\ b = Event e tail).
+Proof.
+  intros H. destruct H as [s o [u [P Q]]|s H|s e t b [u [P Q]] G].
+  - destruct P as [s|s v u H P].
+    + left. now exists o.
+    + right. left. exists v. split; [exact H|apply finish; now exists u].
+  - destruct H as [s t H G]. right. left. exists t. split; [exact H|now apply diverge].
+  - destruct P as [s|s v u H P].
+    + right. right. exists e, t, b. auto.
+    + right. left. exists v. split; [exact H|]. apply produce with (t := t); [now exists u|exact G].
+Qed.
 
 Definition exhibits i b := exists s, entry M i s /\ executes s b.
 

@@ -25,7 +25,8 @@ Proof.
   - intros [-> ->]. rewrite Nat.add_0_r. constructor.
   - intro H. inversion H as [|? ? ? ? Hs G]; subst. inversion Hs; subst.
     apply IH in G as [-> ->]. split; [reflexivity|]. now rewrite <- Nat.add_assoc.
-  - intros [-> ->]. eapply tick; [apply add|]. apply IH. split; [reflexivity|]. now rewrite <- Nat.add_assoc.
+  - intros [-> ->]. eapply tick; [apply add|]. apply IH.
+    split; [reflexivity|]. now rewrite <- Nat.add_assoc.
 Qed.
 
 Theorem double_ticks : forall n a k v,
@@ -85,34 +86,110 @@ Proof.
   cofix IH. eapply spin; [apply poll|exact IH].
 Qed.
 
+(* Exact specification of the suffix after reporting v. It mentions no
+   machine states, internal steps or simulation relation. *)
+CoInductive responses : nat -> behavior nat nat nat -> Prop :=
+| accepted v : responses v (Ended (Returned v))
+| rejected v : responses v (Ended (Faulted v))
+| waiting v : responses v Diverged
+| requested v tail :
+    responses (total (S v)) tail ->
+    responses v (Event (total (S v)) tail).
+
+Definition protocol n b :=
+  exists tail, b = Event (total n) tail /\ responses (total n) tail.
+
+Lemma must_report n a b :
+  executes single (Count n a) b ->
+  exists tail, b = Event (a + total n) tail /\ executes single (Decide (a + total n)) tail.
+Proof.
+  revert a. induction n as [|n IH]; intros a H.
+  - destruct (expose _ _ _ H) as [(o & [_ N] & _)|[(t & T & _)|(e & t & tail & T & G & ->)]].
+    + exact (False_rect _ (N _ _ (report a))).
+    + inversion T.
+    + inversion T; subst. rewrite Nat.add_0_r. now exists tail.
+  - destruct (expose _ _ _ H) as [(o & [_ N] & _)|[(t & T & G)|(e & t & tail & T & _)]].
+    + exact (False_rect _ (N _ _ (add n a))).
+    + inversion T; subst. apply IH in G. rewrite <- Nat.add_assoc in G. exact G.
+    + inversion T.
+Qed.
+
+Lemma wait_only b : executes single Wait b -> b = Diverged.
+Proof.
+  assert (H : forall t, silent single Wait t -> t = Wait).
+  { intros t G. remember Wait as s. induction G as [s|s u t T _ IH]; [auto|].
+    subst. inversion T; subst. auto. }
+  intro G. inversion G as [s o [u [P [_ N]]]| |s e t tail [u [P T]] _]; subst.
+  - apply H in P. subst. exact (False_rect _ (N _ _ poll)).
+  - reflexivity.
+  - apply H in P. subst. inversion T.
+Qed.
+
+Lemma terminal_only {I X E V F} (M : machine I X E V F) x b :
+  (forall a t, ~ step M x a t) -> executes M x b -> b = Ended (readout M x).
+Proof.
+  intros N G. destruct (expose _ _ _ G) as [(o & [H _] & ->)|[(t & T & _)|(e & t & tail & T & _)]].
+  - now rewrite H.
+  - exact (False_rect _ (N _ _ T)).
+  - exact (False_rect _ (N _ _ T)).
+Qed.
+
+Lemma responses_only : forall v b, executes single (Decide v) b -> responses v b.
+Proof.
+  cofix IH. intros v b H.
+  destruct (expose _ _ _ H) as [(o & [_ N] & _)|[(t & T & G)|(e & t & tail & T & _)]].
+  - exact (False_rect _ (N _ _ (accept v))).
+  - inversion T; subst.
+    + apply terminal_only in G; [rewrite G; apply accepted|intros a t P; inversion P].
+    + apply terminal_only in G; [rewrite G; apply rejected|intros a t P; inversion P].
+    + rewrite (wait_only _ G). apply waiting.
+    + destruct (must_report _ _ _ G) as (tail & -> & K). apply requested. apply IH. exact K.
+  - inversion T.
+Qed.
+
+Lemma responses_run : forall v b, responses v b -> executes single (Decide v) b.
+Proof.
+  cofix IH. intros v b H. destruct H as [v|v|v|v tail G].
+  - apply accept_run.
+  - apply reject_run.
+  - apply wait_run.
+  - eapply produce.
+    + eapply silent_emits; [eapply more; [apply again|constructor]|apply one_round].
+    + apply IH. exact G.
+Qed.
+
+Theorem exact_protocol n b :
+  (exhibits single n b <-> protocol n b) /\ (exhibits double n b <-> protocol n b).
+Proof.
+  assert (H : exhibits single n b <-> protocol n b).
+  { split.
+    - intros (x & -> & G). destruct (must_report _ _ _ G) as (t & -> & K).
+      exists t. split; [reflexivity|now apply responses_only].
+    - intros (t & -> & K). exists (Count n 0). split; [reflexivity|].
+      apply (produce (one_round n)). now apply responses_run. }
+  rewrite <- (batch_equivalence n I b). now split.
+Qed.
+
 CoFixpoint reports (n : nat) : behavior nat nat nat :=
   Event (total n) (reports (S (total n))).
 
 Lemma reports_unfold n : reports n = Event (total n) (reports (S (total n))).
 Proof.
-  let force := constr:(fun b : behavior nat nat nat =>
-    match b with Ended o => Ended o | Diverged => Diverged | Event e t => Event e t end) in
-  assert (H : forall b, b = force b) by (destruct b; reflexivity).
-  exact (H (reports n)).
+  exact (unfold_behavior (reports n)).
 Qed.
 
-Lemma repeat_rounds : forall v, executes single (Decide v) (reports (S v)).
+Lemma repeat_rounds : forall v, responses v (reports (S v)).
 Proof.
-  cofix IH. intro v. rewrite reports_unfold.
-  eapply produce.
-  - eapply silent_emits; [eapply more; [apply again|constructor]|apply one_round].
-  - apply IH.
+  cofix IH. intro v. rewrite reports_unfold. apply requested. apply IH.
 Qed.
 
 Definition both n b := exhibits single n b /\ exhibits double n b.
 
 Lemma from_decision n b :
-  executes single (Decide (total n)) b -> both n (Event (total n) b).
+  responses (total n) b -> both n (Event (total n) b).
 Proof.
-  intro H.
-  assert (G : exhibits single n (Event (total n) b)).
-  { exists (Count n 0). split; [reflexivity|exact (produce (one_round n) H)]. }
-  split; [exact G|exact (proj1 (batch_equivalence n I _) G)].
+  intro H. destruct (exact_protocol n (Event (total n) b)) as [A B].
+  unfold both. rewrite A, B. split; now exists b.
 Qed.
 
 Theorem four_behaviors n :
@@ -121,13 +198,14 @@ Theorem four_behaviors n :
   both n (Event (total n) Diverged) /\
   both n (reports n).
 Proof.
-  split; [apply from_decision, accept_run|].
-  split; [apply from_decision, reject_run|].
-  split; [apply from_decision, wait_run|].
+  split; [apply from_decision, accepted|].
+  split; [apply from_decision, rejected|].
+  split; [apply from_decision, waiting|].
   rewrite reports_unfold. apply from_decision, repeat_rounds.
 Qed.
 
 Print Assumptions single_ticks.
 Print Assumptions double_ticks.
 Print Assumptions unbounded_gap.
+Print Assumptions exact_protocol.
 Print Assumptions four_behaviors.

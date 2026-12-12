@@ -8,7 +8,7 @@ echo "Rocq and OCaml versions: $version"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-modules=(Behavior Simulation Batch Witnesses Counterexample)
+modules=(Behavior Simulation Batch Witnesses Choice Counterexample)
 libraries=()
 for name in "${modules[@]}"; do
   echo "Checking $name"
@@ -21,7 +21,11 @@ done
 # check the compiled libraries including their dependencies.
 expected=$(grep -h '^Print Assumptions ' ./*.v | wc -l)
 closed=$(grep -h '^Closed under the global context$' ./*.log | wc -l)
-echo "Closed assumption reports: $closed of $expected"
+printf "Closed assumption reports: %d of %d\n" "$closed" "$expected"
 [[ $closed -eq $expected && $closed -gt 0 ]]
 rocq check -silent -o -Q . Sailspan.simulation "${libraries[@]}" 2>&1 | tee context.log
-grep -Fq '* Axioms: <none>' context.log
+for item in "Axioms" "Constants/Inductives relying on type-in-type" \
+            "Constants/Inductives relying on unsafe (co)fixpoints" \
+            "Inductives whose positivity is assumed"; do
+  grep -Fq "* $item: <none>" context.log
+done
