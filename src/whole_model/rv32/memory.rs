@@ -1,9 +1,8 @@
-//! Project completed Sail requests, including reads that do not emit a write event.
+//! Label Sail requests without selecting a model or re-reading memory.
 use super::*;
 use isla_lib::smt::smtlib::bits64;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Object {
     Packet,
     Context,
@@ -12,59 +11,92 @@ pub enum Object {
     MapValue,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Debug)]
 pub struct Access {
     pub object: Object,
-    /// Object-relative byte offset. Stack offsets start at the backing base.
-    pub offset: String,
-    /// False for a faulting request. Its data is not a committed result.
     pub completed: bool,
     pub write: bool,
-    pub address: String,
+    /// Physical address, including the slot for keyed map accesses.
+    pub address: Value,
     pub bytes: u8,
-    pub value: String,
 }
 
 impl Access {
-    pub(super) fn observation(&self, pc: u64) -> Option<Observation> {
+    pub(super) fn read_kind(&self) -> Option<&'static str> {
         if self.write || !self.completed {
             return None;
         }
-        let kind = match self.object {
+        Some(match self.object {
             Object::Packet => "packet_read",
             Object::Context => "context_read",
             Object::ReadOnly => "rodata_read",
-            // Stack traffic is private. Sail already emits keyed map reads.
             Object::Stack | Object::MapValue => return None,
-        };
-        Some(Observation {
-            pc,
-            kind: kind.into(),
-            fields: BTreeMap::from([
-                ("value".into(), self.value.clone()),
-                ("width".into(), format!("#x{:02x}", self.bytes)),
-                ("offset".into(), self.offset.clone()),
-            ]),
         })
+    }
+
+    /// The marker solver belongs only to this observation. Defining the
+    /// relative offset here cannot change the executor's allocation frontier.
+    pub(super) fn read(
+        &self,
+        shared: &State,
+        frame: &Frame,
+        solver: &mut Solver<B129>,
+        file_offset: u64,
+        value: &Value,
+    ) -> Result<Option<NativeObservation>, String> {
+        let Some(kind) = self.read_kind() else {
+            return Ok(None);
+        };
+        let base = field(
+            shared,
+            frame,
+            match self.object {
+                Object::Context => "xdp_ctx_base",
+                Object::Packet => "xdp_packet_base",
+                Object::ReadOnly => "xdp_rodata_base",
+                _ => unreachable!(),
+            },
+        )?;
+        let offset = match (as_u64(&self.address), as_u64(base)) {
+            (Some(addr), Some(base)) => bv(addr.wrapping_sub(base), 64),
+            _ => Value::Symbolic(solver.define_const(
+                Exp::Bvsub(
+                    Box::new(value_smt(&self.address)?),
+                    Box::new(value_smt(base)?),
+                ),
+                SourceLoc::unknown(),
+            )),
+        };
+        Ok(Some(NativeObservation {
+            file_offset,
+            kind,
+            fields: BTreeMap::from([
+                ("value".into(), value.clone()),
+                ("width".into(), bv(self.bytes.into(), 8)),
+                ("offset".into(), offset),
+            ]),
+        }))
     }
 }
 
-pub(super) fn request(
+/// The same request fields are available from the writes at a marker
+/// and from the completed instruction's register file.
+pub(super) fn request<'a>(
     shared: &State,
     frame: &Frame,
     solver: &mut Solver<B129>,
-    observations: &[Observation],
+    get: impl Fn(&str) -> Result<&'a Value, String>,
+    kind: Option<&str>,
 ) -> Result<Option<Access>, String> {
-    let get = |id| field(shared, frame, id);
     match get("rv32_data_seen")? {
         Value::Bool(false) => return Ok(None),
         Value::Bool(true) => {}
         _ => return Err("symbolic RV32 request status".into()),
     }
-    let Value::Enum(kind) = get("rv32_request_kind_reg")? else {
+    let Value::Enum(request) = get("rv32_request_kind_reg")? else {
         return Err("symbolic RV32 request kind".into());
     };
-    let member = shared.type_info.enums[&kind.enum_id.to_name()][kind.member];
+    let member = shared.type_info.enums[&request.enum_id.to_name()][request.member];
     let write = if member == name(shared, "RV32_Store")? {
         true
     } else if member == name(shared, "RV32_Load")? {
@@ -76,36 +108,24 @@ pub(super) fn request(
         return Err("invalid RV32 request width".into());
     };
     let address = get("rv32_request_address")?;
-    let (object, offset) = match observations.first() {
-        Some(event) if matches!(event.kind.as_str(), "map_read" | "map_write") => {
-            (Object::MapValue, event.fields["offset"].clone())
-        }
-        Some(event)
-            if matches!(
-                event.kind.as_str(),
-                "packet_write" | "runtime_packet_bounds"
-            ) =>
-        {
-            (Object::Packet, event.fields["offset"].clone())
-        }
-        Some(event) if event.kind == "context_write" => {
-            (Object::Context, event.fields["offset"].clone())
-        }
+    let object = match kind {
+        Some("map_read" | "map_write") => Object::MapValue,
+        Some("packet_write" | "runtime_packet_bounds") => Object::Packet,
+        Some("context_write") => Object::Context,
+        Some("runtime_uninitialized_stack") => Object::Stack,
         _ => locate(shared, frame, solver, address, *bytes as u64)?,
     };
     Ok(Some(Access {
         object,
-        offset,
-        completed: !observations.iter().any(|event| {
-            event.kind == "runtime_packet_bounds" || event.kind == "runtime_uninitialized_stack"
-        }),
+        completed: !matches!(
+            kind,
+            Some("runtime_packet_bounds" | "runtime_uninitialized_stack")
+        ),
         write,
-        address: value_expr(address)?,
+        address: address.clone(),
         bytes: *bytes as u8,
-        value: value_expr(get("rv32_request_data")?)?,
     }))
 }
-
 /// The checked image has disjoint regions. Only classify a symbolic address
 /// when every model on this history puts the whole access in that region.
 /// This labels a request after Sail handled it and never chooses the data.
@@ -115,7 +135,7 @@ fn locate(
     solver: &mut Solver<B129>,
     address: &Value,
     bytes: u64,
-) -> Result<(Object, String), String> {
+) -> Result<Object, String> {
     let get = |id| as_u64(field(shared, frame, id)?).ok_or_else(|| format!("symbolic region {id}"));
     let stack = super::super::STACK_SIZE as u64;
     for (object, base, size) in [
@@ -139,48 +159,38 @@ fn locate(
             if let Some(off) = at.checked_sub(base)
                 && off <= last
             {
-                return Ok((object, value_expr(&bv(off, 64))?));
+                return Ok(object);
             }
         } else {
-            let off = Exp::Bvsub(
-                Box::new(relation::value_smt(address)?),
-                Box::new(bits64(base, 64)),
-            );
+            let off = Exp::Bvsub(Box::new(value_smt(address)?), Box::new(bits64(base, 64)));
             let outside = Exp::Bvugt(Box::new(off), Box::new(bits64(last, 64)));
             if solver.check_sat_with(&outside, SourceLoc::unknown()) == SmtResult::Unsat {
-                return Ok((
-                    object,
-                    format!("(bvsub {} #x{base:016x})", value_expr(address)?),
-                ));
+                return Ok(object);
             }
         }
     }
     Err("RV32 access does not resolve to a unique XDP object".into())
 }
 
-/// The XDP lookup ABI supplies a four-byte key pointer in argument two.
-/// Its actual read result is the key emitted by Sail, including on a miss.
+/// Only Sail's successful key assignment establishes this dereference.
 pub(super) fn lookup_key(
     shared: &State,
     frame: &Frame,
     solver: &mut Solver<B129>,
-    key: &str,
+    site: &Value,
 ) -> Result<Access, String> {
-    let Value::Struct(site) = field(shared, frame, "xdp_helper_site")? else {
-        return Err("missing helper snapshot".into());
+    let Value::Struct(site) = site else {
+        return Err("missing helper site".into());
     };
     let Some(Value::Vector(args)) = site.get(&name(shared, "args")?) else {
         return Err("missing helper arguments".into());
     };
     let address = args.get(1).ok_or("missing key pointer")?;
-    let (object, offset) = locate(shared, frame, solver, address, 4)?;
     Ok(Access {
-        object,
-        offset,
+        object: locate(shared, frame, solver, address, 4)?,
         completed: true,
         write: false,
         bytes: 4,
-        address: value_expr(address)?,
-        value: format!("((_ zero_extend 32) {key})"),
+        address: address.clone(),
     })
 }

@@ -1,32 +1,32 @@
-use sailspan::{
-    equivalence::Execution,
-    rv32::{self, Outcome},
-    whole_model::{Binding, Isa, Limits, MapBinding, MapContract, MapKind, execute_with_pins},
+//! Exercise lookup ABI and caller-save validity through the native forest.
+#[path = "rv32/common.rs"]
+mod common;
+use common::*;
+use isla_lib::smt::smtlib::{Exp, bits64};
+use sailspan::rv32::{
+    self, Binding, Exit, Forest, Isa, Limits, MapBinding, MapContract, MapKind, Outcome,
 };
-use std::{collections::BTreeMap, fs, path::Path};
+use std::collections::BTreeMap;
 
-// The first lookup leaves the argument registers caller-clobbered and
-// reserves the stack below sp for the dispatcher. The four-byte key
-// occupies the last four bytes of the caller frame.
-const REPEAT: [u32; 18] = [
-    0xff01_0113, // addi sp,sp,-16
-    0x0011_2023, // sw ra,0(sp)
-    0x00b1_2623, // sw a1,12(sp)
-    0x00c1_0613, // addi a2,sp,12
-    0x4000_0593, // li a1,1024
-    0x0010_0513, // li a0,1
-    0x0e80_00ef, // jal ra,0x8100
-    0x00c1_0613, // addi a2,sp,12
-    0x4000_0593, // li a1,1024
-    0x0010_0513, // li a0,1
-    0x0030_0693, // li a3,3
-    0x0040_0713, // li a4,4
-    0x0001_0793, // mv a5,sp
-    0x0cc0_00ef, // jal ra,0x8100
-    0x0020_0513, // li a0,2
-    0x0001_2083, // lw ra,0(sp)
-    0x0101_0113, // addi sp,sp,16
-    0x0000_8067, // ret
+const REPEAT: [&str; 18] = [
+    "addi sp, sp, -16",
+    "sw ra, 0(sp)",
+    "sw a1, 12(sp)",
+    "addi a2, sp, 12",
+    "li a1, 1024",
+    "li a0, 1",
+    "jal ra, 232",
+    "addi a2, sp, 12",
+    "li a1, 1024",
+    "li a0, 1",
+    "li a3, 3",
+    "li a4, 4",
+    "mv a5, sp",
+    "jal ra, 204",
+    "li a0, 2",
+    "lw ra, 0(sp)",
+    "addi sp, sp, 16",
+    "ret",
 ];
 
 fn fixture() -> (Binding, Limits, BTreeMap<String, u64>) {
@@ -60,222 +60,207 @@ fn fixture() -> (Binding, Limits, BTreeMap<String, u64>) {
     (binding, limits, pins)
 }
 
-fn run(words: [u32; REPEAT.len()]) -> Execution {
-    let ir = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("model/rv32-xdp.ir"))
-        .unwrap();
-    let (binding, limits, pins) = fixture();
-    execute_with_pins(
-        &ir,
-        words.map(u32::to_le_bytes).as_flattened(),
-        &binding,
-        &limits,
-        Some(&pins),
-        None,
-    )
-    .unwrap()
-}
-
-fn mv(rd: u32, rs: u32) -> u32 {
-    (rs << 15) | (rd << 7) | 0x13
-}
-
-#[test]
-fn lookup_keeps_unused_slots_only_in_the_snapshot() {
-    let mut private = REPEAT;
-    private[12] = 0xfff1_0793; // addi a5,sp,-1
-    let mut dirty = REPEAT;
-    dirty[10..13].fill(0x13); // nop, leave a3-a5 clobbered
-    let mut copies = REPEAT;
-    copies[10..13].copy_from_slice(&[mv(6, 15), mv(6, 6), mv(13, 6)]);
-    let paths = [REPEAT, private, dirty, copies].map(|words| {
-        let mut execution = run(words);
-        assert!(
-            execution.obligations.is_empty(),
-            "{:?}",
-            execution.obligations.first().map(|o| (&o.pc, &o.detail))
-        );
-        assert_eq!(execution.paths.len(), 1);
-        execution.paths.pop().unwrap()
-    });
-    let unused: [([u64; 3], &[usize]); 4] = [
-        ([3, 4, 0x3ff0], &[]),
-        ([3, 4, 0x3fef], &[]),
-        ([0, 0, 5], &[2, 3, 4]),
-        ([5, 0, 5], &[2, 3, 4]),
-    ];
-    for (path, ([a3, a4, a5], invalid)) in paths.iter().zip(unused) {
-        assert_eq!(path.observations, paths[0].observations);
-        let events = &path.observations;
-        assert_eq!(
-            events.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
-            [
-                "helper_call",
-                "map_lookup",
-                "helper_call",
-                "map_lookup",
-                "finish"
-            ]
-        );
-        for i in [1, 3] {
-            assert_eq!(events[i].fields["key"], "#x0000002a");
-            assert_eq!(events[i].fields["hit"], "#x01");
-        }
-        assert_eq!(events[4].fields["action"], "#x0000000000000002");
-        assert_eq!(path.helper_calls.len(), 2);
-        assert!(path.helper_calls[0].invalid_arguments.is_empty());
-        let site = &path.helper_calls[1];
-        assert_eq!(site.invalid_arguments, invalid);
-        assert_eq!((site.frame_base, site.frame_top), (0x3ff0, 0x4000));
-        assert_eq!(site.frame_bytes, path.helper_calls[0].frame_bytes);
-        assert_eq!(
-            site.arguments,
-            [1024, 0x3ffc, a3, a4, a5].map(|v| format!("#x{v:016x}"))
-        );
-    }
-}
-
-fn history(words: [u32; REPEAT.len()], max_steps: usize) -> rv32::Path {
+fn history(source: [&str; REPEAT.len()], max_steps: usize) -> Forest {
     let (binding, mut limits, mut pins) = fixture();
     pins.remove("arg_unused");
     pins.insert("map_value_0".into(), 1);
     limits.max_steps = max_steps;
-    let mut trace = rv32::run(
-        words.map(u32::to_le_bytes).as_flattened(),
-        None,
-        &binding,
-        &limits,
-        &pins,
-    )
-    .unwrap();
-    assert_eq!(trace.paths.len(), 1);
-    trace.paths.pop().unwrap()
+    let code = assemble(&source.join("\n"));
+    let (_, forest) = rv32::analyze(&code, None, &binding, &limits, &pins).unwrap();
+    assert_eq!(forest.pending.len() + forest.ends.len(), 1);
+    forest
+}
+
+fn stopped(forest: &Forest, instruction: usize) {
+    assert!(forest.ends.is_empty());
+    let [stop] = forest.pending[..] else {
+        panic!("expected one stop")
+    };
+    let migration = &forest.migrations[stop];
+    assert!(migration.step.is_none());
+    let Exit::Stop(Outcome::Unresolved { pc, .. }) = migration.exit else {
+        panic!()
+    };
+    assert_eq!(pc, 0x8000 + (instruction as u64) * 4);
+    assert_eq!(forest.result_history(stop).unwrap().len(), instruction + 1);
+    prove(&migration.output, Exp::Bool(true));
+}
+
+fn successful_lookups(forest: &Forest) {
+    assert!(forest.pending.is_empty());
+    assert_eq!(
+        forest
+            .occurrences
+            .iter()
+            .map(|e| (e.ordinal, e.event.kind))
+            .collect::<Vec<_>>(),
+        [
+            (0, "helper_call"),
+            (2, "map_lookup"),
+            (0, "helper_call"),
+            (2, "map_lookup"),
+            (0, "finish"),
+        ]
+    );
+    for i in [0, 2] {
+        let call = &forest.occurrences[i];
+        let [key] = call.helper_keys.as_slice() else {
+            panic!("one successful key per call")
+        };
+        assert!(key.read.is_none());
+        prove(&key.prefix, eq(term(&key.fields["key"]), bits64(42, 32)));
+        let lookup = &forest.occurrences[i + 1];
+        assert_eq!(term(&lookup.event.fields["hit"]), bits64(1, 8));
+        assert_eq!(term(&lookup.event.fields["map_id"]), bits64(41, 64));
+        assert_eq!(term(&lookup.event.fields["key"]), bits64(42, 32));
+    }
+    assert_eq!(
+        term(&forest.occurrences[4].event.fields["action"]),
+        bits64(2, 64)
+    );
+}
+
+#[test]
+fn lookup_does_not_consume_unused_slots() {
+    for (instructions, invalid) in [
+        (["li a3, 3", "li a4, 4", "mv a5, sp"], 0),
+        (["li a3, 3", "li a4, 4", "addi a5, sp, -1"], 0),
+        (["nop"; 3], 0b111),
+        (["mv t1, a5", "mv t1, t1", "mv a3, t1"], 0b111),
+    ] {
+        let mut source = REPEAT;
+        source[10..13].copy_from_slice(&instructions);
+        let forest = history(source, REPEAT.len());
+        successful_lookups(&forest);
+        let mask = forest.migrations[12].step.as_ref().unwrap().dirty_gprs;
+        assert_eq!((mask >> 13) & 7, invalid);
+    }
 }
 
 #[test]
 fn scratch_copies_preserve_invalidity_until_redefined() {
-    let mut words = REPEAT;
-    // Forward the clobbered a5 through t4, then redefine t4 from the live ID.
-    words[10..13].copy_from_slice(&[mv(29, 15), mv(13, 29), mv(29, 10)]);
-    let prefix = history(words, 12);
-    assert!(
-        matches!(prefix.outcome, Outcome::Unresolved { pc: 0x8030, ref reason }
-        if reason.contains("instruction budget"))
-    );
-    assert_eq!(prefix.steps.len(), 12);
-    assert!(!prefix.relation.registers.contains_key("x29"));
-    assert!(!prefix.relation.registers.contains_key("x13"));
+    let mut source = REPEAT;
+    source[10..13].copy_from_slice(&["mv t4, a5", "mv a3, t4", "mv t4, a0"]);
+    let prefix = history(source, 12);
+    stopped(&prefix, 12);
+    let mask = prefix.migrations[11].step.as_ref().unwrap().dirty_gprs;
+    assert_ne!(mask & (1 << 29), 0);
+    assert_ne!(mask & (1 << 13), 0);
 
-    let path = history(words, REPEAT.len());
-    assert!(matches!(path.outcome, Outcome::Return { .. }));
-    for (i, source, dest) in [(10, 15, 29), (11, 29, 13), (12, 10, 29)] {
-        let step = &path.steps[i];
-        let accesses: Vec<_> = step.registers.iter().map(|r| (r.index, r.write)).collect();
-        assert_eq!(accesses, [(source, false), (dest, true)]);
-        assert!(step.access.is_none() && step.observations.is_empty());
+    let forest = history(source, REPEAT.len());
+    successful_lookups(&forest);
+    for (i, src, dest) in [(10, 15, 29), (11, 29, 13), (12, 10, 29)] {
+        let migration = &forest.migrations[i];
+        let step = migration.step.as_ref().unwrap();
+        assert_eq!(
+            registers(&forest, &migration.output),
+            [(src, false), (dest, true)]
+        );
+        assert!(step.access.is_none() && migration.observations.is_empty());
         assert_eq!(step.dirty_gprs & (1 << dest) != 0, i != 12);
     }
-    assert_eq!(
-        path.steps[13].helper.as_ref().unwrap().invalid_arguments,
-        [2, 3, 4]
-    );
-    assert!(!path.relation.registers.contains_key("x29"));
-    assert_eq!(path.relation.registers["x10"], "#x00000002");
 
-    // An invalid source must also invalidate a previously clean destination.
-    words[10..13].copy_from_slice(&[mv(13, 10), mv(13, 15), mv(15, 10)]);
-    let path = history(words, REPEAT.len());
-    assert_eq!(path.steps[10].dirty_gprs & (1 << 13), 0);
-    assert_eq!(
-        path.steps[13].helper.as_ref().unwrap().invalid_arguments,
-        [2, 3]
-    );
+    // A stale copy also invalidates a previously clean destination.
+    source[10..13].copy_from_slice(&["mv a3, a0", "mv a3, a5", "mv a5, a0"]);
+    let forest = history(source, REPEAT.len());
+    successful_lookups(&forest);
+    for (i, mask) in [(10, 0b110), (11, 0b111), (12, 0b011)] {
+        assert_eq!(
+            (forest.migrations[i].step.as_ref().unwrap().dirty_gprs >> 13) & 7,
+            mask
+        );
+    }
 }
 
 #[test]
 fn forwarded_bits_cannot_be_consumed() {
-    let mut words = REPEAT;
-    // Copy the stale key pointer before restoring a2. Its backing bits
-    // still address initialized stack memory, so an unchecked load works.
-    words[7] = mv(5, 12);
-    words[8..11].copy_from_slice(&REPEAT[7..10]);
-    words[11] = mv(13, 5);
+    let mut source = REPEAT;
+    // The stale pointer still addresses initialized stack memory.
+    source[7] = "mv t0, a2";
+    source[8..11].copy_from_slice(&REPEAT[7..10]);
+    source[11] = "mv a3, t0";
     for consumer in [
-        mv(6, 13) | (1 << 20),                     // nonzero ADDI
-        mv(6, 13) | (6 << 12),                     // ORI with zero is outside the supported subset
-        mv(1, 13),                                 // link
-        mv(2, 13),                                 // stack
-        mv(9, 13),                                 // preserved register
-        mv(10, 13),                                // ID or return value
-        mv(11, 13),                                // handle
-        mv(12, 13),                                // key
-        (13 << 15) | (2 << 12) | (6 << 7) | 0x03,  // lw t1,0(a3)
-        (13 << 20) | (2 << 15) | (2 << 12) | 0x23, // sw a3,0(sp)
-        (13 << 15) | (4 << 7) | 0x63,              // beq a3,zero,+8
-        (13 << 15) | 0x67,                         // jr a3
+        "addi t1, a3, 1",
+        "ori t1, a3, 0",
+        "mv ra, a3",
+        "mv sp, a3",
+        "mv s1, a3",
+        "mv a0, a3",
+        "mv a1, a3",
+        "mv a2, a3",
+        "lw t1, 0(a3)",
+        "sw a3, 0(sp)",
+        "beq a3, zero, 8",
+        "jr a3",
     ] {
-        words[12] = consumer;
-        let result = run(words);
-        assert!(result.paths.is_empty());
-        let [stop] = result.obligations.as_slice() else {
-            panic!("expected a single stop for {consumer:#x}");
-        };
-        assert_eq!(stop.pc, Some(48));
-        assert_eq!(
-            stop.detail,
-            format!("unsupported Sail operation #x{consumer:016x}")
-        );
+        source[12] = consumer;
+        let forest = history(source, REPEAT.len());
+        stopped(&forest, 12);
+        assert!(forest.migrations[12].observations.is_empty(), "{consumer}");
     }
 }
 
 #[test]
 fn invalid_data_cannot_commit_a_map_write() {
-    let mut words = REPEAT;
-    // a0 still holds the first lookup result. A valid source at the same
-    // store must commit the write, so the address alone cannot explain a stop.
-    words[7] = mv(7, 15);
-    words[8] = (7 << 20) | (10 << 15) | (2 << 12) | 0x23; // sw t2,0(a0)
-    let stopped = history(words, 9);
-    assert!(
-        matches!(stopped.outcome, Outcome::Unresolved { pc: 0x8020, ref reason }
-        if reason.contains("unsupported Sail operation"))
+    let mut source = REPEAT;
+    source[7] = "mv t2, a5";
+    source[8] = "sw t2, 0(a0)";
+    let invalid = history(source, 9);
+    stopped(&invalid, 8);
+    assert!(invalid.query(32, 0, "map_write").leaves.is_empty());
+    assert!(invalid.migrations[8].observations.is_empty());
+    source[7] = "mv t2, zero";
+    let clean = history(source, 9);
+    stopped(&clean, 9);
+    let [id] = clean.migrations[8].observations[..] else {
+        panic!("missing committed write")
+    };
+    let write = &clean.occurrences[id];
+    assert_eq!(write.event.kind, "map_write");
+    prove(
+        &write.prefix,
+        eq(term(&write.event.fields["value"]), bits64(0, 64)),
     );
-    assert_eq!(stopped.steps.len(), 8);
-    assert_eq!(stopped.state.map, history(words, 8).state.map);
-
-    words[7] = mv(7, 0);
-    let clean = history(words, 9);
-    assert_eq!(clean.steps[8].observations[0].kind, "map_write");
-    assert_ne!(clean.state.map, stopped.state.map);
 }
 
 #[test]
-fn lookup_still_requires_live_inputs_and_respects_the_private_stack() {
-    // Each case changes a single instruction. A stale a1 or a2 would
-    // still have exactly the right bits for the second call.
-    for (index, word, failure) in [
-        (7, 0x0000_0013, 13),  // nop, dirty key pointer
-        (8, 0x0000_0013, 13),  // nop, dirty handle
-        (9, 0x0020_0513, 13),  // li a0,2, unknown helper
-        (8, 0x4010_0593, 13),  // li a1,1025, wrong handle
-        (7, 0xfff1_0613, 13),  // addi a2,sp,-1, overlaps private stack
-        (7, 0x00d1_0613, 13),  // addi a2,sp,13, only three bytes left
-        (14, 0x0007_8513, 14), // mv a0,a5, actual caller-saved read
-        (14, 0xffc1_2503, 14), // lw a0,-4(sp), private stack read
+fn lookup_requires_live_inputs_and_respects_the_private_stack() {
+    for (index, instruction, failure) in [
+        (7, "nop", 13),
+        (8, "nop", 13),
+        (9, "li a0, 2", 13),
+        (8, "li a1, 1025", 13),
+        (7, "addi a2, sp, -1", 13),
+        (7, "addi a2, sp, 13", 13),
+        (14, "mv a0, a5", 14),
+        (14, "lw a0, -4(sp)", 14),
     ] {
-        let mut words = REPEAT;
-        words[index] = word;
-        let result = run(words);
-        assert!(
-            result.paths.is_empty(),
-            "instruction {word:#010x} at {index}"
-        );
-        let [obligation] = result.obligations.as_slice() else {
-            panic!("expected one unresolved instruction for {word:#010x} at {index}");
-        };
-        assert_eq!(obligation.pc, Some((failure * 4) as u64));
-        assert_eq!(
-            obligation.detail,
-            format!("unsupported Sail operation #x{:016x}", words[failure])
-        );
+        let mut source = REPEAT;
+        source[index] = instruction;
+        let forest = history(source, REPEAT.len());
+        stopped(&forest, failure);
+        let calls = forest.query(52, 0, "helper_call");
+        if index == 9 || instruction == "li a1, 1025" || instruction.starts_with("addi a2") {
+            // A rejected dispatch still has a request, but no key or result.
+            let call = &forest.occurrences[calls.leaves[0].cases[0]];
+            assert!(call.helper_keys.is_empty());
+            assert!(forest.query(52, 2, "map_lookup").leaves.is_empty());
+        } else if failure == 13 {
+            // The adapter refuses a clobbered argument before dispatch.
+            assert!(calls.leaves.is_empty());
+        }
     }
+}
+
+#[test]
+fn empty_hash_slot_does_not_restrict_its_backing_key() {
+    let (binding, mut limits, mut pins) = fixture();
+    limits.map.as_mut().unwrap().entries = 2;
+    pins.insert("map_present_1".into(), 0);
+    pins.insert("map_key_1".into(), 42);
+    let code = assemble(&REPEAT.join("\n"));
+    let (_, forest) = rv32::analyze(&code, None, &binding, &limits, &pins).unwrap();
+    successful_lookups(&forest);
+    pins.insert("map_present_1".into(), 1);
+    assert!(rv32::analyze(&code, None, &binding, &limits, &pins).is_err());
 }

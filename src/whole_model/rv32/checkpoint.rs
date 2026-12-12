@@ -1,109 +1,148 @@
-//! Keep the solver prefix closed over both the live machine and its public trace.
+//! Extend an Isla checkpoint with just the live events of one instruction.
+//! Its inherited trace stays shared with the incoming checkpoint.
 use super::*;
 use crate::whole_model::local::fresh_domains::constructor_domain;
-use isla_lib::smt::{
-    Event,
-    smtlib::{Def, Ty},
-};
+use isla_lib::smt::{Sym, smtlib::Ty};
 use std::collections::HashSet;
 
-fn projected(shared: &State, event: &Event<B129>) -> bool {
-    match event {
-        Event::ReadReg(id, ..) | Event::WriteReg(id, ..) => {
-            let name = shared.symtab.to_str(*id);
-            matches!(
-                name,
-                "zrv32_request_data"
-                    | "zrv32_request_address"
-                    | "zxdp_event"
-                    | "zxdp_event2"
-                    | "zxdp_pc"
-                    | "zxdp_helper_site"
-                    | "zrv32_observe_gprs"
-            ) || name
-                .strip_prefix("zx")
-                .is_some_and(|n| n.parse::<u8>().is_ok())
-        }
-        _ => false,
-    }
-}
-
-/// Isla allocates fresh union tags even for temporary Jib values that never
-/// reach a register. Replaying all their domains on each instruction can
-/// dominate execution. Keep every live definition, input and assertion,
-/// except isolated existential tags with a single nonempty domain.
-pub(super) fn compact(
+/// Compact the initializer once. Register initialization is machine state,
+/// not a sequence of instruction accesses.
+pub(super) fn entry(
     shared: &State,
     inputs: &Inputs,
     frame: &Frame,
-    solver: &mut Solver<B129>,
+    checkpoint: Checkpoint<B129>,
 ) -> Checkpoint<B129> {
-    let next = solver.fresh();
-    let events = live_events(shared, inputs, frame, solver.trace().to_vec());
     let ctx = smt::Context::new(smt::Config::new());
-    let mut reduced = Solver::new(&ctx);
-    for event in events.into_iter().rev() {
-        reduced.add_event(event.clone());
-    }
-    // Replaying enum declarations consumes a subset of the old symbol IDs.
-    // Preserve the original allocation frontier, including gaps left by DCE.
-    while reduced.fresh() != next {}
+    let mut solver = Solver::from_checkpoint(&ctx, checkpoint);
+    let next = solver.fresh();
+    // Replaying enum declarations requires a fresh Z3 namespace.
+    let compact_ctx = smt::Context::new(smt::Config::new());
+    let mut reduced = Solver::new(&compact_ctx);
+    let mut events = solver.trace().to_vec();
+    events.retain(|e| matches!(e, Event::Smt(..)));
+    append(shared, &mut reduced, events, Some(frame), inputs, next);
     smt::checkpoint(&mut reduced)
 }
 
-/// Newest first, ending at the original entry. The frame must be the
-/// version at the cut, before any later writes or assumptions.
-pub(super) fn live_events<'a>(
+/// Newest first. At a marker only the preceding writes and assertions
+/// are available. At retirement also retain the successor frame's roots.
+pub(super) fn append(
     shared: &State,
+    solver: &mut Solver<B129>,
+    mut events: Vec<&Event<B129>>,
+    frame: Option<&Frame>,
     inputs: &Inputs,
-    frame: &Frame,
-    mut events: Vec<&'a Event<B129>>,
-) -> Vec<&'a Event<B129>> {
+    next: Sym,
+) {
     let mut live = Default::default();
-    frame.collect_symbolic_variables(&mut live);
+    if let Some(frame) = frame {
+        frame.collect_symbolic_variables(&mut live);
+    }
     live.extend(inputs.values().copied());
     let mut tags = HashSet::new();
     let mut domains = HashSet::new();
-    for &event in events.iter().rev() {
+    let mut active = false;
+    let mut data = false;
+    let mut dirty_read = false;
+    events.reverse();
+    events.retain(|&event| {
         match event {
             Event::Smt(Def::DeclareConst(id, Ty::BitVec(32)), ..) => {
                 tags.insert(*id);
             }
             Event::Smt(Def::Assert(exp), ..) => {
+                // Isolated existential union tags with one nonempty
+                // domain can disappear. Intersections must remain.
                 if let Some(tag) = constructor_domain(exp)
                     && tags.contains(&tag)
                     && domains.insert(tag)
                 {
-                    continue;
+                    return true;
                 }
                 exp.collect_variables(&mut live);
             }
-            Event::ReadReg(_, _, value) | Event::WriteReg(_, _, value)
-                if projected(shared, event) =>
-            {
-                value.collect_symbolic_variables(&mut live)
+            Event::Smt(..) => (),
+            Event::Fork(_, sym, ..) => {
+                live.insert(*sym);
             }
-            _ => {}
+            Event::WriteReg(id, _, Value::Bool(enabled))
+                if shared.symtab.to_str(*id) == "zrv32_observe_gprs" =>
+            {
+                active = *enabled;
+                return false;
+            }
+            Event::WriteReg(id, _, Value::Bool(dirty))
+                if shared.symtab.to_str(*id) == "zrv32_dirty_read" =>
+            {
+                dirty_read = *dirty;
+                return false;
+            }
+            Event::WriteReg(id, _, Value::Bool(seen))
+                if shared.symtab.to_str(*id) == "zrv32_data_seen" =>
+            {
+                data = *seen;
+                return false;
+            }
+            Event::WriteReg(id, _, Value::Struct(site))
+                if shared.symtab.to_str(*id) == "zxdp_helper_site" =>
+            {
+                // The site contains the entire stack backing. Only the
+                // logical ID and argument values can reach a marker.
+                for (field, value) in site {
+                    if matches!(shared.symtab.to_str(*field), "zid" | "zargs") {
+                        value.collect_symbolic_variables(&mut live);
+                    }
+                }
+                return false;
+            }
+            Event::ReadReg(id, _, value) | Event::WriteReg(id, _, value) => {
+                let name = shared.symtab.to_str(*id);
+                let gpr = active
+                    && name
+                        .strip_prefix("zx")
+                        .is_some_and(|n| n.parse::<u8>().is_ok());
+                let marker = !dirty_read
+                    && matches!(event, Event::WriteReg(..))
+                    && match name {
+                        "zxdp_event" | "zxdp_event2" => {
+                            !matches!(event_code(shared, value), Ok(0 | 5 | 6))
+                        }
+                        "zxdp_helper_key" => true,
+                        "zxdp_pc" => as_u64(value).is_none(),
+                        "zrv32_request_address" | "zrv32_request_data" => data,
+                        _ => false,
+                    };
+                if !gpr && !marker {
+                    return false;
+                }
+                value.collect_symbolic_variables(&mut live);
+            }
+            _ => return false,
         }
-    }
-    // The stream is newest first. Traverse backwards before deciding which
-    // domain assertions to keep, including dependencies through earlier defs.
-    for &event in &events {
+        true
+    });
+    for event in events.iter().rev() {
         if let Event::Smt(Def::DefineConst(id, exp), ..) = event
             && live.contains(id)
         {
             exp.collect_variables(&mut live);
         }
     }
-    events.retain(|event| match event {
-        Event::Smt(Def::DeclareConst(id, _) | Def::DefineConst(id, _), ..) => live.contains(id),
-        Event::Smt(Def::Assert(exp), ..) => {
-            constructor_domain(exp).is_none_or(|tag| !domains.contains(&tag) || live.contains(&tag))
+    for event in events {
+        let keep = match event {
+            Event::Smt(Def::DeclareConst(id, _) | Def::DefineConst(id, _), ..) => live.contains(id),
+            Event::Smt(Def::Assert(exp), ..) => constructor_domain(exp)
+                .is_none_or(|tag| !domains.contains(&tag) || live.contains(&tag)),
+            _ => true,
+        };
+        if keep {
+            solver.add_event(event.clone());
         }
-        Event::Smt(..) => true,
-        _ => projected(shared, event),
-    });
-    events
+    }
+    // Replaying enum declarations consumes a subset of the original IDs.
+    // Preserve the allocator frontier, including gaps left by compaction.
+    while solver.fresh() != next {}
 }
 
 #[cfg(test)]
@@ -128,6 +167,7 @@ mod tests {
     fn keep_visible_terms_and_intersecting_domains() {
         let mut symbols = Symtab::new();
         let gpr = symbols.intern("zx10");
+        let observe = symbols.intern("zrv32_observe_gprs");
         let shared = State::new(
             symbols,
             &[],
@@ -149,9 +189,20 @@ mod tests {
             solver.assert(domain(tag, 1));
         }
         let visible = solver.define_const(Exp::Var(source), loc);
+        solver.add_event(Event::WriteReg(observe, vec![], Value::Bool(true)));
         solver.add_event(Event::WriteReg(gpr, vec![], Value::Symbolic(visible)));
         let inputs = Inputs::from([("arg".into(), input)]);
-        let checkpoint = compact(&shared, &inputs, &frame, &mut solver);
+        let next = solver.fresh();
+        let mut reduced = Solver::new(&ctx);
+        append(
+            &shared,
+            &mut reduced,
+            solver.trace().to_vec(),
+            Some(&frame),
+            &inputs,
+            next,
+        );
+        let checkpoint = smt::checkpoint(&mut reduced);
         let mut reduced = Solver::from_checkpoint(&ctx, checkpoint);
         assert_eq!(reduced.length(unused), None);
         assert_eq!(reduced.check_sat(loc), SmtResult::Sat);

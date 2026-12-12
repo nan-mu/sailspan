@@ -2,10 +2,13 @@
 //! Arrival zero is the unique entry. Every other arrival borrows the output
 //! of exactly one native migration, even at joins and on loop back edges.
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 mod native;
-use native::Origins;
+use isla_lib::{
+    ir::Name,
+    smt::{Sym, smtlib::bits64},
+};
 pub use native::{NativeScope, ScopeId};
 
 pub type ArrivalId = usize;
@@ -14,7 +17,7 @@ pub type ObservationRef = usize;
 
 /// Halfword-aligned fetch candidates, including overlapping instructions.
 /// Actual targets and directions come from Sail during expansion.
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct SourceGraph {
     pub entry: u64,
     pub instructions: BTreeMap<u64, Instruction>,
@@ -60,7 +63,7 @@ impl SourceGraph {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Inference {
     pub binding: Binding,
     pub limits: Limits,
@@ -69,27 +72,14 @@ pub struct Inference {
     pub layout_sha256: Option<String>,
     pub graph: SourceGraph,
     pub forest: Forest,
-    /// One tree for each observed (file offset, kind) pair.
+    /// One tree for each observed (file offset, static ordinal, kind).
     pub trees: Vec<ObservationTree>,
 }
 
-/// All terms here and on the associated event use this relation's scope.
-/// Symbol numbers on different arms can denote different definitions.
-#[derive(Debug, Serialize)]
-pub struct Snapshot {
-    #[serde(skip)]
-    native: NativeScope,
-    pub relation: Relation,
-    pub state: PacketExit,
-    pub dirty_gprs: u32,
-    /// Offsets from the backing base. Omitted bytes retain the initial zero.
-    pub stack: BTreeMap<usize, String>,
-    pub dirty_stack_top: String,
-}
-
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Forest {
-    pub entry: Snapshot,
+    pub entry: NativeScope,
+    pub gprs: HashMap<Name, u8>,
     pub arrivals: Vec<Arrival>,
     pub migrations: Vec<Migration>,
     pub occurrences: Vec<Occurrence>,
@@ -99,7 +89,7 @@ pub struct Forest {
     pub machine_steps: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Arrival {
     pub pc: u64,
     /// The first arrival with this control history. Distinct native cases
@@ -109,46 +99,40 @@ pub struct Arrival {
     pub results: Vec<MigrationId>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Migration {
     pub from: ArrivalId,
     /// Present only when Sail produced a step. Observations are shared by
     /// reference and never copied from the completed step's diagnostics.
     pub step: Option<Transition>,
-    pub attempt: Option<Attempt>,
     pub observations: Vec<ObservationRef>,
-    pub output: Snapshot,
+    pub output: NativeScope,
     pub exit: Exit,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Transition {
-    pub pc: u64,
-    pub next_pc: String,
-    /// Sail's redirect callback distinguishes a taken branch even when
-    /// its target equals the sequential PC.
+    /// Sail distinguishes a taken branch even when its target equals the
+    /// sequential PC.
     pub redirected: bool,
-    pub guards: Vec<String>,
-    pub registers: Vec<RegisterAccess>,
-    pub access: Option<Access>,
+    pub dirty_gprs: u32,
+    pub access: Option<Arc<Access>>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub enum Exit {
     Next(ArrivalId),
     Stop(Outcome),
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Occurrence {
-    #[serde(skip)]
-    native_fields: BTreeMap<String, Value>,
     pub arrival: ArrivalId,
+    /// Static action slot within the instruction, including private key reads.
     pub ordinal: usize,
-    pub event: Observation,
-    pub prefix: Snapshot,
-    pub access: Option<Access>,
-    pub helper: Option<HelperCallSite>,
+    pub event: NativeObservation,
+    pub prefix: NativeScope,
+    pub access: Option<Arc<Access>>,
     /// Successful key reads have their own conditions. A rejected request
     /// still exists, even when this list is empty.
     pub helper_keys: Vec<HelperKey>,
@@ -156,41 +140,38 @@ pub struct Occurrence {
     pub previous: Option<ObservationRef>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct HelperKey {
-    #[serde(skip)]
-    native_fields: BTreeMap<String, Value>,
-    pub map_id: String,
-    pub key: String,
-    pub access: Access,
+    pub fields: BTreeMap<String, Value>,
+    pub access: Arc<Access>,
     /// Public read of this key, absent for a private stack dereference.
     pub read: Option<ObservationRef>,
-    pub prefix: Snapshot,
+    pub prefix: NativeScope,
 }
 
 /// A tree owns only references. Follow arrival predecessors up to the root
 /// and stop at the indicated event, before any later instruction effects.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ObservationTree {
     pub file_offset: u64,
-    pub kind: String,
+    pub ordinal: usize,
+    pub kind: &'static str,
     pub arrivals: BTreeSet<ArrivalId>,
     pub leaves: Vec<Leaf>,
     /// Conservative scope, including every unresolved result in the forest.
     pub pending: Vec<MigrationId>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Leaf {
     pub history: ArrivalId,
-    pub ordinal: usize,
     /// Alternatives for this logical occurrence, each in its own SMT scope.
     pub cases: Vec<ObservationRef>,
 }
 
 impl Forest {
     /// All operands of this instruction use the same post-migration state.
-    pub fn input(&self, arrival: ArrivalId) -> Option<&Snapshot> {
+    pub fn input(&self, arrival: ArrivalId) -> Option<&NativeScope> {
         match self.arrivals.get(arrival)?.predecessor {
             Some(id) => Some(&self.migrations.get(id)?.output),
             None => Some(&self.entry),
@@ -231,31 +212,33 @@ impl Forest {
         Some(path)
     }
 
-    pub fn query(&self, file_offset: u64, kind: &str) -> ObservationTree {
+    pub fn query(&self, file_offset: u64, ordinal: usize, kind: &'static str) -> ObservationTree {
         let ids = self.occurrences.iter().enumerate().filter_map(|(id, o)| {
-            (o.event.pc == file_offset && o.event.kind == kind).then_some(id)
+            (o.event.file_offset == file_offset && o.ordinal == ordinal && o.event.kind == kind)
+                .then_some(id)
         });
-        self.tree(file_offset, kind, ids)
+        self.tree(file_offset, ordinal, kind, ids)
     }
 
     pub fn trees(&self) -> Vec<ObservationTree> {
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for (id, o) in self.occurrences.iter().enumerate() {
             groups
-                .entry((o.event.pc, o.event.kind.as_str()))
+                .entry((o.event.file_offset, o.ordinal, o.event.kind))
                 .or_default()
                 .push(id);
         }
         groups
             .into_iter()
-            .map(|((pc, kind), ids)| self.tree(pc, kind, ids))
+            .map(|((pc, ordinal, kind), ids)| self.tree(pc, ordinal, kind, ids))
             .collect()
     }
 
     fn tree(
         &self,
         file_offset: u64,
-        kind: &str,
+        ordinal: usize,
+        kind: &'static str,
         ids: impl IntoIterator<Item = ObservationRef>,
     ) -> ObservationTree {
         let mut arrivals = BTreeSet::new();
@@ -264,7 +247,7 @@ impl Forest {
             let occurrence = &self.occurrences[id];
             let mut at = occurrence.arrival;
             leaves
-                .entry((self.arrivals[at].history, occurrence.ordinal))
+                .entry(self.arrivals[at].history)
                 .or_default()
                 .push(id);
             while arrivals.insert(at) {
@@ -276,15 +259,12 @@ impl Forest {
         }
         ObservationTree {
             file_offset,
-            kind: kind.into(),
+            ordinal,
+            kind,
             arrivals,
             leaves: leaves
                 .into_iter()
-                .map(|((history, ordinal), cases)| Leaf {
-                    history,
-                    ordinal,
-                    cases,
-                })
+                .map(|(history, cases)| Leaf { history, cases })
                 .collect(),
             pending: self.pending.clone(),
         }
@@ -292,7 +272,7 @@ impl Forest {
 }
 
 /// Run Sail once and project all observation input trees from the resulting
-/// forest. Pins are retained as equalities in every exported relation.
+/// forest. Pinned inputs retain their logical width as Isla literals.
 pub fn infer(
     machine: &[u8],
     layout: Option<&str>,
@@ -322,68 +302,31 @@ pub fn analyze(
     limits: &Limits,
     pins: &BTreeMap<String, u64>,
 ) -> Result<(SourceGraph, Forest), String> {
-    let ((graph, mut forest), bindings) = execute(
-        machine,
-        layout,
-        binding,
-        limits,
-        pins,
-        |engine, frame, checkpoint| expand(engine, frame, checkpoint, pins),
-    )?;
-    bind_pins(&mut forest.entry.relation, &bindings);
-    for migration in &mut forest.migrations {
-        bind_pins(&mut migration.output.relation, &bindings);
-    }
-    for event in &mut forest.occurrences {
-        bind_pins(&mut event.prefix.relation, &bindings);
-        for key in &mut event.helper_keys {
-            bind_pins(&mut key.prefix.relation, &bindings);
-        }
-    }
-    Ok((graph, forest))
-}
-
-impl Engine<'_, '_> {
-    fn snapshot(
-        &self,
-        frame: &Frame,
-        solver: &Solver<B129>,
-        origins: &Origins,
-    ) -> Result<Snapshot, String> {
-        let shared = self.shared;
-        let Value::Vector(bytes) = field(shared, frame, "xdp_stack")? else {
-            return Err("missing RV32 stack".into());
-        };
-        let stack = bytes
-            .iter()
-            .enumerate()
-            .filter(|(_, byte)| as_u64(byte) != Some(0))
-            .map(|(i, byte)| Ok((i, value_expr(byte)?)))
-            .collect::<Result<_, String>>()?;
-        let registers = registers(shared, frame)?;
-        Ok(Snapshot {
-            relation: relation::capture(shared, solver, self.inputs, &registers)?,
-            native: NativeScope::capture(solver, origins, registers)?,
-            state: self.packet.capture(frame)?,
-            dirty_gprs: dirty_gprs(shared, frame)?,
-            stack,
-            dirty_stack_top: value_expr(field(shared, frame, "rv32_dirty_stack_top")?)?,
-        })
-    }
-
-    fn at_checkpoint(
-        &self,
-        frame: &Frame,
-        checkpoint: &Checkpoint<B129>,
-        origins: &Origins,
-    ) -> Result<Snapshot, String> {
-        let ctx = smt::Context::new(smt::Config::new());
-        self.snapshot(
-            frame,
-            &Solver::from_checkpoint(&ctx, checkpoint.clone()),
-            origins,
+    let image = load(machine, layout, binding, limits)?;
+    std::panic::catch_unwind(|| {
+        with_initial(
+            IR,
+            &image,
+            binding,
+            limits,
+            Some(pins),
+            InitialMode::UpstreamVector,
+            |shared, inputs, _, _, state| {
+                let checkpoint =
+                    entry_constraints(shared, &state.frame, state.checkpoint().clone(), limits)?;
+                let checkpoint = checkpoint::entry(shared, inputs, &state.frame, checkpoint);
+                let engine = Engine {
+                    shared,
+                    inputs,
+                    image: &image,
+                    limits,
+                };
+                expand(&engine, state.frame, checkpoint, pins)
+            },
         )
-    }
+        .map(|(forest, _)| forest)
+    })
+    .map_err(panic_detail)?
 }
 
 fn expand<'ir>(
@@ -394,7 +337,10 @@ fn expand<'ir>(
 ) -> Result<(SourceGraph, Forest), String> {
     let graph = SourceGraph::build(engine.image);
     let mut forest = Forest {
-        entry: engine.at_checkpoint(&frame, &checkpoint, &Origins::entry(engine, pins))?,
+        entry: NativeScope::entry(engine, pins, checkpoint)?,
+        gprs: (1..=31)
+            .map(|i| Ok((name(engine.shared, &format!("x{i}"))?, i)))
+            .collect::<Result<_, String>>()?,
         arrivals: vec![Arrival {
             pc: graph.entry,
             history: 0,
@@ -408,15 +354,10 @@ fn expand<'ir>(
         machine_steps: 0,
     };
     let mut histories = BTreeMap::new();
-    let mut ready = vec![(0, frame, checkpoint, 0, None)];
-    while let Some((from, mut frame, checkpoint, depth, previous)) = ready.pop() {
+    let mut ready = vec![(0, frame, 0, None)];
+    while let Some((from, mut frame, depth, previous)) = ready.pop() {
         let pc = forest.arrivals[from].pc;
-        let incoming = forest
-            .input(from)
-            .ok_or("missing RV32 arrival")?
-            .native
-            .origins
-            .clone();
+        let incoming = forest.input(from).ok_or("missing RV32 arrival")?.clone();
         let stop = |reason: String| Exit::Stop(Outcome::Unresolved { pc, reason });
         let mut results = Vec::new();
         let issue = match engine.fetch(pc, depth) {
@@ -430,15 +371,7 @@ fn expand<'ir>(
                     insn.file_offset,
                     &incoming,
                 );
-                results = engine.step(
-                    pc,
-                    insn,
-                    &mut frame,
-                    checkpoint.clone(),
-                    |before, solver, prefix, ids| {
-                        recorder.capture(engine, before, solver, prefix, ids)
-                    },
-                )?;
+                results = recorder.step(engine, pc, insn, &mut frame)?;
                 results.is_empty().then_some("no feasible Sail successor")
             }
         };
@@ -446,9 +379,8 @@ fn expand<'ir>(
             forest.record(Migration {
                 from,
                 step: None,
-                attempt: None,
                 observations: vec![],
-                output: engine.at_checkpoint(&frame, &checkpoint, &incoming)?,
+                output: incoming.unchanged(),
                 exit: stop(detail.into()),
             });
             continue;
@@ -460,51 +392,16 @@ fn expand<'ir>(
             > engine.limits.max_paths;
         for NativeStep {
             result,
-            checkpoint,
-            attempt,
-            events: Captured {
-                ids: events,
-                origins,
-            },
+            output,
+            events,
         } in results
         {
-            let (step, output, exit) = match result {
-                Err(reason) => (
-                    None,
-                    engine.at_checkpoint(&frame, &checkpoint, &origins)?,
-                    stop(reason),
-                ),
+            let (step, exit) = match result {
+                Err(reason) => (None, stop(reason)),
                 Ok((next, step, outcome)) => {
-                    // Check coverage against the independent completed-step
-                    // projection. Never reconstruct missing events at its later cutoff.
-                    let observed = events.iter().map(|&id| &forest.occurrences[id].event.kind);
-                    let expected = step.observations.iter().map(|event| &event.kind);
-                    let outcome = if observed.eq(expected) {
-                        outcome
-                    } else {
-                        Some(Outcome::Unresolved {
-                            pc,
-                            reason: "RV32 observation markers disagree with completed step".into(),
-                        })
-                    };
-                    let output = engine.at_checkpoint(&next, &checkpoint, &origins)?;
-                    let Value::Bool(redirected) = *field(engine.shared, &next, "rv32_redirected")?
-                    else {
-                        return Err("symbolic RV32 redirect".into());
-                    };
-                    let step = Transition {
-                        pc: step.pc,
-                        next_pc: step.next_pc,
-                        redirected,
-                        guards: step.guards,
-                        registers: step.registers,
-                        access: step.access,
-                    };
                     let exit = if let Some(outcome) = outcome {
                         Exit::Stop(outcome)
-                    } else {
-                        let target = as_u64(field(engine.shared, &next, "xdp_pc")?)
-                            .ok_or("symbolic successor PC")?;
+                    } else if let Some(target) = as_u64(field(engine.shared, &next, "xdp_pc")?) {
                         if exhausted {
                             Exit::Stop(Outcome::Unresolved {
                                 pc: target,
@@ -512,7 +409,8 @@ fn expand<'ir>(
                             })
                         } else {
                             let arrival = forest.arrivals.len();
-                            let direction = (forest.arrivals[from].history, redirected, target);
+                            let direction =
+                                (forest.arrivals[from].history, step.redirected, target);
                             let history = *histories.entry(direction).or_insert(arrival);
                             forest.arrivals.push(Arrival {
                                 pc: target,
@@ -523,20 +421,20 @@ fn expand<'ir>(
                             ready.push((
                                 arrival,
                                 next,
-                                checkpoint,
                                 depth + 1,
                                 events.last().copied().or(previous),
                             ));
                             Exit::Next(arrival)
                         }
+                    } else {
+                        stop("symbolic successor PC".into())
                     };
-                    (Some(step), output, exit)
+                    (Some(step), exit)
                 }
             };
             forest.record(Migration {
                 from,
                 step,
-                attempt,
                 observations: events,
                 output,
                 exit,
@@ -559,13 +457,18 @@ impl Forest {
     }
 }
 
+struct NativeStep<'ir> {
+    result: Result<(Frame<'ir>, Transition, Option<Outcome>), String>,
+    output: NativeScope,
+    events: Vec<ObservationRef>,
+}
+
 type Choices = Vec<(u32, u32)>;
-type MarkerPosition = (usize, Choices);
 
 #[derive(Default)]
 struct Captured {
     ids: Vec<ObservationRef>,
-    origins: Origins,
+    declarations: HashMap<Sym, ScopeId>,
 }
 
 /// Local to one expansion. A fork after a marker repeats the same trace
@@ -575,16 +478,27 @@ struct Recorder<'a> {
     arrival: ArrivalId,
     previous: Option<ObservationRef>,
     offset: u64,
-    seen: BTreeMap<MarkerPosition, Option<ObservationRef>>,
-    incoming: &'a Origins,
+    seen: BTreeMap<(usize, Choices), Option<ObservationRef>>,
+    incoming: &'a NativeScope,
     scopes: BTreeMap<Choices, ScopeId>,
 }
 
 enum Marker<'a> {
     Request(&'a Value),
     Key(&'a Value),
-    Event(crate::whole_model::NativeObservation),
-    Load,
+    Event(NativeObservation, usize),
+    Load(&'a Value),
+}
+
+impl Marker<'_> {
+    // Lookup's key operation occupies a slot even when it is private.
+    fn ordinal(&self) -> usize {
+        match self {
+            Self::Load(_) | Self::Request(_) => 0,
+            Self::Key(_) => 1,
+            Self::Event(_, ordinal) => *ordinal,
+        }
+    }
 }
 
 impl<'a> Recorder<'a> {
@@ -593,7 +507,7 @@ impl<'a> Recorder<'a> {
         arrival: ArrivalId,
         previous: Option<ObservationRef>,
         offset: u64,
-        incoming: &'a Origins,
+        incoming: &'a NativeScope,
     ) -> Self {
         Self {
             occurrences,
@@ -615,23 +529,97 @@ impl<'a> Recorder<'a> {
         Ok(id)
     }
 
-    fn capture<'ir>(
+    fn step<'ir>(
         &mut self,
         engine: &Engine<'_, 'ir>,
-        before: &Frame<'ir>,
-        solver: &Solver<B129>,
-        prefix: usize,
+        pc: u64,
+        insn: &crate::whole_model::image::Instruction,
+        frame: &mut Frame<'ir>,
+    ) -> Result<Vec<NativeStep<'ir>>, String> {
+        let shared = engine.shared;
+        if !engine.image.zero_helper_calls.is_empty() {
+            for (id, at) in [
+                ("rv32_zero_helper_site", pc),
+                ("rv32_zero_helper_upper", pc + 4),
+            ] {
+                frame.regs_mut().assign(
+                    name(shared, id)?,
+                    Value::Bool(engine.image.zero_helper_calls.contains(&at)),
+                    shared,
+                );
+            }
+        }
+        let results = collect_model(
+            shared,
+            frame,
+            &TaskState::new(),
+            self.incoming.checkpoint().clone(),
+            "xdp_step",
+            &[bv(1, 8), bv(insn.word, 64), bv(insn.extra, 64)],
+            |result, solver| {
+                let result = match solver.check_sat(SourceLoc::unknown()) {
+                    SmtResult::Unsat => return Ok(None),
+                    SmtResult::Unknown => Err("Isla solver returned unknown".into()),
+                    SmtResult::Sat => result,
+                };
+                let next = solver.fresh();
+                let raw = smt::checkpoint(solver);
+                let mut trace = raw.trace().as_ref().ok_or("missing Isla trace")?.to_vec();
+                trace.truncate(
+                    trace
+                        .len()
+                        .checked_sub(self.incoming.len)
+                        .ok_or("short Isla trace")?,
+                );
+                let mut captured = Captured::default();
+                let markers = self.capture(engine, frame, &trace, next, &mut captured);
+                let result = (|| {
+                    markers?;
+                    let (ret, state) = result?;
+                    if let Some((value, loc)) = state.get_exception() {
+                        return Err(format!(
+                            "Sail exception at {loc}: {}",
+                            value.to_string(shared)
+                        ));
+                    }
+                    if !matches!(ret, Value::Unit) {
+                        return Err("xdp_step did not return unit".into());
+                    }
+                    let (step, outcome) =
+                        engine.completed(&state, solver, pc, &captured.ids, self.occurrences)?;
+                    Ok((state, step, outcome))
+                })();
+                let ctx = smt::Context::new(smt::Config::new());
+                let mut reduced = Solver::from_checkpoint(&ctx, self.incoming.checkpoint().clone());
+                let successor = result.as_ref().ok().map(|(state, ..)| state);
+                checkpoint::append(shared, &mut reduced, trace, successor, engine.inputs, next);
+                let output = self.incoming.extend(&mut reduced, &captured.declarations)?;
+                Ok::<_, String>(Some(NativeStep {
+                    result,
+                    output,
+                    events: captured.ids,
+                }))
+            },
+        )?;
+        results.into_iter().filter_map(Result::transpose).collect()
+    }
+
+    fn capture(
+        &mut self,
+        engine: &Engine,
+        before: &Frame,
+        trace: &[&Event<B129>],
+        next: Sym,
         captured: &mut Captured,
     ) -> Result<(), String> {
-        captured.origins.clone_from(self.incoming);
         let shared = engine.shared;
-        let trace = solver.trace().to_vec();
-        let n = trace.len().checked_sub(prefix).ok_or("short Isla trace")?;
         let mut choices = Vec::new();
         let mut scope = self.scope(&choices)?;
         let mut load = false;
         let mut cleared = false;
-        for i in (0..n).rev() {
+        let mut dirty_read = false;
+        let mut helper = false;
+        for i in (0..trace.len()).rev() {
             let (id, value) = match trace[i] {
                 Event::Fork(fork, _, arm, _) => {
                     choices.push((*fork, *arm));
@@ -639,25 +627,36 @@ impl<'a> Recorder<'a> {
                     continue;
                 }
                 Event::Smt(def, ..) => {
-                    captured.origins.observe(scope, def);
+                    if let Some(sym) = native::binding(def) {
+                        captured.declarations.insert(sym, scope);
+                    }
                     continue;
                 }
                 Event::WriteReg(id, _, value) => (*id, value),
                 _ => continue,
             };
             let marker = match shared.symtab.to_str(id) {
-                "zxdp_helper_site" => Marker::Request(value),
+                // The dispatcher rejects a dirty read after try_step. Its
+                // provisional accesses are already invalid at their markers.
+                "zrv32_dirty_read" => {
+                    let Value::Bool(dirty) = value else {
+                        return Err("symbolic RV32 read validity".into());
+                    };
+                    dirty_read = *dirty;
+                    continue;
+                }
+                _ if dirty_read => continue,
+                "zxdp_helper_site" => {
+                    helper = true;
+                    Marker::Request(value)
+                }
                 "zxdp_helper_key" => Marker::Key(value),
                 "zxdp_event" | "zxdp_event2" => {
-                    let Value::Struct(fields) = value else {
-                        return Err("invalid Sail observation".into());
-                    };
-                    let code = fields.get(&name(shared, "kind")?).and_then(as_u64);
-                    match code {
+                    match event_code(shared, value)? {
                         // The late helper acknowledgement is already represented
                         // by the earlier request, even on a rejected lookup.
-                        Some(0 | 6) => continue,
-                        Some(5) => {
+                        0 | 6 => continue,
+                        5 => {
                             load = false;
                             continue;
                         }
@@ -668,7 +667,12 @@ impl<'a> Recorder<'a> {
                     };
                     // A keyed map read or fault already has its own marker.
                     load = false;
-                    Marker::Event(event)
+                    let ordinal = match event.kind {
+                        "map_lookup" => 2,
+                        _ if helper => 1,
+                        _ => 0,
+                    };
+                    Marker::Event(event, ordinal)
                 }
                 "zrv32_request_kind_reg" => {
                     let Value::Enum(kind) = value else {
@@ -688,15 +692,15 @@ impl<'a> Recorder<'a> {
                         continue;
                     }
                     load = false;
-                    Marker::Load
+                    Marker::Load(value)
                 }
                 _ => continue,
             };
-            let key = (n - i, choices.clone());
+            let key = (marker.ordinal(), choices.clone());
             let reference = if let Some(&id) = self.seen.get(&key) {
                 id
             } else {
-                let id = self.record(engine, before, &trace[i..], n - i, marker, captured)?;
+                let id = self.record(engine, before, &trace[i..], next, marker, captured)?;
                 self.seen.insert(key, id);
                 id
             };
@@ -705,127 +709,126 @@ impl<'a> Recorder<'a> {
         Ok(())
     }
 
-    fn record<'ir>(
+    fn record(
         &mut self,
-        engine: &Engine<'_, 'ir>,
-        before: &Frame<'ir>,
+        engine: &Engine,
+        before: &Frame,
         trace: &[&Event<B129>],
-        count: usize,
+        next: Sym,
         marker: Marker<'_>,
         captured: &Captured,
     ) -> Result<Option<ObservationRef>, String> {
-        let ids = &captured.ids;
-        // Isla records each whole register value on assignment. Reconstruct
-        // only writes through this marker, including memory vectors. Never
-        // read the returning frame or consult the rest of this step's solver.
         let shared = engine.shared;
-        let mut at = isla_lib::executor::unfreeze_frame(&isla_lib::executor::freeze_frame(before));
-        for event in trace[..count].iter().rev() {
-            if let Event::WriteReg(id, _, value) = event {
-                at.regs_mut().assign(*id, value.clone(), shared);
-            }
-        }
+        // Resolve only request registers written through this marker. A
+        // persisting site from a previous instruction is never a new call.
+        let get = |id: &str| {
+            let register = name(shared, id)?;
+            trace
+                .iter()
+                .find_map(|event| match event {
+                    Event::WriteReg(r, _, value) if *r == register => Some(value),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("missing RV32 write to {id}"))
+        };
         let ctx = smt::Context::new(smt::Config::new());
-        let mut solver = Solver::new(&ctx);
-        for event in checkpoint::live_events(shared, engine.inputs, &at, trace.to_vec())
-            .into_iter()
-            .rev()
-        {
-            if matches!(event, Event::Smt(..)) {
-                solver.add_event(event.clone());
-            }
-        }
-
-        // A later result can itself be unresolved. Only promote the
-        // marker to a confirmed occurrence if its own prefix is feasible.
+        let mut solver = Solver::from_checkpoint(&ctx, self.incoming.checkpoint().clone());
+        checkpoint::append(
+            shared,
+            &mut solver,
+            trace.to_vec(),
+            None,
+            engine.inputs,
+            next,
+        );
         if solver.check_sat(SourceLoc::unknown()) != SmtResult::Sat {
             return Err("unconfirmed RV32 observation prefix".into());
         }
-        let mut prefix = engine.snapshot(&at, &solver, &captured.origins)?;
-        let mut helper = None;
-        let mut access = None;
-        let (event, native_fields) = match marker {
+        let id = self.occurrences.len();
+        let previous = captured.ids.last().copied();
+        let mut key_prefix = None;
+        let ordinal = marker.ordinal();
+        let (event, access) = match marker {
             Marker::Request(site) => {
-                let snapshot = helper::snapshot_value(shared, before, site, self.offset)?;
                 let Value::Struct(site) = site else {
                     return Err("missing RV32 helper site".into());
                 };
-                let id = site
+                let helper = site
                     .get(&name(shared, "id")?)
                     .ok_or("missing RV32 helper id")?;
-                let event = Observation {
-                    pc: self.offset,
-                    kind: "helper_call".into(),
-                    fields: BTreeMap::from([("helper_id".into(), value_expr(id)?)]),
-                };
-                let fields = BTreeMap::from([("helper_id".into(), id.clone())]);
-                helper = Some(snapshot);
-                (event, fields)
+                (
+                    NativeObservation {
+                        file_offset: self.offset,
+                        kind: "helper_call",
+                        fields: BTreeMap::from([("helper_id".into(), helper.clone())]),
+                    },
+                    None,
+                )
             }
             Marker::Key(value) => {
-                let key = value_expr(value)?;
-                let map_id = field(shared, &at, "xdp_map_id")?;
-                let read = memory::lookup_key(shared, &at, &mut solver, &key)?;
-                let request = *ids.last().ok_or("RV32 key without request")?;
-                let public = read.observation(self.offset);
-                let public = public
-                    .map(|event| {
-                        prefix
-                            .native
-                            .read(shared, &at, &read, Some(value))
-                            .map(|fields| (event, fields))
-                    })
-                    .transpose()?;
-                let reference = public.as_ref().map(|_| self.occurrences.len());
-                self.occurrences[request].helper_keys.push(HelperKey {
-                    read: reference,
-                    native_fields: BTreeMap::from([
-                        ("map_id".into(), map_id.clone()),
+                let call = previous
+                    .filter(|&id| self.occurrences[id].event.kind == "helper_call")
+                    .ok_or("RV32 key without request")?;
+                let access = Arc::new(memory::lookup_key(
+                    shared,
+                    before,
+                    &mut solver,
+                    get("xdp_helper_site")?,
+                )?);
+                let read = access.read_kind().map(|_| id);
+                let data = match (read, as_u64(value)) {
+                    (Some(_), Some(key)) => bv(key, 64),
+                    (Some(_), None) => Value::Symbolic(solver.define_const(
+                        Exp::ZeroExtend(32, Box::new(value_smt(value)?)),
+                        SourceLoc::unknown(),
+                    )),
+                    (None, _) => value.clone(),
+                };
+                let event = access.read(shared, before, &mut solver, self.offset, &data)?;
+                let prefix = self.incoming.extend(&mut solver, &captured.declarations)?;
+                key_prefix = Some(prefix.clone());
+                self.occurrences[call].helper_keys.push(HelperKey {
+                    read,
+                    prefix,
+                    access: access.clone(),
+                    fields: BTreeMap::from([
+                        (
+                            "map_id".into(),
+                            field(shared, before, "xdp_map_id")?.clone(),
+                        ),
                         ("key".into(), value.clone()),
                     ]),
-                    map_id: value_expr(map_id)?,
-                    key,
-                    access: read.clone(),
-                    prefix: engine.snapshot(&at, &solver, &captured.origins)?,
                 });
-                let Some(projection) = public else {
+                let Some(event) = event else { return Ok(None) };
+                (event, Some(access))
+            }
+            Marker::Load(value) => {
+                let read = memory::request(shared, before, &mut solver, get, None)?
+                    .ok_or("missing RV32 load")?;
+                let Some(event) = read.read(shared, before, &mut solver, self.offset, value)?
+                else {
                     return Ok(None);
                 };
-                access = Some(read);
-                projection
+                (event, Some(Arc::new(read)))
             }
-            Marker::Load => {
-                let read = memory::request(shared, &at, &mut solver, &[])?.ok_or("missing load")?;
-                let Some(event) = read.observation(self.offset) else {
-                    return Ok(None);
-                };
-                let fields = prefix.native.read(shared, &at, &read, None)?;
-                access = Some(read);
-                (event, fields)
-            }
-            Marker::Event(native) => {
-                let event = native.render()?;
-                access = memory::request(shared, &at, &mut solver, std::slice::from_ref(&event))?;
-                if event.kind == "map_read"
-                    && let Some(read) = &mut access
-                {
-                    // The data register receives this value after xdp_access returns.
-                    read.value = event.fields["value"].clone();
-                }
-                (event, native.fields)
+            Marker::Event(event, _) => {
+                let access = memory::request(shared, before, &mut solver, get, Some(event.kind))?
+                    .map(Arc::new);
+                (event, access)
             }
         };
-        let id = self.occurrences.len();
+        let prefix = match key_prefix {
+            Some(scope) => scope,
+            None => self.incoming.extend(&mut solver, &captured.declarations)?,
+        };
         self.occurrences.push(Occurrence {
             arrival: self.arrival,
-            ordinal: ids.len(),
+            ordinal,
             event,
-            native_fields,
             prefix,
             access,
-            helper,
             helper_keys: Vec::new(),
-            previous: ids.last().copied().or(self.previous),
+            previous: previous.or(self.previous),
         });
         Ok(Some(id))
     }
@@ -833,12 +836,12 @@ impl<'a> Recorder<'a> {
 
 /// Candidate writers in newest-first order. In the read's own SMT scope,
 /// the first matching guard supplies this byte. Entry applies if none match.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq)]
 pub enum ByteSource {
     Write {
         migration: MigrationId,
         byte: u8,
-        matches: String,
+        matches: Exp<Sym>,
     },
     Entry,
 }
@@ -879,7 +882,12 @@ impl Forest {
         }
         // Bind physical addresses within this one immutable layout. This
         // also distinguishes slots with identical map-relative offsets.
-        let address = |access: &Access, i: u8| format!("(bvadd {} (_ bv{i} 64))", access.address);
+        let address = |access: &Access, i: u8| {
+            Some(Exp::Bvadd(
+                Box::new(value_smt(&access.address).ok()?),
+                Box::new(bits64(i.into(), 64)),
+            ))
+        };
         let mut sources = Vec::new();
         while let Some(id) = self.arrivals.get(at)?.predecessor {
             let migration = self.migrations.get(id)?;
@@ -895,7 +903,7 @@ impl Forest {
                     sources.push(ByteSource::Write {
                         migration: id,
                         byte,
-                        matches: "true".into(),
+                        matches: Exp::Bool(true),
                     });
                     return Some(sources);
                 }
@@ -905,7 +913,7 @@ impl Forest {
                 sources.push(ByteSource::Write {
                     migration: id,
                     byte: i,
-                    matches: format!("(= {} {})", address(read, byte), address(write, i)),
+                    matches: Exp::Eq(Box::new(address(read, byte)?), Box::new(address(write, i)?)),
                 });
             }
         }

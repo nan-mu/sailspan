@@ -1,17 +1,15 @@
-//! In-process handles for consumers of the Isla relation. The serialized
-//! view remains the self-contained SMT-LIB relation on each snapshot.
+//! Borrow the events in Isla's persistent checkpoint. Only the declaration
+//! identities introduced by this instruction need a separate index.
 use super::*;
 use isla_lib::smt::Sym;
 use std::{
     collections::HashMap,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    fmt,
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
-/// Process-local identity. Namespace a native variable by the pair
-/// (`symbol_scope(sym)`, `sym`), including when combining different forests.
+/// A native symbol is identified by (symbol_scope(sym), sym). Siblings
+/// inherit declaration identities only as far as their last common fork.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ScopeId(usize);
 
@@ -24,7 +22,7 @@ impl ScopeId {
     }
 }
 
-fn binding(def: &Def) -> Option<Sym> {
+pub(super) fn binding(def: &Def) -> Option<Sym> {
     match def {
         Def::DeclareConst(sym, _) | Def::DeclareFun(sym, ..) | Def::DefineConst(sym, _) => {
             Some(*sym)
@@ -33,15 +31,80 @@ fn binding(def: &Def) -> Option<Sym> {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub(super) struct Origins {
-    original: Arc<BTreeMap<String, Value>>,
-    symbols: HashMap<Sym, ScopeId>,
+struct Origins {
+    parent: Option<Arc<Origins>>,
+    local: HashMap<Sym, ScopeId>,
 }
 
-impl Origins {
-    pub(super) fn entry(engine: &Engine, pins: &BTreeMap<String, u64>) -> Self {
-        let original = crate::whole_model::inputs(engine.limits)
+#[derive(Clone)]
+pub struct NativeScope {
+    checkpoint: Checkpoint<B129>,
+    inputs: Arc<BTreeMap<String, Value>>,
+    origins: Arc<Origins>,
+    pub(super) len: usize,
+    inherited: usize,
+}
+
+impl fmt::Debug for NativeScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NativeScope")
+            .field("events", &self.len)
+            .field("inherited", &self.inherited)
+            .finish_non_exhaustive()
+    }
+}
+
+impl NativeScope {
+    pub fn checkpoint(&self) -> &Checkpoint<B129> {
+        &self.checkpoint
+    }
+
+    /// Chronological, including the shared prefix.
+    pub fn events(&self) -> impl DoubleEndedIterator<Item = &Event<B129>> {
+        self.checkpoint
+            .trace()
+            .iter()
+            .flat_map(|t| t.to_vec().into_iter().rev())
+    }
+
+    /// Only this instruction, through this cutoff. Architectural GPR accesses
+    /// are delimited by Sail's try_step callbacks during capture.
+    pub fn local_events(&self) -> impl Iterator<Item = &Event<B129>> {
+        self.events().skip(self.inherited)
+    }
+
+    pub fn definitions(&self) -> impl Iterator<Item = &Def> {
+        self.events().filter_map(|event| match event {
+            Event::Smt(def, ..) => Some(def),
+            _ => None,
+        })
+    }
+
+    pub fn inputs(&self) -> &BTreeMap<String, Value> {
+        &self.inputs
+    }
+
+    pub fn symbol_scope(&self, sym: Sym) -> Option<ScopeId> {
+        let mut at = &self.origins;
+        loop {
+            if let Some(&id) = at.local.get(&sym) {
+                return Some(id);
+            }
+            at = at.parent.as_ref()?;
+        }
+    }
+
+    pub(super) fn unchanged(mut self) -> Self {
+        self.inherited = self.len;
+        self
+    }
+
+    pub(super) fn entry(
+        engine: &Engine,
+        pins: &BTreeMap<String, u64>,
+        checkpoint: Checkpoint<B129>,
+    ) -> Result<Self, String> {
+        let inputs = crate::whole_model::inputs(engine.limits)
             .into_iter()
             .map(|input| {
                 let value = match pins.get(&input.name) {
@@ -51,167 +114,56 @@ impl Origins {
                 (input.name, value)
             })
             .collect();
-        Self {
-            original: Arc::new(original),
-            symbols: HashMap::new(),
-        }
+        Self::capture(checkpoint, Arc::new(inputs), None, &HashMap::new())
     }
 
-    pub(super) fn observe(&mut self, scope: ScopeId, def: &Def) {
-        if let Some(sym) = binding(def) {
-            self.symbols.insert(sym, scope);
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct NativeScope {
-    id: ScopeId,
-    defs: Vec<Def>,
-    prefix: usize,
-    pub(super) origins: Origins,
-    registers: BTreeMap<String, Value>,
-}
-
-impl NativeScope {
-    /// Identity of this cutoff. Use `symbol_scope` for declaration identity.
-    pub fn id(&self) -> ScopeId {
-        self.id
-    }
-
-    /// Ordered Isla declarations, definitions and assertions, followed only
-    /// by local definitions for derived observation fields, if needed.
-    pub fn definitions(&self) -> &[Def] {
-        &self.defs
-    }
-
-    /// The compact solver prefix alone, without projection definitions.
-    pub fn prefix_definitions(&self) -> &[Def] {
-        &self.defs[..self.prefix]
-    }
-
-    /// Pinned inputs are literal values of their logical bit width.
-    pub fn inputs(&self) -> &BTreeMap<String, Value> {
-        &self.origins.original
-    }
-
-    pub fn registers(&self) -> &BTreeMap<String, Value> {
-        &self.registers
-    }
-
-    /// Siblings inherit the same identities through their last common
-    /// declaration. A private declaration never inherits by number alone.
-    pub fn symbol_scope(&self, sym: Sym) -> Option<ScopeId> {
-        self.origins.symbols.get(&sym).copied()
-    }
-
-    pub(super) fn capture(
-        solver: &Solver<B129>,
-        source: &Origins,
-        registers: BTreeMap<String, Value>,
+    pub(super) fn extend(
+        &self,
+        solver: &mut Solver<B129>,
+        declarations: &HashMap<Sym, ScopeId>,
     ) -> Result<Self, String> {
-        let id = ScopeId::fresh()?;
-        let mut origins = Origins {
-            original: source.original.clone(),
-            symbols: HashMap::new(),
-        };
-        let mut defs = Vec::new();
-        for event in solver.trace().to_vec().into_iter().rev() {
-            if let Event::Smt(def, ..) = event {
-                if let Some(sym) = binding(def) {
-                    origins
-                        .symbols
-                        .insert(sym, source.symbols.get(&sym).copied().unwrap_or(id));
-                }
-                defs.push(def.clone());
-            }
-        }
+        Self::capture(
+            smt::checkpoint(solver),
+            self.inputs.clone(),
+            Some(self),
+            declarations,
+        )
+    }
+
+    fn capture(
+        checkpoint: Checkpoint<B129>,
+        inputs: Arc<BTreeMap<String, Value>>,
+        parent: Option<&Self>,
+        declarations: &HashMap<Sym, ScopeId>,
+    ) -> Result<Self, String> {
+        // Entry symbols and definitions local to a read projection have
+        // no occurrence in the instruction's fork trace.
+        let here = ScopeId::fresh()?;
+        let inherited = parent.map_or(0, |p| p.len);
+        let events = checkpoint
+            .trace()
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.to_vec());
+        let len = events.len();
+        let local = events[..len - inherited]
+            .iter()
+            .filter_map(|event| {
+                let Event::Smt(def, ..) = event else {
+                    return None;
+                };
+                let sym = binding(def)?;
+                Some((sym, declarations.get(&sym).copied().unwrap_or(here)))
+            })
+            .collect();
         Ok(Self {
-            id,
-            prefix: defs.len(),
-            defs,
-            origins,
-            registers,
+            checkpoint,
+            inputs,
+            origins: Arc::new(Origins {
+                parent: parent.map(|p| p.origins.clone()),
+                local,
+            }),
+            inherited,
+            len,
         })
-    }
-
-    // The public read projection can contain an expression (for example
-    // address minus packet base). Give it a value in this view only. This
-    // never allocates in the executor's solver or the successor checkpoint.
-    fn project(&mut self, expression: Exp<Sym>) -> Result<Value, String> {
-        let sym = (0..=u32::MAX)
-            .map(Sym::from_u32)
-            .find(|id| !self.origins.symbols.contains_key(id))
-            .ok_or("no free RV32 projection symbol")?;
-        self.origins.symbols.insert(sym, self.id);
-        self.defs.push(Def::DefineConst(sym, expression));
-        Ok(Value::Symbolic(sym))
-    }
-
-    pub(super) fn read(
-        &mut self,
-        shared: &State,
-        frame: &Frame,
-        read: &Access,
-        key: Option<&Value>,
-    ) -> Result<BTreeMap<String, Value>, String> {
-        let get = |id| field(shared, frame, id);
-        let base = match read.object {
-            Object::Context => get("xdp_ctx_base")?,
-            Object::Packet => get("xdp_packet_base")?,
-            Object::ReadOnly => get("xdp_rodata_base")?,
-            Object::Stack | Object::MapValue => return Err("unexpected unkeyed public load".into()),
-        };
-        let (address, value) = if let Some(key) = key {
-            let Value::Struct(site) = get("xdp_helper_site")? else {
-                return Err("missing RV32 helper snapshot".into());
-            };
-            let Some(Value::Vector(args)) = site.get(&name(shared, "args")?) else {
-                return Err("missing RV32 helper arguments".into());
-            };
-            let address = args.get(1).ok_or("missing RV32 key pointer")?;
-            let value = match as_u64(key) {
-                Some(key) => bv(key, 64),
-                None => self.project(Exp::ZeroExtend(32, Box::new(relation::value_smt(key)?)))?,
-            };
-            (address, value)
-        } else {
-            (
-                get("rv32_request_address")?,
-                get("rv32_request_data")?.clone(),
-            )
-        };
-        let offset = match (as_u64(address), as_u64(base)) {
-            (Some(addr), Some(base)) => bv(addr.wrapping_sub(base), 64),
-            _ => self.project(Exp::Bvsub(
-                Box::new(relation::value_smt(address)?),
-                Box::new(relation::value_smt(base)?),
-            ))?,
-        };
-        Ok(BTreeMap::from([
-            ("value".into(), value),
-            ("width".into(), bv(read.bytes.into(), 8)),
-            ("offset".into(), offset),
-        ]))
-    }
-}
-
-impl Snapshot {
-    pub fn native(&self) -> &NativeScope {
-        &self.native
-    }
-}
-
-impl Occurrence {
-    /// Interpret these values with `self.prefix.native().definitions()`.
-    pub fn native_fields(&self) -> &BTreeMap<String, Value> {
-        &self.native_fields
-    }
-}
-
-impl HelperKey {
-    /// Map id and key, in the successful key-read scope.
-    pub fn native_fields(&self) -> &BTreeMap<String, Value> {
-        &self.native_fields
     }
 }
