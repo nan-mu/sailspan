@@ -12,9 +12,11 @@
 
 mod compare;
 mod families;
+mod locations;
 mod native;
 mod proof;
 mod solver;
+mod synchronization;
 
 use std::collections::BTreeMap;
 
@@ -85,7 +87,10 @@ pub type FirstLocation = BTreeMap<&'static str, u64>;
 #[derive(Debug, Serialize)]
 pub struct TreeResult {
     pub site: ObservationKey,
-    pub family: &'static str,
+    pub resource: &'static str,
+    /// Local to the joint report. Unavailable before both directories and
+    /// symbolic prefixes have been checked.
+    pub family: Option<usize>,
     pub leaves: usize,
     pub cases: usize,
     /// Forest-local prefixes still relevant to this row. Zero leaves and
@@ -191,8 +196,23 @@ pub struct Witness {
     pub right: Vec<Observation>,
 }
 
+/// A connected component of both observation directories. The boundary
+/// positions describe sets of completed visits, independently of whether
+/// the actual changes of order can be justified.
+#[derive(Debug, Serialize)]
+pub struct Family {
+    pub left_trees: usize,
+    pub right_trees: usize,
+    /// Depths in the projected word, clamped at its actual length.
+    /// Empty unless the entire component has mutually unique partners.
+    pub cuts: Vec<usize>,
+    /// Pairs of different trees separated by a proved cut on every visit.
+    pub separated_pairs: usize,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Report {
+    pub families: Vec<Family>,
     /// Reversed pairs whose order is immaterial under the checked contract.
     pub exchanges: Vec<Exchange>,
     pub criterion: &'static str,

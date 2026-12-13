@@ -230,6 +230,10 @@ impl CaseProof {
         })
     }
 
+    pub fn predecessors(&self) -> impl Iterator<Item = (Site, usize)> + '_ {
+        self.prior.iter().map(|(&site, &visits)| (site, visits))
+    }
+
     pub fn before(&self, site: Site) -> usize {
         self.prior.get(&site).copied().unwrap_or(0)
     }

@@ -74,6 +74,9 @@ fn a_fresh_comparison_checks_presence_and_binds_the_files() {
         ("/right/layout_sha256", json!("fake")),
         ("/right/binding/ctx_base", json!(0)),
         ("/result/left/counts/total", json!(123)),
+        ("/result/left/trees/0/family", json!(9876)),
+        ("/result/families/0/cuts", json!([9999])),
+        ("/result/families/0/separated_pairs", json!(9999)),
         ("/result/witnesses/0/first_divergence", json!(9)),
         ("/result/witnesses/0/right/0/fields/offset", json!(8)),
         ("/result/witnesses", json!([])),
@@ -94,6 +97,9 @@ fn a_fresh_comparison_checks_presence_and_binds_the_files() {
     rejects(dir, &short, &diff);
     let both = pair(dir, "r6 = *(u32 *)(r1 + 0)\nr0 = 2\nexit", read);
     let eq = check(dir, &both, "Equivalent");
+    let mut forged = eq.clone();
+    forged["result"]["families"][0]["cuts"] = json!([0, 100]);
+    rejects(dir, &both, &forged);
     let mut forged = eq.clone();
     forged["result"] = diff["result"].clone();
     rejects(dir, &both, &forged);

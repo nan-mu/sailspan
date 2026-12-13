@@ -15,7 +15,9 @@ use sailspan::whole_model::{
     Limits, MapContract, MapKind,
     inference::{Expression as E, ObservationKey as Site, analyze_xdp},
     inputs,
-    tree_verification::{InputContract, NativeScope, ObservationIndex, Verdict::*, verify},
+    tree_verification::{
+        Directory, InputContract, NativeScope, ObservationIndex, Verdict::*, verify,
+    },
 };
 use std::collections::BTreeMap;
 
@@ -1317,4 +1319,194 @@ fn ownership_still_rejects_an_empty_pinned_contract() {
     );
     domain.fixed_inputs.insert("map_present_0".into(), 0);
     assert_eq!(verify(&p, &p, &domain).verdict, Equivalent);
+}
+
+fn write_family(d: &Directory, pc: u64) -> usize {
+    d.trees
+        .iter()
+        .find(|t| t.site == site(pc, "packet_write"))
+        .and_then(|t| t.family)
+        .expect("missing write or family")
+}
+
+fn alternating_writes(order: &[u64], one_byte: bool) -> Example {
+    let mut program = Example::new();
+    program.exclusive = true;
+    // Both writes depend on a common input. They can cross only if the
+    // destinations are disjoint.
+    let Value::Symbolic(x) = program.entry.inputs["packet_2"] else {
+        panic!()
+    };
+    let y = Sym::from_u32(500);
+    program
+        .entry
+        .defs
+        .push(Def::DefineConst(y, E::Bvnot(E::Var(x).into())));
+    for &id in order {
+        let offset = if one_byte { 0 } else { id };
+        program.append(
+            site(10 + id, "packet_write"),
+            memory(offset, 1, Value::Symbolic(if id == 0 { x } else { y })),
+        );
+    }
+    program.finish();
+    program
+}
+
+#[test]
+fn a_second_visit_can_cross_inside_a_segment_but_never_across_a_common_cut() {
+    let domain = InputContract::fixed_length(8);
+    for same_byte in [false, true] {
+        let left = alternating_writes(&[0, 1, 0, 1, 0], same_byte);
+        let right = alternating_writes(&[0, 1, 1, 0, 0], same_byte);
+        let report = verify(&left, &right, &domain);
+        let id = write_family(&report.left, 10);
+        let group = &report.families[id];
+        assert_eq!((group.left_trees, group.right_trees), (2, 2));
+        assert_eq!(group.cuts, [0, 1, 2, 4, 5]);
+        assert_eq!(group.separated_pairs, 0);
+        if same_byte {
+            assert_eq!(report.verdict, Different, "{report:?}");
+            let w = &report.witnesses[0];
+            let pair = w.conflict.as_ref().unwrap();
+            assert_eq!(pair.left, [2, 3]);
+            assert_eq!(pair.right, [3, 2]);
+        } else {
+            assert_eq!(report.verdict, Equivalent, "{report:?}");
+            assert_eq!(report.exchanges.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn transitive_input_support_joins_disjoint_writes_and_bounds_their_order() {
+    let mut p = Example::new();
+    let v = p.entry.inputs["packet_0"].clone();
+    let Value::Symbolic(x) = v else { panic!() };
+    let t = Sym::from_u32(600);
+    let y = Sym::from_u32(640);
+    p.append(site(20, "packet_write"), memory(1, 1, v));
+    let mut next = p.entry.clone();
+    next.defs
+        .push(Def::DefineConst(t, E::Bvnot(E::Var(x).into())));
+    next.defs
+        .push(Def::DefineConst(y, E::Bvnot(E::Var(t).into())));
+    p.push(
+        site(30, "packet_write"),
+        Some(0),
+        next.clone(),
+        memory(3, 1, Value::Symbolic(y)),
+    );
+    p.push(site(40, "finish"), Some(1), next, action(1));
+    let r = verify(&p, &p, &InputContract::fixed_length(8));
+    assert_eq!(r.verdict, Equivalent, "{r:?}");
+    let group = write_family(&r.left, 20);
+    assert_eq!(write_family(&r.right, 30), group);
+    assert_eq!(r.families[group].cuts, [0, 1, 2]);
+    assert_eq!(r.families[group].separated_pairs, 1);
+}
+
+#[test]
+fn conditional_position_windows_include_the_shorter_prefix() {
+    let mut p = Example::new();
+    for branch in [false, true] {
+        let guard = p.entry.arm(p.entry.bit(1), branch);
+        let prev = branch.then(|| {
+            p.push(
+                site(4, "packet_write"),
+                None,
+                guard.clone(),
+                memory(0, 1, bits(8, 8)),
+            )
+        });
+        let last = p.push(
+            site(10, "packet_write"),
+            prev,
+            guard.clone(),
+            memory(1, 1, bits(5, 8)),
+        );
+        p.push(site(20, "finish"), Some(last), guard, action(1));
+    }
+    let r = verify(&p, &p, &InputContract::fixed_length(8));
+    assert_eq!(r.verdict, Equivalent, "{r:?}");
+    let id = write_family(&r.left, 4);
+    assert!(
+        r.left
+            .trees
+            .iter()
+            .chain(&r.right.trees)
+            .all(|t| t.family == Some(id))
+    );
+    // The common write can be first or second, and finish second or third.
+    // A certificate uniform over the supplied positions spans both joins.
+    assert_eq!(r.families[id].cuts, [0, 3]);
+    assert_eq!(r.families[id].separated_pairs, 0);
+}
+
+#[test]
+fn separate_families_still_need_independence_on_every_reversal() {
+    let a = addressed_writes(&[0, 1, 2], 0);
+    let mut b = addressed_writes(&[2, 1, 0], 10);
+    let d = InputContract::fixed_length(8);
+    let r = verify(&a, &b, &d);
+    assert_eq!(r.verdict, Equivalent);
+    assert_eq!(r.exchanges.len(), 3);
+    let ids: std::collections::BTreeSet<_> = (0..3).map(|pc| write_family(&r.left, pc)).collect();
+    assert_eq!(ids.len(), 3);
+    for i in 0..3 {
+        assert_eq!(write_family(&r.left, i), write_family(&r.right, 12 - i));
+    }
+    b.exclusive = false;
+    let refused = verify(&a, &b, &d);
+    assert_eq!(refused.verdict, Unknown);
+    assert_eq!(refused.left.counts.unknown, 3);
+}
+
+#[test]
+fn partial_overlap_links_split_writes_without_creating_a_pair() {
+    let mut wide = Example::new();
+    wide.append(site(2, "packet_write"), memory(3, 2, bits(0x0707, 16)));
+    wide.finish();
+    let split = addressed_writes(&[3, 4], 6);
+    let r = verify(&wide, &split, &InputContract::fixed_length(8));
+    assert_eq!(r.verdict, Different);
+    let id = write_family(&r.left, 2);
+    let group = &r.families[id];
+    assert_eq!((group.left_trees, group.right_trees), (1, 2));
+    assert!(group.cuts.is_empty());
+    assert!(
+        r.right
+            .trees
+            .iter()
+            .filter(|t| t.site.kind == "packet_write")
+            .all(|t| t.family == Some(id) && t.counterpart.is_none())
+    );
+}
+
+#[test]
+fn an_ambiguous_member_cannot_hide_a_conflict_between_its_unique_peers() {
+    fn writes(values: &[u64]) -> Example {
+        let mut p = Example::new();
+        p.exclusive = true;
+        for (i, &value) in values.iter().enumerate() {
+            p.append(site(i as u64, "packet_write"), memory(2, 1, bits(value, 8)));
+        }
+        p.finish();
+        p
+    }
+    let r = verify(
+        &writes(&[3, 4, 7, 7]),
+        &writes(&[4, 3, 7, 7]),
+        &InputContract::fixed_length(8),
+    );
+    let group = &r.families[write_family(&r.left, 0)];
+    assert!(group.cuts.is_empty());
+    assert_eq!(group.separated_pairs, 0);
+    assert_eq!(r.verdict, Different);
+    assert!(r.witnesses.iter().any(|w| w.conflict.is_some()));
+    for dir in [&r.left, &r.right] {
+        assert_eq!(dir.counts.different, 2);
+        assert_eq!(dir.counts.unknown, 2);
+        assert_eq!(dir.counts.equivalent, 1);
+    }
 }

@@ -1,132 +1,220 @@
-//! An index of necessary conditions for the first visit. A fixed location
-//! requires a reachable visit and a universal check over ALL its alternatives.
-//! Cross-family order and possible aliasing are checked independently.
-use std::collections::BTreeMap;
+//! Conservative links between original static trees. A link never establishes
+//! a match. No missing link licenses a swap or a different history.
+use std::collections::{BTreeMap, HashMap};
 
-use isla_lib::smt::smtlib::bits64;
+use isla_lib::smt::{Sym, smtlib::Def};
 
-use super::{
-    Directory, FirstLocation, TreeResult,
-    proof::{ProofIndex, Tree, coordinates},
-    solver::{Engine, and, combine, eq, not},
-};
+use super::{Directory, Family, Report, proof::ProofIndex, solver::Engine};
+use crate::whole_model::inference::Expression as E;
 
-pub(super) fn family(kind: &'static str) -> &'static str {
-    match kind {
-        "packet_read" | "packet_write" => "packet",
-        "context_read" | "context_write" => "context",
-        "helper_call" | "map_lookup" | "map_read" | "map_write" => "map",
-        "rodata_read" => "rodata",
-        _ => kind,
+#[derive(Default)]
+struct Components {
+    parent: Vec<usize>,
+}
+
+impl Components {
+    fn add(&mut self) -> usize {
+        let node = self.parent.len();
+        self.parent.push(node);
+        node
+    }
+
+    fn root(&mut self, mut i: usize) -> usize {
+        while self.parent[i] != i {
+            self.parent[i] = self.parent[self.parent[i]];
+            i = self.parent[i];
+        }
+        i
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.root(a), self.root(b));
+        self.parent[a.max(b)] = a.min(b);
     }
 }
 
-fn first_location(engine: &mut Engine<'_>, tree: &Tree) -> Result<Option<FirstLocation>, String> {
-    let fields = coordinates(tree.site.kind);
-    let first = &tree.word[0];
-    if fields.is_empty()
-        || !engine.sat(&combine(
-            first.iter().map(|x| x.guard.clone()).collect(),
-            false,
-        ))?
-    {
-        return Ok(None);
+// A deterministic constant contributes no free input. Every other term
+// connects the support of all its arguments. Retain the same links for
+// assertions even if the constrained name never appears in a payload.
+#[derive(Default)]
+struct Support {
+    components: Components,
+    symbols: HashMap<Sym, Option<usize>>,
+}
+
+impl Support {
+    fn expression(&mut self, term: &E) -> Result<Option<usize>, String> {
+        let mut first = None;
+        for sym in term.variables() {
+            let Some(vertex) = *self
+                .symbols
+                .get(&sym)
+                .ok_or("missing imported dependency")?
+            else {
+                continue;
+            };
+            self.components.join(*first.get_or_insert(vertex), vertex);
+        }
+        Ok(first)
     }
-    let proposed = {
-        let mut model = engine.model();
-        let mut observed = None;
-        for case in first {
-            if model.scalar(&case.guard)? != 0 {
-                observed = Some(case);
-                break;
+
+    fn definitions(&mut self, engine: &Engine<'_>) -> Result<(), String> {
+        for def in engine.definitions() {
+            match def {
+                Def::DeclareConst(sym, _) => {
+                    self.symbols.insert(*sym, Some(self.components.add()));
+                }
+                Def::DefineConst(sym, term) => {
+                    let deps = self.expression(term)?;
+                    self.symbols.insert(*sym, deps);
+                }
+                Def::Assert(term) => {
+                    self.expression(term)?;
+                }
+                Def::DefineEnum(..) => (),
+                Def::DeclareFun(..) => return Err("unresolved native function dependency".into()),
             }
         }
-        let case = observed.ok_or("no enabled first visit in the model")?;
-        fields
+        Ok(())
+    }
+
+    fn connect(&mut self, proof: &ProofIndex, base: usize) -> Result<(), String> {
+        let sites: BTreeMap<_, _> = proof
+            .trees
             .iter()
-            .map(|&(field, _)| Ok((field, model.scalar(&case.fields[field])?)))
-            .collect::<Result<FirstLocation, String>>()?
-    };
-    let alternatives = first
-        .iter()
-        .map(|case| {
-            let same = fields
-                .iter()
-                .map(|&(field, width)| {
-                    eq(case.fields[field].clone(), bits64(proposed[field], width))
-                })
-                .collect();
-            and(case.guard.clone(), not(combine(same, true)))
-        })
-        .collect();
-    Ok((!engine.sat(&combine(alternatives, false))?).then_some(proposed))
+            .enumerate()
+            .map(|(i, t)| (t.site, base + i))
+            .collect();
+        for (i, tree) in proof.trees.iter().enumerate() {
+            for case in tree.word.iter().flatten() {
+                for term in std::iter::once(&case.guard).chain(case.fields.values()) {
+                    if let Some(vertex) = self.expression(term)? {
+                        self.components.join(base + i, vertex);
+                    }
+                }
+                // A read can affect a later operation through an internal
+                // transfer or a branch even after its value became constant.
+                // Include every such predecessor until independence is known.
+                for (prior, _) in case.predecessors() {
+                    if prior.kind.ends_with("_read")
+                        || matches!(prior.kind, "helper_call" | "map_lookup")
+                    {
+                        self.components.join(base + i, sites[&prior]);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
-struct Group {
-    all: Vec<usize>,
-    fixed: BTreeMap<FirstLocation, Vec<usize>>,
-    unrestricted: Vec<usize>,
+struct Region {
+    whole: Option<usize>,
+    // Half-open intervals. Widen before computing the exclusive end.
+    spans: Vec<(u128, u128, usize)>,
 }
 
-#[derive(Default)]
-pub(super) struct Index {
-    groups: BTreeMap<(&'static str, &'static str), Group>,
+impl Region {
+    fn connect(mut self, components: &mut Components) {
+        if let Some(all) = self.whole {
+            for (_, _, i) in self.spans {
+                components.join(i, all);
+            }
+            return;
+        }
+        self.spans.sort_unstable();
+        let mut reach = None;
+        for (lo, hi, i) in self.spans {
+            if let Some((end, j)) = reach
+                && lo < end
+            {
+                components.join(i, j);
+                if end >= hi {
+                    continue;
+                }
+            }
+            reach = Some((hi, i));
+        }
+    }
 }
 
-impl Index {
-    pub fn build(
-        engine: &mut Engine<'_>,
-        proof: &ProofIndex,
-        directory: &mut Directory,
-    ) -> Result<Self, String> {
-        let mut index = Self::default();
-        for (i, (tree, row)) in proof.trees.iter().zip(&mut directory.trees).enumerate() {
-            if row.site != tree.site {
-                return Err("observation directory changed during proof".into());
-            }
-            row.first_location = first_location(engine, tree)
-                .map_err(|e| format!("first visit at {:?}: {e}", row.site))?;
-            let group = index.groups.entry((row.family, row.site.kind)).or_default();
-            group.all.push(i);
-            match &row.first_location {
-                Some(key) => group.fixed.entry(key.clone()).or_default().push(i),
-                None => group.unrestricted.push(i),
-            }
+fn regions(
+    components: &mut Components,
+    regions: &mut BTreeMap<&'static str, Region>,
+    proof: &ProofIndex,
+    directory: &Directory,
+    base: usize,
+) {
+    for (i, (row, tree)) in directory.trees.iter().zip(&proof.trees).enumerate() {
+        let vertex = base + i;
+        let group = regions.entry(row.resource).or_default();
+        // A first location says nothing about later visits. A map request
+        // can relate several accesses through lookup and lifetime, so keep
+        // the whole environment protocol together, even across key changes.
+        if row.resource != "map"
+            && tree.word.len() == 1
+            && let Some(at) = &row.first_location
+            && let (Some(&off), Some(&width)) = (at.get("offset"), at.get("width"))
+        {
+            let start = u128::from(off);
+            group.spans.push((start, start + u128::from(width), vertex));
+        } else {
+            components.join(vertex, *group.whole.get_or_insert(vertex));
         }
-        if proof.trees.len() != directory.trees.len() {
-            return Err("observation directory changed size during proof".into());
+    }
+}
+
+/// Build the joint partition before checking any refinement. Left and right
+/// vertex numbers have disjoint ranges. Every candidate is connected
+/// already. Fixed equal positive-width accesses overlap, and every other
+/// resource with an unknown position is joined in full. The comparison
+/// checks coverage again when retrieving a candidate.
+pub(super) fn partition(
+    engine: &Engine<'_>,
+    left: &ProofIndex,
+    right: &ProofIndex,
+    report: &mut Report,
+) -> Result<(), String> {
+    let n = left.trees.len();
+    let mut graph = Support::default();
+    for _ in 0..n + right.trees.len() {
+        graph.components.add();
+    }
+    graph.definitions(engine)?;
+    graph.connect(left, 0)?;
+    graph.connect(right, n)?;
+    let groups = &mut graph.components;
+    let mut resources = BTreeMap::new();
+    regions(groups, &mut resources, left, &report.left, 0);
+    regions(groups, &mut resources, right, &report.right, n);
+    for group in resources.into_values() {
+        group.connect(groups);
+    }
+    let mut indices = BTreeMap::new();
+    for (i, row) in report
+        .left
+        .trees
+        .iter_mut()
+        .chain(&mut report.right.trees)
+        .enumerate()
+    {
+        let id = *indices.entry(groups.root(i)).or_insert_with(|| {
+            let id = report.families.len();
+            report.families.push(Family {
+                left_trees: 0,
+                right_trees: 0,
+                cuts: vec![],
+                separated_pairs: 0,
+            });
+            id
+        });
+        if i < n {
+            report.families[id].left_trees += 1;
+        } else {
+            report.families[id].right_trees += 1;
         }
-        Ok(index)
+        row.family = Some(id);
     }
-
-    fn group(&self, row: &TreeResult) -> Option<&Group> {
-        self.groups.get(&(row.family, row.site.kind))
-    }
-
-    // An unproved or domain-absent first visit can match ANY coordinate.
-    // The two lists never intersect. No tree is paired by index or PC.
-    pub fn candidates(&self, row: &TreeResult) -> impl Iterator<Item = usize> + '_ {
-        let (fixed, rest): (&[usize], &[usize]) = match (self.group(row), &row.first_location) {
-            (Some(g), Some(k)) => (
-                g.fixed.get(k).map(Vec::as_slice).unwrap_or_default(),
-                &g.unrestricted,
-            ),
-            (Some(g), None) => (&g.all, &[]),
-            (None, _) => (&[], &[]),
-        };
-        fixed.iter().chain(rest).copied()
-    }
-
-    pub fn count(&self, row: &TreeResult) -> usize {
-        self.group(row).map_or(0, |g| g.all.len())
-    }
-
-    pub fn excluded<'a>(&'a self, row: &'a TreeResult) -> impl Iterator<Item = usize> + 'a {
-        self.group(row)
-            .into_iter()
-            .flat_map(|g| &g.fixed)
-            .filter(|(k, _)| row.first_location.as_ref().is_some_and(|own| own != *k))
-            .flat_map(|(_, indices)| indices.iter().copied())
-    }
+    Ok(())
 }

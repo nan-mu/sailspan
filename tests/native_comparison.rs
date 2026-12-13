@@ -142,6 +142,14 @@ fn original_trees_survive_different_bindings_control_flow_and_intermediate_stora
     for report in [compare(&left, &same), compare(&same, &left)] {
         assert_eq!(report.verdict, Equivalent, "{report:?}");
         assert_eq!(report.exchanges.len(), 1);
+        // The context projections reverse. Packet read and exit each
+        // establish a later common boundary in either orientation.
+        let [family] = report.families.as_slice() else {
+            panic!("{report:?}")
+        };
+        assert_eq!((family.left_trees, family.right_trees), (4, 4));
+        assert_eq!(family.cuts, [0, 2, 3, 4]);
+        assert_eq!(family.separated_pairs, 5);
         assert!(report.left.counts.complete && report.right.counts.complete);
         assert_eq!(report.left.counts.equivalent, 4);
         assert_eq!(report.right.counts.equivalent, 4);

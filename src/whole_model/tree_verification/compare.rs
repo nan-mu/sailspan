@@ -3,10 +3,11 @@ use std::collections::BTreeMap;
 
 use super::{
     Candidate, Conflict, Counts, Directory, Exchange, Observation, ObservationIndex, Percentages,
-    Refutation, Report, TreeResult, Verdict, Witness,
-    families::{Index, family},
+    Refutation, Report, TreeResult, Verdict, Witness, families,
+    locations::{Index, resource},
     proof::{CaseProof, ProofIndex, initial_context_pair},
     solver::{Engine, and, combine, eq, not},
+    synchronization,
 };
 use Verdict::{Different, Equivalent, Unknown};
 
@@ -31,7 +32,8 @@ impl Directory {
                 TreeResult {
                     site,
                     pending: index.pending(tree).to_vec(),
-                    family: family(site.kind),
+                    resource: resource(site.kind),
+                    family: None,
                     leaves,
                     cases,
                     first_location: None,
@@ -90,6 +92,7 @@ impl Directory {
 impl Report {
     pub(super) fn new(left: Directory, right: Directory) -> Self {
         Self {
+            families: vec![],
             exchanges: vec![],
             criterion: "mutually unique static observation tree refinement",
             verdict: Unknown,
@@ -359,14 +362,14 @@ impl Check<'_, '_> {
         // Both complete words already agree. At each visit to A the
         // number of earlier visits to B determines its exact position
         // in the two-tree projection. Unmatched suffixes are unreachable.
-        let may_conflict = family(a.site.kind) == family(b.site.kind)
+        let may_conflict = resource(a.site.kind) == resource(b.site.kind)
             && (a.site.kind.ends_with("_write") || b.site.kind.ends_with("_write"));
         let mut changes = Vec::new();
         let mut conflicts = Vec::new();
         let packet = self.left.exclusive_packet
             && self.right.exclusive_packet
-            && family(a.site.kind) == "packet"
-            && family(b.site.kind) == "packet";
+            && resource(a.site.kind) == "packet"
+            && resource(b.site.kind) == "packet";
         let mut unproved = Vec::new();
         for (left, right) in a.word.iter().zip(&right_a.word) {
             for x in left {
@@ -549,8 +552,8 @@ impl TreeResult {
         } else if let Some(peer) = self.unique()
             && opposite
                 .trees
-                .iter()
-                .any(|t| t.site == peer && t.unique() == Some(self.site))
+                .binary_search_by_key(&peer, |t| t.site)
+                .is_ok_and(|j| opposite.trees[j].unique() == Some(self.site))
         {
             self.verdict = Equivalent;
             self.reason = "mutually unique guarded refinement".into();
@@ -591,6 +594,7 @@ pub(super) fn compare(
     report.right.discharge_frontier();
     let left_index = Index::build(engine, left, &mut report.left)?;
     let right_index = Index::build(engine, right, &mut report.right)?;
+    families::partition(engine, left, right, report)?;
     let mut check = Check {
         engine,
         left,
@@ -601,6 +605,9 @@ pub(super) fn compare(
     for (i, a) in report.left.trees.iter_mut().enumerate() {
         for j in right_index.candidates(a) {
             let b = &mut report.right.trees[j];
+            if a.family.is_none() || a.family != b.family {
+                return Err("family partition lost a possible counterpart".into());
+            }
             let result = check.refine(i, j);
             a.candidate(b.site, &result, check.witnesses);
             b.candidate(a.site, &result, check.witnesses);
@@ -616,19 +623,35 @@ pub(super) fn compare(
         row.excluded_by_location = left_index.count(row) - row.candidates.len();
         row.resolve(&mut check, false, j, &report.left);
     }
-    let pairs: Vec<_> = report
-        .left
-        .trees
-        .iter()
-        .enumerate()
-        .filter_map(|(i, row)| {
-            let peer = row.counterpart?;
-            let j = right.trees.iter().position(|tree| tree.site == peer)?;
-            Some((i, j))
-        })
-        .collect();
-    for (at, &(i, j)) in pairs.iter().enumerate() {
-        for &(k, l) in &pairs[..at] {
+    let mut pairs = vec![];
+    for (i, row) in report.left.trees.iter().enumerate() {
+        let Some(peer) = row.counterpart else {
+            continue;
+        };
+        let j = right
+            .trees
+            .binary_search_by_key(&peer, |t| t.site)
+            .map_err(|_| "unindexed order counterpart")?;
+        let other = &report.right.trees[j];
+        if other.counterpart != Some(row.site) || row.family.is_none() || row.family != other.family
+        {
+            return Err("inconsistent order correspondence".into());
+        }
+        pairs.push((i, j));
+    }
+    let mut order_checks = synchronization::certify(
+        left,
+        right,
+        &pairs,
+        &report.left,
+        &report.right,
+        &mut report.families,
+    );
+    for (i, j) in pairs {
+        let family = report.left.trees[i]
+            .family
+            .ok_or("unassigned order check")?;
+        for (k, l) in order_checks.advance(family, (i, j), &mut report.families[family]) {
             let order = check.order((i, j), (k, l));
             report.left.trees[i].dependency(&order, left.trees[k].site);
             report.left.trees[k].dependency(&order, left.trees[i].site);

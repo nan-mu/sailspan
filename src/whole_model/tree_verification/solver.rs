@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use isla_lib::{
     bitvector::{BV, b129::B129},
     smt::{
-        Context, Model, ModelVal, SmtResult, Solver, Sym,
+        Context, Event, Model, ModelVal, SmtResult, Solver, Sym,
         smtlib::{Def, Ty, bits64},
     },
     source_loc::SourceLoc,
@@ -126,6 +126,20 @@ impl<'ctx> Engine<'ctx> {
             return Err("empty legal input domain".into());
         }
         Ok(engine)
+    }
+
+    /// Names in the imported definitions have already been separated by
+    /// forest and scope. Read them in binding order, never as bare source IDs.
+    pub fn definitions(&self) -> impl Iterator<Item = &Def> {
+        self.solver
+            .trace()
+            .to_vec()
+            .into_iter()
+            .rev()
+            .filter_map(|event| match event {
+                Event::Smt(def, ..) => Some(def),
+                _ => None,
+            })
     }
 
     pub fn packet_length(&self) -> E {

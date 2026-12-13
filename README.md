@@ -136,8 +136,17 @@ absence and every visit under the same assignment.
   unresolved execution, reachable fault, solver uncertainty or an unproved
   change of order.
 
-The verifier groups sites by resource and operation. For memory and
-helper sites it proposes logical coordinates from one reachable first
+Before matching, the verifier links sites from both forests into
+`families`. Each row names a logical `resource` and a local report
+`family` index. Links cover shared input and guard dependencies, possible
+overlap, helper interactions and candidate matches. A read also links to
+later sites on its paths. Repeated accesses and uncertain coordinates can
+join an entire resource. These conservative components can contain
+unrelated operations. Membership alone proves neither a match nor that
+events can commute.
+
+For memory and helper sites the verifier proposes logical coordinates
+from one reachable first
 visit. It then proves them constant across all first-visit cases. Two
 different proven locations rule out a match. A variable or unreachable
 location keeps all peers of the same kind. Matching still checks the full
@@ -149,6 +158,20 @@ match includes concrete refutations for every same-kind peer, including
 those rejected by location. One first-visit assignment can refute an
 entire group. Only demonstrated independence can authorize a change in
 order.
+
+A fully paired family reports common prefix lengths in `cuts`. At each
+cut, both sides have seen the same visits to the paired trees under
+the same input. Count visits to each site separately. For each rank,
+take the minimum and maximum number of earlier family events across
+both forests and all cases. A cut after `n` events is safe when no range
+has `min < n <= max`. Shorter executions stop at their actual length.
+For example, `ABABA` and `ABBAA` admit lengths 0, 1, 2, 4 and 5.
+The second visits to A and B still need an order check.
+
+Two trees confined to disjoint sets of segments cannot cross. The field
+`separated_pairs` counts these omitted tree pairs once each. The
+verifier checks every remaining pair of matched trees, including pairs
+from different families. An incomplete family has no certified cuts.
 
 Each directory uses its own number of static trees as denominator.
 Percentages are unavailable if coverage is uncertified or the directory is
