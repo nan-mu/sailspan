@@ -39,10 +39,13 @@ reported. A rejected read cannot supply a key.
   state along feasible edges. Static structural reachability alone grants
   no execution.
 - The RV32IMC loader checks the executable span and aligned entry. It
-  indexes potential starts at halfword boundaries. Upstream Sail fetch and
-  execution establish the actual width, transfer and next PC on each path.
-  This index does not certify an independent static CFG. Symbolic next PCs
-  and unsupported platform behavior leave pending prefixes.
+  calls the upstream Sail decoders at each available halfword start, including
+  valid overlaps. Both ISAs use the same partition, predecessor and base task
+  algorithms. Direct transfers carry their distinct arms. A register jump
+  has an open edge and may have a possible dispatcher return. Reverse closure
+  describes explicit links only. Use the native step to resolve actual
+  targets and effects. Unsupported operations and remaining symbolic targets
+  retain their pending prefixes.
 - The common verifier expects the exact observation catalog, scoped Isla
   definitions at each cutoff, predecessor histories, entry and stops. A
   producer can be tested independently of matching. Faults and unsupported

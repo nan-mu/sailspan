@@ -73,6 +73,21 @@ inputs remain symbolic unless pinned by `fixed_inputs`, for example
 The analysis limits `max_steps` and `max_paths` bound exploration. Reaching
 a limit leaves an obligation. It does not model a machine timeout.
 
+## Inspect control flow
+
+The Rust API exposes \`rv32::source_graph\` independently of forward execution.
+It retains the original constructor from Sail's \`ext_decode\` or
+\`ext_decode_compressed\` for each complete linked fetch. A compressed target
+inside a longer encoding can begin its own source. The predecessor graph
+preserves parallel taken and fallthrough edges even when the target is equal.
+Register jumps have open edges. A reverse task lists ancestors along known
+links and cannot justify pruning those jumps.
+
+Both producers index observations by their own instruction coordinates and
+static role. The shared tree constructor groups cases on the original control
+history and retains all predecessor instances. The verifier reads only the
+completed indices, Isla definitions and native values.
+
 ## Interpret a report
 
 A tree identifies one static observation position in its own program.
