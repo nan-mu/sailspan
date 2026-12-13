@@ -44,8 +44,9 @@ reported. A rejected read cannot supply a key.
   algorithms. Direct transfers carry their distinct arms. A register jump
   has an open edge and may have a possible dispatcher return. Reverse closure
   describes explicit links only. Use the native step to resolve actual
-  targets and effects. Unsupported operations and remaining symbolic targets
-  retain their pending prefixes.
+  targets and effects. Symbolic transfers split on feasible addresses from
+  the fetch directory. Unsupported operations, unproved targets and uncovered
+  regions retain their pending prefixes.
 - The common verifier expects the exact observation catalog, scoped Isla
   definitions at each cutoff, predecessor histories, entry and stops. A
   producer can be tested independently of matching. Faults and unsupported

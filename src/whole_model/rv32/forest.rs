@@ -6,6 +6,7 @@ use crate::whole_model::observation;
 pub use observation::ObservationKey;
 use std::collections::{BTreeSet, HashMap};
 
+mod dispatch;
 mod index;
 mod native;
 use isla_lib::{
@@ -70,7 +71,7 @@ pub struct Migration {
     pub exit: Exit,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Transition {
     /// Sail distinguishes a taken branch even when its target equals the
     /// sequential PC.
@@ -336,8 +337,10 @@ fn expand<'ir>(
 
         // Preserve even the observations made inside a step that exhausts
         // the frontier budget. Stop before expanding its successors.
-        let exhausted = ready.len() + forest.ends.len() + forest.pending.len() + results.len()
-            > engine.limits.max_paths;
+        let active = ready.len() + forest.ends.len() + forest.pending.len();
+        let capacity = engine.limits.max_paths.saturating_sub(active);
+        let results = dispatch::resolve(engine, pc, results, capacity)?;
+        let exhausted = results.len() > capacity;
         for NativeStep {
             result,
             output,

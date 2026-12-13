@@ -117,6 +117,7 @@ fn reject_inconsistent_membership<R: Reference, P: ObservationIndex<Ref = R>>(
 
 #[test]
 fn original_trees_survive_different_bindings_control_flow_and_intermediate_storage() {
+    compare_register_dispatch();
     let mut left = infer_left(
         "
         r1 = *(u8 *)(r1 + 0)
@@ -227,4 +228,59 @@ fn original_trees_survive_different_bindings_control_flow_and_intermediate_stora
         (17, 19)
     );
     assert_eq!(report.left.counts.equivalent, 3);
+}
+
+// The same two guarded returns are reached by a conditional and by a
+// computed target. No input assignment, register or source PC is shared
+// between the producers except the logical packet and context contract.
+fn compare_register_dispatch() {
+    let left = infer_left(
+        "
+        r2 = *(u8 *)(r1 + 0)
+        r2 &= 8
+        if r2 != 0 goto end
+        r0 = 1
+        exit",
+    );
+    let code = assemble(
+        "
+        lw a1,0(a0)
+        lw a2,4(a0)
+        lbu t1,0(a1)
+        andi t1,t1,8
+        auipc t0,0
+        add t0,t0,t1
+        jalr zero,t0,12
+        li a0,1
+        ret
+        li a0,2
+        ret
+    ",
+    );
+    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    binding.code_base = 0x8000;
+    for (max_paths, expected) in [(1, Unknown), (2, Equivalent)] {
+        let limits = Limits {
+            packet_capacity: 1,
+            max_paths,
+            ..Limits::default()
+        };
+        let right = rv32::infer(
+            &code,
+            None,
+            &binding,
+            &limits,
+            &BTreeMap::from([("packet_length".into(), 1)]),
+        )
+        .unwrap();
+        let result = compare(&left, &right);
+        assert_eq!(result.verdict, expected, "{result:?}");
+        if expected == Equivalent {
+            assert_eq!(result.left.counts.equivalent, 5);
+            assert_eq!(result.right.counts.equivalent, 5);
+        } else {
+            assert!(result.obligations.iter().any(|s| s.contains("budget")));
+            assert!(result.right.percentages.is_none());
+        }
+    }
 }

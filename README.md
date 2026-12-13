@@ -75,13 +75,22 @@ a limit leaves an obligation. It does not model a machine timeout.
 
 ## Inspect control flow
 
-The Rust API exposes \`rv32::source_graph\` independently of forward execution.
-It retains the original constructor from Sail's \`ext_decode\` or
-\`ext_decode_compressed\` for each complete linked fetch. A compressed target
+The Rust API exposes `rv32::source_graph` independently of forward execution.
+It retains the original constructor from Sail's `ext_decode` or
+`ext_decode_compressed` for each complete linked fetch. A compressed target
 inside a longer encoding can begin its own source. The predecessor graph
 preserves parallel taken and fallthrough edges even when the target is equal.
 Register jumps have open edges. A reverse task lists ancestors along known
 links and cannot justify pruning those jumps.
+
+When a native step yields a symbolic target, inference checks for a feasible
+fetch address in the step's Isla checkpoint. Each selected successor inherits
+the constraint that its destination equals that address. Before specializing
+the RV32 frame, the solver must also prove agreement with the architectural
+PC. The remaining guard excludes every selected address. Any reachable
+remainder outside the image, inconclusive query or budget cutoff keeps an
+unresolved prefix. The solver enumerates destinations without enumerating
+packet values.
 
 Both producers index observations by their own instruction coordinates and
 static role. The shared tree constructor groups cases on the original control

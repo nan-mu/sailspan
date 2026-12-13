@@ -1027,3 +1027,94 @@ fn an_open_indirect_target_keeps_the_live_input_and_earlier_read() {
     assert_eq!(coverage, [1; 256]);
     assert_eq!(reads.pending, f.pending);
 }
+
+#[test]
+fn symbolic_dispatch_partitions_concrete_targets_and_the_exact_remainder() {
+    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    binding.parameter_registers.insert("route".into(), 11);
+    for (mask, budget, complete, unresolved) in
+        [(8, 2, 2, 0), (8, 1, 0, 1), (24, 3, 2, 1), (24, 2, 1, 1)]
+    {
+        let machine = assemble(&format!(
+            "
+            andi a1,a1,{mask}
+            addi a1,a1,16
+            jalr zero,a1,0
+            nop
+            li a0,1
+            ret
+            li a0,2
+            ret
+        "
+        ));
+        let limits = Limits {
+            packet_capacity: 0,
+            parameters: BTreeMap::from([("route".into(), 8)]),
+            max_paths: budget,
+            ..Limits::default()
+        };
+        let result = rv32::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
+        let f = &result.forest;
+        let stops = f
+            .pending
+            .iter()
+            .map(|&i| &f.migrations[i].exit)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            (f.ends.len(), f.pending.len()),
+            (complete, unresolved),
+            "{mask} {budget}: {stops:?}"
+        );
+        let mut claimed = BTreeSet::new();
+        for &id in &f.ends {
+            let end = &f.migrations[id];
+            let event = f.occurrence(*end.observations.last().unwrap()).unwrap();
+            let choice = term(&event.prefix.inputs()["arg_route"]);
+            let addend = Exp::Bvand(choice.into(), bits64(mask, 8).into());
+            let start = event.event.file_offset - 4;
+            assert!(matches!(start, 16 | 24) && claimed.insert(start));
+            prove(&event.prefix, eq(addend, bits64(start - 16, 8)));
+            prove(
+                &event.prefix,
+                eq(
+                    term(&event.event.fields["action"]),
+                    bits64(if start == 16 { 1 } else { 2 }, 64),
+                ),
+            );
+            let history = f.migration_history(event.reference).unwrap();
+            let transfer = &f.migrations[history[2]];
+            assert!(transfer.step.as_ref().unwrap().redirected);
+            assert!(registers(f, &transfer.output).contains(&(11, false)));
+        }
+        // Independent finite check of *both* inclusion directions. No
+        // preferred model or solver choice determines the expected answer.
+        let mut covered = [0usize; 256];
+        for &id in f.ends.iter().chain(&f.pending) {
+            let step = &f.migrations[id];
+            let ctx = smt::Context::new(smt::Config::new());
+            let mut solver = Solver::from_checkpoint(&ctx, step.output.checkpoint().clone());
+            let x = term(&step.output.inputs()["arg_route"]);
+            for (v, count) in covered.iter_mut().enumerate() {
+                let start = 16 + ((v as u64) & mask);
+                let expected = if f.pending.contains(&id) {
+                    !claimed.contains(&start)
+                } else {
+                    f.arrivals[step.from].pc == start + 4
+                };
+                let actual = solver
+                    .check_sat_with(&eq(x.clone(), bits64(v as u64, 8)), SourceLoc::unknown());
+                assert_eq!(
+                    actual,
+                    if expected {
+                        SmtResult::Sat
+                    } else {
+                        SmtResult::Unsat
+                    },
+                    "{mask} {budget} input {v} at {id}"
+                );
+                *count += usize::from(expected);
+            }
+        }
+        assert_eq!(covered, [1; 256]);
+    }
+}

@@ -95,6 +95,14 @@ impl NativeScope {
         }
     }
 
+    /// A dispatch predicate narrows the completed step. No fresh symbol
+    /// is declared, and the start of the instruction remains unchanged.
+    pub(super) fn restricted(&self, solver: &mut Solver<B129>) -> Result<Self, String> {
+        let mut scope = self.extend(solver, &HashMap::new())?;
+        scope.inherited = self.inherited;
+        Ok(scope)
+    }
+
     pub(super) fn unchanged(mut self) -> Self {
         self.inherited = self.len;
         self
