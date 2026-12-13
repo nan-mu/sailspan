@@ -240,3 +240,33 @@ their declared model and all relevant execution alternatives. The verifier
 covers a bounded deterministic class. Its verdict is neither a proof about
 all XDP deployments nor a general decision procedure for infinite traces.
 See [the model contract](model/README.md) for its limits.
+
+## Research option for repeated packet writes
+
+The default verifier leaves two identical candidate writes ambiguous. A
+separate study asks whether order on one exact interval can distinguish
+them. Build with `cargo build --locked --release --features write-order-study`
+and set `"criterion":"write-order-study"` in a paired job to opt in.
+The feature alone leaves the ordinary criterion active. Compare and replay
+must use the same criterion. The report names the selected predicate.
+
+Assume every successful write to the same packet interval retains its
+relative position among those writes, including writes of identical
+values. Any occurrence bijection preserving that order and the interval
+also maps each earlier write on the interval to exactly one such earlier
+write on the other side. The two counts must agree. For example, for a
+write to byte 0, a preceding write to byte 1 contributes zero. The first
+and second write to byte 0 have counts zero and one even if they occur
+at unrelated program locations. The count is a property of a visit.
+It cannot turn two sites into one.
+
+After checking whole guarded words, the study tests all proven packet
+write edges tied at either endpoint. For each visit it counts earlier
+writes using one guarded term per prior visit on the active chain. A
+satisfying discrepancy must also appear when scanning the concrete model
+in order. A retained `PrecedingWrites` witness records both counts and
+the selected visit. An unresolved comparison blocks uniqueness. The
+remaining static matching, overlap and synchronization checks still
+apply. Distinct but overlapping intervals can both have count zero.
+Two identical reads can remain ambiguous. This is a conditional research
+result about static trees, with no change to the observation inventory.

@@ -3,6 +3,9 @@ name = "sailspan"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+write-order-study = []
+
 [dependencies]
 isla-lib = { git = "https://github.com/rems-project/isla.git", rev = "e9b5d945394277656593a0d429466d7fa0a2b4b3" }
 anyhow = "1"

@@ -182,3 +182,36 @@ fn incomplete_analysis_distinguishes_a_future_return_from_an_observed_one() {
         }
     }
 }
+
+#[test]
+fn packet_write_study_requires_explicit_selection_and_binds_replay() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let ordinary = pair(
+        dir,
+        "r6 = *(u32 *)(r1 + 0)\nr2 = 7\n*(u8 *)(r6 + 0) = r2\n*(u8 *)(r6 + 0) = r2\nr0 = 2\nexit",
+        "lw t0,0(a0)\nli t1,7\nsb t1,0(t0)\nsb t1,0(t0)\nli a0,2\nret",
+    );
+    let base = check(dir, &ordinary, "Unknown");
+    assert_eq!(base["result"]["left"]["counts"]["unknown"], 2);
+    let mut research = ordinary.clone();
+    research["criterion"] = json!("write-order-study");
+    #[cfg(not(feature = "write-order-study"))]
+    assert!(!run(dir, "compare", &research, None).status.success());
+    #[cfg(feature = "write-order-study")]
+    {
+        let full = check(dir, &research, "Equivalent");
+        assert_eq!(full["result"]["left"]["counts"]["equivalent"], 4);
+        assert_ne!(full["result"]["criterion"], base["result"]["criterion"]);
+        rejects(dir, &ordinary, &full);
+        rejects(dir, &research, &base);
+        let mut no_job = research.clone();
+        no_job["right"]["program"] = json!("missing.bin");
+        let incomplete = report(run(dir, "compare", &no_job, None));
+        assert_eq!(incomplete["result"]["verdict"], "Unknown");
+        assert_eq!(
+            incomplete["result"]["criterion"],
+            full["result"]["criterion"]
+        );
+    }
+}

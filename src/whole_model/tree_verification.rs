@@ -21,15 +21,34 @@ mod synchronization;
 use std::collections::BTreeMap;
 
 use isla_lib::smt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Limits, MapContract, observation::ObservationKey};
 pub use native::{NativeScope, ObservationIndex};
+
+/// A choice of correspondence predicate. Neither option changes which
+/// inputs are legal, which observations exist, or which orders may commute.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum Criterion {
+    #[default]
+    #[serde(
+        rename = "mutually unique static observation tree refinement",
+        alias = "static-trees"
+    )]
+    StaticTrees,
+    #[cfg(feature = "write-order-study")]
+    #[serde(
+        rename = "research: static tree refinement with preceding writes to the same packet interval",
+        alias = "write-order-study"
+    )]
+    WriteOrderStudy,
+}
 
 /// Logical XDP inputs. Unpinned bytes, context fields, parameters and map
 /// entries are symbolic. Present hash entries must have distinct business keys.
 #[derive(Clone, Debug)]
 pub struct InputContract {
+    pub criterion: Criterion,
     pub packet_capacity: usize,
     pub min_packet_length: usize,
     pub parameters: BTreeMap<String, u32>,
@@ -40,6 +59,7 @@ pub struct InputContract {
 impl InputContract {
     pub fn new(packet_capacity: usize) -> Self {
         Self {
+            criterion: Criterion::default(),
             packet_capacity,
             min_packet_length: 0,
             parameters: BTreeMap::new(),
@@ -166,6 +186,8 @@ pub enum Refutation {
     Payload,
     MissingKind,
     ConflictingOrder,
+    #[cfg(feature = "write-order-study")]
+    PrecedingWrites,
 }
 
 /// Corresponding positions of a reversed, conflicting pair. The first
@@ -188,6 +210,10 @@ pub struct Witness {
     /// For order refutations, first_divergence is the first left position
     /// involved in an actual conflict, excluding harmless earlier swaps.
     pub conflict: Option<Conflict>,
+    /// Counts of preceding writes to the selected interval, left then right.
+    #[cfg(feature = "write-order-study")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preceding_writes: Option<[usize; 2]>,
     pub left_sites: Vec<ObservationKey>,
     pub right_sites: Vec<ObservationKey>,
     /// Index into this report's table of complete logical assignments.
@@ -216,7 +242,7 @@ pub struct Report {
     pub families: Vec<Family>,
     /// Reversed pairs whose order is immaterial under the checked contract.
     pub exchanges: Vec<Exchange>,
-    pub criterion: &'static str,
+    pub criterion: Criterion,
     pub verdict: Verdict,
     pub left: Directory,
     pub right: Directory,
@@ -267,7 +293,11 @@ fn run(
     contract: &InputContract,
     witnesses: Option<&[&BTreeMap<String, u64>]>,
 ) -> Report {
-    let mut report = Report::new(Directory::new(left), Directory::new(right));
+    let mut report = Report::new(
+        contract.criterion,
+        Directory::new(left),
+        Directory::new(right),
+    );
     let mut config = smt::Config::new();
     config.set_param_value("timeout", "10000");
     config.set_param_value("model", "true");
@@ -287,7 +317,11 @@ fn run(
         // published input table. Keep only the original directory and
         // failure on this path. Recoverable per-candidate failures are
         // already attached to their own rows by the comparison.
-        report = Report::new(Directory::new(left), Directory::new(right));
+        report = Report::new(
+            contract.criterion,
+            Directory::new(left),
+            Directory::new(right),
+        );
         report.unresolved(reason);
     }
     report
