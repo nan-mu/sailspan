@@ -1,4 +1,4 @@
-//! Inference over one linked program. Each source is one Sail instruction.
+//! Forward inference over the linked program at native instruction cutoffs.
 //! Arrival zero is the unique entry. Every other arrival borrows the output
 //! of exactly one native migration, even at joins and on loop back edges.
 use super::*;
@@ -21,54 +21,6 @@ pub type MigrationId = usize;
 pub struct ObservationRef {
     forest: ScopeId,
     pub(super) index: usize,
-}
-
-/// Halfword-aligned fetch candidates, including overlapping instructions.
-/// Actual targets and directions come from Sail during expansion.
-#[derive(Debug)]
-pub struct SourceGraph {
-    pub entry: u64,
-    pub instructions: BTreeMap<u64, Instruction>,
-    pub unresolved: BTreeMap<u64, String>,
-    /// Validated zero-based dispatcher sites in a portable image.
-    pub zero_helper_calls: BTreeSet<u64>,
-}
-
-/// Inspect all legal fetch positions before choosing any input or history.
-pub fn source_graph(
-    machine: &[u8],
-    layout: Option<&str>,
-    binding: &Binding,
-    limits: &Limits,
-) -> Result<SourceGraph, String> {
-    Ok(SourceGraph::build(&load(machine, layout, binding, limits)?))
-}
-
-impl SourceGraph {
-    fn build(image: &Image) -> Self {
-        let mut instructions = BTreeMap::new();
-        let mut unresolved = BTreeMap::new();
-        for (&pc, insn) in &image.instructions {
-            if let Some(reason) = &insn.unresolved {
-                unresolved.insert(pc, reason.clone());
-            } else {
-                instructions.insert(
-                    pc,
-                    Instruction {
-                        file_offset: insn.file_offset,
-                        width: insn.extra,
-                        word: insn.word,
-                    },
-                );
-            }
-        }
-        Self {
-            entry: image.entry,
-            instructions,
-            unresolved,
-            zero_helper_calls: image.zero_helper_calls.clone(),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -305,36 +257,23 @@ pub fn analyze(
     limits: &Limits,
     pins: &BTreeMap<String, u64>,
 ) -> Result<(SourceGraph, Forest), String> {
-    let image = load(machine, layout, binding, limits)?;
-    std::panic::catch_unwind(|| {
-        with_initial(
-            &image,
-            binding,
-            limits,
-            Some(pins),
-            |shared, inputs, _, _, state| {
-                let checkpoint =
-                    checkpoint::entry(shared, inputs, &state.frame, state.checkpoint().clone());
-                let engine = Engine {
-                    shared,
-                    inputs,
-                    image: &image,
-                    limits,
-                };
-                expand(&engine, state.frame, checkpoint, pins)
-            },
-        )
-    })
-    .map_err(panic_detail)?
+    graph::with_graph(
+        machine,
+        layout,
+        binding,
+        limits,
+        Some(pins),
+        |graph, engine, frame, checkpoint| expand(graph, engine, frame, checkpoint, pins),
+    )
 }
 
 fn expand<'ir>(
+    graph: SourceGraph,
     engine: &Engine<'_, 'ir>,
     frame: Frame<'ir>,
     checkpoint: Checkpoint<B129>,
     pins: &BTreeMap<String, u64>,
 ) -> Result<(SourceGraph, Forest), String> {
-    let graph = SourceGraph::build(engine.image);
     let mut forest = Forest {
         entry: NativeScope::entry(engine, pins, checkpoint)?,
         gprs: (1..=31)
@@ -371,6 +310,16 @@ fn expand<'ir>(
                     &incoming,
                 );
                 results = recorder.step(engine, pc, insn, &mut frame)?;
+                for id in results.iter().flat_map(|r| &r.events) {
+                    let site = forest.occurrences[id.index].observation_key();
+                    if !graph
+                        .candidates
+                        .get(&pc)
+                        .is_some_and(|roles| roles.contains(&site))
+                    {
+                        return Err(format!("no static candidate for {site:?} at {pc:#x}"));
+                    }
+                }
                 results.is_empty().then_some("no feasible Sail successor")
             }
         };
@@ -401,6 +350,11 @@ fn expand<'ir>(
                     let exit = if let Some(outcome) = outcome {
                         Exit::Stop(outcome)
                     } else if let Some(target) = as_u64(field(engine.shared, &next, "xdp_pc")?) {
+                        if !graph.allows(pc, step.redirected, target) {
+                            return Err(format!(
+                                "Sail transfer {pc:#x} to {target:#x} contradicts the graph"
+                            ));
+                        }
                         if exhausted {
                             Exit::Stop(Outcome::Unresolved {
                                 pc: target,

@@ -11,7 +11,8 @@ use isla_lib::{
     source_loc::SourceLoc,
 };
 use sailspan::rv32::{self, Binding, ByteSource, Exit, Isa, Limits, NativeScope, Outcome};
-use std::collections::BTreeMap;
+use sailspan::whole_model::control::Arm;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn both(scope: &NativeScope, condition: Exp<Sym>) {
     let ctx = smt::Context::new(smt::Config::new());
@@ -496,7 +497,16 @@ fn equal_target_pcs_do_not_erase_the_taken_direction() {
         parameters: BTreeMap::from([("flag".into(), 8)]),
         ..Limits::default()
     };
-    let (_, forest) = rv32::analyze(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    let (graph, forest) =
+        rv32::analyze(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    let arms = graph.predecessors[&4]
+        .iter()
+        .filter(|e| e.source == 0)
+        .map(|e| e.arm)
+        .collect::<Vec<_>>();
+    assert_eq!(arms.len(), 2);
+    assert!(arms.contains(&Arm::Taken) && arms.contains(&Arm::Fallthrough));
+    assert!(graph.sources.keys().all(|pc| *pc != 0));
     let returns = forest.query(4, 0, "finish");
     assert_eq!(returns.leaves.len(), 2);
     for leaf in &returns.leaves {
@@ -848,4 +858,172 @@ fn one_lookup_site_keeps_its_slot_across_public_and_private_keys() {
     }
     lengths.sort_unstable();
     assert_eq!(lengths, [3, 4]);
+}
+
+#[test]
+fn a_target_inside_another_encoding_has_its_own_source_and_guard() {
+    // The last half of addi a0,s2,1104 also decodes as c.li a0,2.
+    // The two paths share the return, with disjoint input predicates.
+    let machine = assemble(
+        "
+        li s2,0
+        beq a1,zero,6
+        addi a0,s2,1104
+        ret
+    ",
+    );
+    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    binding.code_base = 0x8000;
+    binding.parameter_registers.insert("choice".into(), 11);
+    let limits = Limits {
+        packet_capacity: 0,
+        parameters: BTreeMap::from([("choice".into(), 8)]),
+        ..Limits::default()
+    };
+    let graph = rv32::source_graph(&machine, None, &binding, &limits).unwrap();
+    for (pc, bytes, arm) in [(0x8008, 4, Arm::Fallthrough), (0x800a, 2, Arm::Taken)] {
+        assert_eq!(graph.instructions[&pc].width, bytes);
+        assert_eq!(graph.sources[&pc].instructions, [pc]);
+        assert!(
+            graph.predecessors[&pc]
+                .iter()
+                .any(|e| e.source == 0x8004 && e.arm == arm)
+        );
+        let ancestors = &graph.tasks[&pc].ancestors;
+        assert!(ancestors.contains(&0x8000) && ancestors.contains(&0x8004));
+    }
+    let joins = graph.predecessors[&0x800c]
+        .iter()
+        .map(|e| e.source)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(joins, BTreeSet::from([0x8008, 0x800a]));
+    let (_, f) = rv32::analyze(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    assert!(f.pending.is_empty());
+    let returns = f.query(12, 0, "finish");
+    assert_eq!(returns.leaves.len(), 2);
+    let mut reached = BTreeSet::new();
+    for r in returns.references() {
+        let event = f.occurrence(r).unwrap();
+        let path = f.migration_history(r).unwrap();
+        let start = f.arrivals[f.migrations[path[2]].from].pc;
+        assert!(reached.insert(start));
+        let zero = eq(term(&event.prefix.inputs()["arg_choice"]), bits64(0, 8));
+        prove(&event.prefix, eq(zero, Exp::Bool(start == 0x800a)));
+        prove(
+            &event.prefix,
+            eq(
+                term(&event.event.fields["action"]),
+                bits64(if start == 0x800a { 2 } else { 1104 }, 64),
+            ),
+        );
+    }
+    assert_eq!(reached, joins);
+}
+
+#[test]
+fn compressed_back_edge_and_jump_chain_have_no_empty_source() {
+    let code = assemble(
+        "
+        .option rvc
+        c.j body
+    test:
+        c.bnez a1, body
+        c.j done
+    body:
+        c.addi a1,-1
+        c.j test
+    done:
+        c.li a0,2
+        c.jr ra
+    ",
+    );
+    let binding = Binding::new(Isa::Rv32, "0".into());
+    let graph = rv32::source_graph(
+        &code,
+        None,
+        &binding,
+        &Limits {
+            packet_capacity: 0,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    for (pc, to, arm) in [
+        (0, 6, Arm::Jump),
+        (2, 6, Arm::Taken),
+        (2, 4, Arm::Fallthrough),
+        (4, 10, Arm::Jump),
+        (8, 2, Arm::Jump),
+    ] {
+        assert!(
+            graph.migrations[&pc]
+                .iter()
+                .any(|e| e.target == Some(to) && e.arm == arm)
+        );
+        assert!(!graph.sources.contains_key(&pc));
+    }
+    assert_eq!(
+        graph.tasks[&10].ancestors,
+        BTreeSet::from([0, 2, 4, 6, 8, 10])
+    );
+    assert_eq!(graph.sources[&6].instructions, [6]);
+    assert!(
+        graph.candidates[&12]
+            .iter()
+            .any(|site| site.kind == "finish")
+    );
+}
+
+#[test]
+fn an_open_indirect_target_keeps_the_live_input_and_earlier_read() {
+    let code = assemble(
+        "
+        lw t0,0(a0)
+        jalr zero,a1,0
+        ret
+    ",
+    );
+    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    binding.parameter_registers.insert("target".into(), 11);
+    let limits = Limits {
+        packet_capacity: 1,
+        parameters: BTreeMap::from([("target".into(), 8)]),
+        max_steps: 4,
+        max_paths: 2,
+        ..Limits::default()
+    };
+    let (g, f) = rv32::analyze(&code, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    assert!(
+        g.migrations[&4]
+            .iter()
+            .any(|e| e.arm == Arm::Unresolved && e.target.is_none())
+    );
+    assert_eq!(g.tasks[&0].candidates, [0]);
+    let reads = f.query(0, 0, "context_read");
+    assert_eq!(reads.leaves.len(), 1);
+    assert!(!f.pending.is_empty());
+    assert!(f.ends.is_empty());
+    // Check the disjoint union. Sail can fork while checking the jump,
+    // so no individual unresolved prefix has to retain every assignment.
+    let mut coverage = [0usize; 256];
+    for &id in &f.pending {
+        let m = &f.migrations[id];
+        assert_eq!(f.arrivals[m.from].pc, 4);
+        let target = term(&m.output.inputs()["arg_target"]);
+        let ctx = smt::Context::new(smt::Config::new());
+        let mut solver = Solver::from_checkpoint(&ctx, m.output.checkpoint().clone());
+        assert_eq!(solver.check_sat(SourceLoc::unknown()), SmtResult::Sat);
+        for (n, count) in coverage.iter_mut().enumerate() {
+            match solver.check_sat_with(
+                &eq(target.clone(), bits64(n as u64, 8)),
+                SourceLoc::unknown(),
+            ) {
+                SmtResult::Sat => *count += 1,
+                SmtResult::Unsat => (),
+                SmtResult::Unknown => panic!("undecided residual for {n}"),
+            }
+        }
+    }
+    assert_eq!(coverage, [1; 256]);
+    assert_eq!(reads.pending, f.pending);
 }

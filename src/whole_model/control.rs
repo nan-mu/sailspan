@@ -40,6 +40,7 @@ pub(crate) enum Flow {
     Indirect {
         resume: Option<Address>,
     },
+    Unsupported,
     Exit,
 }
 
@@ -79,14 +80,15 @@ pub(crate) fn partition(
         };
         let edges = match flow {
             Flow::Sequential => {
-                if let Some(to) = next {
-                    if !sequential.insert(to) || to <= source {
-                        leaders.insert(to);
-                    }
+                if let Some(to) = next
+                    && (!sequential.insert(to) || to <= source)
+                {
+                    leaders.insert(to);
                 }
                 continue;
             }
             Flow::Exit => continue,
+            Flow::Unsupported => vec![edge(Arm::Unresolved, None)],
             Flow::Jump(target) => vec![edge(Arm::Jump, target)],
             Flow::Compare(target) => vec![edge(Arm::Taken, target), edge(Arm::Fallthrough, next)],
             Flow::Indirect { resume } => {

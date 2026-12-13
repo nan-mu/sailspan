@@ -2,10 +2,7 @@
 #[path = "rv32/common.rs"]
 mod common;
 use common::*;
-use isla_lib::smt::{
-    Event,
-    smtlib::{Exp, bits64},
-};
+use isla_lib::smt::smtlib::{Exp, bits64};
 use sailspan::rv32::{self, Binding, Exit, Isa, Limits, Object, Outcome};
 use std::collections::BTreeMap;
 
@@ -50,28 +47,24 @@ fn mixed_width_instructions_and_native_gpr_events() {
         assert_eq!(&instructions[..3], &[(0, 2), (2, 4), (6, 4)]);
         assert_eq!(instructions.last(), Some(&(12, 2)));
         let mul = &forest.migrations[history[1]];
+        // Dependencies and the guard matter, independently of the
+        // decoder's operand visitation order or the number of solver forks.
+        let dependencies = registers(forest, &mul.output)
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(
-            registers(forest, &mul.output),
-            [(10, false), (11, false), (10, true)]
+            dependencies,
+            std::collections::BTreeSet::from([(10, false), (11, false), (10, true)])
         );
         let branch = &forest.migrations[history[2]];
-        assert_eq!(
-            branch
-                .output
-                .local_events()
-                .filter(|e| matches!(e, Event::Fork(..)))
-                .count(),
-            1
-        );
         let taken = branch.step.as_ref().unwrap().redirected;
         let terminal = &forest.migrations[end];
         assert!(matches!(terminal.exit, Exit::Stop(Outcome::Return)));
         let event = forest.occurrence(terminal.observations[0]).unwrap();
         let x = term(&event.prefix.inputs()["arg_value"]);
-        prove(
-            &event.prefix,
-            eq(eq(x.clone(), bits64(0, 32)), Exp::Bool(taken)),
-        );
+        let condition = eq(eq(x.clone(), bits64(0, 32)), Exp::Bool(taken));
+        prove(&branch.output, condition.clone());
+        prove(&event.prefix, condition);
         let expected = if taken {
             bits64(0, 32)
         } else {

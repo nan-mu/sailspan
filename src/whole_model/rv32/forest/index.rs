@@ -48,6 +48,11 @@ impl Inference {
                 for &r in &step.observations {
                     let o = f.occurrence(r).ok_or("unresolved RV32 occurrence")?;
                     if o.arrival != id
+                        || !self
+                            .graph
+                            .candidates
+                            .get(&at.pc)
+                            .is_some_and(|roles| roles.contains(&o.observation_key()))
                         || o.previous != last
                         || self.graph.instructions.get(&at.pc).map(|i| i.file_offset)
                             != Some(o.event.file_offset)
@@ -87,7 +92,14 @@ impl Inference {
                     last = Some(r);
                 }
                 match step.exit {
-                    Exit::Next(next) => work.push((next, Some(edge), last)),
+                    Exit::Next(next) => {
+                        let transition = step.step.as_ref().ok_or("missing RV32 transition")?;
+                        let target = f.arrivals.get(next).ok_or("missing RV32 target")?.pc;
+                        if !self.graph.allows(at.pc, transition.redirected, target) {
+                            return Err("RV32 transition is absent from static directions".into());
+                        }
+                        work.push((next, Some(edge), last));
+                    }
                     Exit::Stop(Outcome::Unresolved { .. }) => {
                         pending.insert(edge);
                     }

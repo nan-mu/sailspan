@@ -28,6 +28,8 @@ use crate::{
 
 mod checkpoint;
 mod forest;
+mod graph;
+pub use graph::{SourceGraph, source_graph};
 mod memory;
 pub use forest::*;
 pub use memory::{Access, Object};
@@ -40,6 +42,8 @@ pub struct Instruction {
     pub width: u64,
     /// Little-endian instruction after applying any portable image fixups.
     pub word: u64,
+    /// The original instruction constructor returned by upstream Sail.
+    pub decoded: Value,
 }
 
 /// The terminal occurrence holds the action or fault fields at emission.
