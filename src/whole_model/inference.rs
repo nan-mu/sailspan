@@ -740,7 +740,9 @@ pub fn source_graph(machine: &[u8]) -> Result<SourceGraph, String> {
 mod pipeline;
 #[cfg(test)]
 use pipeline::analyze_linked;
-pub use pipeline::{ForwardInference, XdpPlan, XdpSources, analyze_xdp, with_xdp_sources};
+pub use pipeline::{
+    ForwardInference, XdpPlan, XdpSources, analyze_portable, analyze_xdp, with_xdp_sources,
+};
 
 #[path = "inference/export.rs"]
 mod export;

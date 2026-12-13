@@ -148,12 +148,26 @@ pub enum Refutation {
     ConflictingOrder,
 }
 
+/// Corresponding positions of a reversed, conflicting pair. The first
+/// position on the left precedes the second, and follows it on the right.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Conflict {
+    pub left: [usize; 2],
+    pub right: [usize; 2],
+}
+
 /// A counterexample to the specified tree correspondence only. In
 /// particular, two sites with different occurrence guards can contribute
 /// the same event to every concrete execution at different locations.
 #[derive(Debug, Serialize)]
 pub struct Witness {
     pub refutation: Refutation,
+    /// Earliest differing position in this candidate's selected word.
+    /// This is local to the refuted correspondence, never a path number.
+    pub first_divergence: usize,
+    /// For order refutations, first_divergence is the first left position
+    /// involved in an actual conflict, excluding harmless earlier swaps.
+    pub conflict: Option<Conflict>,
     pub left_sites: Vec<ObservationKey>,
     pub right_sites: Vec<ObservationKey>,
     pub input: BTreeMap<String, u64>,
@@ -189,6 +203,31 @@ pub fn verify(
     right: &impl ObservationIndex,
     contract: &InputContract,
 ) -> Report {
+    run(left, right, contract, None)
+}
+
+/// Reestablish the full symbolic decision and check each retained
+/// refutation with a supplied total assignment. The assignments may
+/// select different satisfying models but cannot narrow the decision.
+pub fn replay(
+    left: &impl ObservationIndex,
+    right: &impl ObservationIndex,
+    contract: &InputContract,
+    witnesses: &[BTreeMap<String, u64>],
+) -> Result<Report, String> {
+    let r = run(left, right, contract, Some(witnesses));
+    if r.verdict == Verdict::Unknown {
+        return Err(format!("inconclusive replay: {}", r.obligations.join(", ")));
+    }
+    Ok(r)
+}
+
+fn run(
+    left: &impl ObservationIndex,
+    right: &impl ObservationIndex,
+    contract: &InputContract,
+    witnesses: Option<&[BTreeMap<String, u64>]>,
+) -> Report {
     let mut report = Report::new(Directory::new(left), Directory::new(right));
     let mut config = smt::Config::new();
     config.set_param_value("timeout", "10000");
@@ -199,9 +238,13 @@ pub fn verify(
         let l = proof::ProofIndex::prove(&mut solver, left).map_err(|e| format!("left: {e}"))?;
         let r = proof::ProofIndex::prove(&mut solver, right).map_err(|e| format!("right: {e}"))?;
         compare::compare(&mut solver, &l, &r, &mut report);
+        if let Some(inputs) = witnesses {
+            compare::replay(&mut solver, &l, &r, &mut report, inputs)?;
+        }
         Ok::<_, String>(())
     })();
     if let Err(reason) = result {
+        report.verdict = Verdict::Unknown;
         report.unresolved(reason);
     }
     report

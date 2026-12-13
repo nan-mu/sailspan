@@ -1,0 +1,139 @@
+//! Reports are bound to actual programs, their layout and the joint input domain.
+#[path = "common/assembly.rs"]
+mod assembly;
+use assembly::{assemble, xdp};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+fn run(dir: &Path, command: &str, manifest: &Value, saved: Option<&Value>) -> Output {
+    fs::write(dir.join("pair.json"), manifest.to_string()).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_sailspan"));
+    cmd.current_dir(dir).args([command, "pair.json"]);
+    if let Some(report) = saved {
+        fs::write(dir.join("report.json"), report.to_string()).unwrap();
+        cmd.arg("report.json");
+    }
+    cmd.output().unwrap()
+}
+
+fn report(output: Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn pair(dir: &Path, left: &str, right: &str) -> Value {
+    fs::write(dir.join("left.o"), xdp(left)).unwrap();
+    fs::write(dir.join("right.bin"), assemble(right)).unwrap();
+    json!({"left":{"program":"left.o"},
+     "right":{"program":"right.bin","binding":{"isa":"rv32","entry":"0","code_base":32768,"ctx_base":196608,"stack_top":262144}},
+     "packet_length":1})
+}
+
+fn check(dir: &Path, manifest: &Value, verdict: &str) -> Value {
+    let value = report(run(dir, "compare", manifest, None));
+    assert_eq!(value["result"]["verdict"], verdict, "{value}");
+    let out = run(dir, "replay", manifest, Some(&value));
+    if verdict == "Unknown" {
+        assert!(!out.status.success());
+    } else {
+        let ack = report(out);
+        assert_eq!(ack["checked"], true);
+        assert_eq!(ack["verdict"], verdict);
+    }
+    value
+}
+
+fn rejects(dir: &Path, manifest: &Value, saved: &Value) {
+    let out = run(dir, "replay", manifest, Some(saved));
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_fresh_comparison_checks_presence_and_binds_the_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let read = "lw t0,0(a0)\nli a0,2\nret";
+    let plain = pair(dir, "r0 = 2\nexit", read);
+    let diff = check(dir, &plain, "Different");
+    let row = &diff["result"]["witnesses"][0];
+    assert_eq!(row["refutation"], "MissingKind");
+    assert_eq!(row["left"], json!([]));
+    assert_eq!(row["right"][0]["site"]["kind"], "context_read");
+    assert_eq!(row["first_divergence"], 0);
+    for (key, replacement) in [
+        ("/left/machine_sha256", json!("fake")),
+        ("/right/model_sha256", json!("fake")),
+        ("/right/layout_sha256", json!("fake")),
+        ("/right/binding/ctx_base", json!(0)),
+        ("/result/left/counts/total", json!(123)),
+        ("/result/witnesses/0/first_divergence", json!(9)),
+        ("/result/witnesses/0/right/0/fields/offset", json!(8)),
+        ("/result/witnesses", json!([])),
+        ("/result/witnesses/0/input/packet_length", json!(0)),
+        ("/result/witnesses/0/input/packet_0", json!(256)),
+        ("/result/verdict", json!("Equivalent")),
+    ] {
+        let mut changed = diff.clone();
+        *changed.pointer_mut(key).unwrap() = replacement;
+        rejects(dir, &plain, &changed);
+    }
+    let mut restricted = plain.clone();
+    restricted["fixed_inputs"] = json!({"packet_0":row["input"]["packet_0"]});
+    rejects(dir, &restricted, &diff);
+    let mut short = plain.clone();
+    short["max_steps"] = json!(1);
+    check(dir, &short, "Unknown");
+    rejects(dir, &short, &diff);
+    let both = pair(dir, "r6 = *(u32 *)(r1 + 0)\nr0 = 2\nexit", read);
+    let eq = check(dir, &both, "Equivalent");
+    let mut forged = eq.clone();
+    forged["result"] = diff["result"].clone();
+    rejects(dir, &both, &forged);
+    // Change a dead destination register. The observations still agree,
+    // but the old digest must fail even for an equivalent replacement.
+    fs::write(dir.join("right.bin"), assemble("lw t1,0(a0)\nli a0,2\nret")).unwrap();
+    rejects(dir, &both, &eq);
+    check(dir, &both, "Equivalent");
+    let mut injected = both.clone();
+    injected["right"]["model"] = json!("ebpf-typed-xdp.ir");
+    assert!(!run(dir, "compare", &injected, None).status.success());
+    rejects(dir, &injected, &eq);
+}
+
+#[test]
+fn split_private_storage_and_split_shared_reads_have_different_contracts() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let storage = "r6 = *(u32 *)(r1 + 0)\n*(u64 *)(r10 - 8) = r6\nr6 = *(u64 *)(r10 - 8)";
+    let split = "lw t0,0(a0)\naddi sp,sp,-16\nsw t0,0(sp)\nsw zero,4(sp)\nlw t0,0(sp)\nlw t1,4(sp)\naddi sp,sp,16";
+    let private = pair(
+        dir,
+        &format!("{storage}\nr0 = 2\nexit"),
+        &format!("{split}\nli a0,2\nret"),
+    );
+    check(dir, &private, "Equivalent");
+    let shared = pair(
+        dir,
+        &format!("{storage}\nr0 = *(u64 *)(r1 + 8)\nr0 = 2\nexit"),
+        &format!("{split}\nlw t0,8(a0)\nlw t1,12(a0)\nli a0,2\nret"),
+    );
+    let split_report = check(dir, &shared, "Different");
+    let result = &split_report["result"];
+    assert_eq!(result["left"]["counts"]["different"], 1);
+    assert_eq!(result["right"]["counts"]["different"], 2);
+    assert!(
+        result["witnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["left"][0]["fields"]["width"] == 8 && w["right"][0]["fields"]["width"] == 4)
+    );
+}

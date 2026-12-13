@@ -53,6 +53,7 @@ pub(super) struct Engine<'ctx> {
     inputs: BTreeMap<String, (Sym, u32)>,
     free: BTreeMap<String, (Sym, u32)>,
     pub fixed: BTreeMap<String, u64>,
+    replay_domain: Option<E>,
 }
 
 impl<'ctx> Engine<'ctx> {
@@ -133,6 +134,7 @@ impl<'ctx> Engine<'ctx> {
             inputs: declarations,
             free,
             fixed: contract.fixed_inputs.clone(),
+            replay_domain: None,
             packet_capacity: limits.packet_capacity as u64,
         };
         if !engine.sat(&E::Bool(true))? {
@@ -160,7 +162,14 @@ impl<'ctx> Engine<'ctx> {
     }
 
     pub fn sat(&mut self, term: &E) -> Result<bool, String> {
-        match self.solver.check_sat_with(term, SourceLoc::unknown()) {
+        let restricted;
+        let query = if let Some(pin) = self.replay_domain.as_ref() {
+            restricted = and(pin.clone(), term.clone());
+            &restricted
+        } else {
+            term
+        };
+        match self.solver.check_sat_with(query, SourceLoc::unknown()) {
             SmtResult::Sat => Ok(true),
             SmtResult::Unsat => Ok(false),
             SmtResult::Unknown => Err("solver returned unknown".into()),
@@ -173,6 +182,33 @@ impl<'ctx> Engine<'ctx> {
             Ok(true) => Err(reason.to_owned()),
             Err(e) => Err(format!("{reason} ({e})")),
         }
+    }
+
+    /// Only called after the unconditioned comparison. A replay assignment
+    /// replaces the previous local assumption, not the common input domain.
+    pub fn select(&mut self, assignment: &BTreeMap<String, u64>) -> Result<(), String> {
+        if !assignment.keys().eq(self.inputs.keys()) {
+            return Err("incomplete or extraneous replay inputs".into());
+        }
+        let mut constraints = Vec::new();
+        for (key, &value) in assignment {
+            let (symbol, width) = self.inputs[key];
+            if width < 64 && value >= 1 << width {
+                return Err(format!("out of range replay value for {key}"));
+            }
+            if let Some(pin) = self.fixed.get(key) {
+                if *pin != value {
+                    return Err(format!("replay changed the fixed input {key}"));
+                }
+            } else {
+                constraints.push(eq(E::Var(symbol), bits64(value, width)));
+            }
+        }
+        self.replay_domain = Some(self.bind(combine(constraints, true)));
+        if !self.sat(&E::Bool(true))? {
+            return Err("replay input outside contract".into());
+        }
+        Ok(())
     }
 
     /// Called immediately after a SAT query. Model completion supplies all

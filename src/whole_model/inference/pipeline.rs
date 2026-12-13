@@ -44,7 +44,7 @@ impl<'ir, 'run> XdpSources<'ir, 'run> {
         (self.nodes, self.program)
     }
 
-    /// Stage two only connects existing nodes and indexes their candidates.
+    /// Connect existing nodes and indexes their candidates.
     pub fn build_graph(self) -> XdpPlan<'ir, 'run> {
         XdpPlan {
             graph: self.nodes.into_graph(),
@@ -63,7 +63,7 @@ impl XdpPlan<'_, '_> {
         &self.program
     }
 
-    /// Stage three applies the compiled relations to each feasible arrival.
+    /// Apply the compiled relations to each feasible arrival.
     pub fn infer(self) -> Result<ForwardInference, String> {
         let forest = evaluate(&self.graph, self.program, self.execution)?;
         Ok(ForwardInference {
@@ -82,7 +82,7 @@ impl ForwardInference {
         &self.forest
     }
 
-    /// Stage four indexes actual prefixes, including those before a stop.
+    /// Index actual prefixes, including those before a stop.
     pub fn finish(self) -> Inference {
         let Self { graph, forest } = self;
         let trees = forest.input_trees();
@@ -115,7 +115,32 @@ pub fn analyze_xdp(
     Ok(forward.finish())
 }
 
-/// Stage one decodes the object and compiles its native relations once.
+/// Run the same linked eBPF semantics on a portable interpreter stream.
+/// The supplied layout is mandatory and validates the code extent, entry
+/// and any map-index relocation. It does not model an interpreter watchdog.
+pub fn analyze_portable(
+    machine: &[u8],
+    layout: &str,
+    binding: &Binding,
+    limits: &Limits,
+    pins: Option<&BTreeMap<String, u64>>,
+) -> Result<Inference, String> {
+    if !matches!(binding.isa, crate::whole_model::Isa::Ebpf) {
+        return Err("eBPF stream requires an eBPF binding".into());
+    }
+    if limits.packet_capacity > MAX_PACKET_LENGTH {
+        return Err("packet capacity exceeds the Sail model".into());
+    }
+    std::panic::catch_unwind(|| {
+        let image = checked_image(machine, binding, limits, Some(layout))?;
+        with_linked(&image, binding, limits, pins, |execution| {
+            Ok(execution.compile()?.build_graph().infer()?.finish())
+        })
+    })
+    .map_err(panic_detail)?
+}
+
+/// Decode the object and compile its native relations once.
 /// The callback can inspect each stage or return the owned [ForwardInference]
 /// to build trees after the Sail environment has gone out of scope.
 pub fn with_xdp_sources<T>(

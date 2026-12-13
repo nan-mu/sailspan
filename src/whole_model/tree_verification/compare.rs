@@ -2,8 +2,8 @@ use crate::whole_model::inference::{Expression as E, ObservationKey as Site};
 use std::collections::BTreeMap;
 
 use super::{
-    Candidate, Counts, Directory, Exchange, ObservationIndex, Percentages, Refutation, Report,
-    TreeResult, Verdict, Witness,
+    Candidate, Conflict, Counts, Directory, Exchange, Observation, ObservationIndex, Percentages,
+    Refutation, Report, TreeResult, Verdict, Witness,
     proof::{CaseProof, ProofIndex, initial_context_pair},
     solver::{Engine, and, combine, eq, not},
 };
@@ -147,22 +147,92 @@ fn present(cases: &[CaseProof]) -> E {
     combine(cases.iter().map(|case| case.guard.clone()).collect(), false)
 }
 
+// Independently locate a *conflicting* inversion in the concrete model.
+// The first syntactic difference may be a permitted exchange. Identify
+// visits on each side by their local rank within the already paired site.
+fn first_conflict(
+    lhs: &[Observation],
+    rhs: &[Observation],
+    a: Site,
+    other: Site,
+) -> Option<Conflict> {
+    fn intersects(x: &Observation, y: &Observation) -> Option<bool> {
+        let span = |o: &Observation| {
+            let start = u128::from(*o.fields.get("offset")?);
+            let size = u128::from(*o.fields.get("width")?);
+            Some((start, start + size))
+        };
+        let (l, r) = span(x)?;
+        let (m, n) = span(y)?;
+        Some(
+            l < n
+                && m < r
+                && ["map_id", "key"]
+                    .iter()
+                    .all(|&k| x.fields.get(k) == y.fields.get(k)),
+        )
+    }
+    let mut right = [Vec::new(), Vec::new()];
+    for (idx, event) in rhs.iter().enumerate() {
+        right[usize::from(event.site == other)].push(idx);
+    }
+    let mut it = right.each_ref().map(|sites| sites.iter());
+    let image = lhs
+        .iter()
+        .map(|x| it[usize::from(x.site == a)].next().copied())
+        .collect::<Option<Vec<_>>>()?;
+    if lhs.len() != rhs.len() {
+        return None;
+    }
+    for (i, x) in lhs.iter().enumerate() {
+        for (j, y) in lhs.iter().enumerate().skip(i + 1) {
+            if image[i] > image[j]
+                && intersects(x, y)?
+                && intersects(&rhs[image[i]], &rhs[image[j]])?
+            {
+                return Some(Conflict {
+                    left: [i, j],
+                    right: [image[i], image[j]],
+                });
+            }
+        }
+    }
+    None
+}
+
 impl Check<'_, '_> {
-    fn witness(&mut self, left: &[usize], right: &[usize]) -> Result<usize, String> {
+    fn witness(&mut self, left: &[usize], right: &[usize], rank: usize) -> Result<usize, String> {
         let mut model = self.engine.model();
         let lhs = self.left.observe(&mut model, left)?;
         let rhs = self.right.observe(&mut model, right)?;
-        let refutation = if left.is_empty() || right.is_empty() {
-            Refutation::MissingKind
+        let mut conflict = None;
+        let (refutation, first_divergence) = if left.is_empty() || right.is_empty() {
+            if lhs.is_empty() && rhs.is_empty() {
+                return Err("absent observation in missing-kind witness".into());
+            }
+            (Refutation::MissingKind, 0)
         } else if left.len() > 1 {
-            Refutation::ConflictingOrder
-        } else if lhs.len() != rhs.len() {
-            Refutation::OccurrenceCondition
+            let pair = first_conflict(
+                &lhs,
+                &rhs,
+                self.left.trees[left[0]].site,
+                self.right.trees[right[0]].site,
+            )
+            .ok_or("model lacks the claimed conflicting inversion")?;
+            let first = pair.left[0];
+            conflict = Some(pair);
+            (Refutation::ConflictingOrder, first)
         } else {
-            Refutation::Payload
+            match (lhs.get(rank), rhs.get(rank)) {
+                (None, Some(_)) | (Some(_), None) => (Refutation::OccurrenceCondition, rank),
+                (Some(x), Some(y)) if x.fields != y.fields => (Refutation::Payload, rank),
+                _ => return Err("model lacks the claimed tree divergence".into()),
+            }
         };
         let witness = Witness {
             refutation,
+            first_divergence,
+            conflict,
             left_sites: left.iter().map(|&i| self.left.trees[i].site).collect(),
             right_sites: right.iter().map(|&i| self.right.trees[i].site).collect(),
             input: model.free_input()?,
@@ -206,7 +276,7 @@ impl Check<'_, '_> {
                 }
             }
             if self.engine.sat(&combine(differences, false))? {
-                return Ok(Some(self.witness(&[i], &[j])?));
+                return Ok(Some(self.witness(&[i], &[j], rank)?));
             }
             for (guard, reason) in unresolved {
                 self.engine.exclude(guard, &reason)?;
@@ -221,9 +291,9 @@ impl Check<'_, '_> {
             return Err("no reachable case and no opposite tree".into());
         }
         if left {
-            self.witness(&[index], &[])
+            self.witness(&[index], &[], 0)
         } else {
-            self.witness(&[], &[index])
+            self.witness(&[], &[index], 0)
         }
     }
 
@@ -302,7 +372,7 @@ impl Check<'_, '_> {
             return Ok(None);
         }
         if !conflicts.is_empty() && self.engine.sat(&combine(conflicts, false))? {
-            return Ok(Some(self.witness(&[i, k], &[j, l])?));
+            return Ok(Some(self.witness(&[i, k], &[j, l], 0)?));
         }
         let rule = if packet {
             self.engine.exclude(
@@ -531,4 +601,59 @@ pub(super) fn compare(
     } else {
         Equivalent
     };
+}
+
+/// Each query uses exactly the original candidate sites. A differing
+/// example for another pair, even at the same input, cannot replace it.
+pub(super) fn replay(
+    engine: &mut Engine<'_>,
+    left: &ProofIndex,
+    right: &ProofIndex,
+    report: &mut Report,
+    inputs: &[BTreeMap<String, u64>],
+) -> Result<(), String> {
+    if report.witnesses.len() != inputs.len() {
+        return Err("wrong number of replay witnesses".into());
+    }
+    let ids = |p: &ProofIndex, sites: &[Site]| -> Result<Vec<usize>, String> {
+        sites
+            .iter()
+            .map(|s| {
+                p.trees
+                    .iter()
+                    .position(|t| t.site == *s)
+                    .ok_or_else(|| "missing witness tree".to_owned())
+            })
+            .collect()
+    };
+    let mut check = Check {
+        engine,
+        left,
+        right,
+        witnesses: &mut Vec::new(),
+        exchanges: &mut Vec::new(),
+    };
+    for (w, input) in report.witnesses.iter_mut().zip(inputs) {
+        check.engine.select(input)?;
+        let l = ids(left, &w.left_sites)?;
+        let r = ids(right, &w.right_sites)?;
+        let id = match (l.as_slice(), r.as_slice()) {
+            ([i], [j]) => check
+                .refine(*i, *j)?
+                .ok_or("candidate matches at supplied input")?,
+            ([i, k], [j, m]) => check
+                .order((*i, *j), (*k, *m))?
+                .ok_or("no order refutation at supplied input")?,
+            ([i], []) => check.missing(true, *i)?,
+            ([], [j]) => check.missing(false, *j)?,
+            _ => return Err("invalid witness arity".into()),
+        };
+        let mut fresh = check.witnesses.remove(id);
+        fresh.input.extend(check.engine.fixed.clone());
+        if &fresh.input != input {
+            return Err("solver returned a different input".into());
+        }
+        *w = fresh;
+    }
+    Ok(())
 }

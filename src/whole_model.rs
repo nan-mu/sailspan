@@ -65,6 +65,17 @@ pub enum Isa {
     Rv32,
 }
 
+impl Isa {
+    /// Digest of the actual Sail IR compiled into this library.
+    pub fn model_sha256(&self) -> String {
+        let ir = match self {
+            Isa::Ebpf => ebpf::IR,
+            Isa::Rv32 => rv32::IR,
+        };
+        format!("{:x}", Sha256::digest(ir.as_bytes()))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {

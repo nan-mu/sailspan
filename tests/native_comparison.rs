@@ -8,7 +8,7 @@ use sailspan::whole_model::{
     Binding, Isa, Limits,
     inference::{Inference, analyze_xdp},
     rv32,
-    tree_verification::{InputContract, ObservationIndex, Report, Verdict::*, verify},
+    tree_verification::{InputContract, ObservationIndex, Report, Verdict::*, replay, verify},
 };
 use std::collections::BTreeMap;
 
@@ -131,6 +131,45 @@ fn original_trees_survive_different_bindings_control_flow_and_intermediate_stora
     assert!(matches!(byte, 0 | 1));
     assert_eq!(w.left[0].fields["action"], byte + 1);
     assert_eq!(w.right[0].fields["action"], 2 - byte);
+    assert_eq!(w.first_divergence, 0);
+    let marker = TaskId::fresh().as_usize();
+    let contract = InputContract::fixed_length(1);
+    let rerun = |input: &BTreeMap<String, u64>| {
+        replay(&left, &changed, &contract, std::slice::from_ref(input))
+    };
+    for i in [0, 1] {
+        let mut input = w.input.clone();
+        input.insert("packet_0".into(), i);
+        let checked = rerun(&input).unwrap();
+        assert_eq!(checked.verdict, Different);
+        let c = &checked.witnesses[0];
+        assert_eq!(c.input, input);
+        assert_eq!(c.left[0].fields["action"], i + 1);
+        assert_eq!(c.right[0].fields["action"], 2 - i);
+    }
+    for (key, val) in [
+        ("packet_0", 2),
+        ("packet_0", 256),
+        ("packet_length", 0),
+        ("unexpected", 0),
+    ] {
+        let mut input = w.input.clone();
+        input.insert(key.into(), val);
+        assert!(rerun(&input).is_err(), "{key}={val}");
+    }
+    let mut partial = w.input.clone();
+    partial.remove("packet_0");
+    assert!(rerun(&partial).is_err());
+    assert!(replay(&left, &changed, &contract, &[]).is_err());
+    assert_eq!(
+        replay(&left, &same, &contract, &[]).unwrap().verdict,
+        Equivalent
+    );
+    assert_eq!(
+        TaskId::fresh().as_usize(),
+        marker + 1,
+        "replay started a machine task"
+    );
     let short = infer_right("lbu t0, 0(a1)", 1);
     let incomplete = compare(&left, &short);
     assert_eq!(incomplete.verdict, Unknown);

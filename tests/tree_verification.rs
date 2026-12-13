@@ -924,3 +924,39 @@ fn different_transfer_widths_refute_a_pair_even_for_an_opaque_pointer_fragment()
     assert_eq!(r.right.counts.different, 4);
     assert_eq!(verify(&part, &part, &d).verdict, Unknown);
 }
+
+#[test]
+fn order_witness_skips_earlier_independent_inversions() {
+    use sailspan::whole_model::tree_verification::{Conflict, replay};
+    let program = |swapped: bool| {
+        let mut p = Example::new();
+        let mut visits = [(1, 0, 1), (2, 1, 2), (1, 3, 3), (2, 3, 4)];
+        if swapped {
+            visits.swap(0, 1);
+            visits.swap(2, 3);
+        }
+        for (pc, offset, val) in visits {
+            p.append(site(pc, "packet_write"), memory(offset, 1, bits(val, 8)));
+        }
+        p.finish();
+        p
+    };
+    let a = program(false);
+    let b = program(true);
+    let domain = InputContract::fixed_length(8);
+    let report = verify(&a, &b, &domain);
+    assert_eq!(report.verdict, Different);
+    let [w] = report.witnesses.as_slice() else {
+        panic!("{report:?}");
+    };
+    assert_eq!(w.first_divergence, 2);
+    assert_eq!(
+        w.conflict,
+        Some(Conflict {
+            left: [2, 3],
+            right: [3, 2]
+        })
+    );
+    let checked = replay(&a, &b, &domain, std::slice::from_ref(&w.input)).unwrap();
+    assert_eq!(checked.witnesses[0].conflict, w.conflict);
+}

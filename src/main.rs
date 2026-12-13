@@ -1,3 +1,4 @@
+mod comparison;
 use anyhow::{Context, Result, bail};
 use sailspan::whole_model::{Limits, MAX_PACKET_LENGTH, inference::analyze_xdp};
 use serde_json::json;
@@ -23,29 +24,18 @@ fn infer(object: &Path, length: &Path) -> Result<()> {
     };
     let pins = BTreeMap::from([("packet_length".to_owned(), length as u64)]);
     let result = analyze_xdp(&bytes, &limits, Some(&pins)).map_err(anyhow::Error::msg)?;
-    let trees: Vec<_> = result.trees.iter().map(|(site,tree)| {
-        json!({"site":site, "leaves":tree.leaves.len(), "cases":tree.cases.iter().map(Vec::len).sum::<usize>()})
-    }).collect();
-    let pending: Vec<_> = result
-        .forest
-        .pending
-        .iter()
-        .map(|p| json!({"location":p.location, "reason":p.detail}))
-        .collect();
-    let report = json!({
-        "packet_length":length,
-        "sources":result.graph.sources.len(),
-        "migrations":result.graph.migrations.len(),
-        "trees":trees,
-        "pending":pending,
-        "faults":result.faults.len()
-    });
+    let mut report = comparison::summary(&result)?;
+    report["packet_length"] = json!(length);
+    report["sources"] = json!(result.graph.sources.len());
+    report["migrations"] = json!(result.graph.migrations.len());
     println!("{report}");
     Ok(())
 }
 
 fn dispatch(args: &[PathBuf]) -> Result<()> {
     match args {
+        [cmd, manifest] if cmd == Path::new("compare") => comparison::run(manifest, true),
+        [cmd, manifest] if cmd == Path::new("infer") => comparison::run(manifest, false),
         [cmd, manifest] if cmd == Path::new("coverage") => {
             sailspan::whole_model::packet_length_coverage(manifest)
         }
@@ -61,7 +51,7 @@ fn dispatch(args: &[PathBuf]) -> Result<()> {
             sailspan::whole_model::verify_pair(manifest, None, false)
         }
         [cmd, manifest, report] if cmd == Path::new("replay") => {
-            sailspan::whole_model::verify_pair(manifest, Some(report), false)
+            comparison::replay_report(manifest, report)
         }
         [cmd, manifest, report] if cmd == Path::new("check-certificate") => {
             sailspan::whole_model::verify_pair(manifest, Some(report), true)
@@ -71,7 +61,9 @@ fn dispatch(args: &[PathBuf]) -> Result<()> {
         {
             infer(object, length)
         }
-        _ => bail!("usage: sailspan infer OBJECT.o --length BYTES"),
+        _ => bail!(
+            "usage: sailspan infer OBJECT.o --length BYTES | infer JOB.json | compare JOB.json | replay JOB.json REPORT.json"
+        ),
     }
 }
 

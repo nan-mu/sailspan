@@ -32,7 +32,7 @@ mod memory;
 pub use forest::*;
 pub use memory::{Access, Object};
 
-const IR: &str = include_str!("../../model/rv32-xdp.ir");
+pub(super) const IR: &str = include_str!("../../model/rv32-xdp.ir");
 
 #[derive(Debug)]
 pub struct Instruction {

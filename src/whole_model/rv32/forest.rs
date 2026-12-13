@@ -307,7 +307,7 @@ pub fn infer(
     Ok(Inference {
         binding: binding.clone(),
         limits: limits.clone(),
-        model_sha256: digest(IR.as_bytes()),
+        model_sha256: binding.isa.model_sha256(),
         image_sha256: digest(machine),
         layout_sha256: layout.map(|s| digest(s.as_bytes())),
         graph,

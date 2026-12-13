@@ -8,7 +8,7 @@ isla-lib = { git = "https://github.com/rems-project/isla.git", rev = "e9b5d94539
 anyhow = "1"
 object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 tempfile = "3"
 
