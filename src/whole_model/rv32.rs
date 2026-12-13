@@ -3,11 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use isla_lib::{
     bitvector::b129::B129,
-    executor::TaskState,
-    smt::{
-        self, Checkpoint, Event, SmtResult, Solver,
-        smtlib::{Def, Exp},
-    },
+    smt::{self, Checkpoint, Event, SmtResult, Solver, smtlib::Def},
     source_loc::SourceLoc,
 };
 
@@ -17,10 +13,9 @@ use super::{
 use crate::relation::Inputs;
 
 pub(super) mod checkpoint;
-mod memory;
-mod relations;
-pub(super) use relations::Formals;
 mod markers;
+mod memory;
+mod registers;
 use super::inference::SailInterface;
 pub(super) use markers::{Capture, Cut, Markers};
 use memory::{Access, Object};

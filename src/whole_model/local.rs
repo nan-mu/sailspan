@@ -28,6 +28,7 @@ pub mod inference;
 mod live;
 #[path = "local_native.rs"]
 mod native;
+pub(super) use native::Formals;
 pub(super) mod scopes;
 pub(super) mod step;
 

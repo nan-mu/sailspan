@@ -3,6 +3,9 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "formal_tests.rs"]
+mod formal_tests;
+#[cfg(test)]
 #[path = "reuse_tests.rs"]
 mod reuse_tests;
 

@@ -67,7 +67,7 @@ pub(super) fn append_with_roots<'v>(
 
 /// In chronological order. Local compilation and live instruction
 /// recording use the same root set and the same guard retention rule.
-pub(super) fn live_events<'a>(
+pub(in crate::whole_model) fn live_events<'a>(
     shared: &State,
     events: Vec<&'a Event<B129>>,
     frame: Option<&Frame>,
@@ -182,6 +182,7 @@ fn rooted<'a, 'v>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use isla_lib::smt::smtlib::Exp;
     use isla_lib::{
         ir::{self, IRTypeInfo, Symtab},
         smt::{Sym, smtlib::bits64},

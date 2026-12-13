@@ -6,13 +6,19 @@ use inference::NativeRelation;
 
 pub(super) struct Machine<'ir, 'run> {
     pub engine: rv32::Engine<'run, 'ir>,
-    pub formals: rv32::Formals<'ir>,
+    pub formals: Formals<'ir>,
     initial: Frame<'ir>,
 }
 
 pub(super) enum Abi<'ir, 'run> {
     Typed(Box<Frame<'ir>>),
     Registers(Box<Machine<'ir, 'run>>),
+}
+
+pub(super) struct RegisterBank {
+    pub observe: Name,
+    pub gprs: BTreeMap<Name, usize>,
+    pub dirty: Name,
 }
 
 impl<'ir, 'run> Abi<'ir, 'run> {
@@ -38,7 +44,7 @@ impl<'ir, 'run> Abi<'ir, 'run> {
                     image,
                     inputs,
                 };
-                let formals = rv32::Formals::new(&engine, &state.frame, state.checkpoint())?;
+                let formals = Formals::for_registers(&engine, &state.frame, state.checkpoint())?;
                 Self::Registers(Box::new(Machine {
                     engine,
                     formals,
@@ -53,6 +59,23 @@ impl<'ir, 'run> Abi<'ir, 'run> {
             Self::Typed(_) => &ebpf::INTERFACE,
             Self::Registers(_) => &rv32::INTERFACE,
         }
+    }
+
+    pub fn requires_live_markers(&self) -> bool {
+        matches!(self, Self::Registers(_))
+    }
+
+    pub fn bank(&self, shared: &State) -> Result<Option<RegisterBank>, String> {
+        if !self.has_bindings() {
+            return Ok(None);
+        }
+        Ok(Some(RegisterBank {
+            observe: name(shared, "ebpf_observe_gprs")?,
+            dirty: name(shared, "ebpf_dirty_gprs")?,
+            gprs: (0..11)
+                .map(|index| Ok((name(shared, &format!("r{index}"))?, index)))
+                .collect::<Result<_, String>>()?,
+        }))
     }
 
     pub fn has_bindings(&self) -> bool {
@@ -84,6 +107,33 @@ impl<'ir, 'run> Abi<'ir, 'run> {
         match self {
             Self::Typed(_) => Ok(()),
             Self::Registers(m) => m.engine.prepare_site(pc, frame),
+        }
+    }
+
+    pub fn projection<'t>(
+        &self,
+        shared: &State,
+        frame: &Frame,
+        out: Option<&Frame>,
+        mut events: Vec<&'t Event<B129>>,
+    ) -> Result<(inference::Profile, Vec<&'t Event<B129>>), String> {
+        match self {
+            Self::Typed(_) => {
+                events.reverse();
+                Ok((inference::Profile::default(), events))
+            }
+            Self::Registers(m) => {
+                let after = out.ok_or("incomplete native return")?;
+                if after.get_exception().is_some()
+                    || step::status(shared, after)? != 0
+                    || m.engine.check_markers(after, 0, &[], None)?.is_some()
+                {
+                    return Err("requires live action".into());
+                }
+                let profile = m.formals.register_profile(shared, frame, after, &events)?;
+                let events = rv32::checkpoint::live_events(shared, events, out, &Inputs::new());
+                Ok((profile, events))
+            }
         }
     }
 
