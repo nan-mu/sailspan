@@ -41,6 +41,7 @@ pub(super) struct Engine<'ctx> {
     free: BTreeMap<String, (Sym, u32)>,
     pub fixed: BTreeMap<String, u64>,
     replay_domain: Option<E>,
+    ownership: Option<E>,
     map: Option<MapContract>,
 }
 
@@ -100,15 +101,19 @@ impl<'ctx> Engine<'ctx> {
                 return Err(format!("unknown contract input {name}"));
             }
         }
+        let mut ownership = None;
         if let Some(map) = &limits.map {
-            map.constrain_hash(&mut solver, |name, width| {
-                match contract.fixed_inputs.get(name) {
-                    Some(n) => bv(*n, width),
-                    None => Value::Symbolic(declarations[name].0),
-                }
-            })?;
+            ownership = map
+                .hash_ownership(&mut solver, |name, width| {
+                    match contract.fixed_inputs.get(name) {
+                        Some(n) => bv(*n, width),
+                        None => Value::Symbolic(declarations[name].0),
+                    }
+                })?
+                .map(|expr| E::Var(solver.define_const(expr, SourceLoc::unknown())));
         }
         let mut engine = Self {
+            ownership,
             solver,
             inputs: declarations,
             free,
@@ -141,15 +146,31 @@ impl<'ctx> Engine<'ctx> {
             .ok_or_else(|| "unsupported observation sort".into())
     }
 
+    /// R is the full guarded candidate mismatch. If R is impossible even
+    /// with duplicate active keys, then ownership && R is impossible too.
+    /// A satisfying assignment over this larger domain proves nothing.
+    /// Keep all native definitions, branch guards, payloads and input pins.
+    pub fn residual(&mut self, term: &E) -> Result<bool, String> {
+        if self.ownership.is_some() && self.replay_domain.is_none() {
+            match self.solver.check_sat_with(term, SourceLoc::unknown()) {
+                SmtResult::Unsat => return Ok(false),
+                SmtResult::Sat => (),
+                SmtResult::Unknown => {
+                    return Err("solver returned unknown without hash ownership".into());
+                }
+            }
+        }
+        self.sat(term)
+    }
+
+    /// All positive witnesses and coverage checks use the complete domain.
+    /// This is also the only query that can supply a model for replay.
     pub fn sat(&mut self, term: &E) -> Result<bool, String> {
-        let restricted;
-        let query = if let Some(pin) = self.replay_domain.as_ref() {
-            restricted = and(pin.clone(), term.clone());
-            &restricted
-        } else {
-            term
-        };
-        match self.solver.check_sat_with(query, SourceLoc::unknown()) {
+        let mut query = std::borrow::Cow::Borrowed(term);
+        for restriction in self.replay_domain.iter().chain(&self.ownership) {
+            query = std::borrow::Cow::Owned(and(restriction.clone(), query.into_owned()));
+        }
+        match self.solver.check_sat_with(&query, SourceLoc::unknown()) {
             SmtResult::Sat => Ok(true),
             SmtResult::Unsat => Ok(false),
             SmtResult::Unknown => Err("solver returned unknown".into()),

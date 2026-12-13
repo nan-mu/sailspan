@@ -280,7 +280,7 @@ impl Check<'_, '_> {
                     }
                 }
             }
-            if self.engine.sat(&combine(differences, false))? {
+            if self.engine.residual(&combine(differences, false))? {
                 return Ok(Some(self.witness(&[i], &[j], rank)?));
             }
             for (guard, reason) in unresolved {

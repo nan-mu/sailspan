@@ -87,17 +87,20 @@ impl MapContract {
             .collect()
     }
 
-    pub(super) fn constrain_hash(
+    /// One claim per potentially live slot. A single such slot cannot
+    /// conflict. Machine initialization asserts the returned predicate.
+    /// Verification can additionally prove an exclusion without using it.
+    pub(super) fn hash_ownership(
         &self,
         solver: &mut Solver<B129>,
         input: impl Fn(&str, u32) -> Value,
-    ) -> Result<usize, String> {
+    ) -> Result<Option<Exp<Sym>>, String> {
         let slots = self.hash_slots(input);
         if slots.len() > 1 {
             let owner = solver.declare_const(owner_sort(), SourceLoc::unknown());
-            solver.assert(ownership(owner, &slots)?);
+            return Ok(Some(ownership(owner, &slots)?));
         }
-        Ok(slots.len())
+        Ok(None)
     }
 
     pub(super) fn is_ownership(
@@ -182,7 +185,8 @@ pub(super) fn init<'a>(
                 }
             }
         }
-        if contract.constrain_hash(solver, input)? > 1 {
+        if let Some(legal) = contract.hash_ownership(solver, input)? {
+            solver.assert(legal);
             match solver.check_sat(SourceLoc::unknown()) {
                 SmtResult::Sat => (),
                 SmtResult::Unsat => return Err("inconsistent initial hash map".into()),

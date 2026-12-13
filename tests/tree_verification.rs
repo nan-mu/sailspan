@@ -1247,3 +1247,74 @@ fn a_counterexample_contains_only_logical_inputs_and_rejects_conflicting_live_sl
     witnesses[0].insert("map_present_1".into(), 1);
     assert!(replay(&left, &right, &d, &witnesses).is_err());
 }
+
+// Both slots have the same stored key. That is legal exactly when at
+// least one is absent. The return changes only on the selected mask.
+fn responds_to_duplicate_key(second_live: bool) -> Example {
+    let mut program = hash_example(Sym::from_u32(500), 1);
+    let leaf = &mut program.events[0];
+    let var = |name: &str| match leaf.prefix.inputs[name] {
+        Value::Symbolic(v) => E::Var(v),
+        _ => unreachable!(),
+    };
+    let first = E::Eq(var("map_present_0").into(), bits64(1, 1).into());
+    let second = E::Eq(
+        var("map_present_1").into(),
+        bits64(u64::from(second_live), 1).into(),
+    );
+    let same = E::Eq(var("map_key_0").into(), var("map_key_1").into());
+    let mask = E::And(first.into(), second.into());
+    let selected = E::And(same.into(), mask.into());
+    let result = E::Ite(selected.into(), bits64(2, 64).into(), bits64(1, 64).into());
+    leaf.prefix.defs.push(Def::DefineConst(local(), result));
+    leaf.fields
+        .insert("action".into(), Value::Symbolic(local()));
+    program
+}
+
+#[test]
+fn collision_outside_the_input_domain_cannot_refute_a_tree() {
+    let left = responds_to_duplicate_key(true);
+    let right = hash_example(Sym::from_u32(600), 1);
+    let domain = hash_domain();
+    for (a, b) in [(&left, &right), (&right, &left)] {
+        let r = verify(a, b, &domain);
+        assert_eq!(r.verdict, Equivalent, "{r:?}");
+        assert_eq!(r.left.counts.equivalent, 1);
+        assert!(r.witnesses.is_empty());
+    }
+}
+
+#[test]
+fn an_inactive_duplicate_key_can_witness_a_real_difference() {
+    let left = responds_to_duplicate_key(false);
+    let right = hash_example(Sym::from_u32(600), 1);
+    let domain = hash_domain();
+    let r = verify(&left, &right, &domain);
+    assert_eq!(r.verdict, Different, "{r:?}");
+    assert!(!r.witnesses.is_empty());
+    for w in &r.witnesses {
+        assert_eq!(w.input["map_key_0"], w.input["map_key_1"]);
+        assert_eq!(w.input["map_present_0"], 1);
+        assert_eq!(w.input["map_present_1"], 0);
+    }
+}
+
+#[test]
+fn ownership_still_rejects_an_empty_pinned_contract() {
+    let p = hash_example(Sym::from_u32(500), 1);
+    let mut domain = hash_domain();
+    for i in 0..2 {
+        domain.fixed_inputs.insert(format!("map_present_{i}"), 1);
+        domain.fixed_inputs.insert(format!("map_key_{i}"), 37);
+    }
+    let r = verify(&p, &p, &domain);
+    assert_eq!(r.verdict, Unknown, "{r:?}");
+    assert!(
+        r.obligations
+            .iter()
+            .any(|o| o.contains("empty legal input domain"))
+    );
+    domain.fixed_inputs.insert("map_present_0".into(), 0);
+    assert_eq!(verify(&p, &p, &domain).verdict, Equivalent);
+}
