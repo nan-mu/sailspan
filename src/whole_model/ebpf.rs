@@ -243,6 +243,17 @@ pub struct Pointer {
 }
 
 impl Pointer {
+    pub(super) fn sources(&self) -> impl Iterator<Item = &Value> {
+        let lookup = match self.origin.as_ref() {
+            PointerOrigin::Lookup { key, result, .. } => Some([key, result]),
+            _ => None,
+        };
+        self.terms
+            .iter()
+            .map(|term| &term.operand)
+            .chain(lookup.into_iter().flatten())
+    }
+
     fn new(object: ObjectId, origin: PointerOrigin) -> Self {
         Self {
             object,

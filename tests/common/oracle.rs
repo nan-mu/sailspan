@@ -338,10 +338,33 @@ pub fn check_output(input: &InputRelation, output: &OutputRelation, label: &str)
                 output.mapping.contains_key(&id),
                 "{label} missing mapping {id}"
             );
-            assert!(
-                input.i.contains(&id) || output.o.contains(&id),
-                "{label} missing output {id}"
+            if input.i.contains(&id) || output.o.contains(&id) {
+                continue;
+            }
+            // A vector update may carry unrelated lanes across the step. A
+            // name outside the local relation can only survive in place.
+            // In particular a matching name elsewhere in the old vector
+            // does not justify copying it to a different register.
+            let prior = &input.global.state[name];
+            assert_eq!(
+                input.global.symbols.get(&id),
+                output.mapping.get(&id),
+                "{label} rebound inherited {name} {id}"
             );
+            match (prior.as_ref(), value.as_ref()) {
+                (Val::Vector(before), Val::Vector(after)) => {
+                    for (lane, actual) in after.iter().enumerate() {
+                        if actual.symbolic_variables().contains(&id) {
+                            assert_eq!(
+                                before.get(lane),
+                                Some(actual),
+                                "{label} missing output {name}[{lane}] {id}"
+                            );
+                        }
+                    }
+                }
+                _ => assert_eq!(prior, value, "{label} missing output {name} {id}"),
+            }
         }
     }
     for name in g.state.keys() {

@@ -3,8 +3,8 @@
 use super::super::t01::oracle::{self, same_global};
 use super::super::{
     Arm, Arrival, ArrivalCase, ByteSource, Edge, Forest, HelperKeyProjection, HelperRead, Incoming,
-    Instance, InstanceRef, MemoryKey, MigrationStep, ObservationRef, ObservationTree, Occurrence,
-    bv,
+    Instance, InstanceRef, MemoryKey, MigrationStep, NativeObservation, ObservationRef,
+    ObservationTree, Occurrence, bv,
     ebpf::{AccessRule, Direction, LogicalObject, ObjectId, OffsetTerm},
     t01::common::{elf, pc},
 };
@@ -729,15 +729,16 @@ fn output(
     if let Some(g) = guard {
         solver.assert(g);
     }
-    OutputRelation::compose(
+    OutputRelation::record_prefix(
         0,
         &mut Definitions::default(),
         input,
         &smt::checkpoint(&mut solver),
-        state.iter().map(|(&k, v)| (k, Arc::clone(v))),
+        state,
         None,
-        [],
-        &[],
+        // This independent fixture supplies only states and guard facts.
+        // No compiled local instruction or observation expression is attached.
+        None::<(std::iter::Empty<&Value>, &[BoundAccess])>,
     )
     .unwrap()
 }

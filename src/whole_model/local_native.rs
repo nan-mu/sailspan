@@ -201,7 +201,7 @@ impl InputOperand {
         }
     }
 
-    fn inherited(self, written: &BTreeSet<Slot>) -> bool {
+    pub(super) fn inherited(self, written: &BTreeSet<Slot>) -> bool {
         match self {
             Self::Provenance => false,
             Self::Frame(slot) => !written.contains(&slot),

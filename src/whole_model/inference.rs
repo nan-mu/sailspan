@@ -192,10 +192,17 @@ impl OperandInterface {
 
     fn source(factors: &[LocalStep]) -> Self {
         let mut operands = Self::default();
-        for factor in factors {
-            operands
-                .inputs
-                .extend(factor.operands.inputs.iter().copied());
+        let mut written = BTreeSet::new();
+        operands.inputs.insert(InputOperand::Provenance);
+        for (index, factor) in factors.iter().enumerate() {
+            operands.inputs.extend(
+                factor
+                    .operands
+                    .inputs
+                    .iter()
+                    .copied()
+                    .filter(|op| op.inherited(&written)),
+            );
             operands.selectors.extend(
                 factor
                     .operands
@@ -203,6 +210,27 @@ impl OperandInterface {
                     .iter()
                     .map(|(&pc, &rule)| (pc, rule)),
             );
+            let Some(next) = factors.get(index + 1) else {
+                break;
+            };
+            // Only a write on every continuation to this next instruction
+            // kills a live-in. A failing or terminating exit cannot reach it.
+            let mut exits = factor
+                .relation
+                .iter()
+                .flat_map(|r| r.cases.values())
+                .flat_map(|case| case.exits.iter())
+                .filter(|e| {
+                    e.fault.is_none()
+                        && e.disposition == Some(0)
+                        && e.target == Some(next.instruction.pc)
+                });
+            let Some(first) = exits.next() else { break };
+            let mut definite: BTreeSet<_> = first.writes.keys().copied().collect();
+            for exit in exits {
+                definite.retain(|slot| exit.writes.contains_key(slot));
+            }
+            written.extend(definite);
         }
         operands
     }
@@ -844,22 +872,14 @@ fn bind_prefix<'value>(
     snapshot: &ObservationState,
     values: impl IntoIterator<Item = &'value Value>,
 ) -> Result<OutputRelation, String> {
-    let checkpoint = &snapshot.checkpoint;
-    let events = suffix(input.global.checkpoint(), checkpoint)?;
-    OutputRelation::compose_prefix(
+    OutputRelation::record_prefix(
         scope,
         definitions,
         input,
-        checkpoint,
-        &events,
-        snapshot
-            .state
-            .entities
-            .iter()
-            .map(|(&key, value)| (key, Arc::clone(value))),
+        &snapshot.checkpoint,
+        &snapshot.state.entities,
         snapshot.state.provenance.as_ref(),
-        values,
-        &[],
+        Some((values, &[])),
     )
 }
 
@@ -1024,20 +1044,19 @@ fn bind_exit<'a>(
             Transfer::Terminate { fault, .. } => fault.as_ref(),
             _ => None,
         };
-        OutputRelation::compose(
+        let fields = observations
+            .iter()
+            .map(|occurrence| &occurrence.event)
+            .chain(fault)
+            .flat_map(|event| event.fields.values());
+        OutputRelation::record_prefix(
             scope,
             &mut bindings.definitions,
             input,
             checkpoint,
-            state_values
-                .iter()
-                .map(|(&name, value)| (name, Arc::clone(value))),
+            &state_values,
             provenance,
-            observations
-                .iter()
-                .map(|occurrence| &occurrence.event)
-                .chain(fault),
-            &exit.accesses,
+            Some((fields, &exit.accesses)),
         )
     })();
     let (transfer, relation, mut accesses) = match relation {
@@ -1058,15 +1077,14 @@ fn bind_exit<'a>(
                 None => (checkpoint, &state_values, provenance),
             };
             let checkpoint = checkpoint.clone();
-            let relation = OutputRelation::pending_prefix(
+            let relation = OutputRelation::record_prefix(
                 scope,
                 &mut bindings.definitions,
                 input,
                 &checkpoint,
-                state_values
-                    .iter()
-                    .map(|(&name, value)| (name, Arc::clone(value))),
+                state_values,
                 provenance,
+                None::<(std::iter::Empty<&Value>, &[BoundAccess])>,
             )?;
             (
                 Transfer::Unresolved {
