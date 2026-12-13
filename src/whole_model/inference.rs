@@ -1117,6 +1117,7 @@ fn evaluate(
     }
     let mut histories = Histories::default();
     let mut reuse = Continuations::default();
+    let mut directions = Continuations::default();
     let root = WorkItem {
         pc: graph.entry,
         history: 0,
@@ -1129,7 +1130,14 @@ fn evaluate(
     forward::explore(root, limits.max_paths, |mut item, queue| {
         entities.install(&mut item.state, &item.global, evaluator.shared)?;
         if let Some(migration) = graph.migrations.get(&item.pc) {
-            item.migrate(queue, graph, migration, &mut forest, &mut evaluator)
+            item.migrate(
+                queue,
+                graph,
+                migration,
+                &mut forest,
+                &mut evaluator,
+                &mut directions,
+            )
         } else {
             item.apply_source(
                 queue,

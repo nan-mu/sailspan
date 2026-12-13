@@ -1,15 +1,15 @@
 //! A sufficient (deliberately partial) test for sharing completed expansions.
 //! The memo is local to one initialized model. A hit reattaches the original
 //! native events to the current checkpoint. It never shares a history ID,
-//! authorizes a fork, or proves that a loop terminates.
+//! discards an alternative, or proves that a loop terminates.
 use super::{Frame, control::Address, fresh_domains::suffix};
 use isla_lib::{
     bitvector::b129::B129,
     executor::{self, freeze_frame, unfreeze_frame},
     ir::UVal,
-    smt::{Checkpoint, Event, smtlib::Def},
+    smt::{Checkpoint, Event, Sym, smtlib::Def},
 };
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry};
 
 // Cached frames are short-lived Isla values, never part of the forest or
 // an observation. Eviction can only cause ordinary evaluation.
@@ -19,32 +19,83 @@ mod conditions;
 mod replay;
 pub(super) use conditions::{same_block, same_conditions};
 
-pub(super) struct Start<'ir> {
+pub(super) struct Start<'ir, R> {
+    arms: Vec<Arm<'ir, R>>,
     pc: Address,
     frame: executor::Frame<'ir, B129>,
     checkpoint: Checkpoint<B129>,
 }
 
-struct Ready<'ir> {
-    start: Start<'ir>,
-    result: usize,
+struct Ready<'ir, R> {
+    start: Start<'ir, R>,
     steps: usize,
+}
+
+struct Arm<'ir, R> {
+    result: R,
     frame: executor::Frame<'ir, B129>,
     output: Checkpoint<B129>,
     events: usize,
     cuts: Vec<usize>,
 }
 
-#[derive(Default)]
-pub(super) struct Continuations<'ir> {
+pub(super) struct Continuations<'ir, R = usize> {
     visited: BTreeSet<Address>,
-    ready: VecDeque<Ready<'ir>>,
+    ready: VecDeque<Ready<'ir, R>>,
 }
 
-pub(super) struct Hit {
-    pub result: usize,
+impl<R> Default for Continuations<'_, R> {
+    fn default() -> Self {
+        Self {
+            visited: BTreeSet::new(),
+            ready: VecDeque::new(),
+        }
+    }
+}
+
+pub(super) struct Hit<R = usize> {
+    pub result: R,
+    names: HashMap<Sym, Sym>,
     pub output: Checkpoint<B129>,
     pub prefixes: Vec<Checkpoint<B129>>,
+}
+
+impl<R> Hit<R> {
+    /// Recreate exactly the sharing of a fork's definitions. Equal native
+    /// numbers in unrelated siblings have different declaration scopes.
+    pub fn declarations<K: Copy + Eq + std::hash::Hash>(
+        &self,
+        scopes: &mut HashMap<K, K>,
+        owner: impl Fn(Sym) -> Option<K>,
+        fresh: impl Fn() -> Result<K, String>,
+    ) -> Result<HashMap<Sym, K>, String> {
+        self.names
+            .iter()
+            .map(|(&old, &new)| {
+                let scope = owner(old).ok_or("missing cached declaration scope")?;
+                let here = match scopes.entry(scope) {
+                    Entry::Vacant(slot) => *slot.insert(fresh()?),
+                    Entry::Occupied(slot) => *slot.get(),
+                };
+                Ok((new, here))
+            })
+            .collect()
+    }
+}
+
+// Compact successor traces can omit different intermediate definitions.
+// A shared old declaration must keep one number across all uses of its
+// fresh scope. Conversely, two old numbers cannot collapse in that scope.
+// Applying this check even to disjoint scopes is conservative.
+fn coherent<'a>(branches: impl IntoIterator<Item = &'a HashMap<Sym, Sym>>) -> bool {
+    let mut forward = HashMap::new();
+    let mut inverse = HashMap::new();
+    for (&old, &new) in branches.into_iter().flatten() {
+        if *forward.entry(old).or_insert(new) != new || *inverse.entry(new).or_insert(old) != old {
+            return false;
+        }
+    }
+    true
 }
 
 /// These are the persistent components of LocalFrame::new_call. Both
@@ -73,60 +124,122 @@ pub(super) fn same_lets(a: &Frame, b: &Frame) -> bool {
             })
 }
 
-impl<'ir> Continuations<'ir> {
+impl<'ir, R: Clone> Continuations<'ir, R> {
     pub fn begin(
         &mut self,
         pc: Address,
         join: bool,
         frame: &Frame<'ir>,
         checkpoint: &Checkpoint<B129>,
-    ) -> Option<Start<'ir>> {
+    ) -> Option<Start<'ir, R>> {
         let first = self.visited.insert(pc);
         if !join && first {
             return None;
         }
         Some(Start {
+            arms: Vec::new(),
             pc,
             frame: freeze_frame(frame),
             checkpoint: checkpoint.clone(),
         })
     }
 
-    /// Only completed single paths with deterministic intermediates
-    /// are eligible. The producer also checks values outside the frame.
-    pub fn remember<'c>(
+    /// Commit the whole feasible family or none. A missing, pending or
+    /// unsupported arm cannot leave a usable partial expansion.
+    pub fn remember(&mut self, start: Start<'ir, R>, steps: usize, expected: usize) {
+        if steps == 0 || expected == 0 || expected != start.arms.len() {
+            return;
+        }
+        self.ready.retain(|old| old.start.pc != start.pc);
+        if self.ready.len() == RETAINED {
+            self.ready.pop_front();
+        }
+        self.ready.push_back(Ready { start, steps });
+    }
+
+    /// No caller-owned frame is mutated until all alternatives have been
+    /// checked. The producer accounts the resulting split as for a live step.
+    pub fn find(
+        &self,
+        pc: Address,
+        frame: &Frame<'ir>,
+        checkpoint: &Checkpoint<B129>,
+        remaining: usize,
+        compatible: impl Fn(&R, bool) -> bool,
+    ) -> Option<Vec<(Frame<'ir>, Hit<R>)>> {
+        let ready = self.ready.iter().find(|e| e.start.pc == pc)?;
+        if ready.steps > remaining
+            || !same_frame(frame, &unfreeze_frame(&ready.start.frame))
+            || !same_conditions(checkpoint, &ready.start.checkpoint)
+        {
+            return None;
+        }
+        let entry = freeze_frame(frame);
+        let hits = ready
+            .start
+            .arms
+            .iter()
+            .map(|arm| {
+                let trace = arm
+                    .output
+                    .trace()
+                    .as_ref()
+                    .map_or_else(Vec::new, |t| t.to_vec());
+                let events = &trace[..arm.events];
+                let (hit, shifted) =
+                    replay::reattach(arm.result.clone(), checkpoint, events, &arm.cuts)?;
+                let result = unfreeze_frame(&arm.frame);
+                if (shifted && !replay::can_shift(&result, events))
+                    || !compatible(&arm.result, shifted)
+                {
+                    return None;
+                }
+                // Each alternative keeps this arrival's executor context and
+                // memory. Only register and let bindings come from the saved step.
+                let mut next = unfreeze_frame(&entry);
+                next.regs_mut().clone_from(result.regs());
+                next.lets_mut().clone_from(result.lets());
+                Some((next, hit))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if hits.len() > 1 && !coherent(hits.iter().map(|(_, hit)| &hit.names)) {
+            return None;
+        }
+        Some(hits)
+    }
+}
+
+impl<'ir, R> Start<'ir, R> {
+    pub fn record<'c>(
         &mut self,
-        start: Start<'ir>,
-        result: usize,
-        steps: usize,
+        result: R,
         frame: &Frame<'ir>,
         output: &Checkpoint<B129>,
         prefixes: impl IntoIterator<Item = &'c Checkpoint<B129>>,
     ) {
-        let Ok(trace) = suffix(&start.checkpoint, output) else {
+        let Ok(trace) = suffix(&self.checkpoint, output) else {
             return;
         };
         let events = trace.len();
-        if steps == 0
-            || trace.iter().any(|e| {
-                !matches!(
-                    e,
-                    Event::Smt(
-                        Def::DefineConst(..) | Def::DefineEnum(..) | Def::Assert(..),
-                        ..
-                    ) | Event::Function { .. }
-                        | Event::ReadReg(..)
-                        | Event::WriteReg(..)
-                        | Event::ReadMem { .. }
-                        | Event::WriteMem { .. }
-                )
-            })
-        {
+        if trace.iter().any(|e| {
+            !matches!(
+                e,
+                Event::Smt(
+                    Def::DefineConst(..) | Def::DefineEnum(..) | Def::Assert(..),
+                    ..
+                ) | Event::Fork(..)
+                    | Event::Function { .. }
+                    | Event::ReadReg(..)
+                    | Event::WriteReg(..)
+                    | Event::ReadMem { .. }
+                    | Event::WriteMem { .. }
+            )
+        }) {
             return;
         }
         let mut cuts = vec![];
         for prefix in prefixes {
-            let Ok(cut) = suffix(&start.checkpoint, prefix) else {
+            let Ok(cut) = suffix(&self.checkpoint, prefix) else {
                 return;
             };
             if cut.is_empty()
@@ -141,60 +254,13 @@ impl<'ir> Continuations<'ir> {
             }
             cuts.push(cut.len());
         }
-        self.ready.retain(|old| old.start.pc != start.pc);
-        if self.ready.len() == RETAINED {
-            self.ready.pop_front();
-        }
-        self.ready.push_back(Ready {
-            start,
+        self.arms.push(Arm {
             result,
-            steps,
             frame: freeze_frame(frame),
             output: output.clone(),
             events,
             cuts,
         });
-    }
-
-    pub fn find(
-        &self,
-        pc: Address,
-        frame: &mut Frame<'ir>,
-        checkpoint: &Checkpoint<B129>,
-        remaining: usize,
-        compatible: impl FnOnce(usize, bool) -> bool,
-    ) -> Option<Hit> {
-        let ready = self.ready.iter().find(|e| e.start.pc == pc)?;
-        // Cost affects admission only. Falling back lets a shorter
-        // traversal stop in the middle of an otherwise identical source.
-        if ready.steps > remaining
-            || !same_frame(frame, &unfreeze_frame(&ready.start.frame))
-            || !same_conditions(checkpoint, &ready.start.checkpoint)
-        {
-            return None;
-        }
-        let trace = ready
-            .output
-            .trace()
-            .as_ref()
-            .map_or_else(Vec::new, |t| t.to_vec());
-        let (hit, shifted) = replay::reattach(
-            ready.result,
-            checkpoint,
-            &trace[..ready.events],
-            &ready.cuts,
-        )?;
-        let result = unfreeze_frame(&ready.frame);
-        if (shifted && !replay::can_shift(&result, &trace[..ready.events]))
-            || !compatible(ready.result, shifted)
-        {
-            return None;
-        }
-        // A fresh call inherits register and let bindings. Preserve this
-        // arrival's own executor metadata, memory and fork identity.
-        frame.regs_mut().clone_from(result.regs());
-        frame.lets_mut().clone_from(result.lets());
-        Some(hit)
     }
 }
 
@@ -208,6 +274,48 @@ mod tests {
         },
         source_loc::SourceLoc,
     };
+
+    #[test]
+    fn compact_siblings_cannot_split_or_conflate_the_names_of_one_scope() {
+        let [a, b, c, d] = [4, 9, 14, 15].map(Sym::from_u32);
+        let first = HashMap::from([(a, c)]);
+        assert!(coherent([&first, &HashMap::from([(a, c), (b, d)])]));
+        assert!(!coherent([&first, &HashMap::from([(a, d)])]));
+        assert!(!coherent([&first, &HashMap::from([(b, c)])]));
+    }
+
+    #[test]
+    fn shifting_guard_definitions_moves_the_fork_and_its_assertion_together() {
+        let loc = SourceLoc::unknown();
+        let ctx = smt::Context::new(smt::Config::new());
+        let mut solver = Solver::<B129>::new(&ctx);
+        let input = solver.declare_const(Ty::Bool, loc);
+        let entry = smt::checkpoint(&mut solver);
+        let old = solver.define_const(Exp::Not(Box::new(Exp::Var(input))), loc);
+        solver.add_event(Event::Fork(3, old, 1, loc));
+        solver.assert(Exp::Var(old));
+        let output = smt::checkpoint(&mut solver);
+        let events = suffix(&entry, &output).unwrap();
+        let mut destination = Solver::from_checkpoint(&ctx, entry);
+        destination.define_const(Exp::Var(input), loc);
+        let next = smt::checkpoint(&mut destination);
+        let (hit, shifted) = replay::reattach(0, &next, &events, &[]).unwrap();
+        assert!(shifted);
+        let guard = hit.names[&old];
+        assert_ne!(old, guard);
+        assert!(
+            suffix(&next, &hit.output)
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e,Event::Fork(3,s,1,_) if *s==guard))
+        );
+        let mut solver = Solver::from_checkpoint(&ctx, hit.output);
+        assert_eq!(solver.check_sat(loc), smt::SmtResult::Sat);
+        assert_eq!(
+            solver.check_sat_with(&Exp::Var(input), loc),
+            smt::SmtResult::Unsat
+        );
+    }
 
     #[test]
     fn a_common_declaration_may_be_reused_but_sibling_declarations_are_private() {

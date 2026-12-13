@@ -65,7 +65,7 @@ fn check_replay(instruction: &str, read: bool) {
             let right = with_read("x2")?;
             let insn = engine.fetch(pc)?;
             let mut cache = Continuations::default();
-            let input = cache.begin(pc, true, &frame, left.checkpoint()).unwrap();
+            let mut input = cache.begin(pc, true, &frame, left.checkpoint()).unwrap();
             let evaluate = |prefix: &NativeScope,
                             dst: &mut Vec<Occurrence>,
                             arrival,
@@ -85,10 +85,8 @@ fn check_replay(instruction: &str, read: bool) {
             assert!(!transition.redirected && outcome.is_none());
             assert_eq!(transition.access.is_some(), read);
             assert!(transition.can_replay(&occurrences, &first.output, &first.events));
-            cache.remember(
-                input,
+            input.record(
                 0,
-                1,
                 &next,
                 first.output.checkpoint(),
                 first
@@ -96,24 +94,29 @@ fn check_replay(instruction: &str, read: bool) {
                     .iter()
                     .map(|id| occurrences[id.index].prefix.checkpoint()),
             );
+            cache.remember(input, 1, 1);
             let direct = evaluate(&right, &mut occurrences, 2, prior)?;
             let (expected, _, _) = direct.result?;
-            let mut other = unfreeze_frame(&freeze_frame(&frame));
+            let other = unfreeze_frame(&freeze_frame(&frame));
             assert!(
                 cache
-                    .find(pc, &mut other, right.checkpoint(), 0, |_, _| true)
+                    .find(pc, &other, right.checkpoint(), 0, |_, _| true)
                     .is_none()
             );
             assert!(
                 cache
-                    .find(pc, &mut other, right.checkpoint(), 1, |_, _| false)
+                    .find(pc, &other, right.checkpoint(), 1, |_, _| false)
                     .is_none()
             );
-            let hit = cache
-                .find(pc, &mut other, right.checkpoint(), 1, |_, _| true)
-                .expect("equivalent native entries");
+            let [(other, hit)]: [_; 1] = cache
+                .find(pc, &other, right.checkpoint(), 1, |_, _| true)
+                .expect("equivalent native entries")
+                .try_into()
+                .ok()
+                .unwrap();
             let mut recorder = Recorder::new(&mut occurrences, 3, prior, insn.file_offset, &right);
-            let (output, replay) = recorder.replay(&first.events, hit)?;
+            let (output, replay) =
+                recorder.replay(&first.events, &first.output, hit, &mut HashMap::new())?;
             if read {
                 let old = &occurrences[first.events[0].index];
                 let fresh = &occurrences[replay[0].index];
@@ -156,9 +159,173 @@ fn check_replay(instruction: &str, read: bool) {
             different.regs_mut().assign(count, after, engine.shared);
             assert!(
                 cache
-                    .find(pc, &mut different, right.checkpoint(), 1, |_, _| true)
+                    .find(pc, &different, right.checkpoint(), 1, |_, _| true)
                     .is_none()
             );
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn replay_both_native_branch_guards_from_the_current_register_history() {
+    use isla_lib::{primop_util::smt_value, smt::smtlib::Exp, source_loc::SourceLoc};
+    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    binding.code_base = 0x8000;
+    binding.ctx_base = 0x30000;
+    binding.stack_top = 0x40000;
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    let code = assemble(
+        ".option norvc\nlw a1,0(a0)\nlw a2,4(a0)\nbeq a1,a2,empty\nli a0,2\nret\nempty:\nli a0,1\nret",
+    );
+    graph::with_graph(
+        &code,
+        None,
+        &binding,
+        &limits,
+        None,
+        false,
+        |graph, engine, mut frame, checkpoint| {
+            let mut incoming = NativeScope::entry(engine, &BTreeMap::new(), checkpoint)?;
+            let mut occurrences = Vec::new();
+            let mut pc = graph.entry;
+            for i in 0..2 {
+                let insn = engine.fetch(pc)?;
+                engine.prepare_site(pc, &mut frame)?;
+                let last = occurrences.last().map(|o: &Occurrence| o.reference);
+                let mut recorder =
+                    Recorder::new(&mut occurrences, i, last, insn.file_offset, &incoming);
+                let mut results = recorder.execute(engine, pc, insn, &frame)?;
+                assert_eq!(results.len(), 1);
+                let r = results.pop().unwrap();
+                let (next, _, None) = r.result? else {
+                    panic!("context read did not retire")
+                };
+                pc = as_u64(field(engine.shared, &next, "xdp_pc")?).unwrap();
+                frame = next;
+                incoming = r.output;
+            }
+            let insn = engine.fetch(pc)?;
+            let prior = occurrences.last().map(|o| o.reference);
+            let mut prepared = unfreeze_frame(&freeze_frame(&frame));
+            engine.prepare_site(pc, &mut prepared)?;
+            let mut cache = Continuations::default();
+            let mut start = cache
+                .begin(pc, true, &frame, incoming.checkpoint())
+                .unwrap();
+            let mut recorder =
+                Recorder::new(&mut occurrences, 2, prior, insn.file_offset, &incoming);
+            let original = recorder.execute(engine, pc, insn, &prepared)?;
+            assert_eq!(original.len(), 2);
+            for (i, branch) in original.iter().enumerate() {
+                let Ok((next, _, None)) = &branch.result else {
+                    panic!("incomplete split")
+                };
+                assert!(branch.events.is_empty());
+                start.record(i, next, branch.output.checkpoint(), std::iter::empty());
+            }
+            // A completed arm alongside a new private choice is not
+            // a certified partition. No subset may escape into the cache.
+            let mut incomplete = Continuations::default();
+            let mut partial = incomplete
+                .begin(pc, true, &frame, incoming.checkpoint())
+                .unwrap();
+            let mut private = incomplete
+                .begin(pc, true, &frame, incoming.checkpoint())
+                .unwrap();
+            for (i, branch) in original.iter().enumerate() {
+                let (next, _, _) = branch.result.as_ref().unwrap();
+                let cut = branch.output.checkpoint();
+                if i == 0 {
+                    partial.record(i, next, cut, std::iter::empty());
+                    private.record(i, next, cut, std::iter::empty());
+                } else {
+                    let ctx = smt::Context::new(smt::Config::new());
+                    let mut solver = Solver::from_checkpoint(&ctx, cut.clone());
+                    solver.declare_const(smt::smtlib::Ty::Bool, SourceLoc::unknown());
+                    private.record(i, next, &smt::checkpoint(&mut solver), std::iter::empty());
+                }
+            }
+            for invalid in [partial, private] {
+                incomplete.remember(invalid, 1, original.len());
+                assert!(
+                    incomplete
+                        .find(pc, &frame, incoming.checkpoint(), 1, |_, _| true)
+                        .is_none()
+                );
+            }
+            cache.remember(start, 1, original.len());
+            let ctx = smt::Context::new(smt::Config::new());
+            let mut solver = Solver::from_checkpoint(&ctx, incoming.checkpoint().clone());
+            let name = name(engine.shared, "x10")?;
+            solver.add_event(Event::ReadReg(
+                name,
+                vec![],
+                reg(&frame, name).unwrap().clone(),
+            ));
+            let right = incoming.extend(&mut solver, &HashMap::new())?;
+            assert!(
+                cache
+                    .find(pc, &frame, right.checkpoint(), 1, |&i, _| i == 0)
+                    .is_none()
+            );
+            let hits = cache
+                .find(pc, &frame, right.checkpoint(), 1, |_, _| true)
+                .expect("both guarded arms reusable");
+            assert_eq!(hits.len(), 2);
+            let loc = SourceLoc::unknown();
+            let n = smt_value(&right.inputs()["packet_length"], loc).unwrap();
+            let empty = Exp::Eq(Box::new(n), Box::new(bits64(0, 64)));
+            let mut recorder = Recorder::new(&mut occurrences, 3, prior, insn.file_offset, &right);
+            let mut scopes = HashMap::new();
+            let mut successors = BTreeSet::new();
+            for (next, hit) in hits {
+                let old = &original[hit.result].output;
+                let (output, events) = recorder.replay(&[], old, hit, &mut scopes)?;
+                assert!(events.is_empty());
+                let target = as_u64(field(engine.shared, &next, "xdp_pc")?).unwrap();
+                successors.insert(target);
+                suffix(right.checkpoint(), output.checkpoint())?;
+                let ctx = smt::Context::new(smt::Config::new());
+                let mut solver = Solver::from_checkpoint(&ctx, output.checkpoint().clone());
+                for (test, enabled) in [
+                    (&empty, target == pc + 12),
+                    (&Exp::Not(Box::new(empty.clone())), target == pc + 4),
+                ] {
+                    assert_eq!(
+                        solver.check_sat_with(test, loc),
+                        if enabled {
+                            SmtResult::Sat
+                        } else {
+                            SmtResult::Unsat
+                        }
+                    );
+                }
+                // Numeric IDs may move because the original Isla step
+                // also allocated discarded temporaries.
+                let owners = |scope: &NativeScope| {
+                    scope
+                        .local_events()
+                        .filter_map(|event| match event {
+                            Event::Smt(def, ..) => native::binding(def),
+                            _ => None,
+                        })
+                        .map(|name| scope.symbol_scope(name).unwrap())
+                        .collect::<Vec<_>>()
+                };
+                let prior = owners(old);
+                let fresh = owners(&output);
+                assert_eq!(prior.len(), fresh.len());
+                for (a, b) in prior.into_iter().zip(fresh) {
+                    assert_ne!(a, b);
+                    assert_eq!(scopes.get(&a), Some(&b));
+                }
+            }
+            assert_eq!(successors, [pc + 4, pc + 12].into());
             Ok(())
         },
     )

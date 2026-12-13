@@ -39,6 +39,23 @@ pub(super) struct Definitions {
 }
 
 impl Definitions {
+    pub(super) fn reissued(
+        &mut self,
+        input: &Checkpoint<B129>,
+        output: &Checkpoint<B129>,
+        declared: &HashMap<Sym, usize>,
+    ) -> Result<(), String> {
+        for event in suffix(input, output)? {
+            if let Some(sym) = symbol(event) {
+                let scope = *declared
+                    .get(&sym)
+                    .ok_or("unassigned migration definition")?;
+                self.scopes.insert(event, scope);
+            }
+        }
+        Ok(())
+    }
+
     fn scope(&mut self, event: &Event<B129>, fallback: usize) -> usize {
         *self.scopes.entry(event).or_insert(fallback)
     }

@@ -126,8 +126,12 @@ impl NativeScope {
         Self::capture(checkpoint, Arc::new(inputs), None, &HashMap::new())
     }
 
-    pub(super) fn replayed(&self, checkpoint: Checkpoint<B129>) -> Result<Self, String> {
-        Self::capture(checkpoint, self.inputs.clone(), Some(self), &HashMap::new())
+    pub(super) fn replayed(
+        &self,
+        checkpoint: Checkpoint<B129>,
+        declarations: &HashMap<Sym, ScopeId>,
+    ) -> Result<Self, String> {
+        Self::capture(checkpoint, self.inputs.clone(), Some(self), declarations)
     }
 
     pub(super) fn extend(

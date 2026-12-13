@@ -33,7 +33,8 @@ pub(super) fn can_shift(frame: &Frame, events: &[&Event<B129>]) -> bool {
     for event in events {
         match event {
             Event::Smt(Def::DefineConst(..) | Def::DefineEnum(..) | Def::Assert(..), ..)
-            | Event::Function { .. } => (),
+            | Event::Function { .. }
+            | Event::Fork(..) => (),
             Event::ReadReg(_, _, v) | Event::WriteReg(_, _, v) => {
                 v.collect_symbolic_variables(&mut live);
             }
@@ -58,16 +59,17 @@ pub(super) fn can_shift(frame: &Frame, events: &[&Event<B129>]) -> bool {
         .all(|v| !live.contains(&v))
 }
 
-pub(super) fn reattach(
-    result: usize,
+pub(super) fn reattach<R>(
+    result: R,
     input: &Checkpoint<B129>,
     events: &[&Event<B129>],
     cuts: &[usize],
-) -> Option<(Hit, bool)> {
+) -> Option<(Hit<R>, bool)> {
     if events.is_empty() && cuts.is_empty() {
         return Some((
             Hit {
                 result,
+                names: HashMap::new(),
                 output: input.clone(),
                 prefixes: vec![],
             },
@@ -90,7 +92,7 @@ pub(super) fn reattach(
                 *name = fresh;
             }
             Event::Smt(Def::Assert(term), ..) => *term = rename(term, &names),
-            Event::WriteMem { value, .. } => {
+            Event::Fork(_, value, ..) | Event::WriteMem { value, .. } => {
                 if let Some(fresh) = names.get(value) {
                     *value = *fresh;
                 }
@@ -107,6 +109,7 @@ pub(super) fn reattach(
         (
             Hit {
                 result,
+                names,
                 output: smt::checkpoint(&mut solver),
                 prefixes,
             },

@@ -20,6 +20,7 @@ impl<'ir> WorkItem<'ir> {
         migration: &Migration,
         forest: &mut Forest,
         evaluator: &mut Evaluator<'ir, '_>,
+        reuse: &mut Continuations<'ir, continuations::Direction>,
     ) -> Result<(), String> {
         let entities = evaluator.inference_interface;
         let Self {
@@ -45,17 +46,56 @@ impl<'ir> WorkItem<'ir> {
         );
         let written = BTreeSet::new();
         let mut bindings = LocalBindings::default();
-        for exit in evaluator.instruction_step(
-            &mut queue.budget,
-            operation.operands(),
-            operation.relation.as_deref(),
-            local,
-            Some(ReachingInputs {
-                entry: &input,
-                interface: &operation.operands,
-                written: &written,
-            }),
-        )? {
+        let predecessor = incoming.as_ref().map(|inlet| inlet.predecessor);
+        let eligible = queue
+            .budget
+            .begin(
+                remaining,
+                operation.unresolved.as_deref().map_or(Ok(()), Err),
+            )
+            .is_ok();
+        let hits = eligible
+            .then(|| forest.replay_directions(reuse, &local, predecessor, &input, pc))
+            .flatten()
+            .filter(|group| group.len() <= queue.budget.capacity());
+        let mut start = None;
+        let exits = if let Some(hits) = hits {
+            // A short budget uses the ordinary all-guards cut, never the
+            // strict subset that happens to fit.
+            if !queue.budget.admit(hits.len()) {
+                return Err("migration partition no longer fits its reservation".into());
+            }
+            continuations::apply_directions(
+                hits,
+                &input,
+                &mut bindings.definitions,
+                operation.instruction,
+                evaluator,
+            )?
+        } else {
+            if eligible {
+                let join = graph.predecessors.get(&pc).is_some_and(|v| v.len() > 1);
+                start = reuse.begin(pc, join, &local.state.frame, local.state.checkpoint());
+            }
+            evaluator.instruction_step(
+                &mut queue.budget,
+                operation.operands(),
+                operation.relation.as_deref(),
+                local,
+                Some(ReachingInputs {
+                    entry: &input,
+                    interface: &operation.operands,
+                    written: &written,
+                }),
+            )?
+        };
+        let expected = exits.len();
+        for exit in exits {
+            let reusable = exit.consumed_steps == 1
+                && exit.factors.len() == 1
+                && exit.attempted_factor.is_none()
+                && exit.records.is_empty()
+                && exit.accesses.is_empty();
             let Evaluated {
                 transfer,
                 relation,
@@ -78,7 +118,6 @@ impl<'ir> WorkItem<'ir> {
                     "migration emitted a Sail observation at {location:#x}"
                 ));
             }
-            let predecessor = incoming.as_ref().map(|inlet| inlet.predecessor);
             let edge = match &transfer {
                 Transfer::Continue { target, .. } => identify_edge(
                     &migration.edges,
@@ -149,6 +188,14 @@ impl<'ir> WorkItem<'ir> {
                 input: Arc::clone(&input),
                 output: Arc::clone(&output),
             });
+            if reusable && let Some(start) = &mut start {
+                start.record(
+                    (predecessor, step.clone()),
+                    &state.frame,
+                    state.checkpoint(),
+                    std::iter::empty(),
+                );
+            }
             let history = queue.words.extend(history, edge);
             queue.schedule(WorkItem {
                 pc: edge.target.ok_or("feasible migration lacks a target")?,
@@ -164,6 +211,9 @@ impl<'ir> WorkItem<'ir> {
                 }),
                 migrations: Some(step),
             });
+        }
+        if let Some(start) = start {
+            reuse.remember(start, 1, expected);
         }
         Ok(())
     }
@@ -234,12 +284,13 @@ impl<'ir> WorkItem<'ir> {
         );
         let eligible = queue.budget.capacity() != 0;
         let cached = if eligible {
-            forest.replay_source(reuse, &mut local, predecessor, &input, pc)
+            forest.replay_source(reuse, &local, predecessor, &input, pc)
         } else {
             None
         };
         let mut start = None;
-        let exits = if let Some(hit) = cached {
+        let exits = if let Some((frame, hit)) = cached {
+            local.state.frame = frame;
             forest.reused.insert(forest.instances.len(), hit.result);
             vec![forest.apply_hit(hit, local, program, evaluator)?]
         } else {
@@ -321,7 +372,7 @@ impl<'ir> WorkItem<'ir> {
                     _ => None,
                 },
             });
-            if let Some(prior) = start.take() {
+            if let Some(mut prior) = start.take() {
                 let completed = match &transfer {
                     Transfer::Continue { state, .. } => Some((&state.frame, state.checkpoint())),
                     Transfer::Terminate {
@@ -333,10 +384,8 @@ impl<'ir> WorkItem<'ir> {
                     _ => None,
                 };
                 if let Some((frame, output)) = completed {
-                    reuse.remember(
-                        prior,
+                    prior.record(
                         id,
-                        program.factors.len(),
                         frame,
                         output,
                         forest.instances[id]
@@ -344,6 +393,7 @@ impl<'ir> WorkItem<'ir> {
                             .iter()
                             .map(|o| o.relation.global.checkpoint()),
                     );
+                    reuse.remember(prior, program.factors.len(), 1);
                 }
             }
             let Transfer::Continue { state, target } = transfer else {

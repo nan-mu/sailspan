@@ -83,6 +83,16 @@ A zero allowance leaves a reachable entry unresolved. With one path,
 two steps suffice for a constant assignment followed by a return. These
 limits control inference and do not model a machine timeout.
 
+A repeated instruction or source can reuse a previously completed
+expansion inside one inference. Both producers check the live state,
+the incoming conditions and the preceding source output. These are
+sufficient checks and can miss semantically equivalent entries. For a
+direct branch, all feasible successors must be reusable together.
+Each successor receives the current history, a fresh image of the local
+declarations and its own guards. The path and step budgets still apply.
+The cache never certifies termination. A new private choice, a missing
+arm or an inconsistent renaming requires ordinary evaluation.
+
 ## Inspect control flow
 
 The Rust API exposes `rv32::source_graph` independently of forward execution.
@@ -108,8 +118,8 @@ check under a common machine profile. The machine's register accesses and
 updates still require a faithful Sail model and a correct binding.
 
 An RV32 transition with `local_exit = Some(i)` used direction `i` of
-its source PC. Every visit substitutes the current operands, rechecks
-the guard in the incoming checkpoint and commits the native updates.
+its source PC. An uncached visit substitutes the current operands,
+checks the guard in the incoming checkpoint and commits the native updates.
 Untouched registers and the environment pass through. Specialized reads
 such as the PC and validity flags must agree with the prepared profile.
 If they change, the engine runs the live Sail step. A live step may still

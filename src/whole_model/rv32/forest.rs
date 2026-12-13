@@ -352,7 +352,7 @@ fn expand<'ir>(
         targets: observation::Targets::default(),
         reused: BTreeMap::new(),
     };
-    let mut reuse = Continuations::default();
+    let mut reuse: Continuations<usize> = Continuations::default();
     let initial = &frame;
     let tlb = engine.shared.symtab.get(&isla_lib::zencode::encode("_TLB"));
     let root = (
@@ -373,42 +373,53 @@ fn expand<'ir>(
             let issue = match queue.budget.begin(remaining, engine.fetch(pc)) {
                 Err(detail) => Some(detail),
                 Ok(insn) => {
-                    // A jump can update link registers or invoke a helper.
-                    // Replay only ordinary instructions inside a source.
-                    let linear = !graph.migrations.contains_key(&pc);
-                    let hit = linear
+                    // Static direct edges have concrete targets. Keep dispatch,
+                    // helpers and incomplete steps on the live route.
+                    let eligible = graph
+                        .migrations
+                        .get(&pc)
+                        .is_none_or(|edges| edges.iter().all(|edge| edge.target.is_some()));
+                    let hits = eligible
                         .then(|| {
-                            reuse.find(pc, &mut frame, incoming.checkpoint(), remaining, |id, _| {
+                            reuse.find(pc, &frame, incoming.checkpoint(), remaining, |&id, _| {
                                 let prior = &forest.migrations[id];
                                 forest.prior_output(&graph, from)
                                     == forest.prior_output(&graph, prior.from)
                             })
                         })
                         .flatten();
-                    if let Some(hit) = hit {
-                        let step = forest.migrations[hit.result]
-                            .step
-                            .clone()
-                            .ok_or("missing cached instruction")?;
-                        let origin = hit.result;
-                        let (output, events) = Recorder::new(
+                    if let Some(hits) = hits {
+                        let mut recorder = Recorder::new(
                             &mut forest.occurrences,
                             from,
                             previous,
                             insn.file_offset,
                             &incoming,
-                        )
-                        .replay(&forest.migrations[origin].observations, hit)?;
-                        forest.reused.insert(forest.migrations.len(), origin);
-                        results.push(NativeStep {
-                            result: Ok((frame, step, None)),
-                            output,
-                            events,
-                        });
+                        );
+                        let mut scopes = HashMap::new();
+                        for (next, hit) in hits {
+                            let origin = hit.result;
+                            let prior = &forest.migrations[origin];
+                            let step = prior.step.clone().ok_or("missing cached instruction")?;
+                            let (output, events) = recorder.replay(
+                                &prior.observations,
+                                &prior.output,
+                                hit,
+                                &mut scopes,
+                            )?;
+                            forest
+                                .reused
+                                .insert(forest.migrations.len() + results.len(), origin);
+                            results.push(NativeStep {
+                                result: Ok((next, step, None)),
+                                output,
+                                events,
+                            });
+                        }
                     } else {
                         // With no queued alternative, retirement normally
                         // changes the architectural instruction counter.
-                        if linear && queue.has_sibling() {
+                        if eligible && queue.has_sibling() {
                             let join = graph.predecessors.get(&pc).is_some_and(|v| v.len() > 1);
                             start = reuse.begin(pc, join, &frame, incoming.checkpoint());
                         }
@@ -460,8 +471,25 @@ fn expand<'ir>(
             // the frontier budget. Stop before expanding its successors.
             let results = dispatch::resolve(engine, pc, results, queue.budget.capacity())?;
             let exhausted = !queue.budget.admit(results.len());
-            if results.len() != 1 {
-                start = None;
+            if !exhausted && let Some(mut prior) = start {
+                for (i, branch) in results.iter().enumerate() {
+                    if let Ok((next, step, None)) = &branch.result
+                        && as_u64(field(engine.shared, next, "xdp_pc")?).is_some()
+                        && (results.len() == 1 || branch.events.is_empty())
+                        && step.can_replay(&forest.occurrences, &branch.output, &branch.events)
+                    {
+                        prior.record(
+                            forest.migrations.len() + i,
+                            next,
+                            branch.output.checkpoint(),
+                            branch
+                                .events
+                                .iter()
+                                .map(|r| forest.occurrences[r.index].prefix.checkpoint()),
+                        );
+                    }
+                }
+                reuse.remember(prior, 1, results.len());
             }
 
             for NativeStep {
@@ -490,21 +518,6 @@ fn expand<'ir>(
                                     reason: forward::PATH_LIMIT.into(),
                                 })
                             } else {
-                                if let Some(prior) = start.take()
-                                    && !step.redirected
-                                    && step.can_replay(&forest.occurrences, &output, &events)
-                                {
-                                    reuse.remember(
-                                        prior,
-                                        forest.migrations.len(),
-                                        1,
-                                        &next,
-                                        output.checkpoint(),
-                                        events.iter().map(|r| {
-                                            forest.occurrences[r.index].prefix.checkpoint()
-                                        }),
-                                    );
-                                }
                                 let arrival = forest.arrivals.len();
                                 let history =
                                     queue.words.extend(forest.arrivals[from].history, direction);
@@ -656,8 +669,12 @@ impl<'a> Recorder<'a> {
     fn replay(
         &mut self,
         events: &[ObservationRef],
+        origin: &NativeScope,
         hit: Hit,
+        scopes: &mut HashMap<ScopeId, ScopeId>,
     ) -> Result<(NativeScope, Vec<ObservationRef>), String> {
+        let declarations =
+            hit.declarations(scopes, |sym| origin.symbol_scope(sym), ScopeId::fresh)?;
         let prefixes = hit.prefixes;
         if events.len() != prefixes.len() {
             return Err("missing replayed RV32 observation prefix".into());
@@ -674,7 +691,7 @@ impl<'a> Recorder<'a> {
                 arrival: self.arrival,
                 ordinal: old.ordinal,
                 event: old.event.clone(),
-                prefix: self.incoming.replayed(checkpoint)?,
+                prefix: self.incoming.replayed(checkpoint, &declarations)?,
                 access: old.access.clone(),
                 helper_keys: vec![],
                 previous: result.last().copied().or(self.previous),
@@ -682,7 +699,7 @@ impl<'a> Recorder<'a> {
             self.occurrences.push(occurrence);
             result.push(reference);
         }
-        Ok((self.incoming.replayed(hit.output)?, result))
+        Ok((self.incoming.replayed(hit.output, &declarations)?, result))
     }
 
     fn apply<'ir>(

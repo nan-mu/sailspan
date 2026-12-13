@@ -24,12 +24,43 @@ impl SourceRelation {
     }
 }
 
+pub(super) type Direction = (Option<InstanceId>, Arc<MigrationStep>);
+
 impl Forest {
+    pub(super) fn replay_directions<'ir>(
+        &self,
+        reuse: &Continuations<'ir, Direction>,
+        local: &LocalInput<'ir>,
+        predecessor: Option<InstanceId>,
+        input: &InputRelation,
+        pc: Address,
+    ) -> Option<Vec<(Frame<'ir>, Hit<Direction>)>> {
+        reuse.find(
+            pc,
+            &local.state.frame,
+            local.state.checkpoint(),
+            local.remaining_steps,
+            |(past, step), shifted| {
+                (!shifted || step.output.o.is_empty())
+                    && input.global.retains_state(&step.input.global)
+                    && self.same_previous(predecessor, *past)
+            },
+        )
+    }
+
     // Equal incoming states plus an identical preceding factor selection
     // and identical scoped outputs suffice. In particular an overwritten
     // difference at the predecessor must not be hidden by a later jump.
-    fn same_previous(&self, current: Option<InstanceId>, cached: Option<InstanceId>) -> bool {
+    pub(super) fn same_previous(
+        &self,
+        current: Option<InstanceId>,
+        cached: Option<InstanceId>,
+    ) -> bool {
         let (a, b) = match (current, cached) {
+            // The very same immutable predecessor result also preserves
+            // private declarations. A syntactic comparison between two
+            // different results cannot generally rebind those choices.
+            (Some(a), Some(b)) if a == b => return self.instances.get(a).is_some(),
             (Some(a), Some(b)) => (&self.instances[a], &self.instances[b]),
             (None, None) => return true,
             _ => return false,
@@ -60,28 +91,32 @@ impl Forest {
     pub(super) fn replay_source<'ir>(
         &self,
         reuse: &Continuations<'ir>,
-        local: &mut LocalInput<'ir>,
+        local: &LocalInput<'ir>,
         predecessor: Option<InstanceId>,
         input: &InputRelation,
         pc: Address,
-    ) -> Option<Hit> {
-        reuse.find(
-            pc,
-            &mut local.state.frame,
-            &local.state.checkpoint,
-            local.remaining_steps,
-            |id, shifted| {
-                let earlier = &self.instances[id];
-                (!shifted
-                    || (earlier.output.o.is_empty()
-                        && earlier.observations.iter().all(|o| o.relation.o.is_empty())))
-                    && input.global.retains_state(&earlier.input.global)
-                    && self.same_previous(
-                        predecessor,
-                        earlier.predecessor.as_ref().map(|p| p.predecessor),
-                    )
-            },
-        )
+    ) -> Option<(Frame<'ir>, Hit)> {
+        let [one]: [_; 1] = reuse
+            .find(
+                pc,
+                &local.state.frame,
+                &local.state.checkpoint,
+                local.remaining_steps,
+                |&id, shifted| {
+                    let earlier = &self.instances[id];
+                    (!shifted
+                        || (earlier.output.o.is_empty()
+                            && earlier.observations.iter().all(|o| o.relation.o.is_empty())))
+                        && input.global.retains_state(&earlier.input.global)
+                        && self.same_previous(
+                            predecessor,
+                            earlier.predecessor.as_ref().map(|p| p.predecessor),
+                        )
+                },
+            )?
+            .try_into()
+            .ok()?;
+        Some(one)
     }
 
     pub(super) fn apply_hit<'ir>(
@@ -150,6 +185,45 @@ impl Forest {
             location,
         })
     }
+}
+
+pub(super) fn apply_directions<'ir>(
+    hits: Vec<(Frame<'ir>, Hit<Direction>)>,
+    input: &InputRelation,
+    definitions: &mut Definitions,
+    instruction: SailInstruction,
+    evaluator: &Evaluator<'ir, '_>,
+) -> Result<Vec<LocalOutput<'ir>>, String> {
+    let mut scopes = HashMap::new();
+    hits.into_iter()
+        .map(|(frame, hit)| {
+            let prior = &hit.result.1;
+            let declarations = hit.declarations(
+                &mut scopes,
+                |sym| prior.output.global.symbols.get(&sym).map(|v| v.scope),
+                fresh_scope,
+            )?;
+            definitions.reissued(input.global.checkpoint(), &hit.output, &declarations)?;
+            let target = reg(&frame, evaluator.pc).and_then(as_u64);
+            if target != prior.edge.target {
+                return Err("cached migration lost its target".into());
+            }
+            let mut state = MachineState::reachable(frame, hit.output);
+            state.provenance = prior.output.global.bindings().cloned();
+            Ok(LocalOutput {
+                transfer: Transfer::Continue {
+                    state: Box::new(state),
+                    target,
+                },
+                records: Vec::new(),
+                accesses: Vec::new(),
+                factors: prior.factor.into_iter().collect(),
+                attempted_factor: None,
+                consumed_steps: 1,
+                location: instruction.file_offset,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
