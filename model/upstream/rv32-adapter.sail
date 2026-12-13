@@ -72,7 +72,7 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
   rv32_dirty_read = false;
   rv32_wrote_link = false;
   rv32_return_edge = false;
-  rv32_redirected = false;
+  xdp_redirected = false;
   rv32_observe_gprs = true;
   let waiting = try_step(0,false);
   rv32_observe_gprs = false;
@@ -81,14 +81,14 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
   if xdp_event.kind == 0x00 then {
     let link : bits(64) = zero_extend(X(Regno(1)));
     let target : bits(64) = zero_extend(PC);
-    let called = rv32_wrote_link & rv32_redirected & (link == xdp_pc + extra);
+    let called = rv32_wrote_link & xdp_redirected & (link == xdp_pc + extra);
     // The checked upper instruction must actually retire immediately
     // before the paired JALR. Every other step consumes the token.
-    if rv32_zero_helper_upper & not(rv32_redirected) & extra == 0x0000000000000004
+    if rv32_zero_helper_upper & not(xdp_redirected) & extra == 0x0000000000000004
        & target == xdp_pc + extra then
       rv32_zero_helper_prepared = true;
     if target == 0x00000000fffffffe then {
-      if rv32_return_edge & rv32_redirected
+      if rv32_return_edge & xdp_redirected
          & (link & 0x00000000fffffffe) == target then
         xdp_emit(0x01,sail_zeros(64),0,zero_extend(X(Regno(10))))
       else xdp_unsupported(word)

@@ -94,7 +94,7 @@
 -val redirect_callback = pure {cpp: "redirect_callback"} : (/* new_pc */ xlenbits) -> unit
 -function redirect_callback(_) = ()
 +val redirect_callback : (/* new_pc */ xlenbits) -> unit
-+function redirect_callback(_) = if rv32_observe_gprs then rv32_redirected = true
++function redirect_callback(_) = if rv32_observe_gprs then xdp_redirected = true
 --- a/core/regs.sail
 +++ b/core/regs.sail
 @@ -146,0 +147 @@

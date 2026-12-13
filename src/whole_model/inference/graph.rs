@@ -30,9 +30,6 @@ pub struct Source {
 #[derive(Debug, Serialize)]
 pub struct SailInterface {
     pub step: &'static str,
-    /// If supplied, a live step records the direction independently of
-    /// its destination, even for a zero-distance conditional transfer.
-    pub redirect: Option<&'static str>,
     pub alignment: u64,
     pub architectural_pc: Option<(&'static str, u32)>,
     pub entities: &'static [&'static str],

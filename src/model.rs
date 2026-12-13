@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use isla_lib::bitvector::b129::B129;
 use isla_lib::config::{ISAConfig, Tool};
 use isla_lib::executor::{self, LocalFrame, Run, TaskId, TaskState};
-use isla_lib::ir::{Name, SharedState, Symtab, Val};
+use isla_lib::ir::{Name, SharedState, Val};
 use isla_lib::smt::{self, Checkpoint, Solver};
 use isla_lib::zencode;
 pub(crate) mod memory;
@@ -15,14 +15,6 @@ pub(crate) fn panic_detail(panic: Box<dyn std::any::Any + Send>) -> String {
         .or_else(|| panic.downcast_ref::<&str>().copied())
         .unwrap_or("unknown error");
     format!("Isla model execution failed: {message}")
-}
-
-pub(crate) fn trace_comparisons(symbols: &Symtab, config: &mut ISAConfig<B129>) {
-    for function in ["finish_jmp_cmp", "jump_by_off16"] {
-        if let Some(id) = symbols.get(&zencode::encode(function)) {
-            config.trace_functions.insert(id);
-        }
-    }
 }
 
 // The library's litmus assembler, linker and thread layout do not participate in a local IR call.
@@ -77,26 +69,6 @@ pub(crate) fn name(shared: &State, ident: &str) -> Result<Name, String> {
         .symtab
         .get(&zencode::encode(ident))
         .ok_or_else(|| format!("missing model identifier {ident}"))
-}
-
-// The pinned model calls finish_jmp_cmp for both arms and jump_by_off16
-// only for the taken arm. This trace survives even when both PCs are equal.
-pub(crate) fn comparison_taken_in<'a>(
-    shared: &State,
-    events: impl IntoIterator<Item = &'a smt::Event<B129>>,
-) -> Option<bool> {
-    let mut comparison = false;
-    let mut jump = false;
-    for event in events {
-        if let smt::Event::Function { name, call: true } = event {
-            match shared.symtab.to_str(*name) {
-                "zfinish_jmp_cmp" => comparison = true,
-                "zjump_by_off16" => jump = true,
-                _ => {}
-            }
-        }
-    }
-    comparison.then_some(jump)
 }
 
 type ModelExit<'a> = Result<(Value, Frame<'a>), String>;

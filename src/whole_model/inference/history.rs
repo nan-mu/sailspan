@@ -107,8 +107,7 @@ impl Paths<'_> {
                         .get("xdp_pc")
                         .and_then(|v| crate::whole_model::as_u64(v))
                         == Some(target)
-                        && self.graph.interface.direction(&step.output.global)
-                            == Some(taken.unwrap_or(true))
+                        && step.output.global.direction() == Some(taken.unwrap_or(true))
                 }
                 _ => false,
             };

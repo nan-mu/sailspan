@@ -144,7 +144,7 @@ impl<'ir> WorkItem<'ir> {
                 });
             let taken = native
                 .and_then(|exit| exit.taken)
-                .or_else(|| graph.interface.direction(&relation.global));
+                .or_else(|| relation.global.direction());
             let edge = match &transfer {
                 Transfer::Continue { target, .. } => select_edge(&migration.edges, *target, taken),
                 Transfer::Unresolved { .. } => {

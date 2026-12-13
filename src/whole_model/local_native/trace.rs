@@ -2,6 +2,7 @@
 use std::borrow::Cow;
 
 use super::*;
+use isla_lib::smt::smtlib::Exp;
 
 /// Isla declares the read value or success bit before invoking the callback.
 /// The callback supplies exactly one defining equality for each result. Move
@@ -122,6 +123,10 @@ impl Actions {
                     "zxdp_last_map_ptr" => {
                         hit = Some(self.lookup_hit.ok_or("lookup result precedes membership")?);
                         ("map_lookup", value.clone())
+                    }
+                    "zxdp_action" => {
+                        self.finish = Some(value.clone());
+                        return Ok(());
                     }
                     "zxdp_status" if as_u64(value) == Some(1) => {
                         ("finish", self.finish.take().ok_or("missing EXIT action")?)

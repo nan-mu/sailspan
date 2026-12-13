@@ -80,11 +80,11 @@ pub use super::access::{
 use super::inference::SailInterface;
 pub(super) static INTERFACE: SailInterface = SailInterface {
     step: "xdp_step",
-    redirect: None,
     alignment: 8,
     architectural_pc: None,
     entities: &[
         "xdp_pc",
+        "xdp_redirected",
         "xdp_regs",
         "xdp_len",
         "xdp_packet",

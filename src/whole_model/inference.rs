@@ -556,6 +556,9 @@ impl LocalProgram {
                     instruction,
                     selector,
                     evaluator.isa,
+                    migrations
+                        .get(&pc)
+                        .is_some_and(|m| m.edges.iter().any(|edge| edge.arm == Arm::Taken)),
                 )?)
             } else {
                 None
@@ -1269,9 +1272,9 @@ fn select_edge(edges: &[Edge], target: Option<Address>, taken: Option<bool>) -> 
     matches.next().is_none().then_some(edge)
 }
 
-impl SailInterface {
-    fn direction(&self, output: &GlobalRelation) -> Option<bool> {
-        match output.state.get(self.redirect?)?.as_ref() {
+impl GlobalRelation {
+    fn direction(&self) -> Option<bool> {
+        match self.state.get("xdp_redirected")?.as_ref() {
             Value::Bool(b) => Some(*b),
             _ => None,
         }

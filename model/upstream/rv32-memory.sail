@@ -133,7 +133,7 @@ register rv32_dirty_read : bool = false
 register rv32_dirty_gprs : bits(32) = 0x00000000
 register rv32_wrote_link : bool = false
 register rv32_return_edge : bool = false
-register rv32_redirected : bool = false
+register xdp_redirected : bool = false
 
 function rv32_read_gpr(index : int) -> unit = {
   if rv32_observe_gprs & (rv32_dirty_gprs & (0x00000001 << index)) != 0x00000000 then

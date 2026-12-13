@@ -27,7 +27,6 @@ use memory::{Access, Object};
 
 pub(super) static INTERFACE: SailInterface = SailInterface {
     step: "xdp_step",
-    redirect: Some("rv32_redirected"),
     alignment: 2,
     architectural_pc: Some(("PC", 32)),
     entities: &[
@@ -67,7 +66,7 @@ pub(super) static INTERFACE: SailInterface = SailInterface {
         "rv32_zero_helper_upper",
         "rv32_zero_helper_prepared",
         "xdp_jit_frame",
-        "rv32_redirected",
+        "xdp_redirected",
         "PC",
         "nextPC",
         "minstret",
@@ -200,7 +199,7 @@ impl<'ir> Engine<'_, 'ir> {
         if events != expected {
             return Err("RV32 observation markers disagree with completed step".into());
         }
-        let Value::Bool(redirected) = *get("rv32_redirected")? else {
+        let Value::Bool(redirected) = *get("xdp_redirected")? else {
             return Err("symbolic RV32 redirect".into());
         };
         dirty_gprs(shared, next)?;

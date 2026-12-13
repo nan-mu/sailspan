@@ -40,6 +40,7 @@ register xdp_ebpf_map_pointer : bits(64) = 0x0000000000000000
 register xdp_object_offset : bits(64) = 0x0000000000000000
 register xdp_fault_width : bits(8) = 0x00
 register xdp_call_id : bits(64) = 0x0000000000000000
+register xdp_action : bits(64) = 0x0000000000000000
 register xdp_status : bits(8) = 0x00
 
 // Check the upstream sum before its conversion to the machine address.

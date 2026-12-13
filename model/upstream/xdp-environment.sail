@@ -13,6 +13,9 @@ struct xdp_observation = {
 // as the operation. An unsupported request cannot authorize an interval.
 register xdp_object : bits(8) = 0x00
 register xdp_object_offset : bits(64) = 0x0000000000000000
+register xdp_status : bits(8) = 0x00
+register xdp_fault_width : bits(8) = 0x00
+register xdp_action : bits(64) = 0x0000000000000000
 register xdp_event : xdp_observation
 register xdp_event2 : xdp_observation
 register xdp_map_keys : vector(256,bits(32))
@@ -50,8 +53,16 @@ struct helper_call_site = {id : bits(64), handle : bits(64), key_addr : bits(64)
 register xdp_helper_site : helper_call_site
 register xdp_helper_key : bits(32) = 0x00000000
 
-function xdp_emit(k : bits(8), o : bits(64), n : int, v : bits(64)) -> unit =
-  xdp_event = struct {kind = k, offset = o, width = get_slice_int(8,n,0), value = v, map_id = sail_zeros(64), key = sail_zeros(32)}
+function xdp_emit(k : bits(8), o : bits(64), n : int, v : bits(64)) -> unit = {
+  let width = get_slice_int(8,n,0);
+  if k == 0x04 | k == 0x0a then {
+    xdp_fault_width = width;
+    xdp_object_offset = o
+  };
+  if k == 0x01 then xdp_action = v;
+  xdp_status = if k == 0x01 | k == 0x04 | k == 0x05 | k == 0x0a then k else 0x00;
+  xdp_event = struct {kind = k, offset = o, width = width, value = v, map_id = sail_zeros(64), key = sail_zeros(32)}
+}
 
 function xdp_unsupported(w : bits(64)) -> unit = xdp_emit(0x05, sail_zeros(64), 0, w)
 

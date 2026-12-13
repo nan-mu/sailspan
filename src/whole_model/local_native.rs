@@ -6,7 +6,7 @@ use isla_lib::{
     executor::{freeze_frame, unfreeze_frame},
     smt::{
         Sym,
-        smtlib::{Def, Exp, Ty},
+        smtlib::{Def, Ty},
     },
 };
 
@@ -239,6 +239,7 @@ impl NativeRelation {
         step: inference::SailInstruction,
         selector: Option<ebpf::AccessRule>,
         isa: u64,
+        conditional: bool,
     ) -> Result<Arc<Self>, String> {
         use ebpf::{Direction, ObjectId::*};
         let objects: &[ebpf::ObjectId] = match selector {
@@ -257,7 +258,16 @@ impl NativeRelation {
             .map(|tag| {
                 Ok((
                     tag,
-                    NativeCase::compile(shared, template, task, step, tag, selector, isa)?,
+                    NativeCase::compile(
+                        shared,
+                        template,
+                        task,
+                        step,
+                        tag,
+                        selector,
+                        isa,
+                        conditional,
+                    )?,
                 ))
             })
             .collect::<Result<_, String>>()?;
@@ -367,6 +377,7 @@ impl NativeCase {
         tag: u64,
         selector: Option<ebpf::AccessRule>,
         isa: u64,
+        conditional: bool,
     ) -> Result<Self, String> {
         let inference::SailInstruction {
             pc: address,
@@ -494,7 +505,7 @@ impl NativeCase {
             |outcome, solver| -> Result<NativeExit, String> {
                 let end = smt::checkpoint(solver);
                 let trace = inference::suffix(&start, &end)?;
-                let taken = crate::model::comparison_taken_in(shared, trace.iter().copied());
+                let mut taken = None;
                 let mut callbacks = trace::Callbacks::new(&trace);
                 let mut definitions = Vec::new();
                 let mut registers = BTreeSet::new();
@@ -551,46 +562,9 @@ impl NativeCase {
                                 // The callback records the committed array here. It
                                 // cannot assign a register in Isla's calling frame.
                                 frame_writes.insert(*register, value.clone());
-                                if *register == status && as_u64(value) == Some(1) {
-                                    // The adapter accepts Program_Exit only for a valid
-                                    // R0. This projection belongs to that prefix alone.
-                                    let r0 = Slot {
-                                        register: gprs,
-                                        index: Some(0),
-                                        width: 64,
-                                        array: false,
-                                    };
-                                    let input = inputs[&r0];
-                                    let action = solver.fresh();
-                                    let definition = Def::DefineConst(
-                                        action,
-                                        Exp::ZeroExtend(
-                                            32,
-                                            Box::new(Exp::Extract(
-                                                31,
-                                                0,
-                                                Box::new(Exp::Var(input)),
-                                            )),
-                                        ),
-                                    );
-                                    used_inputs.insert(input);
-                                    events.push(trace_events.len());
-                                    trace_events.push(Event::Smt(
-                                        definition.clone(),
-                                        Default::default(),
-                                        SourceLoc::unknown(),
-                                    ));
-                                    definitions.push(definition);
-                                    actions.finish = Some(Value::Symbolic(action));
-                                }
                             }
                             value.collect_symbolic_variables(&mut used_inputs);
                         }
-                        Event::Function { name, .. }
-                            if matches!(
-                                shared.symtab.to_str(*name),
-                                "zfinish_jmp_cmp" | "zjump_by_off16"
-                            ) => {}
                         Event::ReadMem { .. } | Event::WriteMem { .. } => {
                             event.collect_memory_symbolic_variables(&mut used_inputs);
                         }
@@ -622,6 +596,14 @@ impl NativeCase {
                         disposition = reg(&after, status)
                             .and_then(as_u64)
                             .and_then(|status| u8::try_from(status).ok());
+                        if conditional && disposition == Some(0) {
+                            let Some(Value::Bool(direction)) =
+                                reg(&after, name(shared, "xdp_redirected")?)
+                            else {
+                                return Err("conditional step lacks a concrete direction".into());
+                            };
+                            taken = Some(*direction);
+                        }
                         let saved = registers.remove(&gprs);
                         for register in registers {
                             // A dirty source is detected after execute, before

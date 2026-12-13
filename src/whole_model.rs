@@ -332,10 +332,7 @@ fn with_initial<T>(
     let pc = symbols
         .get(&zencode::encode("xdp_pc"))
         .ok_or("model lacks xdp_pc")?;
-    let mut config = local_config(pc);
-    if ebpf {
-        crate::model::trace_comparisons(&symbols, &mut config);
-    }
+    let config = local_config(pc);
     let arch = initialize_architecture(
         &mut defs,
         symbols,

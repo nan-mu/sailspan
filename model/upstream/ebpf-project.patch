@@ -21,10 +21,11 @@
 +}
 --- a/core/regs.sail
 +++ b/core/regs.sail
-@@ -41 +41,9 @@
+@@ -41 +41,10 @@
 -function rX(RegIdx(i) : regidx) -> bits(64) =
 +// Platform refusals unwind through the adapter before register writeback.
 +union exception = { Xdp_stop : bits(8) }
++register xdp_redirected : bool = false
 +register ebpf_observe_gprs : bool = false
 +register ebpf_dirty_gprs : bits(16) = 0x0000
 +register ebpf_dirty_read : bool = false
@@ -32,9 +33,9 @@
 +function rX(RegIdx(i) : regidx) -> bits(64) = {
 +  if ebpf_observe_gprs & (ebpf_dirty_gprs & sail_shiftleft(0x0001, i)) != 0x0000 then
 +    ebpf_dirty_read = true;
-@@ -54,0 +63 @@
+@@ -54,0 +64 @@
 +}
-@@ -56,0 +66,3 @@
+@@ -56,0 +67,3 @@
 +  if ebpf_observe_gprs & i == 10 then throw(Xdp_stop(0x12));
 +  if ebpf_observe_gprs then
 +    ebpf_dirty_gprs = ebpf_dirty_gprs & not_vec(sail_shiftleft(0x0001, i));
@@ -68,3 +69,8 @@
 +  xdp_check_address(address);
 +  to_64bits(address)
 +}
+--- a/jmp/jmp_insts.sail
++++ b/jmp/jmp_insts.sail
+@@ -108 +108 @@
+-  then jump_by_off16(off)
++  then { xdp_redirected = true; jump_by_off16(off) }

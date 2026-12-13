@@ -52,7 +52,10 @@ function handle_ebpf_result(result : ExecutionResult) -> unit =
     Retire_Success() => (),
     Program_Exit() =>
       if (ebpf_dirty_gprs & 0x0001) != 0x0000 then throw(Xdp_stop(0x13))
-      else xdp_status = 0x01,
+      else {
+        xdp_action = zero_extend(r0[31..0]);
+        xdp_status = 0x01
+      },
     Call_Request(kind, id) => invoke_ebpf_helper(kind,zero_extend(id)),
     _ => throw(Xdp_stop(0x05)),
   }
@@ -68,6 +71,7 @@ function xdp_initialize(isa : bits(8)) -> bool = {
 
 function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
   xdp_status = 0x00;
+  xdp_redirected = false;
   try {
     if isa != 0x00 then throw(Xdp_stop(0x10));
     load_ebpf_state();
