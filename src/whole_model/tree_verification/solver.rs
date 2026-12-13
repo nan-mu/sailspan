@@ -14,7 +14,7 @@ use isla_lib::{
 use super::{InputContract, NativeScope};
 use crate::{
     relation::value_smt,
-    whole_model::{Limits, MAX_PACKET_LENGTH, MapKind, Value, inference::Expression as E, inputs},
+    whole_model::{Limits, MAX_PACKET_LENGTH, Value, bv, inference::Expression as E, inputs},
 };
 
 pub(super) fn and(a: E, b: E) -> E {
@@ -70,10 +70,8 @@ impl<'ctx> Engine<'ctx> {
         {
             return Err("invalid packet length range".into());
         }
-        if let Some(map) = &limits.map
-            && (!(1..=256).contains(&map.entries) || !matches!(map.value_bytes, 4 | 8))
-        {
-            return Err("unsupported map contract".into());
+        if let Some(map) = &limits.map {
+            map.validate_shape()?;
         }
         let mut declarations = BTreeMap::new();
         let mut free = BTreeMap::new();
@@ -114,20 +112,13 @@ impl<'ctx> Engine<'ctx> {
                 return Err(format!("unknown contract input {name}"));
             }
         }
-        if let Some(map) = &limits.map
-            && matches!(map.kind, MapKind::Hash)
-            && map.entries > 1
-        {
-            let tags = (0..map.entries)
-                .map(|i| {
-                    E::Ite(
-                        eq(var(&format!("map_present_{i}")), bits64(1, 1)).into(),
-                        E::ZeroExtend(1, var(&format!("map_key_{i}")).into()).into(),
-                        bits64((1 << 32) + i as u64, 33).into(),
-                    )
-                })
-                .collect();
-            solver.assert(E::Distinct(tags));
+        if let Some(map) = &limits.map {
+            map.constrain_hash(&mut solver, |name, width| {
+                match contract.fixed_inputs.get(name) {
+                    Some(n) => bv(*n, width),
+                    None => Value::Symbolic(declarations[name].0),
+                }
+            })?;
         }
         let mut engine = Self {
             solver,

@@ -333,8 +333,7 @@ pub fn analyze(
             Some(pins),
             |shared, inputs, _, _, state| {
                 let checkpoint =
-                    entry_constraints(shared, &state.frame, state.checkpoint().clone(), limits)?;
-                let checkpoint = checkpoint::entry(shared, inputs, &state.frame, checkpoint);
+                    checkpoint::entry(shared, inputs, &state.frame, state.checkpoint().clone());
                 let engine = Engine {
                     shared,
                     inputs,

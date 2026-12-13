@@ -4,7 +4,7 @@ use isla_lib::{
     bitvector::b129::B129,
     primop_util::smt_value,
     smt::{
-        Solver, Sym,
+        SmtResult, Solver, Sym,
         smtlib::{Exp, Ty, bits64},
     },
     source_loc::SourceLoc,
@@ -12,7 +12,7 @@ use isla_lib::{
 use serde::{Deserialize, Serialize};
 
 use super::Input;
-use super::{Binding, Frame, Inputs, State, Value, bv, name};
+use super::{Binding, Frame, Inputs, Isa, State, Value, as_u64, bv, name};
 
 const SLOTS: usize = 256;
 const STRIDE: u64 = 8;
@@ -76,33 +76,43 @@ impl MapContract {
         })
     }
 
-    /// Present keys occupy the lower half of a 33-bit domain. Each empty
-    /// slot has its own tag in the upper half, so distinctness only constrains
-    /// the keys of simultaneously present slots.
-    pub fn predicate(&self) -> String {
-        if matches!(self.kind, MapKind::Array) || self.entries < 2 {
-            return "true".into();
+    /// All consumers use the same tagged address. A present entry has
+    /// tag 1 and its business key. A missing entry has tag 0 and its
+    /// original slot number, so a known hole cannot affect any lookup.
+    pub(super) fn constrain_hash(
+        &self,
+        solver: &mut Solver<B129>,
+        input: impl Fn(&str, u32) -> Value,
+    ) -> Result<Vec<(usize, Exp<Sym>)>, String> {
+        let mut active = Vec::new();
+        if self.kind == MapKind::Hash {
+            for i in 0..self.entries {
+                let bit = input(&present(i), 1);
+                if as_u64(&bit) != Some(0) {
+                    active.push((i, hash_address(i, &input(&key(i), 32), &bit)?));
+                }
+            }
         }
-        let tags = (0..self.entries.min(SLOTS))
-            .map(|i| {
-                format!(
-                    "(ite (= {} #b1) (concat #b0 {}) (_ bv{} 33))",
-                    present(i),
-                    key(i),
-                    (1u64 << 32) + i as u64
-                )
-            })
-            .collect::<Vec<_>>();
-        format!("(distinct {})", tags.join(" "))
+        if active.len() > 1 {
+            solver.assert(Exp::Distinct(
+                active.iter().map(|(_, tag)| tag.clone()).collect(),
+            ));
+        }
+        Ok(active)
     }
 
-    pub(super) fn validate(&self, binding: &MapBinding) -> Result<(), String> {
+    pub(super) fn validate_shape(&self) -> Result<(), String> {
         if self.entries == 0 || self.entries > SLOTS || !matches!(self.value_bytes, 4 | 8) {
             return Err(format!(
                 "map contract requires 1–{} entries with 4 or 8 bytes per value",
                 SLOTS
             ));
         }
+        Ok(())
+    }
+
+    pub(super) fn validate(&self, binding: &MapBinding) -> Result<(), String> {
+        self.validate_shape()?;
         if binding.handle == 0
             || binding.values_base == 0
             || !binding.values_base.is_multiple_of(STRIDE)
@@ -131,21 +141,24 @@ pub(super) fn init<'a>(
     contract: Option<&MapContract>,
     inputs: &Inputs,
     concrete: Option<&BTreeMap<String, u64>>,
-    formal: bool,
 ) -> Result<(), String> {
     let pinned = |name: &str| concrete.and_then(|values| values.get(name)).copied();
+    let ebpf = matches!(binding.isa, Isa::Ebpf);
     let map = contract.zip(binding.map.as_ref());
     let mut keys = vec![bv(0, 32); SLOTS];
     let mut values = vec![bv(0, 64); SLOTS];
     let mut presences = vec![bv(0, 1); SLOTS];
     if let Some((contract, binding)) = map {
-        let sym = |key: &str| Exp::Var(inputs[key]);
+        let input = |name: &str, width| match pinned(name) {
+            Some(value) => bv(value, width),
+            None => Value::Symbolic(inputs[name]),
+        };
         for i in 0..contract.entries {
             let val_name = value(i);
             values[i] = match pinned(&val_name) {
                 Some(value) => bv(value, 64),
                 None if contract.value_bytes == 4 => Value::Symbolic(solver.define_const(
-                    Exp::ZeroExtend(32, Box::new(sym(&val_name))),
+                    Exp::ZeroExtend(32, Box::new(Exp::Var(inputs[&val_name]))),
                     SourceLoc::unknown(),
                 )),
                 None => Value::Symbolic(inputs[&val_name]),
@@ -156,28 +169,24 @@ pub(super) fn init<'a>(
                     presences[i] = bv(1, 1);
                 }
                 MapKind::Hash => {
-                    keys[i] = match pinned(&key(i)) {
-                        Some(value) => bv(value, 32),
-                        None => Value::Symbolic(inputs[&key(i)]),
-                    };
-                    presences[i] = match pinned(&present(i)) {
-                        Some(value) => bv(value, 1),
-                        None => Value::Symbolic(inputs[&present(i)]),
-                    };
+                    keys[i] = input(&key(i), 32);
+                    presences[i] = input(&present(i), 1);
                 }
             }
         }
-        if formal && matches!(contract.kind, MapKind::Hash) {
-            let addresses = (0..contract.entries)
-                .map(|i| hash_address(i, &keys[i], &presences[i]))
-                .collect::<Result<Vec<_>, _>>()?;
-            if addresses.len() > 1 {
-                solver.assert(Exp::Distinct(addresses.clone()));
+        let addresses = contract.constrain_hash(solver, input)?;
+        if addresses.len() > 1 {
+            match solver.check_sat(SourceLoc::unknown()) {
+                SmtResult::Sat => (),
+                SmtResult::Unsat => return Err("inconsistent initial hash map".into()),
+                SmtResult::Unknown => return Err("could not establish hash map consistency".into()),
             }
+        }
+        if ebpf && matches!(contract.kind, MapKind::Hash) {
             let loc = SourceLoc::unknown();
             let base = solver.declare_const(hash_index_type(), loc);
             let mut filled = base;
-            for (i, address) in addresses.into_iter().enumerate() {
+            for (i, address) in addresses {
                 let pointer = bits64(binding.values_base + i as u64 * STRIDE, 64);
                 let address = Box::new(address);
                 let original = Exp::Select(Box::new(Exp::Var(base)), address.clone());
@@ -242,7 +251,7 @@ pub(super) fn hash_index_type() -> Ty {
 
 /// Present slots are indexed by their business key. An absent slot's unique
 /// index lies in the other half of the domain and ignores its unused key.
-pub(super) fn hash_address(slot: usize, key: &Value, present: &Value) -> Result<Exp<Sym>, String> {
+fn hash_address(slot: usize, key: &Value, present: &Value) -> Result<Exp<Sym>, String> {
     let loc = SourceLoc::unknown();
     let key = smt_value(key, loc).map_err(|err| err.to_string())?;
     let present = smt_value(present, loc).map_err(|err| err.to_string())?;
