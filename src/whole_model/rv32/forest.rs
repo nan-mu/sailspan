@@ -327,12 +327,10 @@ pub fn analyze(
     let image = load(machine, layout, binding, limits)?;
     std::panic::catch_unwind(|| {
         with_initial(
-            IR,
             &image,
             binding,
             limits,
             Some(pins),
-            InitialMode::UpstreamVector,
             |shared, inputs, _, _, state| {
                 let checkpoint =
                     entry_constraints(shared, &state.frame, state.checkpoint().clone(), limits)?;

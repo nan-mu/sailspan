@@ -84,7 +84,7 @@ fn a_single_handle_requires_both_loader_name_and_elf_extent() {
             let machine = elf(&[("maps", "M", 0, 20), second], loads);
             for result in [
                 Image::load_with_layout(&machine, &binding, None, Some(&contract)).map(|_| ()),
-                Image::load(&machine, &binding).map(|_| ()),
+                Image::load_with_layout(&machine, &binding, None, None).map(|_| ()),
                 xdp_binding(&machine).map(|_| ()),
             ] {
                 assert!(

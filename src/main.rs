@@ -36,25 +36,8 @@ fn dispatch(args: &[PathBuf]) -> Result<()> {
     match args {
         [cmd, manifest] if cmd == Path::new("compare") => comparison::run(manifest, true),
         [cmd, manifest] if cmd == Path::new("infer") => comparison::run(manifest, false),
-        [cmd, manifest] if cmd == Path::new("coverage") => {
-            sailspan::whole_model::packet_length_coverage(manifest)
-        }
-        [cmd, manifest] if cmd == Path::new("summarize") => {
-            sailspan::whole_model::summary::summarize(manifest)
-        }
-        [cmd, manifest, flag, summary, support, generated]
-            if cmd == Path::new("verify") && flag == Path::new("--check-summary") =>
-        {
-            sailspan::whole_model::summary::check(manifest, summary, support, generated)
-        }
-        [cmd, manifest] if cmd == Path::new("verify") => {
-            sailspan::whole_model::verify_pair(manifest, None, false)
-        }
         [cmd, manifest, report] if cmd == Path::new("replay") => {
             comparison::replay_report(manifest, report)
-        }
-        [cmd, manifest, report] if cmd == Path::new("check-certificate") => {
-            sailspan::whole_model::verify_pair(manifest, Some(report), true)
         }
         [cmd, object, flag, length]
             if cmd == Path::new("infer") && flag == Path::new("--length") =>

@@ -333,7 +333,7 @@ pub(super) fn ebpf_image(
     binding: &Binding,
     contract: Option<&MapContract>,
 ) -> Result<super::image::Image, String> {
-    use super::image::{Image, Instruction, Region as CodeRegion};
+    use super::image::{Image, Instruction};
     use std::collections::BTreeMap;
     let layout: Layout = serde_json::from_str(layout).map_err(|e| format!("eBPF layout: {e}"))?;
     let [code] = layout.regions.as_slice() else {
@@ -384,7 +384,6 @@ pub(super) fn ebpf_image(
     };
     let mut slots = machine.as_chunks::<8>().0.iter().enumerate();
     let mut instructions = BTreeMap::new();
-    let mut regions = BTreeMap::new();
     while let Some((slot, bytes)) = slots.next() {
         let offset = slot as u64 * 8;
         let mut word = u64::from_le_bytes(*bytes);
@@ -412,7 +411,6 @@ pub(super) fn ebpf_image(
                 read_only_offset: None,
             },
         );
-        regions.insert(offset, CodeRegion::Boundary);
     }
     let entry = layout.entry_offset as u64;
     if !instructions.contains_key(&entry) {
@@ -421,7 +419,6 @@ pub(super) fn ebpf_image(
     Ok(Image {
         entry,
         instructions,
-        regions,
         rodata: None,
         jit_frame: false,
         zero_helper_calls: BTreeSet::new(),

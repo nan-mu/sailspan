@@ -11,8 +11,8 @@ use isla_lib::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::Input;
 use super::{Binding, Frame, Inputs, State, Value, bv, name};
-use crate::equivalence::Input;
 
 const SLOTS: usize = 256;
 const STRIDE: u64 = 8;

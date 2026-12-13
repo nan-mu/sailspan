@@ -7,14 +7,8 @@ upstream_sha256=7401f627bef12c29e310d36f50ca90b20c6e9616da5409227fcd682b66fe16f8
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 
-output=rv32-xdp
-if [ "${1-}" = "--probe" ]; then
-    output=rv32-xdp-probe
-    shift
-fi
-
 if [ "$#" -gt 1 ]; then
-    echo "usage: $0 [--probe] [pinned upstream source archive]" >&2
+    echo "usage: $0 [pinned upstream source archive]" >&2
     exit 2
 fi
 
@@ -35,12 +29,7 @@ patch -s -d "$stage" -p1 < "$model_dir/upstream/rv32-platform.patch"
 cp "$model_dir/upstream/xdp-environment.sail" "$stage/xdp_environment.sail"
 cp "$model_dir/upstream/rv32-memory.sail" "$stage/core/rv32_xdp_memory.sail"
 cp "$model_dir/upstream/rv32-adapter.sail" "$stage/postlude/rv32_xdp_adapter.sail"
-if [ "$output" = rv32-xdp-probe ]; then
-    cp "$model_dir/upstream/rv32-probe.json" "$stage/rv32_profile.json"
-else
-    python3 "$model_dir/upstream/rv32-xdp-profile.py" \
-        "$model_dir/upstream/rv32-probe.json" > "$stage/rv32_profile.json"
-fi
+cp "$model_dir/upstream/rv32-xdp.json" "$stage/rv32_profile.json"
 
 docker build --iidfile "$scratch/toolchain" - >&2 <<'DOCKERFILE'
 FROM cgr.dev/chainguard/wolfi-base@sha256:f451ed0bb366a673c00f8c785c525714aee443096c7e2376b7b98aa0b74c88d7
@@ -51,10 +40,10 @@ docker run --network none --rm -i "$(cat "$scratch/toolchain")" /bin/sh -ec '
     cd /tmp
     tar -xf -
     isla-sail --all-modules --config model/rv32_profile.json --isla-preserve xdp_step \
-        --isla-preserve xdp_initialize -o rv32-xdp-probe model/riscv.sail_project >&2
-    cat rv32-xdp-probe.ir
-' < "$scratch/adapted.tar" > "$scratch/rv32-xdp-probe.ir"
-test -s "$scratch/rv32-xdp-probe.ir"
-python3 "$model_dir/upstream/normalize-rv32-config.py" "$scratch/rv32-xdp-probe.ir"
-python3 "$model_dir/upstream/normalize-jib.py" "$scratch/rv32-xdp-probe.ir"
-cp "$scratch/rv32-xdp-probe.ir" "$model_dir/$output.ir"
+        --isla-preserve xdp_initialize -o rv32-xdp model/riscv.sail_project >&2
+    cat rv32-xdp.ir
+' < "$scratch/adapted.tar" > "$scratch/rv32-xdp.ir"
+test -s "$scratch/rv32-xdp.ir"
+python3 "$model_dir/upstream/normalize-rv32-config.py" "$scratch/rv32-xdp.ir"
+python3 "$model_dir/upstream/normalize-jib.py" "$scratch/rv32-xdp.ir"
+cp "$scratch/rv32-xdp.ir" "$model_dir/rv32-xdp.ir"

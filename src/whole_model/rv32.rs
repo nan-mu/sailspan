@@ -18,8 +18,8 @@ use sha2::{Digest, Sha256};
 
 pub use super::{Binding, Isa, Limits, MapBinding, MapContract, MapKind};
 use super::{
-    Frame, InitialMode, NativeObservation, State, Value, as_u64, bv, checked_image, image::Image,
-    name, observation, reg, with_initial,
+    Frame, NativeObservation, State, Value, as_u64, bv, checked_image, image::Image, name,
+    observation, reg, with_initial,
 };
 use crate::{
     model::{collect_model, panic_detail},

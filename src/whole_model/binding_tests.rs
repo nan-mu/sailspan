@@ -10,7 +10,7 @@ fn pass_elf() -> Vec<u8> {
 }
 
 #[test]
-fn equal_steps_and_execution_reserve_the_same_packet_extent() {
+fn native_loader_reserves_the_full_packet_extent() {
     let elf = pass_elf();
     for (capacity, ctx_base, valid) in [
         (0, 0x1fff, false),
@@ -25,18 +25,11 @@ fn equal_steps_and_execution_reserve_the_same_packet_extent() {
             packet_capacity: capacity,
             ..Limits::default()
         };
-        let side = (ebpf::IR, elf.as_slice(), &binding, None);
-        let proof = equal_ebpf_steps(side, side, &limits);
-        let run = execute(ebpf::IR, &elf, &binding, &limits, None);
+        let loaded = checked_image(&elf, &binding, &limits, None);
         if valid {
-            assert_eq!(proof.unwrap().instructions, 2);
-            let result = run.unwrap();
-            assert!(result.obligations.is_empty());
-            assert_eq!(result.paths.len(), 1);
+            assert_eq!(loaded.unwrap().instructions.len(), 2);
         } else {
-            let error = run.unwrap_err();
-            assert!(error.contains("overlap"));
-            assert_eq!(proof.unwrap_err(), error);
+            assert!(matches!(loaded,Err(e) if e.contains("overlap")));
         }
     }
 }
@@ -46,14 +39,12 @@ fn ebpf_cannot_bind_a_native_image_base_or_dispatcher() {
     let elf = pass_elf();
     let good = Binding::new(Isa::Ebpf, "xdp".into());
     let limits = Limits::default();
-    let left = (ebpf::IR, elf.as_slice(), &good, None);
+    assert!(checked_image(&elf, &good, &limits, None).is_ok());
     for (base, target) in [(0x8000, None), (0, Some(0)), (0, Some(0x8000))] {
         let mut binding = good.clone();
         binding.code_base = base;
         binding.lookup_target = target;
-        let error = execute(ebpf::IR, &elf, &binding, &limits, None).unwrap_err();
-        let right = (ebpf::IR, elf.as_slice(), &binding, None);
-        assert_eq!(equal_ebpf_steps(left, right, &limits).unwrap_err(), error);
+        assert!(checked_image(&elf, &binding, &limits, None).is_err());
     }
 }
 
@@ -197,4 +188,81 @@ fn portable_map_placeholder_and_relocated_zero_dispatcher_remain_valid() {
     let mut missing: serde_json::Value = serde_json::from_str(layout).unwrap();
     missing["fixups"] = serde_json::json!([]);
     assert!(checked_image(&image, &binding, &limits, Some(&missing.to_string())).is_err());
+}
+
+mod relocation {
+    use super::*;
+    use crate::whole_model::inference::analyze_xdp;
+    use object::{
+        Architecture, BinaryFormat, Endianness, RelocationFlags, SectionKind,
+        elf::R_BPF_64_64,
+        write::{Object, Relocation},
+    };
+
+    // Both LDDWs load the same address after linking. Move the only relocation
+    // between r2 and r3 so both images still have the same read-only object.
+    fn read_only_elf(relocate_r2: bool) -> Vec<u8> {
+        let mut elf = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::Little);
+        let code = elf.add_section(vec![], b"xdp".to_vec(), SectionKind::Text);
+        let data = elf.add_section(vec![], b".rodata".to_vec(), SectionKind::ReadOnlyData);
+        elf.append_section_data(data, &[2], 1);
+        let symbol = elf.section_symbol(data);
+        // LDDW r2, LDDW r3, r0 = *(u8 *)(r2 + 0), EXIT.
+        let mut words = [0x0218u64, 0, 0x0318, 0, 0x2071, 0x95];
+        let (offset, literal_slot) = if relocate_r2 { (0, 2) } else { (16, 0) };
+        // The automatic binding places the read-only object above the packet.
+        words[literal_slot] |= (0x10000u64 + MAX_PACKET_LENGTH as u64).next_multiple_of(8) << 32;
+        elf.append_section_data(code, words.map(u64::to_le_bytes).as_flattened(), 8);
+        elf.add_relocation(
+            code,
+            Relocation {
+                offset,
+                symbol,
+                addend: 0,
+                flags: RelocationFlags::Elf {
+                    r_type: R_BPF_64_64,
+                },
+            },
+        )
+        .unwrap();
+        elf.write().unwrap()
+    }
+
+    #[test]
+    fn equal_linked_words_do_not_turn_a_scalar_into_a_read_only_pointer() {
+        let limits = Limits {
+            packet_capacity: 0,
+            ..Limits::default()
+        };
+        let pointer = read_only_elf(true);
+        let scalar = read_only_elf(false);
+        let binding = ebpf::xdp_binding(&pointer).unwrap().0;
+        let words = |b: &[u8]| {
+            checked_image(b, &binding, &limits, None)
+                .unwrap()
+                .instructions
+                .into_values()
+                .map(|i| (i.word, i.extra))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(words(&pointer), words(&scalar));
+        let loaded = analyze_xdp(&pointer, &limits, None).unwrap();
+        assert!(loaded.pending.is_empty() && loaded.faults.is_empty());
+        assert!(loaded.trees.keys().any(|k| k.kind == "rodata_read"));
+        assert!(loaded.trees.keys().any(|k| k.kind == "finish"));
+        let refused = analyze_xdp(&scalar, &limits, None).unwrap();
+        assert!(
+            !refused
+                .trees
+                .keys()
+                .any(|k| matches!(k.kind, "rodata_read" | "finish"))
+        );
+        assert!(
+            refused
+                .forest
+                .pending
+                .iter()
+                .any(|p| p.detail.contains("no XDP pointer provenance for r2"))
+        );
+    }
 }

@@ -1,6 +1,5 @@
-//! Executes a linked machine image one instruction at a time using the XDP Jib ABI.
+//! Native Sail execution contracts and shared Isla initialization.
 use std::collections::BTreeMap;
-use std::fmt::Write;
 
 use isla_lib::{
     bitvector::{BV, b129::B129},
@@ -20,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    equivalence::{CapturedExecution, Execution, Input, Observation},
     model::{call_model, local_config, name, panic_detail},
     relation::{self, Inputs},
 };
@@ -29,12 +27,8 @@ use crate::{
 mod binding_tests;
 pub mod ebpf;
 mod helper;
-mod identity;
 pub(crate) mod image;
-mod jit;
-pub use jit::{JitMemory, JitRule, JitValidation, validate_jit_steps};
 mod local;
-pub use identity::{EqualStep, equal_ebpf_steps};
 pub use local::inference;
 mod maps;
 mod pmp;
@@ -43,21 +37,7 @@ pub mod rv32;
 mod storage;
 pub mod tree_verification;
 mod vector;
-mod verify;
-pub use local::ranked::{RankedCertificate, RankedProof, prove_ranked_ebpf};
-pub use local::termination::{LoopInvariant, Termination, prove_ebpf_termination};
-use local::{ranked::prove_ranked_ebpf_for_jit, termination::prove_ebpf_termination_for_jit};
 pub use maps::{MapBinding, MapContract, MapKind};
-pub use verify::{run as verify_pair, run_coverage as packet_length_coverage, summary};
-
-fn is_reviewed_model(ir: &str) -> bool {
-    // The induction cut replaces part of this model's register state. Bind
-    // its frame and observation invariants to the reviewed transition system.
-    const REVIEWED_IR_SHA256: &str =
-        "151e903c9bccbf39d05fcf8a853b2b01ff619e50bb72a8a22e8966a0e77fd6d5";
-    format!("{:x}", Sha256::digest(ir.as_bytes())) == REVIEWED_IR_SHA256
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Isa {
@@ -66,12 +46,15 @@ pub enum Isa {
 }
 
 impl Isa {
-    /// Digest of the actual Sail IR compiled into this library.
-    pub fn model_sha256(&self) -> String {
-        let ir = match self {
+    fn model(&self) -> &'static str {
+        match self {
             Isa::Ebpf => ebpf::IR,
             Isa::Rv32 => rv32::IR,
-        };
+        }
+    }
+    /// Digest of the actual Sail IR compiled into this library.
+    pub fn model_sha256(&self) -> String {
+        let ir = self.model();
         format!("{:x}", Sha256::digest(ir.as_bytes()))
     }
 }
@@ -124,7 +107,7 @@ impl Binding {
 }
 
 pub const MAX_PACKET_LENGTH: usize = 8258;
-const LEGACY_PACKET_EXTENT: usize = 4096;
+const MIN_PACKET_EXTENT: usize = 4096;
 pub(crate) const STACK_SIZE: usize = 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -139,7 +122,7 @@ pub struct Limits {
 
 impl Limits {
     fn packet_extent(&self) -> u64 {
-        self.packet_capacity.max(LEGACY_PACKET_EXTENT) as u64
+        self.packet_capacity.max(MIN_PACKET_EXTENT) as u64
     }
 }
 
@@ -155,21 +138,19 @@ impl Default for Limits {
     }
 }
 
-pub fn inputs(limits: &Limits) -> Vec<Input> {
-    inputs_with_packet_offsets(limits, 0..limits.packet_capacity)
+/// A logical scalar in the joint XDP input domain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Input {
+    pub name: String,
+    pub width: u32,
 }
 
-/// Build the shared input vocabulary using the specified packet-byte offsets.
-/// A contract-only query needs declarations only for the bytes it constrains.
-pub fn inputs_with_packet_offsets(
-    limits: &Limits,
-    offsets: impl IntoIterator<Item = usize>,
-) -> Vec<Input> {
+pub fn inputs(limits: &Limits) -> Vec<Input> {
     std::iter::once(Input {
         name: "packet_length".into(),
         width: 64,
     })
-    .chain(offsets.into_iter().map(|i| Input {
+    .chain((0..limits.packet_capacity).map(|i| Input {
         name: format!("packet_{i}"),
         width: 8,
     }))
@@ -191,73 +172,6 @@ type Frame<'a> = LocalFrame<'a, B129>;
 
 fn bv(value: u64, width: u32) -> Value {
     Val::Bits(B129::new(value, width))
-}
-
-pub fn execute(
-    ir: &str,
-    machine: &[u8],
-    binding: &Binding,
-    limits: &Limits,
-    concrete: Option<&BTreeMap<String, u64>>,
-) -> Result<Execution, String> {
-    execute_with_layout(ir, machine, binding, limits, concrete, None)
-}
-
-pub fn execute_with_layout(
-    ir: &str,
-    machine: &[u8],
-    binding: &Binding,
-    limits: &Limits,
-    concrete: Option<&BTreeMap<String, u64>>,
-    layout: Option<&str>,
-) -> Result<Execution, String> {
-    if limits.packet_capacity <= MAX_PACKET_LENGTH
-        && concrete.is_some_and(|values| values.len() != inputs(limits).len())
-    {
-        return Err("concrete replay input has a different shape from the contract".into());
-    }
-    execute_with_pins(ir, machine, binding, limits, concrete, layout)
-}
-
-/// Execute with selected logical inputs bound to concrete initial values.
-pub fn execute_with_pins(
-    ir: &str,
-    machine: &[u8],
-    binding: &Binding,
-    limits: &Limits,
-    pins: Option<&BTreeMap<String, u64>>,
-    layout: Option<&str>,
-) -> Result<Execution, String> {
-    execute_for(
-        ir,
-        machine,
-        binding,
-        limits,
-        pins,
-        layout,
-        ExecutionProfile::Trace,
-    )
-    .map(|capture| capture.execution)
-}
-
-#[derive(Clone, Copy)]
-enum ExecutionProfile {
-    Trace,
-    LengthCoverage,
-    PacketDelivery,
-}
-
-fn execute_for(
-    ir: &str,
-    machine: &[u8],
-    binding: &Binding,
-    limits: &Limits,
-    pins: Option<&BTreeMap<String, u64>>,
-    layout: Option<&str>,
-    profile: ExecutionProfile,
-) -> Result<CapturedExecution, String> {
-    std::panic::catch_unwind(|| execute_inner(ir, machine, binding, limits, pins, layout, profile))
-        .map_err(panic_detail)?
 }
 
 fn validate_binding(binding: &Binding, limits: &Limits, machine_len: usize) -> Result<(), String> {
@@ -365,167 +279,6 @@ fn validate_binding(binding: &Binding, limits: &Limits, machine_len: usize) -> R
     Ok(())
 }
 
-fn execute_inner(
-    ir: &str,
-    machine: &[u8],
-    binding: &Binding,
-    limits: &Limits,
-    concrete: Option<&BTreeMap<String, u64>>,
-    layout: Option<&str>,
-    profile: ExecutionProfile,
-) -> Result<CapturedExecution, String> {
-    if limits.packet_capacity > MAX_PACKET_LENGTH {
-        return Err(format!(
-            "model packet capacity is at most {MAX_PACKET_LENGTH} bytes"
-        ));
-    }
-    if ir == ebpf::IR {
-        return execute_typed_recording(
-            machine,
-            binding,
-            limits,
-            concrete,
-            layout,
-            matches!(profile, ExecutionProfile::PacketDelivery),
-        )
-        .map(|(capture, _)| capture);
-    }
-    let image = checked_image(machine, binding, limits, layout)?;
-    let mut capture = with_initial(
-        ir,
-        &image,
-        binding,
-        limits,
-        concrete,
-        match profile {
-            ExecutionProfile::Trace => InitialMode::Vector,
-            ExecutionProfile::LengthCoverage | ExecutionProfile::PacketDelivery => {
-                InitialMode::UpstreamVector
-            }
-        },
-        |shared, inputs, isa, pc, state| {
-            let packet = if matches!(profile, ExecutionProfile::PacketDelivery) {
-                Some(local::PacketRegisters::new(
-                    shared, limits, inputs, concrete,
-                )?)
-            } else {
-                None
-            };
-            let configuration = local::Traversal {
-                isa,
-                pc,
-                packet,
-                record_regions: matches!(profile, ExecutionProfile::LengthCoverage),
-            };
-            local::compose(shared, &image, limits, inputs, configuration, state)
-        },
-    )?;
-    bind_pins(&mut capture.execution, limits, concrete);
-    Ok(capture)
-}
-
-fn execute_typed(
-    machine: &[u8],
-    binding: &Binding,
-    limits: &Limits,
-    concrete: Option<&BTreeMap<String, u64>>,
-) -> Result<ebpf::TypedExecution, String> {
-    let (capture, accesses) =
-        execute_typed_recording(machine, binding, limits, concrete, None, false)?;
-    Ok(ebpf::TypedExecution {
-        execution: capture.execution,
-        accesses,
-    })
-}
-
-fn execute_typed_recording(
-    machine: &[u8],
-    binding: &Binding,
-    limits: &Limits,
-    concrete: Option<&BTreeMap<String, u64>>,
-    layout: Option<&str>,
-    capture_packet: bool,
-) -> Result<(CapturedExecution, Vec<Vec<ebpf::BoundAccess>>), String> {
-    std::panic::catch_unwind(|| {
-        if limits.packet_capacity > MAX_PACKET_LENGTH {
-            return Err(format!(
-                "model packet capacity is at most {MAX_PACKET_LENGTH} bytes"
-            ));
-        }
-        let image = checked_image(machine, binding, limits, layout)?;
-        let (mut capture, accesses) = with_initial(
-            ebpf::IR,
-            &image,
-            binding,
-            limits,
-            concrete,
-            InitialMode::VectorBranches,
-            |shared, inputs, isa, pc, state| {
-                inference::capture_linked(
-                    shared,
-                    &image,
-                    binding,
-                    limits,
-                    inputs,
-                    concrete,
-                    isa,
-                    pc,
-                    state,
-                    capture_packet,
-                )
-            },
-        )?;
-        bind_pins(&mut capture.execution, limits, concrete);
-        Ok((capture, accesses))
-    })
-    .map_err(panic_detail)?
-}
-
-fn bind_pins(execution: &mut Execution, limits: &Limits, concrete: Option<&BTreeMap<String, u64>>) {
-    let Some(pins) = concrete.filter(|pins| !pins.is_empty()) else {
-        return;
-    };
-    let mut pinned_conditions = String::new();
-    let mut pinned_declarations = String::new();
-    let mut pinned_inputs = BTreeMap::new();
-    for (index, input) in inputs(limits).into_iter().enumerate() {
-        if let Some(&value) = pins.get(&input.name) {
-            // Carry bindings in the exported path condition. The executor reads
-            // their literals and needs no solver declarations for these inputs.
-            let symbol = format!("pinned_{index}");
-            writeln!(
-                pinned_declarations,
-                "(declare-const {symbol} (_ BitVec {}))",
-                input.width
-            )
-            .unwrap();
-            write!(
-                pinned_conditions,
-                " (= {symbol} (_ bv{value} {}))",
-                input.width
-            )
-            .unwrap();
-            pinned_inputs.insert(input.name, symbol);
-        }
-    }
-
-    let relations = execution
-        .paths
-        .iter_mut()
-        .map(|path| &mut path.relation)
-        .chain(
-            execution
-                .obligations
-                .iter_mut()
-                .filter_map(|path| path.relation.as_mut()),
-        );
-    for relation in relations {
-        relation.smtlib.push_str(&pinned_declarations);
-        relation.predicate = format!("(and {}{pinned_conditions})", relation.predicate);
-        relation.inputs.extend(pinned_inputs.clone());
-    }
-}
-
 fn checked_image(
     machine: &[u8],
     binding: &Binding,
@@ -536,23 +289,11 @@ fn checked_image(
     image::Image::load_with_layout(machine, binding, layout, limits.map.as_ref())
 }
 
-#[derive(Clone, Copy)]
-enum InitialMode {
-    Vector,
-    VectorBranches,
-    UpstreamVector,
-    VectorJit,
-    Ranked,
-    RankedJit,
-}
-
 fn with_initial<T>(
-    ir: &str,
     image: &image::Image,
     binding: &Binding,
     limits: &Limits,
     concrete: Option<&BTreeMap<String, u64>>,
-    mode: InitialMode,
     run: impl for<'ir> FnOnce(
         &State<'ir>,
         &Inputs,
@@ -561,40 +302,26 @@ fn with_initial<T>(
         local::MachineState<'ir>,
     ) -> Result<T, String>,
 ) -> Result<T, String> {
-    let array_packet = matches!(mode, InitialMode::Ranked | InitialMode::RankedJit);
-    if array_packet && concrete.is_some() {
-        return Err("the ranked packet array requires unpinned inputs".into());
-    }
+    let ebpf = matches!(binding.isa, Isa::Ebpf);
+    let ir = binding.isa.model();
     let lookup_key = zencode::encode(ebpf::LOOKUP_KEY);
     let mut symbols = Symtab::new();
     let mut defs = IrParser::new()
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
     let storage = storage::consumers(&symbols);
-    vector::install(
-        &mut defs,
-        array_packet,
-        matches!(mode, InitialMode::VectorBranches),
-        &storage,
-    );
-    if matches!(mode, InitialMode::VectorBranches) {
+    vector::install(&mut defs, ebpf, &storage);
+    if ebpf {
         symbols.intern(&lookup_key);
         vector::install_hash_lookup(&mut defs, &symbols)?;
     }
     pmp::install(&mut defs, &symbols);
-    if matches!(mode, InitialMode::VectorJit | InitialMode::RankedJit) {
-        jit::install_access_trace(&mut defs, &mut symbols)?;
-    }
-    let extent_register = symbols.get(&zencode::encode("xdp_packet_extent"));
-    if extent_register.is_none() && limits.packet_capacity > LEGACY_PACKET_EXTENT {
-        return Err("model lacks extended packet storage".into());
-    }
     let types = IRTypeInfo::new(&defs);
     let pc = symbols
         .get(&zencode::encode("xdp_pc"))
         .ok_or("model lacks xdp_pc")?;
     let mut config = local_config(pc);
-    if matches!(mode, InitialMode::VectorBranches) {
+    if ebpf {
         crate::model::trace_comparisons(&symbols, &mut config);
     }
     let arch = initialize_architecture(
@@ -606,18 +333,11 @@ fn with_initial<T>(
         true,
     );
     let shared = &arch.shared_state;
-    let mut initializers = ["xdp_initialize_ebpf", "xdp_initialize"]
-        .into_iter()
-        .filter(|name_str| {
-            name(shared, name_str).is_ok_and(|id| shared.functions.contains_key(&id))
-        });
-    let initializer = initializers.next();
-    if matches!(mode, InitialMode::UpstreamVector) && initializer.is_none() {
-        return Err("this analysis requires an upstream XDP model initializer".into());
-    }
-    if initializers.next().is_some() {
-        return Err("model exports more than one XDP initializer".into());
-    }
+    let initializer = if ebpf {
+        "xdp_initialize_ebpf"
+    } else {
+        "xdp_initialize"
+    };
     let entry = name(shared, "xdp_step")?;
     let (params, ty, body) = shared
         .functions
@@ -628,11 +348,7 @@ fn with_initial<T>(
     let ctx = smt::Context::new(smt::Config::new());
     let mut solver = Solver::new(&ctx);
     let mut shared_inputs = Inputs::new();
-    let input_layout = if array_packet {
-        inputs_with_packet_offsets(limits, [])
-    } else {
-        inputs(limits)
-    };
+    let input_layout = inputs(limits);
     let pinned = |key: &str| concrete.and_then(|values| values.get(key)).copied();
     for input in &input_layout {
         if let Some(value) = pinned(&input.name) {
@@ -652,7 +368,7 @@ fn with_initial<T>(
     }
     let value = |key: &str| match pinned(key) {
         Some(value) => bv(value, if key == "packet_length" { 64 } else { 8 }),
-        None if initializer.is_some() && key == "packet_length" && limits.packet_capacity == 0 => {
+        None if key == "packet_length" && limits.packet_capacity == 0 => {
             // The contract already equates the logical packet length to zero.
             // Keep that binding in the solver while executing with the literal.
             bv(0, 64)
@@ -669,19 +385,8 @@ fn with_initial<T>(
             Box::new(bits64(limits.packet_capacity as u64, 64)),
         )),
     }
-    let packet = if array_packet {
-        // Each live byte starts free in the original entry domain. The length
-        // constraint and Sail's access checks exclude bytes beyond the capacity.
-        vector::arbitrary_packet(&mut solver)
-    } else {
-        let mut bytes = vec![
-            bv(0, 8);
-            if extent_register.is_some() {
-                MAX_PACKET_LENGTH
-            } else {
-                LEGACY_PACKET_EXTENT
-            }
-        ];
+    let packet = {
+        let mut bytes = vec![bv(0, 8); MAX_PACKET_LENGTH];
         for (i, slot) in bytes.iter_mut().take(limits.packet_capacity).enumerate() {
             *slot = value(&format!("packet_{i}"));
         }
@@ -693,7 +398,7 @@ fn with_initial<T>(
     }
     // The native XDP memory callback reads ctx bytes from the same backing
     // as stores. Its read-only pointer fields are derived, never fresh inputs.
-    if matches!(mode, InitialMode::VectorBranches) {
+    if ebpf {
         let length = value("packet_length");
         let end = Exp::Bvadd(
             Box::new(bits64(binding.packet_base, 64)),
@@ -751,16 +456,16 @@ fn with_initial<T>(
             .assign(name(shared, register)?, val, shared);
     }
 
-    if let Some(reg) = extent_register {
-        frame
-            .regs_mut()
-            .assign(reg, bv(limits.packet_extent(), 64), shared);
-    }
-    if let Ok(id) = name(shared, "xdp_stack_initialized") {
-        frame
-            .regs_mut()
-            .assign(id, Val::Vector(vec![bv(0, 1); STACK_SIZE]), shared);
-    }
+    frame.regs_mut().assign(
+        name(shared, "xdp_packet_extent")?,
+        bv(limits.packet_extent(), 64),
+        shared,
+    );
+    frame.regs_mut().assign(
+        name(shared, "xdp_stack_initialized")?,
+        Val::Vector(vec![bv(0, 1); STACK_SIZE]),
+        shared,
+    );
     if !image.zero_helper_calls.is_empty() {
         for (register, value) in [
             ("rv32_zero_helper_enabled", true),
@@ -790,7 +495,7 @@ fn with_initial<T>(
         limits.map.as_ref(),
         &shared_inputs,
         concrete,
-        matches!(mode, InitialMode::VectorBranches),
+        ebpf,
     )?;
     let mut data = vec![bv(0, 8); 512];
     let (data_base, data_len) = if let Some((base, bytes)) = &image.rodata {
@@ -817,7 +522,7 @@ fn with_initial<T>(
     }
 
     let mut checkpoint = smt::checkpoint(&mut solver);
-    if let Some(initializer) = initializer {
+    {
         let mut initialized = call_model(
             shared,
             &frame,
@@ -837,7 +542,7 @@ fn with_initial<T>(
         if !matches!(value, Value::Bool(true)) {
             return Err("XDP model refused the ISA or entry binding".into());
         }
-        if initializer == "xdp_initialize_ebpf" {
+        if ebpf {
             if !binding.parameter_registers.is_empty() {
                 let dirty = name(shared, "ebpf_dirty_gprs")?;
                 let initialized = reg(&state, dirty)
@@ -898,27 +603,6 @@ pub struct NativeObservation {
     pub fields: BTreeMap<String, Value>,
 }
 
-impl NativeObservation {
-    fn is_fault(&self) -> bool {
-        matches!(
-            self.kind,
-            "runtime_packet_bounds" | "runtime_uninitialized_stack"
-        )
-    }
-
-    pub fn render(&self) -> Result<Observation, String> {
-        Ok(Observation {
-            kind: self.kind.into(),
-            pc: self.file_offset,
-            fields: self
-                .fields
-                .iter()
-                .map(|(key, value)| Ok((key.clone(), relation::value_expr(value)?)))
-                .collect::<Result<_, String>>()?,
-        })
-    }
-}
-
 fn observation(
     shared: &State,
     value: Option<&Value>,
@@ -954,7 +638,7 @@ fn observation(
         5 => {
             return Err(format!(
                 "unsupported Sail operation {}",
-                relation::value_expr(field("value")?)?
+                field("value")?.to_string(shared)
             ));
         }
         6 => ("helper_call", false, &[("helper_id", "value")]),

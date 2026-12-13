@@ -1,47 +1,33 @@
-//! Lower ordinary symbolic lookups to balanced selection trees and use an SMT
-//! array for the free packet bytes at ranked entry and cutpoints.
+//! Project symbolic vector indices against the active Sail storage.
 use isla_lib::{
-    bitvector::BV,
     bitvector::b129::B129,
     error::ExecError,
     executor::LocalFrame,
     ir::{Def, Instr, Name, Symtab, Ty, Val},
-    primop::vector_update,
     primop_util::{smt_i128, smt_value},
     smt::{
-        SmtResult, Solver, Sym,
-        smtlib::{self, Exp, bits64},
+        Solver, Sym,
+        smtlib::{Exp, bits64},
     },
     source_loc::SourceLoc,
 };
 use std::collections::HashSet;
 
-use super::{MAX_PACKET_LENGTH, storage};
+use super::storage;
 
 pub(super) fn install(
     defs: &mut [Def<Name, B129>],
-    array_packet: bool,
     formal_storage: bool,
     storage_consumers: &[Name],
 ) {
-    let byte_vector =
-        |ty: &Ty<Name>| matches!(ty, Ty::Vector(item) if matches!(item.as_ref(), Ty::Bits(8)));
-    let mut byte_access = HashSet::new();
-    let mut byte_update = HashSet::new();
     let mut storage_update = HashSet::new();
     let access: HashSet<Name> = defs
         .iter()
         .filter_map(|def| match def {
-            Def::Extern(id, false, op, args, result)
+            Def::Extern(id, false, op, args, _)
                 if op == "vector_access"
                     && matches!(args.first(), Some(Ty::Vector(_) | Ty::FixedVector(..))) =>
             {
-                if array_packet
-                    && matches!(args.as_slice(), [vector, Ty::I128] if byte_vector(vector))
-                    && matches!(result, Ty::Bits(8))
-                {
-                    byte_access.insert(*id);
-                }
                 Some(*id)
             }
             Def::Extern(id, false, op, args, result) if op == "vector_update" => {
@@ -50,13 +36,6 @@ pub(super) fn install(
                     && matches!(result, Ty::Vector(_))
                 {
                     storage_update.insert(*id);
-                }
-                if array_packet
-                    && matches!(args.as_slice(), [vector, Ty::I128, Ty::Bits(8)]
-                        if byte_vector(vector))
-                    && byte_vector(result)
-                {
-                    byte_update.insert(*id);
                 }
                 None
             }
@@ -74,21 +53,12 @@ pub(super) fn install(
                 if access.contains(id)
                     && let [vec, index] = args.as_slice()
                 {
-                    let op = match (byte_access.contains(id), storage) {
-                        (true, true) => packet_lookup::<true>,
-                        (true, false) => packet_lookup::<false>,
-                        (false, true) if formal_storage => formal_lookup,
-                        (false, true) => storage::read,
-                        (false, false) => lookup,
+                    let op = match (storage, formal_storage) {
+                        (true, true) => formal_lookup,
+                        (true, false) => storage::read,
+                        _ => lookup,
                     };
                     *instr = Instr::PrimopBinary(dst.clone(), op, vec.clone(), index.clone(), *loc);
-                } else if byte_update.contains(id) {
-                    let op = if storage {
-                        packet_update::<true>
-                    } else {
-                        packet_update::<false>
-                    };
-                    *instr = Instr::PrimopVariadic(dst.clone(), op, args.clone(), *loc);
                 } else if storage && storage_update.contains(id) {
                     let op = if formal_storage {
                         formal_update
@@ -186,107 +156,6 @@ fn formal_update(
         Box::new(smt_value(value, loc)?),
     );
     Ok(Val::Symbolic(solver.define_const(expression, loc)))
-}
-
-/// Only ranked execution of the reviewed IR installs an array symbol in the
-/// packet register. Its finite projection has exactly the free bytes of the
-/// original packet vector. All other vectors retain their normal representation.
-pub(super) fn arbitrary_packet(solver: &mut Solver<B129>) -> Val<B129> {
-    use smtlib::Ty::{Array, BitVec};
-    Val::Symbolic(solver.declare_const(
-        Array(Box::new(BitVec(128)), Box::new(BitVec(8))),
-        SourceLoc::unknown(),
-    ))
-}
-
-fn packet_index(
-    index: &Val<B129>,
-    solver: &mut Solver<B129>,
-    loc: SourceLoc,
-) -> Result<Box<Exp<Sym>>, ExecError> {
-    let limit = MAX_PACKET_LENGTH as u64;
-    match *index {
-        Val::I128(i) if (0..i128::from(limit)).contains(&i) => Ok(Box::new(bits64(i as u64, 128))),
-        Val::I128(_) => Err(ExecError::OutOfBounds("packet vector index")),
-        Val::Symbolic(i) if solver.length(i) == Some(128) => {
-            let index = Box::new(Exp::Var(i));
-            // The original Sail guards must imply the finite vector bound.
-            // Check the implication without adding a new path assumption.
-            let invalid = Exp::Bvuge(index.clone(), Box::new(bits64(limit, 128)));
-            match solver.check_sat_with(&invalid, loc) {
-                SmtResult::Unsat => Ok(index),
-                SmtResult::Sat => Err(ExecError::OutOfBounds("packet vector index")),
-                SmtResult::Unknown => Err(ExecError::Z3Unknown),
-            }
-        }
-        _ => Err(ExecError::Type(
-            "expected 128-bit Sail packet index".into(),
-            loc,
-        )),
-    }
-}
-
-fn packet_lookup<const LOCALIZE: bool>(
-    vec: Val<B129>,
-    index: Val<B129>,
-    solver: &mut Solver<B129>,
-    loc: SourceLoc,
-) -> Result<Val<B129>, ExecError> {
-    let Val::Symbolic(array) = vec else {
-        return if LOCALIZE {
-            storage::read(vec, index, solver, loc)
-        } else {
-            lookup(vec, index, solver, loc)
-        };
-    };
-    let index = array_index::<LOCALIZE>(&index, solver, loc)?;
-    Ok(Val::Symbolic(solver.define_const(
-        Exp::Select(Box::new(Exp::Var(array)), index),
-        loc,
-    )))
-}
-
-fn packet_update<const LOCALIZE: bool>(
-    args: Vec<Val<B129>>,
-    solver: &mut Solver<B129>,
-    frame: &mut LocalFrame<B129>,
-    loc: SourceLoc,
-) -> Result<Val<B129>, ExecError> {
-    let [Val::Symbolic(array), index, byte] = args.as_slice() else {
-        return if LOCALIZE {
-            storage::write(args, solver, frame, loc)
-        } else {
-            vector_update(args, solver, frame, loc)
-        };
-    };
-    let index = array_index::<LOCALIZE>(index, solver, loc)?;
-    if !match byte {
-        Val::Bits(bits) => bits.len() == 8,
-        Val::Symbolic(sym) => solver.length(*sym) == Some(8),
-        _ => false,
-    } {
-        return Err(ExecError::Type(
-            "expected 8-bit Sail packet value".into(),
-            loc,
-        ));
-    }
-    let byte = smt_value(byte, loc)?;
-    Ok(Val::Symbolic(solver.define_const(
-        Exp::Store(Box::new(Exp::Var(*array)), index, Box::new(byte)),
-        loc,
-    )))
-}
-
-fn array_index<const LOCALIZE: bool>(
-    value: &Val<B129>,
-    solver: &mut Solver<B129>,
-    loc: SourceLoc,
-) -> Result<Box<Exp<Sym>>, ExecError> {
-    let index = packet_index(value, solver, loc)?;
-    if LOCALIZE && let Some(offset) = storage::register(solver, value, MAX_PACKET_LENGTH) {
-        return Ok(Box::new(bits64(offset as u64, 128)));
-    }
-    Ok(index)
 }
 
 pub(super) fn lookup(

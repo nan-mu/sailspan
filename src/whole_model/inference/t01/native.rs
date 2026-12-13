@@ -107,32 +107,24 @@ pub(super) type Slots = BTreeMap<Field, Slot>;
 // Bind names using the Sail symbol table, never by asking the mapping under test.
 pub(super) fn sail_slots() -> Slots {
     let (image, binding, limits) = loaded();
-    with_initial(
-        ebpf::IR,
-        &image,
-        &binding,
-        &limits,
-        None,
-        InitialMode::VectorBranches,
-        |shared, _, _, _, _| {
-            let mut slots = Slots::new();
-            for &field @ Field(label, index, width, array) in ROWS
-                .iter()
-                .flat_map(|row| row.reads.iter().chain(row.writes))
-            {
-                slots.insert(
-                    field,
-                    Slot {
-                        register: name(shared, label)?,
-                        index,
-                        width,
-                        array,
-                    },
-                );
-            }
-            Ok(slots)
-        },
-    )
+    with_initial(&image, &binding, &limits, None, |shared, _, _, _, _| {
+        let mut slots = Slots::new();
+        for &field @ Field(label, index, width, array) in ROWS
+            .iter()
+            .flat_map(|row| row.reads.iter().chain(row.writes))
+        {
+            slots.insert(
+                field,
+                Slot {
+                    register: name(shared, label)?,
+                    index,
+                    width,
+                    array,
+                },
+            );
+        }
+        Ok(slots)
+    })
     .unwrap()
 }
 

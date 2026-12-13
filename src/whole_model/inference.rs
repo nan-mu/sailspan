@@ -17,8 +17,7 @@ use super::{
 use crate::{
     model::comparison_taken_in,
     whole_model::{
-        Binding, InitialMode, Limits, MAX_PACKET_LENGTH, NativeObservation, State, Value, bv,
-        checked_image,
+        Binding, Limits, MAX_PACKET_LENGTH, NativeObservation, State, Value, bv, checked_image,
         ebpf::{self, BoundAccess, MemoryKey},
         image::Image,
         inputs, panic_detail, reg, with_initial,
@@ -55,7 +54,7 @@ pub use relations::{
 };
 
 // This ABI derives observations from the native trace and needs no slot pair.
-type Evaluator<'a, 'b> = super::Evaluator<'a, 'b, Option<[isla_lib::ir::Name; 2]>>;
+type Evaluator<'a, 'b> = super::Evaluator<'a, 'b>;
 
 pub type InstanceId = usize;
 pub type ArrivalId = usize;
@@ -86,7 +85,6 @@ pub struct Forest {
     /// Indexed by the shared request's [`Occurrence::reference`].
     pub helper_keys: BTreeMap<ObservationRef, Vec<Arc<HelperKeyProjection>>>,
     pub machine_steps: usize,
-    composition: crate::equivalence::Composition,
 }
 
 /// A source reached by one sequence of migration directions. A loop extends
@@ -744,10 +742,6 @@ pub use pipeline::{
     ForwardInference, XdpPlan, XdpSources, analyze_portable, analyze_xdp, with_xdp_sources,
 };
 
-#[path = "inference/export.rs"]
-mod export;
-pub(in crate::whole_model) use export::capture_linked;
-
 fn load(machine: &[u8], limits: &Limits) -> Result<(Binding, Limits, Image), String> {
     if limits.map.is_some() {
         return Err("the XDP analysis derives the map contract from the ELF".into());
@@ -1172,7 +1166,6 @@ fn evaluate(
             remaining_steps: remaining,
         };
         if let Some(migration) = graph.migrations.get(&pc) {
-            forest.composition.boundary_evaluations += 1;
             let operation = &forest.program.migrations[&pc];
             let input = InputRelation::bind_operands(global, &operation.operands, entities)?;
             let mut local = local;
@@ -1193,9 +1186,7 @@ fn evaluate(
                     interface: &operation.operands,
                     written: &written,
                 }),
-                |_, _| Ok(()),
             )? {
-                forest.composition.boundary_relations += 1;
                 let Evaluated {
                     transfer,
                     relation,
@@ -1350,7 +1341,6 @@ fn evaluate(
                 results: Vec::new(),
             },
         );
-        forest.composition.node_evaluations += 1;
         let exits = program.apply(&mut evaluator, local, &input)?;
         if exits.is_empty() {
             forest.pending.push(Pending {
@@ -1364,7 +1354,6 @@ fn evaluate(
             });
         }
         for exit in exits {
-            forest.composition.node_relations += 1;
             let id = forest.instances.len();
             let Evaluated {
                 transfer,
@@ -1476,7 +1465,6 @@ fn evaluate(
         forest.helper_keys.extend(bindings.helper_keys);
     }
     forest.machine_steps = limits.max_paths - evaluator.remaining_expansions;
-    forest.composition.machine_steps = forest.machine_steps;
     Ok(forest)
 }
 

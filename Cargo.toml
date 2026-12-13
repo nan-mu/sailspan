@@ -10,7 +10,7 @@ object = { version = "0.39", default-features = false, features = ["read_core", 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
-tempfile = "3"
 
 [dev-dependencies]
+tempfile = "3"
 object = { version = "0.39", default-features = false, features = ["elf", "write_std"] }

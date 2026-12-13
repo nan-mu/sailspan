@@ -4,53 +4,45 @@ use object::read::elf::ElfFile64;
 use object::{
     Architecture, Object, ObjectKind, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
 };
-use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-mod listing;
 mod metadata;
-pub use metadata::xdp_core_offset;
 pub(crate) use metadata::{elf_map_shape, xdp_core_offsets};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Program {
-    pub object_sha256: String,
     pub sections: Vec<Section>,
     pub instructions: Vec<Instruction>,
-    pub nodes: Vec<Node>,
-    pub boundaries: Vec<Boundary>,
+    pub call_targets: BTreeMap<usize, usize>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Section {
     pub index: usize,
     pub elf_index: usize,
     pub name: String,
-    pub file_offset: u64,
     pub slots: usize,
     pub entries: Vec<Entry>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Entry {
     pub name: String,
     pub instruction: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Instruction {
     pub id: usize,
     pub section: usize,
     pub slot: usize,
     pub file_offset: u64,
     pub bytes: Vec<u8>,
-    pub disassembly: String,
     pub relocations: Vec<ElfRelocation>,
     pub core_relocations: Vec<CoreRelocation>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct ElfRelocation {
     pub offset: u64,
     pub kind: u32,
@@ -62,42 +54,11 @@ pub struct ElfRelocation {
     pub implicit_addend: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct CoreRelocation {
     pub type_id: u32,
     pub access: String,
     pub kind: u32,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Node {
-    pub id: usize,
-    pub section: usize,
-    pub instructions: Vec<usize>,
-}
-
-#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum BoundaryKind {
-    Conditional,
-    Jump,
-    Call,
-    Exit,
-    Indirect,
-    Unsupported,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Boundary {
-    pub id: usize,
-    pub section: usize,
-    pub instruction: usize,
-    pub kind: BoundaryKind,
-    /// Static code destination, when it is known inside this object.
-    pub target: Option<usize>,
-    /// The instruction at the next sequential slot, regardless of reachability.
-    pub next: Option<usize>,
-    pub unresolved: Option<String>,
 }
 
 fn off(bytes: &[u8]) -> i16 {
@@ -116,11 +77,9 @@ pub fn inspect(bytes: &[u8]) -> Result<Program> {
         "expected a little-endian ELF64 relocatable EM_BPF object"
     );
     let mut program = Program {
-        object_sha256: format!("{:x}", Sha256::digest(bytes)),
         sections: vec![],
         instructions: vec![],
-        nodes: vec![],
-        boundaries: vec![],
+        call_targets: BTreeMap::new(),
     };
     let mut starts = BTreeMap::new();
     for section in elf
@@ -160,7 +119,6 @@ pub fn inspect(bytes: &[u8]) -> Result<Program> {
                 slot,
                 file_offset: file_offset + start as u64,
                 bytes: raw.to_vec(),
-                disassembly: listing::disassemble(raw),
                 relocations: vec![],
                 core_relocations: vec![],
             });
@@ -197,7 +155,6 @@ pub fn inspect(bytes: &[u8]) -> Result<Program> {
             index,
             elf_index: section.index().0,
             name: name.into(),
-            file_offset,
             slots,
             entries,
         });
@@ -207,55 +164,35 @@ pub fn inspect(bytes: &[u8]) -> Result<Program> {
         "object has no nonempty executable program sections"
     );
     metadata::attach(&elf, &mut program, &starts)?;
-    partition(&mut program, &starts)?;
+    resolve_transfers(&mut program, &starts)?;
     Ok(program)
 }
 
 // Known relative destinations are resolved only against *logical starts*. This
 // catches jumps into an LDDW continuation even if the target looks like an opcode.
-fn partition(p: &mut Program, starts: &BTreeMap<(usize, usize), usize>) -> Result<()> {
-    let mut leaders: BTreeSet<usize> = p
-        .sections
-        .iter()
-        .flat_map(|s| s.entries.iter().map(|e| e.instruction))
-        .collect();
-    let mut boundary_ids = BTreeSet::new();
+fn resolve_transfers(p: &mut Program, starts: &BTreeMap<(usize, usize), usize>) -> Result<()> {
     for i in &p.instructions {
         let op = i.bytes[0];
         if !matches!(op & 7, 5 | 6) {
             continue;
         }
         let section = &p.sections[i.section];
-        let next = starts.get(&(section.elf_index, i.slot + 1)).copied();
-        let kind = match op {
-            0x05 | 0x06 => BoundaryKind::Jump,
-            0x85 => BoundaryKind::Call,
-            0x95 => BoundaryKind::Exit,
-            0x8d | 0xf5 | 0x0d => BoundaryKind::Indirect,
-            x if matches!(x>>4,1..=7|10..=13) => BoundaryKind::Conditional,
-            _ => BoundaryKind::Unsupported,
-        };
-        let mut target = None;
-        let mut unresolved = None;
-        let relative = match kind {
-            BoundaryKind::Conditional => Some(i64::from(off(&i.bytes))),
-            BoundaryKind::Jump if op == 0x06 => Some(i64::from(imm(&i.bytes))),
-            BoundaryKind::Jump => Some(i64::from(off(&i.bytes))),
-            BoundaryKind::Call if i.bytes[1] >> 4 == 1 => Some(i64::from(imm(&i.bytes))),
-            BoundaryKind::Indirect => {
-                unresolved = Some("runtime target".into());
-                None
-            }
-            BoundaryKind::Unsupported => {
-                unresolved = Some(format!("unsupported control opcode {op:#04x}"));
-                None
-            }
-            _ => None,
-        };
-        if let Some(reloc) = i.relocations.first() {
+        let call = op == 0x85 && i.bytes[1] >> 4 == 1;
+        let conditional = matches!(op >> 4, 1..=7|10..=13);
+        if conditional {
+            ensure!(
+                starts.contains_key(&(section.elf_index, i.slot + 1)),
+                "{} slot {}: conditional fallthrough leaves the section",
+                section.name,
+                i.slot
+            );
+        }
+        // Relocated immediates are placeholders. Only link a resolved
+        // call to a known instruction start. Other relocations go through
+        // the checked data bindings or remain unresolved in the image.
+        if !i.relocations.is_empty() {
             if let [r] = i.relocations.as_slice()
-                && kind == BoundaryKind::Call
-                && i.bytes[1] >> 4 == 1
+                && call
                 && r.kind == object::elf::R_BPF_64_32
                 && r.offset == i.slot as u64 * 8
                 && let Some(dest_section) = r.symbol_section
@@ -281,71 +218,32 @@ fn partition(p: &mut Program, starts: &BTreeMap<(usize, usize), usize>) -> Resul
                     section.name,
                     i.slot
                 );
-                target = Some(*starts.get(&(dest_section, slot)).with_context(|| {
-                    format!(
-                        "{} slot {}: relocation {} targets invalid slot {slot}",
-                        section.name, i.slot, r.symbol
-                    )
-                })?);
-            } else {
-                // The immediate in a relocatable object can be a linker placeholder.
-                unresolved = Some(format!(
-                    "target requires ELF relocation for {}",
-                    reloc.symbol
-                ));
-            }
-        } else if let Some(delta) = relative {
-            let slot = i.slot as i64 + 1 + delta;
-            target = Some(
-                usize::try_from(slot)
-                    .ok()
-                    .and_then(|s| starts.get(&(section.elf_index, s)))
-                    .copied()
-                    .with_context(|| {
+                p.call_targets.insert(
+                    i.id,
+                    *starts.get(&(dest_section, slot)).with_context(|| {
                         format!(
-                            "{} slot {}: target slot {slot} is not an instruction start",
-                            section.name, i.slot
+                            "{} slot {}: relocation {} targets invalid slot {slot}",
+                            section.name, i.slot, r.symbol
                         )
                     })?,
-            );
-        }
-        if matches!(kind, BoundaryKind::Conditional) {
-            ensure!(
-                next.is_some(),
-                "{} slot {}: conditional fallthrough leaves the section",
-                section.name,
-                i.slot
-            );
-        }
-        leaders.extend(target);
-        boundary_ids.insert(i.id);
-        p.boundaries.push(Boundary {
-            id: p.boundaries.len(),
-            section: i.section,
-            instruction: i.id,
-            kind,
-            target,
-            next,
-            unresolved,
-        });
-    }
-    for i in &p.instructions {
-        if boundary_ids.contains(&i.id) {
+                );
+            }
             continue;
         }
-        let new = leaders.contains(&i.id) || i.id == 0 || boundary_ids.contains(&(i.id - 1));
-        if new {
-            p.nodes.push(Node {
-                id: p.nodes.len(),
-                section: i.section,
-                instructions: vec![],
-            });
-        }
-        p.nodes
-            .last_mut()
-            .expect("section entry starts a node")
-            .instructions
-            .push(i.id);
+        let delta = if call || op == 0x06 {
+            i64::from(imm(&i.bytes))
+        } else if conditional || op == 0x05 {
+            i64::from(off(&i.bytes))
+        } else {
+            continue;
+        };
+        let slot = i.slot as i64 + 1 + delta;
+        ensure!(
+            usize::try_from(slot).is_ok_and(|s| starts.contains_key(&(section.elf_index, s))),
+            "{} slot {}: target slot {slot} is not an instruction start",
+            section.name,
+            i.slot
+        );
     }
     Ok(())
 }

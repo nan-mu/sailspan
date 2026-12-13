@@ -240,10 +240,6 @@ fn attach_core(
 /// Resolve a field byte offset against the XDP context layout used by the Sail
 /// model. A CO-RE access string indexes the *local* BTF struct. Resolve the
 /// member name before translating it to the target context's byte offset.
-pub fn xdp_core_offset(bytes: &[u8], reloc: &CoreRelocation) -> Result<i16> {
-    Ok(xdp_core_offsets(bytes, reloc)?.1)
-}
-
 /// Local and target offsets, plus the target scalar access width in bytes.
 pub(crate) fn xdp_core_offsets(bytes: &[u8], reloc: &CoreRelocation) -> Result<(i16, i16, u32)> {
     ensure!(reloc.kind == 0, "expected BPF_CORE_FIELD_BYTE_OFFSET");

@@ -36,12 +36,10 @@ fn compiled() -> (LocalProgram, Markers) {
     let (image, binding, limits) = loaded();
     let graph = SourceGraph::build(&image);
     with_initial(
-        ebpf::IR,
         &image,
         &binding,
         &limits,
         None,
-        InitialMode::VectorBranches,
         |shared, _, isa, pc, state| {
             let entities = Entities::new(shared, graph.interface)?;
             let evaluator = Evaluator {
@@ -49,9 +47,7 @@ fn compiled() -> (LocalProgram, Markers) {
                 image: &image,
                 isa,
                 pc,
-                events: None,
-                packet: None,
-                inference_interface: Some(&entities),
+                inference_interface: &entities,
                 task: TaskState::new().with_zero_announce_exit(false),
                 remaining_expansions: limits.max_paths,
             };

@@ -1,5 +1,5 @@
 //! Evaluate a local relation against an incoming symbolic machine state.
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use isla_lib::{
@@ -11,16 +11,12 @@ use isla_lib::{
 };
 
 use super::{
-    Frame, Limits, NativeObservation, State, Value, as_u64, bv,
+    Frame, NativeObservation, State, Value, as_u64, bv,
     ebpf::{BoundAccess, Direction, LogicalObject, MemoryKey, Registers},
-    image::{Image, Region},
-    name, observation, reg,
+    image::Image,
+    name, reg,
 };
-use crate::{
-    equivalence::{CapturedExecution, CompletedPath, Obligation, Observation, PacketExit, Path},
-    model::collect_model,
-    relation::{self, Inputs},
-};
+use crate::{model::collect_model, relation};
 
 #[path = "fresh_domains.rs"]
 pub(super) mod fresh_domains;
@@ -28,15 +24,11 @@ pub(super) mod fresh_domains;
 pub mod inference;
 #[path = "local_native.rs"]
 mod native;
-#[path = "ranked.rs"]
-pub(super) mod ranked;
-#[path = "termination.rs"]
-pub(super) mod termination;
 
 /// The frame carries typed registers, object contents and call state. The
 /// checkpoint is the immutable SMT prefix in which its symbols are defined.
 /// A successor may allocate fresh symbols in that prefix. Sibling suffixes
-/// are scoped by their separate checkpoints and renamed on export.
+/// are scoped by their separate checkpoints.
 pub(super) struct MachineState<'a> {
     pub frame: Frame<'a>,
     checkpoint: Checkpoint<B129>,
@@ -89,7 +81,6 @@ enum Transfer<'a> {
     Terminate {
         checkpoint: Checkpoint<B129>,
         frame: Box<Frame<'a>>,
-        packet_exit: Option<PacketExit>,
         provenance: Option<Registers>,
         fault: Option<NativeObservation>,
     },
@@ -102,7 +93,6 @@ enum Transfer<'a> {
 
 struct LocalOutput<'a> {
     transfer: Transfer<'a>,
-    observations: Vec<Observation>,
     records: Vec<LocalRecord>,
     accesses: Vec<BoundAccess>,
     factors: Vec<native::FactorChoice>,
@@ -168,158 +158,17 @@ struct RelationState {
     provenance: Option<Registers>,
 }
 
-pub(super) struct PacketRegisters {
-    length: Name,
-    bytes: Name,
-    context: Name,
-    initial_bytes: Vec<Value>,
-    map: Option<([Name; 3], usize)>,
-}
-
-impl PacketRegisters {
-    pub(super) fn new(
-        shared: &State<'_>,
-        limits: &Limits,
-        inputs: &Inputs,
-        pins: Option<&BTreeMap<String, u64>>,
-    ) -> Result<Self, String> {
-        let initial_bytes = (0..limits.packet_capacity)
-            .map(|offset| {
-                let key = format!("packet_{offset}");
-                if let Some(value) = pins.and_then(|pins| pins.get(&key)) {
-                    return Ok(bv(*value, 8));
-                }
-                inputs
-                    .get(&key)
-                    .copied()
-                    .map(Value::Symbolic)
-                    .ok_or_else(|| format!("missing original {key}"))
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            length: name(shared, "xdp_len")?,
-            bytes: name(shared, "xdp_packet")?,
-            context: name(shared, "xdp_ctx_extra")?,
-            initial_bytes,
-            map: if let Some(contract) = &limits.map {
-                Some((
-                    [
-                        name(shared, "xdp_map_present")?,
-                        name(shared, "xdp_map_keys")?,
-                        name(shared, "xdp_map_values")?,
-                    ],
-                    contract.entries,
-                ))
-            } else {
-                None
-            },
-        })
-    }
-
-    fn capture(&self, frame: &Frame<'_>) -> Result<PacketExit, String> {
-        self.capture_with(|id| reg(frame, id))
-    }
-
-    fn capture_with<'v>(
-        &self,
-        get: impl Fn(Name) -> Option<&'v Value>,
-    ) -> Result<PacketExit, String> {
-        let length = get(self.length).ok_or("missing final packet length")?;
-        let Some(Value::Vector(bytes)) = get(self.bytes) else {
-            return Err("missing final Sail packet vector".into());
-        };
-        let changed_bytes = bytes
-            .get(..self.initial_bytes.len())
-            .ok_or("final packet shorter than its configured capacity")?
-            .iter()
-            .zip(&self.initial_bytes)
-            .enumerate()
-            .filter(|(_, (actual, initial))| actual != initial)
-            .map(|(offset, (actual, _))| Ok((offset, relation::value_expr(actual)?)))
-            .collect::<Result<BTreeMap<_, _>, String>>()?;
-        let Some(Value::Vector(context)) = get(self.context) else {
-            return Err("missing final Sail context vector".into());
-        };
-        let context = (8..16)
-            .map(|offset| {
-                let value = context
-                    .get(offset)
-                    .ok_or("final context lacks a writable byte")?;
-                Ok((offset, relation::value_expr(value)?))
-            })
-            .collect::<Result<BTreeMap<_, _>, String>>()?;
-        let mut map = BTreeMap::new();
-        if let Some((registers, count)) = self.map {
-            let [present, keys, values] = registers.map(|id| match get(id) {
-                Some(Value::Vector(entries)) => entries.get(..count),
-                _ => None,
-            });
-            let (Some(present), Some(keys), Some(values)) = (present, keys, values) else {
-                return Err("incomplete final Sail map".into());
-            };
-            for (i, ((p, k), v)) in present.iter().zip(keys).zip(values).enumerate() {
-                let present = relation::value_expr(p)?;
-                let key = relation::value_expr(k)?;
-                let value = relation::value_expr(v)?;
-                // Empty backing slots have no logical key or readable value.
-                map.insert(
-                    format!("map_key_{i}"),
-                    format!("(ite (= {present} #b1) {key} (_ bv0 32))"),
-                );
-                map.insert(
-                    format!("map_value_{i}"),
-                    format!("(ite (= {present} #b1) {value} (_ bv0 64))"),
-                );
-                map.insert(format!("map_present_{i}"), present);
-            }
-        }
-        Ok(PacketExit {
-            length: relation::value_expr(length)?,
-            capacity: self.initial_bytes.len(),
-            changed_bytes,
-            context,
-            map,
-        })
-    }
-}
-
-struct Evaluator<'a, 'b, Events = [Name; 2]> {
+struct Evaluator<'a, 'b> {
     shared: &'b State<'a>,
     image: &'b Image,
     isa: u64,
     pc: Name,
-    events: Events,
-    packet: Option<PacketRegisters>,
-    inference_interface: Option<&'b inference::Entities>,
+    inference_interface: &'b inference::Entities,
     task: TaskState<B129>,
     remaining_expansions: usize,
 }
 
-impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
-    fn boundary(
-        &mut self,
-        address: u64,
-        input: LocalInput<'a>,
-    ) -> Result<Vec<LocalOutput<'a>>, String> {
-        self.instruction(address, input)
-    }
-
-    fn node(
-        &mut self,
-        addresses: &[u64],
-        input: LocalInput<'a>,
-    ) -> Result<Vec<LocalOutput<'a>>, String> {
-        let image = self.image;
-        self.node_steps(
-            addresses.iter().map(|&address| {
-                let instruction = &image.instructions[&address];
-                ((address, instruction.word, instruction.extra), None)
-            }),
-            input,
-            None,
-        )
-    }
-
+impl<'a> Evaluator<'a, '_> {
     fn node_steps<'r>(
         &mut self,
         steps: impl Iterator<Item = ((u64, u64, u64), Option<&'r native::NativeRelation>)>,
@@ -332,7 +181,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            Vec::new(),
             BTreeSet::new(),
             0,
         )];
@@ -340,16 +188,14 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
         while let Some((step, relation)) = steps.next() {
             let next_address = steps.peek().map(|&((pc, _, _), _)| pc);
             let mut next = Vec::new();
-            for (input, prefix, records, accesses, factors, written, steps) in frontier {
+            for (input, records, accesses, factors, written, steps) in frontier {
                 let remaining = input.remaining_steps;
                 let reaching = entry.map(|(entry, interface)| ReachingInputs {
                     entry,
                     interface,
                     written: &written,
                 });
-                for mut output in
-                    self.instruction_step(step, relation, input, reaching, |_, _| Ok(()))?
-                {
+                for mut output in self.instruction_step(step, relation, input, reaching)? {
                     let mut written = written.clone();
                     if let (Some(relation), Some(choice)) = (relation, output.factors.last()) {
                         written.extend(
@@ -359,7 +205,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                                 .copied(),
                         );
                     }
-                    output.observations.splice(..0, prefix.iter().cloned());
                     output.records.splice(..0, records.iter().cloned());
                     output.accesses.splice(..0, accesses.iter().cloned());
                     output.factors.splice(..0, factors.iter().copied());
@@ -375,7 +220,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                                     state: *state,
                                     remaining_steps: remaining - consumed_in_instruction,
                                 },
-                                output.observations,
                                 output.records,
                                 output.accesses,
                                 output.factors,
@@ -392,37 +236,12 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
         Ok(completed)
     }
 
-    fn instruction(
-        &mut self,
-        address: u64,
-        input: LocalInput<'a>,
-    ) -> Result<Vec<LocalOutput<'a>>, String> {
-        self.instruction_observed(address, input, |_, _| Ok(()))
-    }
-
-    fn instruction_observed(
-        &mut self,
-        address: u64,
-        input: LocalInput<'a>,
-        observe: impl FnMut(&MachineState<'a>, &Solver<B129>) -> Result<(), String>,
-    ) -> Result<Vec<LocalOutput<'a>>, String> {
-        let instruction = &self.image.instructions[&address];
-        self.instruction_step(
-            (address, instruction.word, instruction.extra),
-            None,
-            input,
-            None,
-            observe,
-        )
-    }
-
     fn instruction_step(
         &mut self,
         (address, word, extra): (u64, u64, u64),
         compiled: Option<&native::NativeRelation>,
         mut input: LocalInput<'a>,
         reaching: Option<ReachingInputs<'_>>,
-        mut observe: impl FnMut(&MachineState<'a>, &Solver<B129>) -> Result<(), String>,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
         let instruction = &self.image.instructions[&address];
         if reg(&input.state.frame, self.pc).and_then(as_u64) != Some(address) {
@@ -435,14 +254,14 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
             transfer: Transfer::Unresolved {
                 detail,
                 checkpoint,
-                prefix: self.inference_interface.map(|entities| {
+                prefix: Some({
+                    let entities = self.inference_interface;
                     Box::new(RelationState {
                         entities: entities.snapshot(&state.frame),
                         provenance: state.provenance.clone(),
                     })
                 }),
             },
-            observations: Vec::new(),
             records: Vec::new(),
             accesses: Vec::new(),
             factors: Vec::new(),
@@ -480,22 +299,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
             )]);
         }
         self.remaining_expansions -= 1;
-        if !self.image.zero_helper_calls.is_empty() {
-            let call = self.image.zero_helper_calls.contains(&address);
-            let upper = address
-                .checked_add(4)
-                .is_some_and(|lower| self.image.zero_helper_calls.contains(&lower));
-            for (register, value) in [
-                ("rv32_zero_helper_site", call),
-                ("rv32_zero_helper_upper", upper),
-            ] {
-                input.state.frame.regs_mut().assign(
-                    name(self.shared, register)?,
-                    Value::Bool(value),
-                    self.shared,
-                );
-            }
-        }
         let prepared = match &input.state.provenance {
             Some(provenance) => {
                 let selector = match reaching {
@@ -525,10 +328,12 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
         let operands = prepared.as_ref().map(|(_, step)| step);
         let prefix = fresh_domains::sat_prefix(&input.state.checkpoint);
         let mut observation_prefixes = ObservationPrefixes::default();
-        let arguments = [bv(self.isa, 8), bv(word, 64), bv(extra, 64)];
         let mut consume = |outcome: Result<(Value, Frame<'a>), String>,
                            solver: &mut Solver<B129>,
-                           formal: Option<(&native::NativeExit, &native::PrefixCheckpoints)>|
+                           (exit, checkpoints): (
+            &native::NativeExit,
+            &native::PrefixCheckpoints,
+        )|
          -> Result<Vec<LocalOutput<'a>>, String> {
             let status = if fresh_domains::extends_sat(&prefix, solver.trace()) {
                 SmtResult::Sat
@@ -539,26 +344,20 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                 return Ok(Vec::new());
             }
             let checkpoint = smt::checkpoint(solver);
-            let trace = if let Some((exit, checkpoints)) = formal {
-                self.record_observations(
-                    (address, location),
-                    operands,
-                    &input.state,
-                    exit,
-                    checkpoints,
-                    status == SmtResult::Sat,
-                    &mut observation_prefixes,
-                )?
-            } else {
-                ObservationTrace::default()
-            };
+            let trace = self.record_observations(
+                (address, location),
+                operands,
+                &input.state,
+                exit,
+                checkpoints,
+                status == SmtResult::Sat,
+                &mut observation_prefixes,
+            )?;
             let fail = |detail, checkpoint: Checkpoint<B129>, state: &MachineState<'a>| {
                 let mut output = fail(detail, checkpoint.clone(), state);
                 output.records = trace.records.clone();
                 output.accesses.extend(trace.access.iter().cloned());
-                if formal.is_some()
-                    && let Transfer::Unresolved { prefix, .. } = &mut output.transfer
-                {
+                if let Transfer::Unresolved { prefix, .. } = &mut output.transfer {
                     let events = inference::suffix(state.checkpoint(), &checkpoint)?;
                     *prefix = Some(Box::new(self.relation_state(state, &events)));
                 }
@@ -571,7 +370,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                 );
                 return fail(detail, checkpoint, &input.state);
             }
-            observe(&input.state, solver)?;
             let (ret, frame) = match outcome {
                 Ok(pair) => pair,
                 Err(detail) => {
@@ -588,81 +386,7 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                     &input.state,
                 );
             }
-            let (observations, terminal, fault) = if let Some(slots) = self.events.into() {
-                // Legacy cross-ISA exporters retain their own event ABI.
-                let events = slots
-                    .into_iter()
-                    .map(|event| observation(self.shared, reg(&frame, event), location))
-                    .filter_map(Result::transpose)
-                    .collect::<Result<Vec<_>, _>>();
-                let mut native = match events {
-                    Ok(events) => events,
-                    Err(detail) => {
-                        return fail(detail, smt::checkpoint(solver), &input.state);
-                    }
-                };
-                let valid = match native.as_mut_slice() {
-                    [] => true,
-                    [(event, false)] if event.kind == "helper_call" => event
-                        .fields
-                        .get("helper_id")
-                        .and_then(as_u64)
-                        .is_some_and(|id| id != 1),
-                    [(event, _)] => !matches!(event.kind, "helper_call" | "map_lookup"),
-                    [(call, false), (result, false)] => {
-                        // Preserve the public logical-argument projection. Sail's
-                        // map helper resolves object identity and dereferences the
-                        // key. The generic invocation carries the helper ID only.
-                        if call.kind == "helper_call"
-                            && result.kind == "map_lookup"
-                            && call.fields.get("helper_id").and_then(as_u64) == Some(1)
-                        {
-                            for field in ["map_id", "key"] {
-                                call.fields
-                                    .insert(field.into(), result.fields[field].clone());
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    _ => false,
-                };
-                if !valid {
-                    return fail(
-                        "invalid Sail observation sequence".into(),
-                        smt::checkpoint(solver),
-                        &input.state,
-                    );
-                }
-                if let Some((event, _)) = native.first_mut()
-                    && event.kind == "helper_call"
-                {
-                    let arguments = match super::helper::logical_arguments(self.shared, &frame) {
-                        Ok(arguments) => arguments,
-                        Err(detail) => return fail(detail, smt::checkpoint(solver), &input.state),
-                    };
-                    for (index, value) in arguments.iter().enumerate() {
-                        event
-                            .fields
-                            .insert(format!("arg{}", index + 1), value.clone());
-                    }
-                }
-                let fault = native
-                    .iter()
-                    .find(|(event, _)| event.is_fault())
-                    .map(|(event, _)| event.clone());
-
-                let observations = native
-                    .iter()
-                    .map(|(event, _)| event.render())
-                    .collect::<Result<_, _>>()?;
-                (
-                    observations,
-                    native.iter().any(|(_, terminal)| *terminal),
-                    fault,
-                )
-            } else {
+            let (terminal, fault) = {
                 // XDP observations come from actual requests. Only the platform
                 // disposition decides whether control can advance.
                 let field = |id| {
@@ -695,7 +419,7 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                         );
                     }
                 };
-                (Vec::new(), status != 0, fault)
+                (status != 0, fault)
             };
             let branches = match &prepared {
                 Some((provenance, prepared)) if fault.is_none() => {
@@ -735,25 +459,14 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                         detail,
                         checkpoint,
                         prefix: Some(Box::new(RelationState {
-                            entities: self
-                                .inference_interface
-                                .ok_or("provenance split without interface")?
-                                .snapshot(&frame),
+                            entities: self.inference_interface.snapshot(&frame),
                             provenance,
                         })),
                     }
                 } else if terminal {
-                    let packet_exit = match &self.packet {
-                        Some(packet) => match packet.capture(&frame) {
-                            Ok(exit) => Some(exit),
-                            Err(error) => return fail(error, checkpoint, &input.state),
-                        },
-                        _ => None,
-                    };
                     Transfer::Terminate {
                         checkpoint,
                         frame: Box::new(frame),
-                        packet_exit,
                         provenance,
                         fault: fault.clone(),
                     }
@@ -768,7 +481,6 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
                 };
                 results.push(LocalOutput {
                     transfer,
-                    observations: observations.clone(),
                     records: trace.records.clone(),
                     accesses: trace.access.iter().cloned().collect(),
                     factors: Vec::new(),
@@ -779,65 +491,46 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
             }
             Ok(results)
         };
-        let (outcomes, replay) = match compiled {
-            Some(compiled) => {
-                let native::NativeReplay {
-                    outputs,
-                    case,
-                    checkpoints,
-                } = compiled.apply(
-                    address,
-                    self.shared,
-                    &input.state,
-                    reaching,
-                    |factor, outcome, exit, checkpoints, solver| {
-                        let (outcome, finished) = match outcome {
-                            native::ReplayedExit::Finished(outcome) => (outcome, true),
-                            native::ReplayedExit::Incomplete(detail) => (
-                                Err(format!(
-                                    "Sail case {} exit {} stopped during application: {detail}",
-                                    factor.case, factor.exit
-                                )),
-                                false,
-                            ),
-                        };
-                        consume(outcome, solver, Some((exit, checkpoints))).map(|mut output| {
-                            for output in &mut output {
-                                if finished {
-                                    output.factors.push(factor);
-                                } else {
-                                    output.attempted_factor = Some(factor);
-                                }
-                            }
-                            output
-                        })
-                    },
-                )?;
-                (outputs, Some((case, checkpoints)))
-            }
-            None => (
-                collect_model(
-                    self.shared,
-                    &input.state.frame,
-                    &self.task,
-                    input.state.checkpoint.clone(),
-                    self.inference_interface
-                        .map_or("xdp_step", |io| io.interface.step),
-                    &arguments,
-                    |outcome, solver| consume(outcome, solver, None),
-                )?,
-                None,
-            ),
-        };
-        let mut exits = outcomes
+        let compiled = compiled.ok_or("resolved step missing a compiled Sail relation")?;
+        let native::NativeReplay {
+            outputs,
+            case,
+            checkpoints,
+        } = compiled.apply(
+            address,
+            self.shared,
+            &input.state,
+            reaching,
+            |factor, outcome, exit, checkpoints, solver| {
+                let (outcome, finished) = match outcome {
+                    native::ReplayedExit::Finished(outcome) => (outcome, true),
+                    native::ReplayedExit::Incomplete(detail) => (
+                        Err(format!(
+                            "Sail case {} exit {} stopped during application: {detail}",
+                            factor.case, factor.exit
+                        )),
+                        false,
+                    ),
+                };
+                consume(outcome, solver, (exit, checkpoints)).map(|mut output| {
+                    for output in &mut output {
+                        if finished {
+                            output.factors.push(factor);
+                        } else {
+                            output.attempted_factor = Some(factor);
+                        }
+                    }
+                    output
+                })
+            },
+        )?;
+        let mut exits = outputs
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
-        if let Some((case, checkpoints)) = replay
-            && !checkpoints.is_empty()
-        {
+        if !checkpoints.is_empty() {
             let mut seen = exits
                 .iter()
                 .flat_map(|exit| exit.records.iter().map(LocalRecord::identity))
@@ -889,7 +582,7 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
     }
 
     fn relation_state(&self, input: &MachineState<'a>, events: &[&Event<B129>]) -> RelationState {
-        let entities = self.inference_interface.expect("compiled relation state");
+        let entities = self.inference_interface;
         let mut state = entities.snapshot(&input.frame);
         for &event in events.iter().rev() {
             if let Event::WriteReg(register, path, value) = event
@@ -1072,138 +765,4 @@ impl<'a, Events: Copy + Into<Option<[Name; 2]>>> Evaluator<'a, '_, Events> {
         }
         Ok(trace)
     }
-}
-
-pub(super) struct Traversal {
-    pub isa: u64,
-    pub pc: Name,
-    pub packet: Option<PacketRegisters>,
-    pub record_regions: bool,
-}
-
-pub(super) fn compose<'a>(
-    shared: &State<'a>,
-    image: &Image,
-    limits: &Limits,
-    inputs: &Inputs,
-    Traversal {
-        isa,
-        pc,
-        packet,
-        record_regions,
-    }: Traversal,
-    initial: MachineState<'a>,
-) -> Result<CapturedExecution, String> {
-    let mut evaluator = Evaluator {
-        shared,
-        image,
-        pc,
-        isa,
-        events: [name(shared, "xdp_event")?, name(shared, "xdp_event2")?],
-        packet,
-        inference_interface: None,
-        task: TaskState::new().with_zero_announce_exit(false),
-        remaining_expansions: limits.max_paths,
-    };
-    let capture_relation = |checkpoint| {
-        let ctx = smt::Context::new(smt::Config::new());
-        let solver = Solver::from_checkpoint(&ctx, checkpoint);
-        relation::capture(shared, &solver, inputs, &BTreeMap::new())
-    };
-    let mut pending = VecDeque::from([(
-        image.entry,
-        LocalInput {
-            state: initial,
-            remaining_steps: limits.max_steps,
-        },
-        Vec::new(),
-        Vec::new(),
-        None,
-    )]);
-    let mut capture = CapturedExecution::default();
-    let execution = &mut capture.execution;
-    while let Some((address, input, prefix, mut regions, predecessor)) = pending.pop_front() {
-        if record_regions {
-            regions.push(address);
-        }
-        let remaining = input.remaining_steps;
-        let outputs = match image.regions.get(&address) {
-            Some(Region::Node(body)) => {
-                execution.composition.node_evaluations += 1;
-                let outputs = evaluator.node(body, input)?;
-                execution.composition.node_relations += outputs.len();
-                outputs
-            }
-            Some(Region::Boundary) => {
-                execution.composition.boundary_evaluations += 1;
-                let outputs = evaluator.boundary(address, input)?;
-                execution.composition.boundary_relations += outputs.len();
-                outputs
-            }
-            None => {
-                execution.obligations.push(Obligation {
-                    pc: predecessor,
-                    detail: format!("program counter {address:#x} is not a node or boundary entry"),
-                    relation: capture_relation(input.state.checkpoint).ok(),
-                });
-                continue;
-            }
-        };
-        let mut branches = outputs.into_iter().peekable();
-        while let Some(output) = branches.next() {
-            let path_regions = if branches.peek().is_none() {
-                std::mem::take(&mut regions)
-            } else {
-                regions.clone()
-            };
-            let mut observations = prefix.clone();
-            observations.extend(output.observations);
-            match output.transfer {
-                Transfer::Continue {
-                    state,
-                    target: Some(target),
-                } => pending.push_back((
-                    target,
-                    LocalInput {
-                        state: *state,
-                        remaining_steps: remaining - output.consumed_steps,
-                    },
-                    observations,
-                    path_regions,
-                    Some(output.location),
-                )),
-                Transfer::Continue {
-                    state,
-                    target: None,
-                } => execution.obligations.push(Obligation {
-                    pc: Some(output.location),
-                    detail: "symbolic program counter requires a target resolution proof".into(),
-                    relation: capture_relation(state.checkpoint).ok(),
-                }),
-                Transfer::Terminate {
-                    checkpoint,
-                    packet_exit,
-                    ..
-                } => {
-                    execution.paths.push(Path {
-                        relation: capture_relation(checkpoint)?,
-                        observations,
-                    });
-                    capture.completed.push(CompletedPath {
-                        regions: path_regions,
-                        packet_exit,
-                    });
-                }
-                Transfer::Unresolved {
-                    detail, checkpoint, ..
-                } => execution.obligations.push(Obligation {
-                    pc: Some(output.location),
-                    detail,
-                    relation: capture_relation(checkpoint).ok(),
-                }),
-            }
-        }
-    }
-    execution.composition.machine_steps = limits.max_paths - evaluator.remaining_expansions;
-    Ok(capture)
 }

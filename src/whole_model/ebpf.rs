@@ -9,10 +9,9 @@ use isla_lib::{bitvector::b129::B129, smt::Checkpoint};
 
 use super::image::{Image, map_relocations};
 use super::{
-    Binding, Frame, Isa, Limits, MapBinding, MapContract, MapKind, State, Value, as_u64, bv, name,
-    reg,
+    Binding, Frame, Isa, MapBinding, MapContract, MapKind, State, Value, as_u64, bv, name, reg,
 };
-use crate::{equivalence::Execution, program};
+use crate::program;
 
 mod bindings;
 
@@ -71,30 +70,6 @@ pub fn xdp_binding(machine: &[u8]) -> Result<(Binding, Option<MapContract>), Str
         value_bytes: value,
     };
     Ok((binding, Some(map)))
-}
-
-/// Run the typed Sail model on an ELF XDP entry. Map identity and shape come
-/// from the ELF relocation and map declaration.
-pub fn execute_xdp(
-    machine: &[u8],
-    limits: &Limits,
-    pins: Option<&BTreeMap<String, u64>>,
-) -> Result<TypedExecution, String> {
-    let (binding, map) = xdp_binding(machine)?;
-    if limits.map.is_some() {
-        return Err("execute_xdp derives the map contract from the object".into());
-    }
-    let mut limits = limits.clone();
-    limits.map = map;
-    super::execute_typed(machine, &binding, &limits, pins)
-}
-
-/// Access operands are scoped by the Isla relation of the corresponding
-/// completed path. Stack accesses are evidence even when they emit no event.
-#[derive(Debug)]
-pub struct TypedExecution {
-    pub execution: Execution,
-    pub accesses: Vec<Vec<BoundAccess>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

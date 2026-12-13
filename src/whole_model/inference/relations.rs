@@ -474,7 +474,6 @@ pub(in crate::whole_model::local) fn suffix<'a>(
 }
 
 pub(in crate::whole_model::local) struct Entities {
-    pub(in crate::whole_model::local) interface: &'static SailInterface,
     registers: Vec<(&'static str, Name)>,
 }
 
@@ -484,7 +483,6 @@ impl Entities {
         interface: &'static SailInterface,
     ) -> Result<Self, String> {
         Ok(Self {
-            interface,
             registers: interface
                 .entities
                 .iter()

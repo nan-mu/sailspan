@@ -16,15 +16,9 @@ pub(crate) struct Instruction {
     pub read_only_offset: Option<u64>,
 }
 
-pub(super) enum Region {
-    Node(Vec<u64>),
-    Boundary,
-}
-
 pub(crate) struct Image {
     pub entry: u64,
     pub instructions: BTreeMap<u64, Instruction>,
-    pub(super) regions: BTreeMap<u64, Region>,
     pub rodata: Option<(u64, Vec<u8>)>,
     pub(super) jit_frame: bool,
     pub(super) zero_helper_calls: BTreeSet<u64>,
@@ -94,10 +88,6 @@ fn read_only_base(binding: &Binding, size: u64) -> Result<u64, String> {
 }
 
 impl Image {
-    pub fn load(machine: &[u8], binding: &Binding) -> Result<Self, String> {
-        Self::load_with_layout(machine, binding, None, None)
-    }
-
     pub(super) fn load_with_layout(
         machine: &[u8],
         binding: &Binding,
@@ -158,11 +148,6 @@ impl Image {
                 format!("ambiguous eBPF entry `{entry}`")
             });
         };
-        let boundaries: BTreeMap<_, _> = object
-            .boundaries
-            .iter()
-            .map(|b| (b.instruction, b))
-            .collect();
         let mut instructions = BTreeMap::new();
         let mut read_only = None;
         let map_symbols = map_relocations(&elf, &object)?;
@@ -302,12 +287,7 @@ impl Image {
                     }
                     Err(error) => unresolved = Some(error),
                 }
-            } else if let [reloc] = inst.relocations.as_slice()
-                && let Some(boundary) = boundaries.get(&inst.id)
-                && matches!(boundary.kind, program::BoundaryKind::Call)
-                && reloc.kind == object::elf::R_BPF_64_32
-                && let Some(target) = boundary.target
-            {
+            } else if let Some(&target) = object.call_targets.get(&inst.id) {
                 let dest = address(&object.instructions[target]);
                 let delta = (i128::from(dest) - i128::from(pc)) / 8 - 1;
                 if let Ok(imm) = i32::try_from(delta) {
@@ -338,25 +318,9 @@ impl Image {
                 },
             );
         }
-        let mut regions = BTreeMap::new();
-        for node in &object.nodes {
-            let body: Vec<_> = node
-                .instructions
-                .iter()
-                .map(|&id| address(&object.instructions[id]))
-                .collect();
-            regions.insert(body[0], Region::Node(body));
-        }
-        for boundary in &object.boundaries {
-            regions.insert(
-                address(&object.instructions[boundary.instruction]),
-                Region::Boundary,
-            );
-        }
         Ok(Self {
             entry,
             instructions,
-            regions,
             rodata: read_only.map(|(_, base, data)| (base, data)),
             jit_frame: false,
             zero_helper_calls: BTreeSet::new(),
@@ -474,10 +438,6 @@ impl Image {
             .collect();
         Ok(Self {
             entry: binding.code_base + entry,
-            regions: instructions
-                .keys()
-                .map(|&pc| (pc, Region::Boundary))
-                .collect(),
             instructions,
             rodata,
             jit_frame: parsed.as_ref().is_some_and(|bound| bound.jit_frame),

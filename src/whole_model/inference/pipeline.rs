@@ -166,12 +166,10 @@ fn with_linked<T>(
     run: impl FnOnce(Execution<'_, '_>) -> Result<T, String>,
 ) -> Result<T, String> {
     with_initial(
-        ebpf::IR,
         image,
         binding,
         limits,
         pins,
-        InitialMode::VectorBranches,
         |shared, original, isa, pc, state| {
             from_entry(
                 image, binding, limits, pins, shared, original, isa, pc, state, run,
@@ -228,9 +226,7 @@ pub(super) fn from_entry<'a, T>(
         image,
         isa,
         pc,
-        events: None,
-        packet: None,
-        inference_interface: Some(&entities),
+        inference_interface: &entities,
         task: TaskState::new().with_zero_announce_exit(false),
         remaining_expansions: limits.max_paths,
     };
