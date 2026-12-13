@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use isla_lib::{
     bitvector::{BV, b129::B129},
+    ir::Name,
     smt::{
-        Context, Event, Model, ModelVal, SmtResult, Solver, Sym,
+        Context, EnumId, Event, Model, ModelVal, SmtResult, Solver, Sym,
         smtlib::{Def, Ty, bits64},
     },
     source_loc::SourceLoc,
@@ -36,6 +37,7 @@ pub(super) use crate::relation::combine;
 
 pub(super) struct Engine<'ctx> {
     solver: Solver<'ctx, B129>,
+    next_enum: u32,
     pub packet_capacity: u64,
     inputs: BTreeMap<String, (Sym, u32)>,
     free: BTreeMap<String, (Sym, u32)>,
@@ -116,6 +118,7 @@ impl<'ctx> Engine<'ctx> {
         let mut engine = Self {
             ownership,
             solver,
+            next_enum: 0,
             inputs: declarations,
             free,
             fixed: contract.fixed_inputs.clone(),
@@ -292,12 +295,36 @@ fn same_sort(a: &Ty, b: &Ty) -> bool {
     }
 }
 
+// Enum names come from a model's own intern table. Isla's get_enum
+// returns the first sort for a name, regardless of later cardinalities.
+// Keep a stable fresh name per producer, but only authorize uses following
+// the declaration in this particular prefix.
+type EnumNames = HashMap<Name, (EnumId, usize)>;
+
+fn import_sort(sort: &mut Ty, enums: &EnumNames) -> Result<(), String> {
+    match sort {
+        Ty::Enum(id) => {
+            *id = enums
+                .get(&id.to_name())
+                .ok_or("undeclared native enum sort")?
+                .0;
+        }
+        Ty::Array(index, element) => {
+            import_sort(index, enums)?;
+            import_sort(element, enums)?;
+        }
+        Ty::Bool | Ty::BitVec(_) | Ty::Float(..) | Ty::RoundingMode => {}
+    }
+    Ok(())
+}
+
 /// An independent namespace for each side and each determinacy check.
 /// Retain common definitions within a forest, including across siblings.
 pub(super) struct Scope<'a, S: NativeScope> {
     entry: &'a S,
     definitions: HashMap<(S::Id, Sym), (Sym, Option<E>)>,
     sorts: HashMap<(S::Id, Sym), &'a Ty>,
+    enums: EnumNames,
     projected: HashSet<(S::Id, Sym)>,
     pub private: bool,
 }
@@ -305,11 +332,26 @@ pub(super) struct Scope<'a, S: NativeScope> {
 pub(super) struct Imported {
     pub guard: E,
     names: HashMap<Sym, Sym>,
+    enums: EnumNames,
 }
 
 impl Imported {
     fn rename(&self, term: &E) -> Result<E, String> {
-        crate::whole_model::local_relation::rename(term, &self.names)
+        let mut term = crate::whole_model::local_relation::rename(term, &self.names)?;
+        let mut error = None;
+        term.modify(&mut |e| match e {
+            E::Enum(literal) => match self.enums.get(&literal.enum_id.to_name()) {
+                Some(&(id, n)) if literal.member < n => literal.enum_id = id,
+                Some(_) => error = Some("out of range native enum member"),
+                None => error = Some("undeclared native enum literal"),
+            },
+            E::App(..) => error = Some("unsupported native function application"),
+            _ => {}
+        });
+        match error {
+            Some(reason) => Err(reason.into()),
+            None => Ok(term),
+        }
     }
 
     pub fn value(&self, engine: &mut Engine<'_>, value: &Value) -> Result<E, String> {
@@ -325,10 +367,37 @@ impl<'a, S: NativeScope> Scope<'a, S> {
             entry,
             definitions: HashMap::new(),
             sorts: HashMap::new(),
+            enums: EnumNames::new(),
             projected: HashSet::new(),
             private: false,
         }
     }
+
+    fn link_enum(
+        &mut self,
+        engine: &mut Engine<'_>,
+        name: Name,
+        size: usize,
+    ) -> Result<(EnumId, usize), String> {
+        if size == 0 || u32::try_from(size).is_err() {
+            return Err("invalid native enum cardinality".into());
+        }
+        if let Some(&(id, old)) = self.enums.get(&name) {
+            if old != size {
+                return Err("inconsistent native enum cardinality".into());
+            }
+            return Ok((id, old));
+        }
+        let fresh = Name::from_u32(engine.next_enum);
+        engine.next_enum = engine
+            .next_enum
+            .checked_add(1)
+            .ok_or("enum name space exhausted")?;
+        let binding = (engine.solver.get_enum(fresh, size), size);
+        self.enums.insert(name, binding);
+        Ok(binding)
+    }
+
     pub fn import(&mut self, engine: &mut Engine<'_>, prefix: &'a S) -> Result<Imported, String> {
         if !prefix.inputs().keys().eq(engine.inputs.keys()) {
             return Err("logical input vocabulary differs from the contract".into());
@@ -366,6 +435,7 @@ impl<'a, S: NativeScope> Scope<'a, S> {
         let mut imported = Imported {
             guard: E::Bool(true),
             names: HashMap::new(),
+            enums: EnumNames::new(),
         };
         let mut defs = prefix.definitions().peekable();
         let mut projected = None;
@@ -376,7 +446,9 @@ impl<'a, S: NativeScope> Scope<'a, S> {
                     continue;
                 }
                 Def::DefineEnum(name, size) => {
-                    engine.solver.get_enum(*name, *size);
+                    imported
+                        .enums
+                        .insert(*name, self.link_enum(engine, *name, *size)?);
                     continue;
                 }
                 Def::DeclareFun(..) => return Err("unsupported native function declaration".into()),
@@ -387,12 +459,19 @@ impl<'a, S: NativeScope> Scope<'a, S> {
                 .symbol_scope(name)
                 .ok_or_else(|| format!("missing scope for native symbol {name}"))?;
             let symbol = (scope, name);
-            if let Def::DeclareConst(_, ty) = def
-                && let Some(old) = self.sorts.insert(symbol, ty)
-                && !same_sort(old, ty)
-            {
-                return Err(format!("inconsistent declaration sort for {symbol:?}"));
-            }
+            let declared = if let Def::DeclareConst(_, ty) = def {
+                if let Some(old) = self.sorts.insert(symbol, ty)
+                    && !same_sort(old, ty)
+                {
+                    return Err(format!("inconsistent declaration sort for {symbol:?}"));
+                }
+                // A reused declaration must still have its own sort in scope.
+                let mut sort = ty.clone();
+                import_sort(&mut sort, &imported.enums)?;
+                Some(sort)
+            } else {
+                None
+            };
             let shared = inputs.remove(&name);
             if let Some((_, width)) = shared
                 && !matches!(def, Def::DeclareConst(_, Ty::BitVec(bits)) if *bits == width)
@@ -437,15 +516,13 @@ impl<'a, S: NativeScope> Scope<'a, S> {
                 }
                 *v
             } else {
-                let v = match (def, shared) {
+                let v = match (declared, shared) {
                     (_, Some((v, _))) => v,
-                    (Def::DeclareConst(_, ty), None) => {
+                    (Some(sort), None) => {
                         self.private = true;
-                        engine
-                            .solver
-                            .declare_const(ty.clone(), SourceLoc::unknown())
+                        engine.solver.declare_const(sort, SourceLoc::unknown())
                     }
-                    (_, None) => engine.solver.define_const(
+                    (None, None) => engine.solver.define_const(
                         body.clone().ok_or("missing definition")?,
                         SourceLoc::unknown(),
                     ),

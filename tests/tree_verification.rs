@@ -1611,3 +1611,6 @@ fn a_forwarded_read_can_supply_the_address_of_a_disjoint_write() {
         assert_eq!(read.family, Some(write_family(d, 2)));
     }
 }
+
+#[path = "tree_verification/enum_domains.rs"]
+mod enum_domains;
