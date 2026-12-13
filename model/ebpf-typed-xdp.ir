@@ -6782,20 +6782,6 @@ register zxdp_map_values : %fvec(256, %bv64)
 
 register zxdp_map_present : %fvec(256, %bv1)
 
-register zxdp_hash_base : %fvec(1, %bv64) {
-  zz40 : %fvec(1, %bv64) `7 28:46-28:66;
-  zz40 = $zinternal_vector_init(1) `7 28:46-28:66;
-  zz40 = $zinternal_vector_update(zz40, 0, 0x0000000000000000) `7 28:46-28:66;
-  zxdp_hash_base = zz40 `7 28:46-28:66;
-}
-
-register zxdp_hash_filled : %fvec(1, %bv64) {
-  zz40 : %fvec(1, %bv64) `7 29:48-29:68;
-  zz40 = $zinternal_vector_init(1) `7 29:48-29:68;
-  zz40 = $zinternal_vector_update(zz40, 0, 0x0000000000000000) `7 29:48-29:68;
-  zxdp_hash_filled = zz40 `7 29:48-29:68;
-}
-
 register zxdp_lookup_target : %bv64
 
 register zxdp_last_map_key : %bv32 {
@@ -7523,9 +7509,9 @@ fn zxdp_commit_stack(zaddr, zn) {
   end;
 }
 
-val zxdp_lookup_hash : (%bv32, %fvec(1, %bv64), %fvec(1, %bv64)) ->  %bv64
+val zxdp_lookup_hash : (%bv32) ->  %bv64
 
-fn zxdp_lookup_hash(zkey, z_base, z_filled) {
+fn zxdp_lookup_hash(zkey) {
   zz40 : %bv8 `7 120:2-133:21;
   zz40 = 0x00 `7 120:23-120:27;
   zz41 : %bv1 `7 121:2-133:21;
@@ -7689,29 +7675,29 @@ fn zxdp_lookup_hash(zkey, z_base, z_filled) {
   zz475 = zsail_zzeros(zz474) `7 133:7-133:21;
   return = zz475 `7 133:7-133:21;
   goto 186;
-  zz476 : %bv64 `7 132:23-132:80;
-  zz477 : %bv64 `7 132:45-132:80;
-  zz478 : %i `7 132:60-132:77;
-  zz478 = zz5i64zDzKz5i(64) `7 132:60-132:77;
-  zz479 : %bv `7 132:60-132:77;
-  zz479 = zz40 `7 132:60-132:77;
-  zz480 : %bv `7 132:60-132:77;
-  zz480 = zzzero_extend(zz478, zz479) `7 132:60-132:77;
-  zz477 = zz480 `7 132:60-132:77;
-  zz481 : %i `7 132:45-132:80;
-  zz481 = zz5i64zDzKz5i(3) `7 132:45-132:80;
-  zz482 : %bv `7 132:45-132:80;
-  zz482 = zz477 `7 132:45-132:80;
-  zz483 : %bv `7 132:45-132:80;
-  zz483 = zsail_shiftleft(zz482, zz481) `7 132:45-132:80;
-  zz476 = zz483 `7 132:45-132:80;
-  zz484 : %bv `7 132:23-132:80;
-  zz484 = zxdp_map_values_base `7 132:23-132:80;
-  zz485 : %bv `7 132:23-132:80;
-  zz485 = zz476 `7 132:23-132:80;
-  zz486 : %bv `7 132:23-132:80;
-  zz486 = zadd_bits(zz484, zz485) `7 132:23-132:80;
-  return = zz486 `7 132:23-132:80;
+  zz476 : %bv64 `7 132:23-132:70;
+  zz477 : %bv11 `7 132:45-132:70;
+  zz478 : %bv `7 132:57-132:69;
+  zz478 = zz40 `7 132:57-132:69;
+  zz479 : %bv `7 132:57-132:69;
+  zz479 = 0b000 `7 132:57-132:69;
+  zz480 : %bv `7 132:57-132:69;
+  zz480 = zbitvector_concat(zz478, zz479) `7 132:57-132:69;
+  zz477 = zz480 `7 132:57-132:69;
+  zz481 : %i `7 132:45-132:70;
+  zz481 = zz5i64zDzKz5i(64) `7 132:45-132:70;
+  zz482 : %bv `7 132:45-132:70;
+  zz482 = zz477 `7 132:45-132:70;
+  zz483 : %bv `7 132:45-132:70;
+  zz483 = zzzero_extend(zz481, zz482) `7 132:45-132:70;
+  zz476 = zz483 `7 132:45-132:70;
+  zz484 : %bv `7 132:23-132:70;
+  zz484 = zxdp_map_values_base `7 132:23-132:70;
+  zz485 : %bv `7 132:23-132:70;
+  zz485 = zz476 `7 132:23-132:70;
+  zz486 : %bv `7 132:23-132:70;
+  zz486 = zadd_bits(zz484, zz485) `7 132:23-132:70;
+  return = zz486 `7 132:23-132:70;
   end;
 }
 
@@ -7722,8 +7708,8 @@ fn zxdp_lookup(zkey) {
   zz40 : %unit `7 137:2-137:24;
   zz40 = () `7 137:2-137:24;
   zz41 : %bv64 `7 138:2-145:18;
-  jump zxdp_map_is_array goto 7 `7 138:23-142:59;
-  zz41 = zxdp_lookup_hash(zkey, zxdp_hash_base, zxdp_hash_filled) `7 142:9-142:59;
+  jump zxdp_map_is_array goto 7 `7 138:23-142:29;
+  zz41 = zxdp_lookup_hash(zkey) `7 142:9-142:29;
   goto 55;
   zz42 : %bool `7 139:4-141:23;
   zz43 : %i64 `7 139:7-139:48;

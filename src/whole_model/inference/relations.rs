@@ -190,7 +190,7 @@ impl InputRelation {
     }
 
     pub(super) fn bind(global: Arc<GlobalRelation>) -> Arc<Self> {
-        Self::with_operands(global, BTreeMap::new(), false)
+        Self::with_operands(global, BTreeMap::new(), false, None)
     }
 
     pub(super) fn bind_operands(
@@ -235,7 +235,12 @@ impl InputRelation {
             .selectors
             .values()
             .any(|rule| rule.width == 8 && matches!(rule.direction, super::ebpf::Direction::Read));
-        let input = Self::with_operands(global, operands, may_restore);
+        let gprs = entities
+            .registers
+            .iter()
+            .find_map(|&(entity, id)| (entity == "xdp_regs").then_some(id))
+            .ok_or("missing GPR vector")?;
+        let input = Self::with_operands(global, operands, may_restore, Some(gprs));
         if let Some(missing) = input.i.iter().find(|s| !input.mapping.contains_key(s)) {
             return Err(format!("unbound local input {missing}"));
         }
@@ -246,6 +251,7 @@ impl InputRelation {
         global: Arc<GlobalRelation>,
         operands: BTreeMap<InputOperand, BoundOperand>,
         may_restore: bool,
+        gprs: Option<Name>,
     ) -> Arc<Self> {
         let mapping = global.symbols.clone();
         let mut live = Default::default();
@@ -263,6 +269,7 @@ impl InputRelation {
             // Restoring a register's authority also restores the captured
             // offset terms. A later write of the same GPR is unrelated.
             if let InputOperand::Frame(slot) = role
+                && Some(slot.register) == gprs
                 && let Some(pointer) = slot
                     .index
                     .and_then(|i| global.register_binding(i))

@@ -26,7 +26,7 @@ fi
 tar -xzf "$scratch/source.tar.gz" -C "$scratch" --strip-components=1
 stage=$scratch/model
 patch -s -d "$stage" -p1 < "$model_dir/upstream/rv32-platform.patch"
-cp "$model_dir/upstream/xdp-environment.sail" "$stage/xdp_environment.sail"
+python3 "$model_dir/upstream/stage-environment.py" xdp-environment.sail "$stage/xdp_environment.sail"
 cp "$model_dir/upstream/rv32-memory.sail" "$stage/core/rv32_xdp_memory.sail"
 cp "$model_dir/upstream/rv32-adapter.sail" "$stage/postlude/rv32_xdp_adapter.sail"
 cp "$model_dir/upstream/rv32-xdp.json" "$stage/rv32_profile.json"

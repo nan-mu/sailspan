@@ -324,7 +324,6 @@ fn with_initial<T>(
     vector::install(&mut defs, ebpf, &storage);
     if ebpf {
         symbols.intern(&lookup_key);
-        vector::install_hash_lookup(&mut defs, &symbols)?;
     }
     pmp::install(&mut defs, &symbols);
     let types = IRTypeInfo::new(&defs);

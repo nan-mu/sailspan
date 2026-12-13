@@ -372,7 +372,7 @@ impl ProofIndex {
         if !children.is_empty() {
             return Err("cyclic history of canonical references".into());
         }
-        // Private declarations (e.g. the base array of a hash index) must
+        // Private declarations must
         // never choose another case or change its payload. Two independent
         // copies of the native bindings share only the contract inputs.
         if scope.private {

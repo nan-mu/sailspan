@@ -1,4 +1,4 @@
-//! Exercise one logical hash table with two different native implementations.
+//! Check the common hash semantics at both native calling conventions.
 #[path = "common/assembly.rs"]
 mod assembly;
 use assembly::{assemble, xdp};
@@ -71,14 +71,14 @@ fn check_observations<I: ObservationIndex>(index: &I) {
     );
 }
 
-#[test]
-fn empty_slots_are_invisible_but_do_not_renumber_the_matching_value() {
-    let elf = xdp(r#"
+fn machines(entries: usize) -> (Vec<u8>, Vec<u8>, Binding, Limits, Limits) {
+    let elf = xdp(&format!(
+        r#"
         .pushsection maps, "aw", @progbits
         .globl M
         .type M, @object
     M:
-        .long 1,4,4,3,0
+        .long 1,4,4,{entries},0
         .size M, .-M
         .popsection
         r3 = 42
@@ -91,7 +91,8 @@ fn empty_slots_are_invisible_but_do_not_renumber_the_matching_value() {
         r0 = *(u32 *)(r0 + 0)
     done:
         exit
-    "#);
+    "#
+    ));
     let rv = assemble(
         "
         addi sp, sp, -16
@@ -125,6 +126,12 @@ fn empty_slots_are_invisible_but_do_not_renumber_the_matching_value() {
         map: xdp_binding(&elf).unwrap().1,
         ..limits.clone()
     };
+    (elf, rv, binding, limits, rv_limits)
+}
+
+#[test]
+fn empty_slots_are_invisible_but_do_not_renumber_the_matching_value() {
+    let (elf, rv, binding, limits, rv_limits) = machines(3);
     let mut pins = BTreeMap::from([
         ("map_present_0".into(), 0),
         ("map_key_0".into(), 42),
@@ -151,4 +158,121 @@ fn empty_slots_are_invisible_but_do_not_renumber_the_matching_value() {
     assert!(empty.obligations.iter().any(|s| s.contains("empty legal")));
     assert!(analyze_xdp(&elf, &limits, Some(&pins)).is_err());
     assert!(rv32::infer(&rv, None, &binding, &rv_limits, &pins).is_err());
+}
+
+// Independently check all keys, presence bits and values for a small
+// logical table. An absent slot is allowed to hold any stale key or data.
+fn check_symbolic_lookup<I: ObservationIndex>(index: &I) {
+    use isla_lib::smt::smtlib::Exp::*;
+    index.validate().unwrap();
+    assert!(index.stops().next().is_none());
+    let loc = SourceLoc::unknown();
+    let mut found_any = [false; 2];
+    let mut finished = [false; 2];
+    let mut selected_slots = [false; 3];
+    for id in index.references() {
+        let event = index.occurrence(id).unwrap();
+        let site = I::site(event);
+        let scope = I::prefix(event);
+        let ctx = smt::Context::new(smt::Config::new());
+        let mut solver = Solver::<B129>::new(&ctx);
+        for d in scope.definitions() {
+            solver.add(d.clone());
+        }
+        let input =
+            |role: &str, i| smt_value(&scope.inputs()[&format!("map_{role}_{i}")], loc).unwrap();
+        let field = |name: &str| smt_value(&I::fields(event)[name], loc).unwrap();
+        let mut hit = Bool(false);
+        let mut value = bits64(0, 32);
+        for (i, seen) in selected_slots.iter_mut().enumerate() {
+            let on = Eq(input("present", i).into(), bits64(1, 1).into());
+            let same = Eq(input("key", i).into(), bits64(42, 32).into());
+            let selected = And(on.into(), same.into());
+            if site.kind == "map_read" {
+                match solver.check_sat_with(&selected, loc) {
+                    SmtResult::Sat => *seen = true,
+                    SmtResult::Unsat => (),
+                    SmtResult::Unknown => panic!("unresolved slot {i}"),
+                }
+            }
+            value = Ite(
+                selected.clone().into(),
+                input("value", i).into(),
+                value.into(),
+            );
+            hit = Or(hit.into(), selected.into());
+        }
+        let mismatch = match site.kind {
+            "map_lookup" => {
+                let actual = field("hit");
+                let expected = Ite(hit.clone().into(), bits64(1, 8).into(), bits64(0, 8).into());
+                Neq(actual.into(), expected.into())
+            }
+            "map_read" => {
+                let actual = solver.define_const(field("value"), loc);
+                let expected = match solver.length(actual).unwrap() {
+                    32 => value,
+                    64 => ZeroExtend(32, value.into()),
+                    _ => panic!("invalid value width"),
+                };
+                Or(
+                    Not(hit.clone().into()).into(),
+                    Neq(Var(actual).into(), expected.into()).into(),
+                )
+            }
+            "finish" => Neq(field("action").into(), ZeroExtend(32, value.into()).into()),
+            "helper_call" => continue,
+            _ => panic!("unexpected shared observation"),
+        };
+        assert_eq!(solver.check_sat(loc), SmtResult::Sat);
+        assert_eq!(
+            solver.check_sat_with(&mismatch, loc),
+            SmtResult::Unsat,
+            "{site:?}"
+        );
+        for (present, condition) in [Not(hit.clone().into()), hit].into_iter().enumerate() {
+            match solver.check_sat_with(&condition, loc) {
+                SmtResult::Sat => match site.kind {
+                    "map_lookup" => found_any[present] = true,
+                    "finish" => finished[present] = true,
+                    _ => (),
+                },
+                SmtResult::Unknown => panic!("unresolved membership"),
+                _ => (),
+            }
+        }
+    }
+    assert_eq!(found_any, [true, true]);
+    assert_eq!(finished, [true, true]);
+    assert_eq!(selected_slots, [true; 3]);
+}
+
+#[test]
+fn every_active_slot_supplies_its_own_value_for_the_candidate_key() {
+    let (elf, rv, binding, limits, rv_limits) = machines(3);
+    let left = analyze_xdp(&elf, &limits, None).unwrap();
+    let right = rv32::infer(&rv, None, &binding, &rv_limits, &BTreeMap::new()).unwrap();
+    check_symbolic_lookup(&left);
+    check_symbolic_lookup(&right);
+    let report = verify(&left, &right, &InputContract::from_limits(&rv_limits));
+    assert_eq!(report.verdict, Verdict::Equivalent, "{report:?}");
+}
+
+#[test]
+fn last_slot_has_its_full_offset_and_remains_visible_behind_holes() {
+    let (elf, rv, binding, limits, rv_limits) = machines(256);
+    let mut pins = BTreeMap::new();
+    for i in 0..256 {
+        pins.insert(format!("map_present_{i}"), u64::from(i == 255));
+        pins.insert(format!("map_key_{i}"), 42);
+        pins.insert(format!("map_value_{i}"), if i == 255 { 2 } else { 1 });
+    }
+    let left = analyze_xdp(&elf, &limits, Some(&pins)).unwrap();
+    let right = rv32::infer(&rv, None, &binding, &rv_limits, &pins).unwrap();
+    check_observations(&left);
+    check_observations(&right);
+    let mut contract = InputContract::from_limits(&rv_limits);
+    contract.fixed_inputs = pins;
+    let report = verify(&left, &right, &contract);
+    assert_eq!(report.verdict, Verdict::Equivalent, "{report:?}");
 }

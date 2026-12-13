@@ -261,6 +261,7 @@ fn branch_sources(program: &LocalProgram) {
                 .reads
                 .keys()
                 .filter_map(|s| {
+                    assert!(s.index.is_none() || case.entity(*s) == Some("xdp_regs"));
                     Some((
                         s.index?,
                         projection.o.get(s).map(|writer| (writer.pc / 8) as usize),
@@ -283,11 +284,19 @@ fn branch_sources(program: &LocalProgram) {
                 18 | 19 => (9, ReachingDefinition::Entry),
                 _ => continue,
             };
+            let step = source
+                .factors
+                .iter()
+                .find(|s| s.instruction.pc == factor.choice.pc)
+                .unwrap();
+            let case = &step.relation.as_ref().unwrap().cases[&factor.choice.case];
             assert_eq!(
                 factor
                     .bindings
                     .iter()
-                    .find_map(|(s, &origin)| (s.index == Some(reg)).then_some(origin)),
+                    .find_map(|(s, &origin)| (s.index == Some(reg)
+                        && case.entity(*s) == Some("xdp_regs"))
+                    .then_some(origin)),
                 Some(want),
                 "#66 {:?} r{reg}",
                 factor.choice

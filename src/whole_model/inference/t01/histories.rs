@@ -514,11 +514,12 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
             if let InputOperand::Frame(slot) = operand
                 && let Some(index) = slot.index
             {
+                let name = native::vector_name(&slots, slot);
                 same_value(
                     g,
                     case.input.operand_value(operand).unwrap(),
-                    &vector(g, "xdp_regs")[index],
-                    &format!("{label} successor R{index}"),
+                    &vector(g, name)[index],
+                    &format!("{label} successor {name}[{index}]"),
                 );
             }
         }
@@ -553,6 +554,11 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                 if let Some(slot) = operand.slot()
                     && let Some(i) = slot.index
                 {
+                    assert_eq!(
+                        native::vector_name(&slots, slot),
+                        "xdp_regs",
+                        "{label} migration"
+                    );
                     bound.insert(i);
                     same_value(
                         &m.input.global,

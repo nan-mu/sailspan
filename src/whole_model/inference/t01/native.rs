@@ -29,8 +29,8 @@ const P: Field = Field("xdp_packet", None, 8, true);
 const CTX: Field = Field("xdp_ctx_extra", None, 8, true);
 const STACK: Field = Field("xdp_stack", None, 8, true);
 const INIT: Field = Field("xdp_stack_initialized", None, 1, true);
-const BASE: Field = Field("xdp_hash_base", None, 64, true);
-const FILLED: Field = Field("xdp_hash_filled", None, 64, true);
+const SLOT_KEY: Field = Field("xdp_map_keys", Some(0), 32, false);
+const PRESENT: Field = Field("xdp_map_present", Some(0), 1, false);
 const KEY: Field = Field("xdp_last_map_key", None, 32, false);
 const HIT: Field = Field("xdp_last_map_hit", None, 1, false);
 const PTR: Field = Field("xdp_last_map_ptr", None, 64, false);
@@ -87,7 +87,7 @@ const ROWS: &[Row] = &[
     row(
         26,
         1,
-        &[D, r(1), r(2), L, P, BASE, FILLED],
+        &[D, r(1), r(2), L, P, SLOT_KEY, PRESENT],
         &[D, r(0), KEY, HIT, PTR],
     ),
     row(27, 0, &[D, r(0)], &[]),
@@ -128,7 +128,15 @@ pub(super) fn sail_slots() -> Slots {
     .unwrap()
 }
 
-fn operand(field: Field, slot: Slot) -> InputOperand {
+pub(super) fn vector_name(slots: &Slots, slot: Slot) -> &'static str {
+    slots
+        .iter()
+        .find_map(|(field, &known)| (known == slot && field.1.is_some()).then_some(field.0))
+        .unwrap_or_else(|| panic!("unexpected vector operand {slot:?}"))
+}
+
+fn operand(field: Field, slots: &Slots) -> InputOperand {
+    let slot = slots[&field];
     let lookup = match field {
         RESULT => LookupField::Result,
         BUSINESS => LookupField::BusinessKey,
@@ -137,7 +145,7 @@ fn operand(field: Field, slot: Slot) -> InputOperand {
     InputOperand::Lookup {
         slot,
         pointer: LookupOperand {
-            register: 0,
+            source: slots[&r(0)],
             field: lookup,
         },
     }
@@ -165,13 +173,19 @@ fn verify_slots(label: &str, row: Row, slots: &Slots, case: &NativeCase, e: &Nat
         .iter()
         .filter_map(|&field| {
             let slot = slots[&field];
-            match operand(field, slot) {
+            match operand(field, slots) {
                 InputOperand::Lookup { pointer, .. } => Some((slot, pointer)),
                 _ => None,
             }
         })
         .collect::<BTreeMap<_, _>>();
     assert_eq!(case.lookup_operands, lookups, "{label} lookup provenance");
+    for &slot in lookups.keys() {
+        let pointer = case.input_operand(slot);
+        // A fresh table slot and R0 are distinct even at the same index.
+        assert!(pointer.inherited(&BTreeSet::from([slots[&SLOT_KEY], slots[&PRESENT]])));
+        assert!(!pointer.inherited(&BTreeSet::from([slots[&r(0)]])));
+    }
     assert_eq!(
         e.reads.keys().copied().collect::<BTreeSet<_>>(),
         slots_for(row.reads, slots),
@@ -199,7 +213,7 @@ fn verify_slots(label: &str, row: Row, slots: &Slots, case: &NativeCase, e: &Nat
         );
         assert_eq!(
             case.input_operand(slot),
-            operand(f, slot),
+            operand(f, slots),
             "{label} {f:?} binding"
         );
     }
@@ -420,7 +434,7 @@ fn verify_projection(
         let mut bindings = BTreeMap::new();
         for &field in row.reads {
             let slot = slots[&field];
-            let input = operand(field, slot);
+            let input = operand(field, slots);
             let producer = if let Some(prior) = writer(field, index) {
                 ReachingDefinition::Write(prior)
             } else {

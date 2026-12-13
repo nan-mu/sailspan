@@ -382,9 +382,7 @@ impl SourceRelation {
                     pointer: operand, ..
                 } = input_operand
                 {
-                    let pointer_write = o.iter().find_map(|(slot, &choice)| {
-                        (slot.index == Some(operand.register)).then_some(choice)
-                    });
+                    let pointer_write = o.get(&operand.source).copied();
                     if pointer_write.is_none() {
                         i.insert(input_operand);
                     }

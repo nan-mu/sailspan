@@ -33,7 +33,7 @@ fn regs(global: &GlobalRelation) -> &[Value] {
 fn entry(input: &InputRelation, field: Field, slots: &Slots, label: &str) {
     let global = &input.global;
     let value = input
-        .operand_value(operand(field, slots[&field]))
+        .operand_value(operand(field, slots))
         .unwrap_or_else(|| panic!("#94 {label} missing {field:?}"));
     let expected = match field {
         RESULT | BUSINESS => {
@@ -54,7 +54,12 @@ fn entry(input: &InputRelation, field: Field, slots: &Slots, label: &str) {
             );
             if field == RESULT { result } else { key }
         }
-        Field(_, Some(i), ..) => &regs(global)[i],
+        Field(name, Some(i), ..) => {
+            let Value::Vector(values) = global.state[name].as_ref() else {
+                panic!("#94 {label} expected vector {name}");
+            };
+            &values[i]
+        }
         _ => global.state[field.0].as_ref(),
     };
     oracle::same_value(
@@ -530,7 +535,7 @@ pub(super) fn check(forest: &Forest, slots: &Slots) {
         for row in &rows {
             visited.insert((row.slot, row.tag));
             for &field in row.reads {
-                if projection.i.contains(&operand(field, slots[&field])) {
+                if projection.i.contains(&operand(field, slots)) {
                     entry(&node.input, field, slots, &label);
                 }
             }

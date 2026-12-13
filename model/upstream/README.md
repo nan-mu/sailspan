@@ -4,6 +4,24 @@ Both builds use Sail and isla-sail 0.20.3-r1. The Rust library pins
 isla-lib at `e9b5d945394277656593a0d429466d7fa0a2b4b3`. The scripts
 compile in a fresh directory and normalize compiler-generated names.
 
+## Shared map membership
+
+Both adapters include the same [hash lookup](xdp-hash.sail). The
+[source staging step](stage-environment.py) expands that single include
+before Sail runs so that source file numbering stays stable in both IRs.
+A hit requires the presence bit and a matching 32-bit key. A separate
+found bit distinguishes a hit in slot zero from a miss. Live keys must
+be distinct. At most one slot contributes to the bitwise OR of the
+masked eight-bit indices. The resulting pointer uses that adapter's
+bound value base and an eight-byte stride. A slot is local to one
+layout. The observable identity uses the map and business key.
+
+The map contract supports one to 256 slots. Inactive slots may contain
+arbitrary old keys. Input validation uses a 33-bit tag per possible
+slot, with the high bit set for a live key and clear for a hole. The
+low bits encode the key or the original position, respectively. Only
+positions known to be empty can be left out of this constraint.
+
 ## eBPF
 
 [The build script](../rebuild-ebpf-xdp.sh) archives commit

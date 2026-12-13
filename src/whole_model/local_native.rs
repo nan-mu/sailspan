@@ -14,7 +14,7 @@ use isla_lib::{
 };
 
 use super::*;
-use crate::whole_model::{ebpf, maps, storage};
+use crate::whole_model::{ebpf, storage};
 
 #[path = "local_native/trace.rs"]
 mod trace;
@@ -159,14 +159,15 @@ pub enum LookupField {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LookupOperand {
-    pub register: usize,
+    /// Identity of the GPR carrying the pointer, including the register file.
+    pub source: Slot,
     pub field: LookupField,
 }
 
 impl LookupOperand {
     pub(super) fn value(self, registers: Option<&Registers>) -> Option<&Value> {
         let Some(ebpf::Register::Pointer(pointer)) =
-            registers.and_then(|gprs| gprs.binding(self.register))
+            registers.and_then(|gprs| gprs.binding(self.source.index?))
         else {
             return None;
         };
@@ -205,9 +206,7 @@ impl InputOperand {
         match self {
             Self::Provenance => false,
             Self::Frame(slot) => !written.contains(&slot),
-            Self::Lookup { pointer, .. } => !written
-                .iter()
-                .any(|slot| slot.index == Some(pointer.register)),
+            Self::Lookup { pointer, .. } => !written.contains(&pointer.source),
         }
     }
 }
@@ -377,14 +376,28 @@ impl NativeCase {
         }
         if word as u8 == 0x85
             && reg(template, name(shared, "xdp_map_is_array")?) == Some(&Value::Bool(false))
-            && reg(template, name(shared, "xdp_map_entries")?)
-                .and_then(as_u64)
-                .is_some_and(|size| size != 0)
+            && let Some(size) = reg(template, name(shared, "xdp_map_entries")?).and_then(as_u64)
+            && size != 0
         {
-            for register in ["xdp_hash_base", "xdp_hash_filled"] {
+            // Membership depends on the business keys and presence flags.
+            // The entry's value bytes only matter on a subsequent access.
+            for (register, width) in [("xdp_map_keys", 32), ("xdp_map_present", 1)] {
                 let register = name(shared, register)?;
-                let array = declare(register, None, 64, maps::hash_index_type());
-                frame.regs_mut().assign(register, array, shared);
+                let Some(Value::Vector(values)) = reg(template, register) else {
+                    return Err("missing hash table vector".into());
+                };
+                let mut formal = values.clone();
+                for (index, element) in formal
+                    .get_mut(..size as usize)
+                    .ok_or("short hash table vector")?
+                    .iter_mut()
+                    .enumerate()
+                {
+                    *element = declare(register, Some(index), width, Ty::BitVec(width));
+                }
+                frame
+                    .regs_mut()
+                    .assign(register, Value::Vector(formal), shared);
             }
         }
         let scalars: &[(&str, u32)] = match tag {
@@ -577,7 +590,8 @@ impl NativeCase {
                         }
                         for (&slot, &symbol) in &inputs {
                             let value = if let Some(index) = slot.index {
-                                if !saved || !written_gprs.contains(&index) {
+                                if slot.register != gprs || !saved || !written_gprs.contains(&index)
+                                {
                                     continue;
                                 }
                                 slot.read(&after)?
@@ -668,7 +682,13 @@ impl NativeCase {
             ] {
                 let entity = name(shared, entity)?;
                 if let Some(&slot) = inputs.keys().find(|slot| slot.register == entity) {
-                    lookup_operands.insert(slot, LookupOperand { register, field });
+                    let source = Slot {
+                        register: gprs,
+                        index: Some(register),
+                        width: 64,
+                        array: false,
+                    };
+                    lookup_operands.insert(slot, LookupOperand { source, field });
                 }
             }
         }

@@ -37,12 +37,7 @@ fn all(guards: Vec<Expression>) -> Expression {
 fn ty(field: Field) -> Ty {
     let value = Ty::BitVec(field.2);
     if field.3 {
-        let width = if matches!(field, BASE | FILLED) {
-            33
-        } else {
-            128
-        };
-        Ty::Array(Box::new(Ty::BitVec(width)), Box::new(value))
+        Ty::Array(Box::new(Ty::BitVec(128)), Box::new(value))
     } else {
         value
     }
@@ -85,13 +80,19 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
     }
     let input = |field| Var(exit.reads[&slots[&field]]);
     let g = |i| input(r(i));
+    // Map keys and presence flags also carry indices. Only the named
+    // architectural vector participates in the GPR validity mask.
+    let gpr = |f: &Field| match f {
+        Field("xdp_regs", Some(i), 64, false) => Some(*i),
+        _ => None,
+    };
     // R10 in the stack range check is a raw frame field.
     let read_mask = match row.slot {
         15 => 1 << 9,
         _ => row
             .reads
             .iter()
-            .filter_map(|f| f.1)
+            .filter_map(gpr)
             .fold(0, |mask, i| mask | (1 << i)),
     };
     let mut guards = vec![];
@@ -235,7 +236,7 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
     } else {
         assert!(exit.memory.is_none(), "{label} spurious memory action");
     }
-    if let Some(dst) = row.writes.iter().find_map(|f| f.1) {
+    if let Some(dst) = row.writes.iter().find_map(gpr) {
         let clear = bits64(0xffff ^ (1 << dst), 16);
         let dirty = if row.slot == 26 {
             Bvor(
@@ -263,11 +264,11 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
             26 => {
                 guards.push(eq(g(1), u(0x8000)));
                 let key = data.unwrap();
-                let at = b(Concat(b(bits64(1, 1)), b(key.clone())));
-                let ptr = Bvxor(
-                    b(Select(b(input(BASE)), at.clone())),
-                    b(Select(b(input(FILLED)), at)),
-                );
+                // The ELF declares one hash slot. This equation is over
+                // the logical entry, independent of any implementation index.
+                let present = eq(input(PRESENT), bits64(1, 1));
+                let matches = eq(input(SLOT_KEY), key.clone());
+                let ptr = Ite(b(And(b(present), b(matches))), b(u(0x9000)), b(u(0)));
                 let hit = exit.candidates.last().unwrap().hit.unwrap();
                 before_lookup = Some(all(guards.clone()));
                 guards.push(eq(Neq(b(ptr.clone()), b(u(0))), Bool(hit)));
