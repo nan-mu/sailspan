@@ -175,23 +175,21 @@ fn original_trees_survive_different_bindings_control_flow_and_intermediate_stora
     let [w] = report.witnesses.as_slice() else {
         panic!("missing unique exit witness")
     };
-    let byte = w.input["packet_0"];
+    let byte = report.inputs[w.input_index]["packet_0"];
     assert!(matches!(byte, 0 | 1));
     assert_eq!(w.left[0].fields["action"], byte + 1);
     assert_eq!(w.right[0].fields["action"], 2 - byte);
     assert_eq!(w.first_divergence, 0);
     let marker = TaskId::fresh().as_usize();
     let contract = InputContract::fixed_length(1);
-    let rerun = |input: &BTreeMap<String, u64>| {
-        replay(&left, &changed, &contract, std::slice::from_ref(input))
-    };
+    let rerun = |input: &BTreeMap<String, u64>| replay(&left, &changed, &contract, &[input]);
     for i in [0, 1] {
-        let mut input = w.input.clone();
+        let mut input = report.inputs[w.input_index].clone();
         input.insert("packet_0".into(), i);
         let checked = rerun(&input).unwrap();
         assert_eq!(checked.verdict, Different);
         let c = &checked.witnesses[0];
-        assert_eq!(c.input, input);
+        assert_eq!(checked.inputs[c.input_index], input);
         assert_eq!(c.left[0].fields["action"], i + 1);
         assert_eq!(c.right[0].fields["action"], 2 - i);
     }
@@ -201,11 +199,11 @@ fn original_trees_survive_different_bindings_control_flow_and_intermediate_stora
         ("packet_length", 0),
         ("unexpected", 0),
     ] {
-        let mut input = w.input.clone();
+        let mut input = report.inputs[w.input_index].clone();
         input.insert(key.into(), val);
         assert!(rerun(&input).is_err(), "{key}={val}");
     }
-    let mut partial = w.input.clone();
+    let mut partial = report.inputs[w.input_index].clone();
     partial.remove("packet_0");
     assert!(rerun(&partial).is_err());
     assert!(replay(&left, &changed, &contract, &[]).is_err());

@@ -67,6 +67,14 @@ indexes, their original Isla definitions and typed values. It has no
 machine input and launches no Sail tasks. The CLI replay command reconstructs
 both indexes from the files before checking the reported claims.
 
+Each witness has an `input_index` into `result.inputs`. This table holds
+complete logical assignments, including pinned and unused bytes, in order
+of first use. Several failed candidates may refer to the same input. Each
+claim still identifies its own sites and is checked again under its own
+binding. The Rust `replay` function takes one borrowed assignment per
+witness. Reports from the earlier inline-input format require a fresh
+comparison with this version.
+
 The job fixes a length in bytes. Packet bytes, extra context bytes and map
 inputs remain symbolic unless pinned by `fixed_inputs`, for example
 `"fixed_inputs": {"packet_0": 7}`. The Rust contract can also span lengths.

@@ -77,7 +77,7 @@ fn check(
     left: &impl ObservationIndex,
     right: &impl ObservationIndex,
     contract: &InputContract,
-    claims: Option<&[Assignment]>,
+    claims: Option<&[&Assignment]>,
 ) -> Result<Report> {
     match claims {
         Some(inputs) => replay(left, right, contract, inputs).map_err(anyhow::Error::msg),
@@ -123,7 +123,7 @@ impl Image {
         left: &impl ObservationIndex,
         limits: &Limits,
         contract: &InputContract,
-        claims: Option<&[Assignment]>,
+        claims: Option<&[&Assignment]>,
     ) -> Result<Report> {
         let pins = &contract.fixed_inputs;
         match self.binding.isa {
@@ -148,7 +148,7 @@ pub fn summary(index: &impl ObservationIndex) -> Result<Value> {
     Ok(json!({"trees":trees,"stops":stops,"unclassified":index.unclassified()}))
 }
 
-fn execute(job: Job, dir: &Path, paired: bool, claims: Option<&[Assignment]>) -> Result<Value> {
+fn execute(job: Job, dir: &Path, paired: bool, claims: Option<&[&Assignment]>) -> Result<Value> {
     if job.right.is_some() != paired {
         bail!("compare requires left and right, infer requires only left")
     }
@@ -255,10 +255,14 @@ pub fn replay_report(path: &Path, report: &Path) -> Result<()> {
     let witnesses = saved["result"]["witnesses"]
         .as_array()
         .context("missing witnesses")?;
+    let table = serde_json::from_value::<Vec<Assignment>>(saved["result"]["inputs"].clone())?;
     let inputs = witnesses
         .iter()
-        .map(|w| serde_json::from_value::<Assignment>(w["input"].clone()))
-        .collect::<serde_json::Result<Vec<_>>>()?;
+        .map(|w| {
+            let id = serde_json::from_value::<usize>(w["input_index"].clone())?;
+            table.get(id).context("invalid witness input index")
+        })
+        .collect::<Result<Vec<_>>>()?;
     let job = serde_json::from_slice(&fs::read(path)?)?;
     let fresh = execute(
         job,

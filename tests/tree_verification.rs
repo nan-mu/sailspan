@@ -269,7 +269,7 @@ fn static_sites_retain_absence_and_sibling_scopes() {
             for &id in &tree.witnesses {
                 let w = &report.witnesses[id];
                 assert_ne!(w.left.is_empty(), w.right.is_empty());
-                let byte = w.input["packet_0"];
+                let byte = report.inputs[w.input_index]["packet_0"];
                 let [left_site] = w.left_sites[..] else {
                     panic!("missing left tree")
                 };
@@ -281,6 +281,75 @@ fn static_sites_retain_absence_and_sibling_scopes() {
                 assert_eq!(w.right.is_empty(), right_site.pc != 60 + ((byte >> 7) & 1));
             }
         }
+    }
+}
+
+#[test]
+fn sharing_assignments_keeps_each_candidate_obligation() {
+    use sailspan::whole_model::tree_verification::replay;
+    let contract = InputContract::fixed_length(8);
+    let a = partitioned(6, 0);
+    let b = partitioned(7, 60);
+    let report = verify(&a, &b, &contract);
+    assert_eq!(report.witnesses.len(), 4);
+    let mut zero = report.inputs[0].clone();
+    zero.insert("packet_0".into(), 0);
+    let mut high = zero.clone();
+    high.insert("packet_0".into(), 64);
+
+    // A witness must enable exactly one of these two specific sites.
+    // For matching branch labels the bits need to differ. For opposite
+    // labels they must agree. Both inputs meet the same entry contract.
+    let mut assignments: Vec<_> = report
+        .witnesses
+        .iter()
+        .map(|w| {
+            if w.left_sites[0].pc + 60 == w.right_sites[0].pc {
+                &high
+            } else {
+                &zero
+            }
+        })
+        .collect();
+    let verified = replay(&a, &b, &contract, &assignments).unwrap();
+    assert_eq!(verified.verdict, Different);
+    assert_eq!(verified.inputs.len(), 2);
+    assert_eq!(verified.witnesses.len(), 4);
+    for (w, &expected) in verified.witnesses.iter().zip(&assignments) {
+        assert_eq!(&verified.inputs[w.input_index], expected);
+        assert_ne!(w.left.is_empty(), w.right.is_empty());
+    }
+    for i in 0..assignments.len() {
+        let saved = assignments[i];
+        assignments[i] = if saved == &zero { &high } else { &zero };
+        assert!(replay(&a, &b, &contract, &assignments).is_err());
+        assignments[i] = saved;
+    }
+}
+
+#[test]
+fn unused_bytes_still_distinguish_complete_witness_inputs() {
+    use sailspan::whole_model::tree_verification::replay;
+    let a = addressed_writes(&[0; 6], 0);
+    let b = addressed_writes(&[1; 5], 50);
+    let mut contract = InputContract::fixed_length(8);
+    contract.fixed_inputs.insert("packet_3".into(), 88);
+    let report = verify(&a, &b, &contract);
+    assert_eq!(report.verdict, Different);
+    assert_eq!(report.witnesses.len(), 30);
+    let x = report.inputs[0].clone();
+    let mut y = x.clone();
+    *y.get_mut("packet_7").unwrap() ^= 1;
+    let mut assignments = vec![&x; 30];
+    assignments[9] = &y;
+    let r = replay(&a, &b, &contract, &assignments).unwrap();
+    assert_eq!(r.inputs.len(), 2);
+    assert_eq!(r.witnesses.len(), 30);
+    for (w, expected) in r.witnesses.iter().zip(assignments) {
+        assert_eq!(&r.inputs[w.input_index], expected);
+        assert_eq!(expected["packet_3"], 88);
+        assert_eq!(w.left[0].fields["offset"], 0);
+        assert_eq!(w.right[0].fields["offset"], 1);
     }
 }
 
@@ -438,10 +507,10 @@ fn a_wide_symbolic_witness_can_be_checked_again_without_execution() {
     assert_eq!(
         target,
         u64::from_be_bytes(std::array::from_fn(
-            |i| w.input[&format!("packet_{i}")] as u8
+            |i| r.inputs[w.input_index][&format!("packet_{i}")] as u8
         ))
     );
-    domain.fixed_inputs = w.input.clone();
+    domain.fixed_inputs = r.inputs[w.input_index].clone();
     assert_eq!(verify(&a, &b, &domain).verdict, Different);
     domain.fixed_inputs.insert("packet_0".into(), 0);
     assert_eq!(verify(&a, &b, &domain).verdict, Equivalent);
@@ -669,7 +738,7 @@ fn repeated_writes_are_ordered_words_under_the_same_input() {
         assert_eq!(w.refutation, failure);
         let expected = |b, more: &[u64]| {
             let mut writes = vec![1];
-            if w.input["packet_0"] & (1u64 << b) != 0 {
+            if r.inputs[w.input_index]["packet_0"] & (1u64 << b) != 0 {
                 writes.extend_from_slice(more);
             }
             writes
@@ -680,7 +749,7 @@ fn repeated_writes_are_ordered_words_under_the_same_input() {
         assert_eq!(right, expected(bit, &extra));
         assert_ne!(left, right);
         let mut replay = domain.clone();
-        replay.fixed_inputs = w.input.clone();
+        replay.fixed_inputs = r.inputs[w.input_index].clone();
         assert_eq!(verify(&a, &b, &replay).verdict, Different);
         replay.fixed_inputs.insert("packet_0".into(), 0);
         assert_eq!(verify(&a, &b, &replay).verdict, Equivalent);
@@ -728,7 +797,7 @@ fn only_a_reversed_pair_can_witness_a_conflict() {
                 panic!("{r:?}")
             };
             assert_eq!(w.refutation, Refutation::ConflictingOrder);
-            assert_ne!(w.input["packet_0"] & 32, 0);
+            assert_ne!(r.inputs[w.input_index]["packet_0"] & 32, 0);
             assert_eq!(
                 w.left.iter().map(|o| o.fields["value"]).collect::<Vec<_>>(),
                 [1, 2, 3, 4, 5]
@@ -959,7 +1028,7 @@ fn order_witness_skips_earlier_independent_inversions() {
             right: [3, 2]
         })
     );
-    let checked = replay(&a, &b, &domain, std::slice::from_ref(&w.input)).unwrap();
+    let checked = replay(&a, &b, &domain, &[&report.inputs[w.input_index]]).unwrap();
     assert_eq!(checked.witnesses[0].conflict, w.conflict);
 }
 
@@ -1019,7 +1088,11 @@ fn discarded_pairs_have_complete_replayable_evidence_on_failure() {
         }
     }
     assert_eq!(report.witnesses.len(), 5);
-    let inputs: Vec<_> = report.witnesses.iter().map(|w| w.input.clone()).collect();
+    let inputs: Vec<_> = report
+        .witnesses
+        .iter()
+        .map(|w| &report.inputs[w.input_index])
+        .collect();
     assert_eq!(replay(&a, &b, &input, &inputs).unwrap().verdict, Different);
 }
 
@@ -1119,7 +1192,7 @@ fn every_first_visit_case_is_checked_on_its_own_guard() {
             .first_location
             .is_none()
     );
-    assert_ne!(r.witnesses[0].input["packet_0"] & 4, 0);
+    assert_ne!(r.inputs[r.witnesses[0].input_index]["packet_0"] & 4, 0);
 }
 
 // This certificate has exactly two possible live positions. Its private
@@ -1232,7 +1305,7 @@ fn a_counterexample_contains_only_logical_inputs_and_rejects_conflicting_live_sl
     let mut witnesses: Vec<_> = difference
         .witnesses
         .iter()
-        .map(|w| w.input.clone())
+        .map(|w| difference.inputs[w.input_index].clone())
         .collect();
     assert!(!witnesses.is_empty());
     for w in &mut witnesses {
@@ -1243,11 +1316,13 @@ fn a_counterexample_contains_only_logical_inputs_and_rejects_conflicting_live_sl
         w.insert("map_present_1".into(), 0);
     }
     assert_eq!(
-        replay(&left, &right, &d, &witnesses).unwrap().verdict,
+        replay(&left, &right, &d, &witnesses.iter().collect::<Vec<_>>())
+            .unwrap()
+            .verdict,
         Different
     );
     witnesses[0].insert("map_present_1".into(), 1);
-    assert!(replay(&left, &right, &d, &witnesses).is_err());
+    assert!(replay(&left, &right, &d, &witnesses.iter().collect::<Vec<_>>()).is_err());
 }
 
 // Both slots have the same stored key. That is legal exactly when at
@@ -1296,9 +1371,12 @@ fn an_inactive_duplicate_key_can_witness_a_real_difference() {
     assert_eq!(r.verdict, Different, "{r:?}");
     assert!(!r.witnesses.is_empty());
     for w in &r.witnesses {
-        assert_eq!(w.input["map_key_0"], w.input["map_key_1"]);
-        assert_eq!(w.input["map_present_0"], 1);
-        assert_eq!(w.input["map_present_1"], 0);
+        assert_eq!(
+            r.inputs[w.input_index]["map_key_0"],
+            r.inputs[w.input_index]["map_key_1"]
+        );
+        assert_eq!(r.inputs[w.input_index]["map_present_0"], 1);
+        assert_eq!(r.inputs[w.input_index]["map_present_1"], 0);
     }
 }
 

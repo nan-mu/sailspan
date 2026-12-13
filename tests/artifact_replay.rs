@@ -80,16 +80,28 @@ fn a_fresh_comparison_checks_presence_and_binds_the_files() {
         ("/result/witnesses/0/first_divergence", json!(9)),
         ("/result/witnesses/0/right/0/fields/offset", json!(8)),
         ("/result/witnesses", json!([])),
-        ("/result/witnesses/0/input/packet_length", json!(0)),
-        ("/result/witnesses/0/input/packet_0", json!(256)),
+        ("/result/inputs", json!([])),
+        ("/result/witnesses/0/input_index", json!(1)),
+        ("/result/witnesses/0/input_index", json!(-1)),
+        ("/result/witnesses/0/input_index", json!("0")),
+        ("/result/inputs/0/packet_length", json!(0)),
+        ("/result/inputs/0/packet_0", json!(256)),
         ("/result/verdict", json!("Equivalent")),
     ] {
         let mut changed = diff.clone();
         *changed.pointer_mut(key).unwrap() = replacement;
         rejects(dir, &plain, &changed);
     }
+    let mut duplicated = diff.clone();
+    duplicated["result"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(diff["result"]["inputs"][0].clone());
+    rejects(dir, &plain, &duplicated);
+    duplicated["result"]["witnesses"][0]["input_index"] = json!(1);
+    rejects(dir, &plain, &duplicated);
     let mut restricted = plain.clone();
-    restricted["fixed_inputs"] = json!({"packet_0":row["input"]["packet_0"]});
+    restricted["fixed_inputs"] = json!({"packet_0":diff["result"]["inputs"][0]["packet_0"]});
     rejects(dir, &restricted, &diff);
     let mut short = plain.clone();
     short["max_steps"] = json!(1);

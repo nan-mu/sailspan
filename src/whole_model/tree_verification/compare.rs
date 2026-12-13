@@ -98,9 +98,34 @@ impl Report {
             verdict: Unknown,
             left,
             right,
+            inputs: vec![],
             witnesses: vec![],
             obligations: vec![],
         }
+    }
+
+    // Only retained edges contribute evidence. Solver choices for discarded
+    // candidates must not affect either the input table or its numbering.
+    fn assign_inputs(
+        &mut self,
+        engine: &Engine<'_>,
+        pool: BTreeMap<Vec<u64>, usize>,
+    ) -> Result<(), String> {
+        let mut rows = vec![None; pool.len()];
+        for (values, id) in pool {
+            rows[id] = Some(values);
+        }
+        let mut ids = vec![None; rows.len()];
+        self.inputs.clear();
+        for w in &mut self.witnesses {
+            let old = w.input_index;
+            if let Some(values) = rows[old].take() {
+                ids[old] = Some(self.inputs.len());
+                self.inputs.push(engine.assignment(values)?);
+            }
+            w.input_index = ids[old].ok_or("missing witness assignment")?;
+        }
+        Ok(())
     }
 
     fn retain_refutations(&mut self) {
@@ -147,6 +172,7 @@ struct Check<'a, 'ctx> {
     engine: &'a mut Engine<'ctx>,
     left: &'a ProofIndex,
     right: &'a ProofIndex,
+    inputs: BTreeMap<Vec<u64>, usize>,
     witnesses: &'a mut Vec<Witness>,
     exchanges: &'a mut Vec<Exchange>,
 }
@@ -237,13 +263,15 @@ impl Check<'_, '_> {
                 _ => return Err("model lacks the claimed tree divergence".into()),
             }
         };
+        let next = self.inputs.len();
+        let input_index = *self.inputs.entry(model.free_input()?).or_insert(next);
         let witness = Witness {
             refutation,
             first_divergence,
             conflict,
             left_sites: left.iter().map(|&i| self.left.trees[i].site).collect(),
             right_sites: right.iter().map(|&i| self.right.trees[i].site).collect(),
-            input: model.free_input()?,
+            input_index,
             left: lhs,
             right: rhs,
         };
@@ -596,6 +624,7 @@ pub(super) fn compare(
     let right_index = Index::build(engine, right, &mut report.right)?;
     families::partition(engine, left, right, report)?;
     let mut check = Check {
+        inputs: BTreeMap::new(),
         engine,
         left,
         right,
@@ -659,10 +688,9 @@ pub(super) fn compare(
             report.right.trees[l].dependency(&order, right.trees[j].site);
         }
     }
+    let inputs = check.inputs;
     report.retain_refutations();
-    for witness in &mut report.witnesses {
-        witness.input.extend(engine.fixed.clone());
-    }
+    report.assign_inputs(engine, inputs)?;
     report.left.recount();
     report.right.recount();
     report.verdict = if report.left.counts.different + report.right.counts.different > 0 {
@@ -682,7 +710,7 @@ pub(super) fn replay(
     left: &ProofIndex,
     right: &ProofIndex,
     report: &mut Report,
-    inputs: &[BTreeMap<String, u64>],
+    inputs: &[&BTreeMap<String, u64>],
 ) -> Result<(), String> {
     if report.witnesses.len() != inputs.len() {
         return Err("wrong number of replay witnesses".into());
@@ -699,6 +727,7 @@ pub(super) fn replay(
             .collect()
     };
     let mut check = Check {
+        inputs: BTreeMap::new(),
         engine,
         left,
         right,
@@ -720,12 +749,13 @@ pub(super) fn replay(
             ([], [j]) => check.missing(false, *j)?,
             _ => return Err("invalid witness arity".into()),
         };
-        let mut fresh = check.witnesses.remove(id);
-        fresh.input.extend(check.engine.fixed.clone());
-        if &fresh.input != input {
+        *w = check.witnesses.remove(id);
+    }
+    report.assign_inputs(check.engine, check.inputs)?;
+    for (w, &supplied) in report.witnesses.iter().zip(inputs) {
+        if &report.inputs[w.input_index] != supplied {
             return Err("solver returned a different input".into());
         }
-        *w = fresh;
     }
     Ok(())
 }

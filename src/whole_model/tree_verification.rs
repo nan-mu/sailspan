@@ -190,7 +190,8 @@ pub struct Witness {
     pub conflict: Option<Conflict>,
     pub left_sites: Vec<ObservationKey>,
     pub right_sites: Vec<ObservationKey>,
-    pub input: BTreeMap<String, u64>,
+    /// Index into this report's table of complete logical assignments.
+    pub input_index: usize,
     /// Selected events in execution order. An empty list means absence.
     pub left: Vec<Observation>,
     pub right: Vec<Observation>,
@@ -219,6 +220,9 @@ pub struct Report {
     pub verdict: Verdict,
     pub left: Directory,
     pub right: Directory,
+    /// Distinct inputs in first-use order. Different edges may need the
+    /// same assignment, but each has its own independently checked witness.
+    pub inputs: Vec<BTreeMap<String, u64>>,
     pub witnesses: Vec<Witness>,
     pub obligations: Vec<String>,
 }
@@ -248,7 +252,7 @@ pub fn replay(
     left: &impl ObservationIndex,
     right: &impl ObservationIndex,
     contract: &InputContract,
-    witnesses: &[BTreeMap<String, u64>],
+    witnesses: &[&BTreeMap<String, u64>],
 ) -> Result<Report, String> {
     let r = run(left, right, contract, Some(witnesses));
     if r.verdict == Verdict::Unknown {
@@ -261,7 +265,7 @@ fn run(
     left: &impl ObservationIndex,
     right: &impl ObservationIndex,
     contract: &InputContract,
-    witnesses: Option<&[BTreeMap<String, u64>]>,
+    witnesses: Option<&[&BTreeMap<String, u64>]>,
 ) -> Report {
     let mut report = Report::new(Directory::new(left), Directory::new(right));
     let mut config = smt::Config::new();
@@ -279,7 +283,11 @@ fn run(
         Ok::<_, String>(())
     })();
     if let Err(reason) = result {
-        report.verdict = Verdict::Unknown;
+        // A failed proof can leave temporary witness indices without a
+        // published input table. Keep only the original directory and
+        // failure on this path. Recoverable per-candidate failures are
+        // already attached to their own rows by the comparison.
+        report = Report::new(Directory::new(left), Directory::new(right));
         report.unresolved(reason);
     }
     report

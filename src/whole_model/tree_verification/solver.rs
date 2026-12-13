@@ -39,8 +39,9 @@ pub(super) struct Engine<'ctx> {
     pub packet_capacity: u64,
     inputs: BTreeMap<String, (Sym, u32)>,
     free: BTreeMap<String, (Sym, u32)>,
-    pub fixed: BTreeMap<String, u64>,
+    fixed: BTreeMap<String, u64>,
     replay_domain: Option<E>,
+    replay_bindings: BTreeMap<BTreeMap<String, u64>, E>,
     ownership: Option<E>,
     map: Option<MapContract>,
 }
@@ -119,6 +120,7 @@ impl<'ctx> Engine<'ctx> {
             free,
             fixed: contract.fixed_inputs.clone(),
             replay_domain: None,
+            replay_bindings: BTreeMap::new(),
             map: limits.map,
             packet_capacity: limits.packet_capacity as u64,
         };
@@ -202,6 +204,12 @@ impl<'ctx> Engine<'ctx> {
     /// Only called after the unconditioned comparison. A replay assignment
     /// replaces the previous local assumption, not the common input domain.
     pub fn select(&mut self, assignment: &BTreeMap<String, u64>) -> Result<(), String> {
+        // Cache only the binding of a previously checked total assignment.
+        // The subsequent candidate query still runs under that binding.
+        if let Some(binding) = self.replay_bindings.get(assignment) {
+            self.replay_domain = Some(binding.clone());
+            return Ok(());
+        }
         if !assignment.keys().eq(self.inputs.keys()) {
             return Err("incomplete or extraneous replay inputs".into());
         }
@@ -219,11 +227,23 @@ impl<'ctx> Engine<'ctx> {
                 constraints.push(eq(E::Var(symbol), bits64(value, width)));
             }
         }
-        self.replay_domain = Some(self.bind(combine(constraints, true)));
+        let binding = self.bind(combine(constraints, true));
+        self.replay_domain = Some(binding.clone());
         if !self.sat(&E::Bool(true))? {
             return Err("replay input outside contract".into());
         }
+        self.replay_bindings.insert(assignment.clone(), binding);
         Ok(())
+    }
+
+    /// Restore names in the same order used by Values::free_input.
+    pub fn assignment(&self, values: Vec<u64>) -> Result<BTreeMap<String, u64>, String> {
+        if values.len() != self.free.len() {
+            return Err("incomplete model assignment".into());
+        }
+        let mut complete = self.fixed.clone();
+        complete.extend(self.free.keys().cloned().zip(values));
+        Ok(complete)
     }
 
     /// Called immediately after a SAT query. Model completion supplies all
@@ -253,10 +273,10 @@ impl Values<'_> {
     }
 
     /// Fixed assignments are reattached once, after edge selection.
-    pub fn free_input(&mut self) -> Result<BTreeMap<String, u64>, String> {
+    pub fn free_input(&mut self) -> Result<Vec<u64>, String> {
         self.inputs
-            .iter()
-            .map(|(name, &(sym, _))| Ok((name.clone(), self.scalar(&E::Var(sym))?)))
+            .values()
+            .map(|&(sym, _)| self.scalar(&E::Var(sym)))
             .collect()
     }
 }
