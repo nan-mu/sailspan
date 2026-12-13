@@ -4,7 +4,7 @@ mod assembly;
 use assembly::{assemble, xdp};
 use object::{Object, ObjectSection};
 use sailspan::whole_model::{
-    Binding, Isa, Limits, inference,
+    Binding, Limits, Rv32Format, inference,
     inference::{Inference, analyze_xdp},
     tree_verification::{InputContract, ObservationIndex, Verdict, verify},
 };
@@ -110,7 +110,7 @@ fn same_control_location_does_not_erase_changing_machine_state() {
     let origins = origins(&ebpf);
     assert_eq!(origins, (0..origins.len()).collect::<Vec<_>>());
     assert_eq!(ebpf.forest.pending.len(), 1);
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     binding.ctx_base = 0x30000;
     binding.stack_top = 0x40000;

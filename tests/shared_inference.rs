@@ -16,7 +16,7 @@ use isla_lib::{
     },
 };
 use sailspan::whole_model::{
-    Binding, Isa, Limits,
+    Binding, Limits, Rv32Format,
     ebpf::xdp_binding,
     inference::{self, Arm, Inference},
     tree_verification::{InputContract, ObservationIndex, Verdict, verify},
@@ -24,8 +24,7 @@ use sailspan::whole_model::{
 
 fn run(bytes: &[u8], binding: &Binding, limits: &Limits) -> Inference {
     let graph = inference::source_graph(bytes, None, binding, limits).unwrap();
-    // A halfword inside a longer encoding may also decode. Require both
-    // arms of the branch without prescribing an instruction partition.
+    // Require both arms of the branch without prescribing an instruction partition.
     assert!(graph.migrations.values().any(|m| {
         [Arm::Taken, Arm::Fallthrough]
             .iter()
@@ -127,7 +126,7 @@ fn both_bindings_share_the_static_forward_and_read_only_interfaces() {
     let rv = assemble(
         ".option rvc\nlw a1,4(a0)\nlw a2,0(a0)\nli a0,1\nbeq a1,a2,done\n.option rvc\nli a0,2\ndone:\nret",
     );
-    let mut right = Binding::new(Isa::Rv32, "0".into());
+    let mut right = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     right.code_base = 0x8000;
     for max_steps in [6, 5] {
         let limits = Limits {

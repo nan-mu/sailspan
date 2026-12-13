@@ -6,13 +6,13 @@ mod assembly;
 mod returns;
 use assembly::assemble;
 use sailspan::whole_model::{
-    self, Binding, Isa, Limits,
+    self, Binding, Limits, Rv32Format,
     inference::{self, Arm},
 };
 use std::collections::BTreeMap;
 
 fn input() -> Binding {
-    let mut b = Binding::new(Isa::Rv32, "0".into());
+    let mut b = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     b.code_base = 0x8000;
     b
 }
@@ -36,31 +36,35 @@ fn rejected_everywhere(code: &[u8], binding: &Binding) -> String {
 }
 
 #[test]
-fn crossing_encodings_are_independent_of_the_outer_return() {
+fn an_embedded_halfword_is_not_an_instruction_or_an_entry() {
     let raw = assemble("lui t0, 0x82820\n.option rvc\nc.li a0,2\nc.jr ra");
     let b = input();
-    let err = rejected(&raw, &b);
-    assert!(
-        err.contains("2 errors")
-            && err.contains("offset 2 (pc 0x8002): C_JR")
-            && err.contains("offset 6 (pc 0x8006): C_JR: indirect return form")
-            && err.matches("certified outer exit").count() == 1,
-        "{err}"
-    );
-    // The only path from entry writes t0 and a0. No path changes ra.
-    let bound = returns::bind(
-        &b,
-        &Limits::default(),
-        &raw,
-        &[6],
-        "entry → lui t0 → c.li a0 preserves the caller link",
-    );
-    let err = rejected(&raw, &bound);
+    let err = rejected_everywhere(&raw, &b);
     assert!(
         err.contains("1 error")
-            && err.contains("offset 2 ")
-            && !err.contains("offset 6 ")
-            && !err.contains("outer exit"),
+            && !err.contains("offset 2 ")
+            && err.contains("offset 6 (pc 0x8006): C_JR: indirect return form"),
+        "{err}"
+    );
+    let bound = returns::leaf(&b, &Limits::default(), &raw, &[6]);
+    let graph = inference::source_graph(&raw, None, &bound, &Limits::default()).unwrap();
+    assert_eq!(
+        graph
+            .decode
+            .constructors
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [0x8000, 0x8004, 0x8006]
+    );
+    let mut middle = b;
+    middle.entry = "2".into();
+    assert!(rejected(&raw, &middle).contains("not an instruction start"));
+
+    let raw = assemble(".option rvc\nc.jr t0\nc.jr ra");
+    let err = rejected(&raw, &input());
+    assert!(
+        err.contains("2 errors") && err.matches("certified outer exit").count() == 1,
         "{err}"
     );
 }
@@ -127,13 +131,12 @@ fn skipped_jumps_invalid_halfwords_and_truncation_are_reported_together() {
     code.truncate(code.len() - 2);
     let err = rejected_everywhere(&code, &input());
     let errors = err.lines().skip(1).collect::<Vec<_>>();
-    // At 16 the upper halfword 0x0002 is a compressed shift hint.
-    assert_eq!(errors.len(), 6, "{err}");
+    assert_eq!(errors.len(), 5, "{err}");
+    assert!(!err.contains("offset 12 ") && !err.contains("offset 16 "));
     for (line, (offset, token)) in errors.iter().zip([
         (2, "C_JR:"),
         (4, "C_JALR:"),
-        (6, "C_ILLEGAL"),
-        (12, "C_ILLEGAL"),
+        (6, "UNIMP"),
         (14, "JALR:"),
         (18, "truncated"),
     ]) {
@@ -146,7 +149,7 @@ fn skipped_jumps_invalid_halfwords_and_truncation_are_reported_together() {
 
 #[test]
 fn a_register_jump_stays_indirect_even_after_a_constant_upper_instruction() {
-    let raw = assemble("auipc t1,0\njalr zero,1812(t1)\n.option rvc\nc.nop");
+    let raw = assemble("auipc t1,0\njalr zero,1812(t1)\n.option rvc\nc.j 0");
     assert!(rejected(&raw, &input()).contains("offset 4 (pc 0x8004): JALR:"));
 }
 

@@ -16,7 +16,7 @@ use isla_lib::{
 use sailspan::whole_model;
 use sailspan::whole_model::tree_verification::{NativeScope, ObservationIndex};
 use sailspan::whole_model::{
-    Binding, Isa, Limits, MapBinding,
+    Binding, Limits, MapBinding, Rv32Format,
     ebpf::xdp_binding,
     inference,
     inference::analyze_xdp,
@@ -114,7 +114,7 @@ fn machines(entries: usize) -> (Vec<u8>, Vec<u8>, Binding, Limits, Limits) {
         c.jr ra
     ",
     );
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     binding.lookup_target = Some(0x8100);
     binding.map = Some(MapBinding {

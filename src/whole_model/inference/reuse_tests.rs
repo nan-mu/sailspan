@@ -725,9 +725,9 @@ fn rv_prefixes(
     length: Option<u64>,
     budgets: [usize; 2],
 ) -> Result<(Forest, Vec<Cut>), String> {
-    use crate::whole_model::{Isa, assembly::assemble};
+    use crate::whole_model::{Rv32Format, assembly::assemble};
     let object = assemble(code);
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     binding.packet_base = 0x10000;
     binding.ctx_base = 0x30000;
@@ -791,8 +791,11 @@ fn shared_register_steps_and_live_cuts_retain_their_own_past() -> Result<(), Str
             );
             let past = history_at(&cuts, i.output.global.checkpoint());
             assert!(pasts.insert(past));
+            let (finish, prefix) = i.observations.split_last().expect("completed source");
+            assert_eq!(finish.event.kind, "finish");
+            assert_eq!(history_at(&cuts, finish.relation.global.checkpoint()), past);
             if instruction.starts_with("lw") {
-                let [read] = &i.observations[..] else {
+                let [read] = prefix else {
                     panic!("missing read")
                 };
                 assert_eq!(read.event.kind, "context_read");
@@ -815,7 +818,7 @@ fn shared_register_steps_and_live_cuts_retain_their_own_past() -> Result<(), Str
                     assert_eq!(read.relation.global.check(&different)?, SmtResult::Unsat);
                 }
             } else {
-                assert!(i.observations.is_empty());
+                assert!(prefix.is_empty());
                 assert_eq!(
                     crate::whole_model::as_u64(&i.output.global.state["x10"]),
                     Some(2)
@@ -830,9 +833,10 @@ fn shared_register_steps_and_live_cuts_retain_their_own_past() -> Result<(), Str
 
 #[test]
 fn shared_live_prefixes_preserve_derived_loads_writes_and_fuel() -> Result<(), String> {
-    let body =
-        "lw a2,0(a0)\naddi a3,a2,1\nlbu a4,0(a2)\naddi a5,a4,1\nsb a5,0(a2)\n.option rvc\nc.jr ra";
-    let (forest, cuts) = rv_prefixes(body, &[20], Some(1), [6, 5])?;
+    // A real jump separates the common context read from the packet
+    // operations. Both histories reach the write, only one can finish.
+    let body = "lw a2,0(a0)\n.option rvc\nc.j 2\n.option norvc\naddi a3,a2,1\nlbu a4,0(a2)\naddi a5,a4,1\nsb a5,0(a2)\n.option rvc\nc.jr ra";
+    let (forest, cuts) = rv_prefixes(body, &[22], Some(1), [7, 6])?;
     let [pending] = forest.pending.as_slice() else {
         panic!("one short history")
     };
@@ -903,9 +907,9 @@ fn guarded_rv_arms_keep_both_private_histories() -> Result<(), String> {
 
 #[test]
 fn no_replay_after_a_counter_change_missing_arm_or_fresh_choice() -> Result<(), String> {
-    use crate::whole_model::{Isa, assembly::assemble};
+    use crate::whole_model::{Rv32Format, assembly::assemble};
     let code = assemble("li a0,2\n.option rvc\nc.jr ra");
-    let binding = Binding::new(Isa::Rv32, "0".into());
+    let binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     let binding = crate::returns::leaf(&binding, &Limits::default(), &code, &[4]);
     with_sources(&code, None, &binding, &Limits::default(), None, |sources| {
         let exec = &sources.execution;

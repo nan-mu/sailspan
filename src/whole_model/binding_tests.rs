@@ -52,7 +52,7 @@ const RET: [u8; 2] = 0x8082u16.to_le_bytes(); // c.jr ra
 const RV32_END: u64 = 1 << 32;
 
 fn rv32_map() -> (Binding, Limits) {
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.map = Some(MapBinding {
         symbol: Some("entries".into()),
         handle: 0x8000,
@@ -95,8 +95,10 @@ fn rv32_last_byte_is_addressable_but_entry_pointers_must_fit() {
 
 #[test]
 fn packet_reservation_and_context_data_end_have_distinct_bounds() {
-    for isa in [Isa::Ebpf, Isa::Rv32] {
-        let mut binding = Binding::new(isa, "0".into());
+    for mut binding in [
+        Binding::new(Isa::Ebpf, "0".into()),
+        Binding::rv32_raw("0".into(), Rv32Format::Imc),
+    ] {
         binding.packet_base = RV32_END - 4096;
         let mut limits = Limits {
             packet_capacity: 4095,
@@ -183,11 +185,24 @@ fn portable_map_placeholder_and_relocated_zero_dispatcher_remain_valid() {
                  "placeholder_bytes":16,"value_layout":[64]}],
         "fixups":[{"offset":0,"kind":"call-abs","target":"helper_dispatcher","addend":0}]
     }"#;
+    binding.rv32 = Some(Rv32Input::Jit {
+        format: Rv32Format::Im,
+        image_sha256: format!("{:x}", Sha256::digest(image)),
+        layout_sha256: format!("{:x}", Sha256::digest(layout.as_bytes())),
+        internal_jumps: Vec::new(),
+    });
     let loaded = checked_image(&image, &binding, &limits, Some(layout)).unwrap();
     assert!(loaded.zero_helper_calls.contains(&4));
     let mut missing: serde_json::Value = serde_json::from_str(layout).unwrap();
     missing["fixups"] = serde_json::json!([]);
-    assert!(checked_image(&image, &binding, &limits, Some(&missing.to_string())).is_err());
+    let missing = missing.to_string();
+    if let Some(Rv32Input::Jit { layout_sha256, .. }) = &mut binding.rv32 {
+        *layout_sha256 = format!("{:x}", Sha256::digest(missing.as_bytes()));
+    }
+    assert!(
+        matches!(checked_image(&image, &binding, &limits, Some(&missing)),
+        Err(e) if e.contains("validated dispatcher relocation"))
+    );
 }
 
 mod relocation {

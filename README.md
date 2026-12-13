@@ -31,8 +31,9 @@ target/release/sailspan infer program.o --length 64
 
 A JSON job takes program paths relative to the job file. An ELF supplies
 its own entry and any single map declaration. For a flat RV32 image, supply
-an entry offset and a valid placement. A linked image can also supply a
-`layout` path beside `program`. Interpreter streams require a layout and an
+an entry offset, an encoding format and a valid placement. A portable
+RV32 image requires a `layout` path beside `program` and a matching release
+declaration. Interpreter streams require a layout and an
 eBPF binding. These bindings must agree with the portable image.
 
 The CLI accepts no return proofs. An RV32 image with a register-indirect
@@ -48,6 +49,7 @@ on an invalid instruction table. No forest or comparison is emitted.
     "program": "program.bin",
     "binding": {
       "isa": "rv32",
+      "rv32": { "mode": "raw", "format": "rv32imc-le" },
       "entry": "0",
       "code_base": 32768,
       "packet_base": 131072,
@@ -137,15 +139,45 @@ local relation, including unreachable positions. Then `sources.into_parts()`
 returns owned nodes and a local program. Use `nodes.into_graph()` to build the
 graph without executing the program. `graph.source_at(pc)` returns the owning
 segment and instruction index. Conditional arms remain distinct even
-when their target addresses agree. Every executable RV32IMC halfword
-is a candidate, including halfwords inside longer encodings. eBPF uses
-the logical instruction starts, excluding the second slot of an LDDW.
+when their target addresses agree. eBPF uses logical instruction starts,
+excluding the second slot of an LDDW.
+
+For RV32, `riscv-isa` 0.3.1 walks each code region in its declared format.
+The Sail execution model remains RV32IMC. A raw image declares either
+`rv32im-le` or `rv32imc-le`. Portable inputs take these fields under
+`binding.rv32` from the same release index.
+
+| mode | format | extra fields |
+| --- | --- | --- |
+| `jit` | `rv32im-le` | `image_sha256`, `layout_sha256`, `internal_jumps` |
+| `llvm-aot` | `rv32imc-le` | `image_sha256`, `layout_sha256` |
+
+Both lowercase digests identify the exact files before relocation, including
+whitespace in the layout. Each JIT record has the shape
+`{"kind":"auipc-jalr","at":260,"target":2072,"rd":0}`. The two offsets
+are image-relative bytes. Obtain these records from the producer. The
+digest check ties them to the named release files. Authenticating that
+source is the caller's responsibility. An omitted list grants no internal
+transfers. The loader checks the linked AUIPC t1 / JALR x0 pair, its exact
+displacement before low-bit clearing, its destination and every entrance
+to the lower instruction. Both instructions retain their individual steps.
+Dispatcher relocations use their own ABI records.
+
+Ordinary control targets must already be starts. Where the producer
+independently supplies another stream, implement `TrustedRv32Entries` and
+call `binding.bind_rv32_entries(machine, layout, limits, verifier)` first.
+Each additional image offset needs a basis. The loader checks the same
+format, code extent and control constraints, retaining the normal stream.
+Changing these grants invalidates outer return proofs. Both grants are
+in-memory only. `graph.decode.additional_entries` uses linked PCs.
 
 The decoder checks the entire table, including unreachable candidates.
 It collects all invalid encodings, failed fetches, unresolved bindings
 and indirect transfers before rejecting the input. An eBPF tail-call
-pseudo-jump selects code through runtime arguments. An RV32 JALR still
-reads a register after an AUIPC or dispatcher relocation.
+pseudo-jump selects code through runtime arguments. An RV32 register jump
+needs an independently verified binding even if the preceding bytes look
+like the upper part of a long jump. Every actual successor, including a
+conditional fallthrough, must be a legal start or an authorized ABI call.
 
 A trusted caller can implement `TrustedOuterExits` and call
 `binding.bind_outer_exits(machine, layout, limits, verifier)` before

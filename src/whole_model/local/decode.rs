@@ -3,6 +3,7 @@
 //! suggest destinations and observation sites, never a feasible path.
 use super::*;
 use crate::whole_model::{
+    LinkedPair,
     access::AccessRule,
     control::Flow,
     inference::{Address, Candidate, Decode, ObservationKey, SourceNodes},
@@ -21,7 +22,7 @@ impl SourceNodes {
         let mut decode = Decode::new(declarations);
         let mut positions = BTreeMap::new();
         let mut candidates = BTreeMap::new();
-        let mut errors = Vec::new();
+        let mut errors = image.link_errors.clone();
         for (&pc, insn) in &image.instructions {
             let offset = insn.file_offset;
             let binding = image.outer_exits.get(&offset);
@@ -79,11 +80,27 @@ impl SourceNodes {
                         "{category}: {nature}, not a native outer return form"
                     ));
                 }
+                let pair = image.pairs.get(&pc);
+                if let Some(link) = pair {
+                    let expected = match link {
+                        LinkedPair::Internal { .. } => 0,
+                        LinkedPair::Dispatcher { .. } => 3,
+                    };
+                    if code != 3 || role != expected {
+                        return Err(format!(
+                            "{category}: linked pair contradicts Sail control classification"
+                        ));
+                    }
+                }
                 let flow = match code {
                     0 => Flow::Sequential,
                     1 => Flow::Compare(Some(target)),
                     2 => Flow::Jump(Some(target)),
                     3 if binding.is_some() => Flow::Exit,
+                    3 if let Some(LinkedPair::Internal { target }) = pair => {
+                        Flow::Jump(Some(*target))
+                    }
+                    3 if matches!(pair, Some(LinkedPair::Dispatcher { .. })) => Flow::Sequential,
                     3 if role == 4 => {
                         return Err(format!(
                             "{category}: indirect return form without a certified outer exit"
@@ -147,6 +164,42 @@ impl SourceNodes {
                 }
             }
         }
+        // Check actual successors, including every untaken arm of a
+        // conditional. A partition boundary alone imposes no successor.
+        if image.pairs.contains_key(&image.entry) {
+            errors.push(format!(
+                "entry {:#x} bypasses the upper instruction of a linked pair",
+                image.entry
+            ));
+        }
+        for (&pc, &(flow, next)) in &positions {
+            let offset = image.instructions[&pc].file_offset;
+            let mut check = |target: Option<u64>, arm: &str, sequential: bool| {
+                let Some(to) = target.filter(|t| image.instructions.contains_key(t)) else {
+                    let target = target.map_or_else(|| "unknown".into(), |t| format!("{t:#x}"));
+                    errors.push(format!("offset {offset} (pc {pc:#x}): {arm} target {target} is not an instruction start"));
+                    return;
+                };
+                if image.pairs.contains_key(&to)
+                    && !(sequential && matches!(flow, Flow::Sequential) && pc + 4 == to)
+                {
+                    errors.push(format!("offset {offset} (pc {pc:#x}): {arm} to {to:#x} bypasses the upper instruction of a linked pair"));
+                }
+            };
+            match flow {
+                Flow::Sequential => check(next, "sequential", true),
+                Flow::Compare(target) => {
+                    check(target, "taken", false);
+                    check(next, "fallthrough", true);
+                }
+                Flow::Jump(target) => check(target, "jump", false),
+                Flow::Exit => {}
+            }
+        }
+        decode
+            .additional_entries
+            .clone_from(&image.additional_entries);
+        decode.linked_pairs.clone_from(&image.pairs);
         if !errors.is_empty() {
             return Err(format!(
                 "instruction table rejected ({} errors):\n{}",

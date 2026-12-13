@@ -26,7 +26,7 @@ fn all_small_tables_have_exactly_the_required_internal_links() {
             .collect();
         let straight = |p: &u64| matches!(table.get(p), Some((Flow::Sequential | Flow::Exit, _)));
         for entry in [0, 4] {
-            let plan = partition(entry, &table);
+            let plan = partition([entry], &table);
             let mut seen = BTreeSet::new();
             let mut internal = BTreeSet::new();
             for (&first, body) in &plan.sources {

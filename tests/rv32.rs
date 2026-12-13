@@ -4,7 +4,7 @@ mod common;
 use common::*;
 use isla_lib::smt::smtlib::{Exp, bits64};
 use sailspan::whole_model::{
-    Binding, Isa, Limits,
+    Binding, Limits, Rv32Format,
     access::{Direction, ObjectId, PointerOrigin},
     inference::{self, Arm},
 };
@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 #[test]
 fn mixed_width_instructions_and_native_gpr_events() {
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     binding.parameter_registers.insert("value".into(), 11);
     let limits = Limits {
@@ -137,7 +137,7 @@ fn failed_read_has_no_committed_data_or_write() {
         ret
     ",
     );
-    let binding = Binding::new(Isa::Rv32, "0".into());
+    let binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     let limits = Limits {
         packet_capacity: 1,
         ..Limits::default()
@@ -222,7 +222,7 @@ fn failed_read_has_no_committed_data_or_write() {
 
 #[test]
 fn overlapping_fetch_and_unfinished_histories() {
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     let mut limits = Limits {
         packet_capacity: 0,
@@ -232,18 +232,17 @@ fn overlapping_fetch_and_unfinished_histories() {
     // Jump into the upper halfword of the jump itself.
     let jump = assemble("jal zero, 2\n.option rvc\nret");
     let linked = returns::leaf(&binding, &limits, &jump, &[4]);
-    let forest = inference::infer(&jump, None, &linked, &limits, &pins)
-        .unwrap()
-        .forest;
-    let [end] = ends(&forest)[..] else {
-        panic!("missing return")
-    };
-    assert_eq!(retired_pcs(&forest, end), [0x8000, 0x8002, 0x8004]);
+    assert!(
+        matches!(inference::infer(&jump, None, &linked, &limits, &pins),
+        Err(e) if e.contains("not an instruction start"))
+    );
     let mut truncated = assemble(".option rvc\nc.nop\n.option norvc\nnop");
     truncated.truncate(4);
     for (code, reason) in [
         (truncated, "truncated"),
-        (assemble(".option rvc\nc.unimp"), "C_ILLEGAL"),
+        (assemble(".option rvc\nc.unimp"), "UNIMP"),
+        (assemble(".option rvc\nc.j 4"), "not an instruction start"),
+        (assemble(".option rvc\nc.nop"), "sequential target"),
     ] {
         let result = inference::infer(&code, None, &binding, &limits, &pins);
         assert!(matches!(result, Err(ref diagnostic) if diagnostic.contains(reason)));
@@ -255,13 +254,6 @@ fn overlapping_fetch_and_unfinished_histories() {
             0,
             vec![0x8000; 3],
             "step budget",
-        ),
-        (
-            assemble(".option rvc\nc.j 4"),
-            8,
-            4,
-            vec![0x8000],
-            "outside",
         ),
         (
             assemble(".option rvc\nc.jr ra"),
@@ -321,7 +313,7 @@ fn overlapping_fetch_and_unfinished_histories() {
 
 #[test]
 fn a_loop_rebinds_each_visit_and_preserves_an_untouched_input() {
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     binding.parameter_registers.insert("value".into(), 11);
     let limits = Limits {
@@ -396,7 +388,7 @@ fn a_loop_rebinds_each_visit_and_preserves_an_untouched_input() {
 #[test]
 fn a_direct_arrival_uses_the_full_formal_partition_despite_one_live_direction() {
     use sailspan::whole_model::local_relation::check_partition;
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     let limits = Limits {
         packet_capacity: 1,
@@ -467,7 +459,7 @@ fn a_direct_arrival_uses_the_full_formal_partition_despite_one_live_direction() 
 
 #[test]
 fn an_unattempted_instruction_still_has_its_static_observation_obligation() {
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     let code = assemble(".option norvc\nli a0,2\naddi a0,a0,1\n.option rvc\nc.jr ra");
     let limits = Limits {

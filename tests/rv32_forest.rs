@@ -1,7 +1,10 @@
 //! Real Sail histories, queried after the program and executor are gone.
 #[path = "rv32/common.rs"]
 mod common;
+#[path = "common/entries.rs"]
+mod entries;
 use common::*;
+use entries::Extra;
 use isla_lib::{
     ir::Val,
     smt::{
@@ -11,7 +14,7 @@ use isla_lib::{
     source_loc::SourceLoc,
 };
 use sailspan::whole_model::{
-    self, Binding, Isa, Limits,
+    self, Binding, Limits, Rv32Format,
     access::{BoundAccess, LogicalObject},
     control::Arm,
     inference::{self, ByteSource, Forest, GlobalRelation, ObservationRef, ObservationTree},
@@ -112,7 +115,7 @@ fn program() -> Vec<u8> {
 
 #[test]
 fn branch_prefixes_and_rejoining_reads() {
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     let limits = Limits {
         packet_capacity: 1,
@@ -270,7 +273,7 @@ fn branch_prefixes_and_rejoining_reads() {
 
 #[test]
 fn incomplete_arms_keep_their_inputs_and_prior_observations() {
-    let binding = Binding::new(Isa::Rv32, "0".into());
+    let binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     let pins = BTreeMap::from([("packet_length".into(), 1)]);
     let limits = Limits {
         packet_capacity: 1,
@@ -325,7 +328,7 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
         c.jr ra
     ",
     );
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     binding.lookup_target = Some(0x8100);
     binding.map = Some(whole_model::MapBinding {
@@ -560,7 +563,7 @@ fn loop_iterations_have_separate_cutoffs_and_writers() {
         c.jr ra
     ",
     );
-    let binding = Binding::new(Isa::Rv32, "0".into());
+    let binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     let limits = Limits {
         packet_capacity: 1,
         ..Limits::default()
@@ -608,7 +611,7 @@ fn loop_iterations_have_separate_cutoffs_and_writers() {
 
 #[test]
 fn exhausted_fork_keeps_both_actual_directions() {
-    let binding = Binding::new(Isa::Rv32, "0".into());
+    let binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     let limits = Limits {
         packet_capacity: 1,
         max_paths: 1,
@@ -655,7 +658,7 @@ fn equal_target_pcs_do_not_erase_the_taken_direction() {
         c.jr ra
     ",
     );
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.parameter_registers.insert("flag".into(), 11);
     let limits = Limits {
         packet_capacity: 0,
@@ -712,7 +715,7 @@ fn stack_keys_are_private_and_each_map_load_occurs_once() {
         c.jr ra
     ",
     );
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.parameter_registers.insert("key".into(), 11);
     binding.code_base = 0x8000;
     binding.lookup_target = Some(0x8100);
@@ -828,7 +831,7 @@ fn symbolic_alias_guard_explains_the_selected_byte() {
         c.jr ra
     ",
     );
-    let binding = Binding::new(Isa::Rv32, "0".into());
+    let binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     let limits = Limits {
         packet_capacity: 2,
         ..Limits::default()
@@ -894,7 +897,7 @@ fn branch_private_declarations_are_distinct_and_input_bindings_are_shared() {
             c.jr ra
         ",
     );
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.parameter_registers.insert("flag".into(), 11);
     let limits = Limits {
         packet_capacity: 0,
@@ -980,7 +983,7 @@ fn one_lookup_site_keeps_its_slot_across_public_and_private_keys() {
         c.jr ra
     ",
     );
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     binding.lookup_target = Some(0x8100);
     binding.parameter_registers.insert("private".into(), 11);
@@ -1059,19 +1062,8 @@ fn one_lookup_site_keeps_its_slot_across_public_and_private_keys() {
 }
 
 #[test]
-fn a_target_inside_another_encoding_has_its_own_source_and_guard() {
-    // The last half of addi a0,s2,1104 also decodes as c.li a0,2.
-    // The two paths share the return, with disjoint input predicates.
-    let machine = assemble(
-        "
-        andi s2,sp,0
-        beq a1,zero,6
-        addi a0,s2,1104
-        .option rvc
-        c.jr ra
-    ",
-    );
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+fn only_real_instruction_boundaries_admit_the_two_guarded_paths() {
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     binding.parameter_registers.insert("choice".into(), 11);
     let limits = Limits {
@@ -1079,9 +1071,100 @@ fn a_target_inside_another_encoding_has_its_own_source_and_guard() {
         parameters: BTreeMap::from([("choice".into(), 8)]),
         ..Limits::default()
     };
-    let binding = returns::leaf(&binding, &limits, &machine, &[12]);
-    let graph = graph_for(&machine, &binding, &limits);
-    for (pc, bytes, arm) in [(0x8008, 4, Arm::Fallthrough), (0x800a, 2, Arm::Taken)] {
+    let interior = assemble("andi s2,sp,0\nbeq a1,zero,6\naddi a0,s2,1104\n.option rvc\nc.jr ra");
+    let denied = returns::leaf(&binding, &limits, &interior, &[12]);
+    // The second half of the ADDI would decode as c.li a0,2 in isolation.
+    let err = inference::source_graph(&interior, None, &denied, &limits).unwrap_err();
+    assert!(
+        err.contains("taken target 0x800a is not an instruction start"),
+        "{err}"
+    );
+    // Here the same operation has an actual, separate start. The guards
+    // and distinct results must both survive their join at the return.
+    let machine = assemble(
+        "andi s2,sp,0\nbeq a1,zero,10\naddi a0,s2,1104\n.option rvc\nc.j 4\nc.li a0,2\nc.jr ra",
+    );
+    let binding = returns::leaf(&binding, &limits, &machine, &[16]);
+    check_two_arms(&machine, &binding, &limits, 0x800e, 0x8010, 0x800c);
+    let mut explicit = denied;
+    explicit
+        .bind_rv32_entries(&interior, None, &limits, &Extra(&interior, None, 10))
+        .unwrap();
+    // The original outer proof is invalidated, even though its location
+    // and the primary entry did not change.
+    let why = inference::source_graph(&interior, None, &explicit, &limits).unwrap_err();
+    assert!(
+        why.contains("without a certified outer exit") && !why.contains("taken target"),
+        "{why}"
+    );
+    let explicit = returns::leaf(&explicit, &limits, &interior, &[12]);
+    check_two_arms(&interior, &explicit, &limits, 0x800a, 0x800c, 0x8008);
+    let mut stale = explicit.clone();
+    stale.code_base += 16;
+    let why = inference::source_graph(&interior, None, &stale, &limits).unwrap_err();
+    assert!(why.contains("additional entry subject changed"), "{why}");
+    let untrusted: Binding =
+        serde_json::from_str(&serde_json::to_string(&explicit).unwrap()).unwrap();
+    let why = inference::source_graph(&interior, None, &untrusted, &limits).unwrap_err();
+    assert!(
+        why.contains("taken target") && why.contains("without a certified outer exit"),
+        "{why}"
+    );
+}
+
+#[test]
+fn supplementary_streams_have_the_same_obligations_as_regular_instructions() {
+    for (upper, reason) in [
+        ("lui t0, 0x82820", "indirect control transfer"),
+        ("addi s6,zero,0", "UNIMP"),
+    ] {
+        let code = assemble(&format!("{upper}\n.option rvc\nc.j 0"));
+        let mut b = Binding::rv32_raw("0".into(), Rv32Format::Imc);
+        let limits = Limits::default();
+        let normal = graph_for(&code, &b, &limits);
+        assert_eq!(normal.decode.constructors.len(), 2);
+        b.bind_rv32_entries(&code, None, &limits, &Extra(&code, None, 2))
+            .unwrap();
+        let why = inference::source_graph(&code, None, &b, &limits).unwrap_err();
+        assert!(why.contains("offset 2 ") && why.contains(reason), "{why}");
+    }
+    let code = assemble("addi zero,sp,0\n.option rvc\nc.nop\nc.j 0");
+    let mut b = Binding::rv32_raw("0".into(), Rv32Format::Imc);
+    let limits = Limits::default();
+    b.bind_rv32_entries(&code, None, &limits, &Extra(&code, None, 2))
+        .unwrap();
+    let g = graph_for(&code, &b, &limits);
+    assert_eq!(
+        g.decode.constructors.keys().copied().collect::<Vec<_>>(),
+        [0, 2, 4, 6]
+    );
+    assert_eq!(
+        g.decode
+            .additional_entries
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(
+        g.predecessors[&4]
+            .iter()
+            .map(|e| e.source)
+            .collect::<BTreeSet<_>>(),
+        [0, 2].into()
+    );
+}
+
+fn check_two_arms(
+    machine: &[u8],
+    binding: &Binding,
+    limits: &Limits,
+    taken: u64,
+    join: u64,
+    alternate: u64,
+) {
+    let graph = graph_for(machine, binding, limits);
+    for (pc, bytes, arm) in [(0x8008, 4, Arm::Fallthrough), (taken, 2, Arm::Taken)] {
         assert_eq!(graph.sources[&pc].ir[0].extra, bytes);
         assert_eq!(
             graph.sources[&pc]
@@ -1099,16 +1182,16 @@ fn a_target_inside_another_encoding_has_its_own_source_and_guard() {
         let ancestors = &graph.tasks[&pc].ancestors;
         assert!(ancestors.contains(&0x8000) && ancestors.contains(&0x8004));
     }
-    let joins = graph.predecessors[&0x800c]
+    let joins = graph.predecessors[&join]
         .iter()
         .map(|e| e.source)
         .collect::<BTreeSet<_>>();
-    assert_eq!(joins, BTreeSet::from([0x8008, 0x800a]));
-    let f = inference::infer(&machine, None, &binding, &limits, &BTreeMap::new())
+    assert_eq!(joins, BTreeSet::from([alternate, taken]));
+    let f = inference::infer(machine, None, binding, limits, &BTreeMap::new())
         .unwrap()
         .forest;
     assert!(f.pending.is_empty());
-    let returns = at(&f, binding.code_base + 12, 0, "finish");
+    let returns = at(&f, join, 0, "finish");
     assert_eq!(returns.leaves.len(), 2);
     let mut reached = BTreeSet::new();
     for r in returns.references() {
@@ -1126,16 +1209,16 @@ fn a_target_inside_another_encoding_has_its_own_source_and_guard() {
             term(&event.relation.global.inputs()["arg_choice"]),
             bits64(0, 8),
         );
-        prove(&event.relation.global, eq(zero, Exp::Bool(start == 0x800a)));
+        prove(&event.relation.global, eq(zero, Exp::Bool(start == taken)));
         prove(
             &event.relation.global,
             eq(
                 term(&event.event.fields["action"]),
-                bits64(if start == 0x800a { 2 } else { 1104 }, 64),
+                bits64(if start == taken { 2 } else { 1104 }, 64),
             ),
         );
     }
-    assert_eq!(reached, joins);
+    assert_eq!(reached, BTreeSet::from([0x8008, taken]));
 }
 
 #[test]
@@ -1155,7 +1238,7 @@ fn compressed_back_edge_and_jump_chain_have_no_empty_source() {
         c.jr ra
     ",
     );
-    let binding = Binding::new(Isa::Rv32, "0".into());
+    let binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     let limits = Limits {
         packet_capacity: 0,
         ..Limits::default()

@@ -7,14 +7,14 @@ mod returns;
 use assembly::{assemble, xdp};
 use sailspan::whole_model;
 use sailspan::whole_model::{
-    Binding, Isa, Limits,
+    Binding, Limits, Rv32Format,
     inference::{self, Arm},
     tree_verification::{InputContract, ObservationIndex, Verdict::*, verify},
 };
 use std::collections::BTreeMap;
 
 fn same_pc() -> (inference::Inference, InputContract) {
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.parameter_registers.insert("flag".into(), 11);
     let limits = Limits {
         packet_capacity: 0,

@@ -8,7 +8,7 @@ use assembly::{assemble, xdp};
 use isla_lib::executor::TaskId;
 use sailspan::whole_model;
 use sailspan::whole_model::{
-    Binding, Isa, Limits, inference,
+    Binding, Limits, Rv32Format, inference,
     inference::{Inference, analyze_xdp},
     observation::{ObservationKey, ObservationTree, Reference},
     tree_verification::{InputContract, ObservationIndex, Report, Verdict::*, replay, verify},
@@ -52,7 +52,7 @@ fn infer_right(body: &str, max_steps: usize) -> inference::Inference {
     done:
         ret"
     ));
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     binding.ctx_base = 0x30000;
     binding.stack_top = 0x40000;
@@ -267,7 +267,7 @@ fn compare_guarded_returns() {
         c.jr ra
     ",
     );
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     for (max_paths, expected) in [(1, Unknown), (2, Equivalent)] {
         let limits = Limits {

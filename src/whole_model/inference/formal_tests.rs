@@ -2,7 +2,7 @@ use isla_lib::source_loc::SourceLoc;
 
 use super::*;
 use crate::whole_model::{
-    Binding, Isa, Limits,
+    Binding, Limits, Rv32Format,
     assembly::assemble,
     local_relation::{self, LocalRelation},
 };
@@ -38,7 +38,7 @@ fn prove(exit: &impl LocalRelation, claim: Exp<Sym>) {
 
 #[test]
 fn arithmetic_and_complementary_directions_hold_for_all_local_operands() {
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     binding.ctx_base = 0x30000;
     binding.stack_top = 0x40000;

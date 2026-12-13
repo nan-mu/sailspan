@@ -197,7 +197,7 @@ fn untrusted_return_never_yields_a_comparison_or_a_partial_index() {
     )
     .unwrap();
     fs::write(dir.join("left.o"), xdp("r0 = 2\nexit")).unwrap();
-    let raw = json!({"program":"raw.bin","binding":{"isa":"rv32","entry":"0"}});
+    let raw = json!({"program":"raw.bin","binding":{"isa":"rv32","entry":"0","rv32":{"mode":"raw","format":"rv32imc-le"}}});
     for (command, job) in [
         ("infer", json!({"packet_length":1,"left":raw})),
         (

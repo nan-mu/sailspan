@@ -5,6 +5,8 @@ use object::{Object, ObjectSection, ObjectSymbol, SectionFlags, SectionIndex, Sy
 use super::{Binding, Isa, MAX_PACKET_LENGTH, MapContract, portable};
 use crate::program;
 
+pub(super) mod entries;
+pub(super) mod rv32;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +23,9 @@ pub(crate) struct Instruction {
 pub(crate) struct Image {
     #[serde(skip)]
     pub(super) outer_exits: BTreeMap<u64, String>,
+    pub(super) link_errors: Vec<String>,
+    pub(super) additional_entries: BTreeMap<u64, String>,
+    pub(super) pairs: BTreeMap<u64, rv32::LinkedPair>,
     pub entry: u64,
     pub instructions: BTreeMap<u64, Instruction>,
     pub rodata: Option<(u64, Vec<u8>)>,
@@ -327,6 +332,9 @@ impl Image {
             instructions,
             rodata: read_only.map(|(_, base, data)| (base, data)),
             jit_frame: false,
+            pairs: BTreeMap::new(),
+            additional_entries: BTreeMap::new(),
+            link_errors: Vec::new(),
             outer_exits: Default::default(),
             zero_helper_calls: BTreeSet::new(),
         })
@@ -378,11 +386,17 @@ impl Image {
                     .into(),
             );
         }
-        // The C extension permits a halfword-aligned PC. If control transfers
-        // into the second half of a word, the bytes at that new PC are fetched.
+        if let Some(proof) = &binding.rv32_entries {
+            proof.check(binding, machine, layout, map)?;
+        }
         let parsed = layout
             .map(|layout| portable::bind(layout, machine, binding, map, entry))
             .transpose()?;
+        let (format, jumps) = binding
+            .rv32
+            .as_ref()
+            .ok_or("missing RV32 encoding declaration")?
+            .verify(machine, layout, parsed.as_ref())?;
         let zero_helper_calls = parsed
             .as_ref()
             .map(|bound| bound.zero_helper_calls.clone())
@@ -404,55 +418,22 @@ impl Image {
             ),
             None => (fallback_code.as_slice(), machine, None),
         };
-        let instructions: BTreeMap<_, _> = code
-            .iter()
-            .flat_map(|range| {
-                range.clone().step_by(2).map(move |offset| {
-                    let file_offset = offset as u64;
-                    if offset + 2 > range.end {
-                        return (
-                            binding.code_base + file_offset,
-                            Instruction {
-                                word: u64::from(machine[offset]),
-                                extra: 1,
-                                file_offset,
-                                unresolved: Some("truncated RV32 instruction halfword".into()),
-                                read_only_offset: None,
-                            },
-                        );
-                    }
-                    let low = u16::from_le_bytes(machine[offset..offset + 2].try_into().unwrap());
-                    let (word, unresolved) = if low & 3 != 3 {
-                        (u64::from(low), None)
-                    } else if offset + 4 <= range.end {
-                        (
-                            u64::from(u32::from_le_bytes(
-                                machine[offset..offset + 4].try_into().unwrap(),
-                            )),
-                            None,
-                        )
-                    } else {
-                        (
-                            u64::from(low),
-                            Some("truncated RV32 instruction fetch".into()),
-                        )
-                    };
-                    (
-                        binding.code_base + file_offset,
-                        Instruction {
-                            word,
-                            extra: if low & 3 != 3 { 2 } else { 4 },
-                            file_offset,
-                            unresolved,
-                            read_only_offset: None,
-                        },
-                    )
-                })
-            })
-            .collect();
+        let directory =
+            rv32::Directory::read(machine, code, format, binding, parsed.as_ref(), jumps)?;
+        if !directory
+            .instructions
+            .contains_key(&(binding.code_base + entry))
+        {
+            return Err(format!(
+                "RV32 entry offset {entry} is not an instruction start"
+            ));
+        }
         Ok(Self {
             entry: binding.code_base + entry,
-            instructions,
+            instructions: directory.instructions,
+            pairs: directory.pairs,
+            additional_entries: directory.additional_entries,
+            link_errors: directory.link_errors,
             rodata,
             outer_exits: Default::default(),
             jit_frame: parsed.as_ref().is_some_and(|bound| bound.jit_frame),

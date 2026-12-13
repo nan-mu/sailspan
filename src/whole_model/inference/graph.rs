@@ -70,6 +70,10 @@ pub struct Decode {
     pub roles: BTreeMap<Address, Vec<ObservationKey>>,
     /// Trusted external premises, keyed by offset relative to the code base.
     pub outer_exits: BTreeMap<Address, String>,
+    /// Producer premises for additional linked instruction starts.
+    pub additional_entries: BTreeMap<Address, String>,
+    /// Verified producer pairs, keyed by the linked PC of their lower instruction.
+    pub linked_pairs: BTreeMap<Address, crate::whole_model::LinkedPair>,
 }
 
 impl Decode {
@@ -79,6 +83,8 @@ impl Decode {
             constructors: BTreeMap::new(),
             roles: BTreeMap::new(),
             outer_exits: BTreeMap::new(),
+            additional_entries: BTreeMap::new(),
+            linked_pairs: BTreeMap::new(),
         }
     }
 }
@@ -104,7 +110,8 @@ impl SourceNodes {
         decode: Decode,
         mut candidates: BTreeMap<Address, Candidate>,
     ) -> Self {
-        let partition = control::partition(image.entry, &positions);
+        let entries = std::iter::once(image.entry).chain(image.additional_entries.keys().copied());
+        let partition = control::partition(entries, &positions);
         let linked = |pc| {
             let instruction = &image.instructions[&pc];
             SailInstruction {

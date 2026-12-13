@@ -60,11 +60,11 @@ pub(crate) struct Partition {
 /// Different decodings can overlap. Joining either of two sequential
 /// predecessors to their common successor would give the latter two owners.
 pub(crate) fn partition(
-    entry: Address,
+    entries: impl IntoIterator<Item = Address>,
     positions: &BTreeMap<Address, (Flow, Option<Address>)>,
 ) -> Partition {
     let mut migrations = BTreeMap::new();
-    let mut leaders = BTreeSet::from([entry]);
+    let mut leaders: BTreeSet<_> = entries.into_iter().collect();
     let mut sequential = BTreeSet::new();
     for (&source, &(flow, next)) in positions {
         let edge = |arm, target| Edge {

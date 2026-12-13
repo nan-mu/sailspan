@@ -4,7 +4,7 @@ mod common;
 use common::*;
 use isla_lib::smt::smtlib::{Exp, bits64};
 use sailspan::whole_model::{
-    Binding, Isa, Limits, MapBinding, MapContract, MapKind,
+    Binding, Limits, MapBinding, MapContract, MapKind, Rv32Format,
     access::LogicalObject,
     inference::{self, Forest, GlobalRelation},
 };
@@ -32,7 +32,7 @@ const REPEAT: [&str; 18] = [
 ];
 
 fn fixture() -> (Binding, Limits, BTreeMap<String, u64>) {
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     binding.lookup_target = Some(0x8100);
     binding.parameter_registers.insert("key".into(), 11);
@@ -77,10 +77,14 @@ fn history(source: [&str; REPEAT.len()], max_steps: usize) -> Forest {
     pins.remove("arg_unused");
     pins.insert("map_value_0".into(), 1);
     limits.max_steps = max_steps;
-    // A test of an invalid link or stack use requires no subsequent
-    // return premise: stop its image immediately after that consumption.
+    // A closed self-loop after the invalid use needs no return premise.
+    // Reaching that loop would fail the stop-location and history checks.
     let fragment = matches!(source[12], "mv ra, a3" | "mv sp, a3");
-    let code = assemble(&source[..if fragment { 13 } else { source.len() }].join("\n"));
+    let code = if fragment {
+        assemble(&format!("{}\nj 0", source[..13].join("\n")))
+    } else {
+        assemble(&source.join("\n"))
+    };
     let binding = if fragment {
         binding
     } else {

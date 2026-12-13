@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use assembly::{assemble, xdp};
 use isla_lib::ir::{Name, Ty};
 use sailspan::whole_model::{
-    Binding, Isa, Limits,
+    Binding, Limits, Rv32Format,
     ebpf::xdp_binding,
     inference::{self, Declarations},
 };
@@ -126,8 +126,8 @@ fn declarations_include_unaccessed_roots_and_preserve_nested_native_types() {
     })
     .unwrap();
 
-    let bytes = assemble(".option rvc\nc.li a0,2");
-    let rv = Binding::new(Isa::Rv32, "0".into());
+    let bytes = assemble(".option rvc\nc.j 0");
+    let rv = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     let graph = inference::source_graph(&bytes, None, &rv, &limits).unwrap();
     let rv = &graph.decode.declarations;
     check_inventory(rv, include_str!("../model/rv32-xdp.ir"));

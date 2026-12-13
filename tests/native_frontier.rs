@@ -15,14 +15,14 @@ use isla_lib::{
 };
 use sailspan::whole_model;
 use sailspan::whole_model::{
-    Binding, Isa, Limits, inference,
+    Binding, Limits, Rv32Format, inference,
     inference::analyze_xdp,
     tree_verification::{InputContract, NativeScope, ObservationIndex, Verdict::*, verify},
 };
 use std::collections::BTreeMap;
 
 fn rv() -> Binding {
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     binding.ctx_base = 0x30000;
     binding.stack_top = 0x40000;
@@ -324,7 +324,7 @@ fn closed_directions_filter_targets_without_manufacturing_occurrences() {
 }
 
 #[test]
-fn an_out_of_image_direct_target_keeps_the_unclassified_remainder() {
+fn an_out_of_image_direct_target_fails_before_the_frontier() {
     let machine = assemble(".option rvc\nc.beqz a0, 12\nli a0, 2\nc.jr ra");
     let pins = BTreeMap::from([("packet_length".into(), 1)]);
     let limits = Limits {
@@ -333,9 +333,18 @@ fn an_out_of_image_direct_target_keeps_the_unclassified_remainder() {
         ..Limits::default()
     };
     let binding = returns::leaf(&rv(), &limits, &machine, &[4]);
+    assert!(
+        matches!(inference::infer(&machine, None, &binding, &limits, &pins),
+        Err(e) if e.contains("taken target") && e.contains("not an instruction start"))
+    );
+    // The valid counterpart still owns its pending migration and must
+    // reject another forest's tree even when both budgets are zero.
+    let machine = assemble(".option rvc\nc.beqz a0, 4\nli a0, 2\nc.jr ra");
+    let binding = returns::leaf(&rv(), &limits, &machine, &[4]);
     let mut f = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
     f.validate().unwrap();
-    assert_eq!(f.unclassified(), f.pending);
+    assert!(f.unclassified().is_empty());
+    assert_eq!(f.pending.len(), 1);
     let site = *f
         .trees
         .keys()

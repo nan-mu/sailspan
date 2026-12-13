@@ -36,6 +36,8 @@ mod forward;
 mod fresh_domains;
 mod helper;
 pub(crate) mod image;
+pub use image::entries::TrustedRv32Entries;
+pub use image::rv32::{InternalJump, LinkedPair, Rv32Format, Rv32Input};
 mod local;
 pub mod local_relation;
 pub use local::inference;
@@ -75,6 +77,8 @@ impl Isa {
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub isa: Isa,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rv32: Option<Rv32Input>,
     pub entry: String,
     #[serde(default = "packet_base")]
     pub packet_base: u64,
@@ -92,6 +96,8 @@ pub struct Binding {
     pub parameter_registers: BTreeMap<String, usize>,
     #[serde(skip)]
     outer_exits: Option<outer_exit::Certificate>,
+    #[serde(skip)]
+    rv32_entries: Option<image::entries::EntryRecord>,
 }
 
 const fn packet_base() -> u64 {
@@ -108,6 +114,7 @@ impl Binding {
     pub fn new(isa: Isa, entry: String) -> Self {
         Self {
             isa,
+            rv32: None,
             entry,
             packet_base: packet_base(),
             ctx_base: ctx_base(),
@@ -117,6 +124,7 @@ impl Binding {
             code_base: 0,
             parameter_registers: BTreeMap::new(),
             outer_exits: None,
+            rv32_entries: None,
         }
     }
 }
@@ -193,6 +201,14 @@ fn bv(value: u64, width: u32) -> Value {
 }
 
 fn validate_binding(binding: &Binding, limits: &Limits, machine_len: usize) -> Result<(), String> {
+    match (&binding.isa, &binding.rv32) {
+        (Isa::Rv32, None) => return Err("RV32 input requires an explicit mode and format".into()),
+        (Isa::Ebpf, _) if binding.rv32_entries.is_some() => {
+            return Err("RV32 entry proof on an eBPF program".into());
+        }
+        (Isa::Ebpf, Some(_)) => return Err("RV32 release binding on an eBPF program".into()),
+        _ => {}
+    }
     // eBPF PCs are linked from zero and helper calls use static IDs.
     if matches!(binding.isa, Isa::Ebpf)
         && (binding.code_base != 0 || binding.lookup_target.is_some())
