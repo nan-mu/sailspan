@@ -382,3 +382,327 @@ fn a_reused_fork_binds_both_migrations_and_respects_each_arrivals_budget() {
     })
     .unwrap();
 }
+
+type Cut = smt::Checkpoint<isla_lib::bitvector::b129::B129>;
+
+// Distinguish the histories by native reads with no effect on live values.
+// Seed a known source. Its single-predecessor descendants are all new.
+fn two_prefixes(
+    code: &str,
+    length: Option<u64>,
+    budgets: [usize; 2],
+) -> Result<(Forest, Vec<Cut>), String> {
+    let object = xdp(code);
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    let pins = length.map(|n| [("packet_length".into(), n)].into());
+    with_xdp_sources(&object, &limits, pins.as_ref(), |sources| {
+        let XdpPlan {
+            graph,
+            program,
+            execution,
+        } = sources.build_graph();
+        let Execution {
+            mut evaluator,
+            original,
+            initial,
+            ..
+        } = execution;
+        let entities = evaluator.inference_interface;
+        let scope = fresh_scope()?;
+        let entry = Arc::new(GlobalRelation::initial(scope, original, &initial, entities));
+        let mut forest = Forest {
+            scope: Some(scope),
+            program,
+            entry: Some(entry.clone()),
+            ..Forest::default()
+        };
+        let mut reuse = Continuations::default();
+        let mut directions = Continuations::default();
+        let mut histories = Histories::default();
+        // Make the first node eligible for discovering a common expansion.
+        drop(reuse.begin(graph.entry, false, &initial.frame, initial.checkpoint()));
+        let mut items = vec![];
+        let mut cuts = vec![];
+        for (name, remaining) in ["xdp_pc", "xdp_regs"].into_iter().zip(budgets) {
+            let ctx = smt::Context::new(smt::Config::new());
+            let mut solver = Solver::from_checkpoint(&ctx, initial.checkpoint().clone());
+            let r = crate::model::name(evaluator.shared, name)?;
+            solver.add_event(Event::ReadReg(
+                r,
+                vec![],
+                reg(&initial.frame, r).unwrap().clone(),
+            ));
+            let cut = smt::checkpoint(&mut solver);
+            let global = OutputRelation::record_prefix(
+                fresh_scope()?,
+                &mut Definitions::default(),
+                &InputRelation::bind(entry.clone()),
+                &cut,
+                &entry.state,
+                entry.bindings(),
+                Some((std::iter::empty::<&Value>(), &[])),
+            )?
+            .global;
+            let mut state =
+                MachineState::reachable(unfreeze_frame(&freeze_frame(&initial.frame)), cut.clone());
+            state.provenance = initial.provenance.clone();
+            cuts.push(cut);
+            items.push(WorkItem {
+                pc: graph.entry,
+                history: 0,
+                state,
+                remaining,
+                global,
+                incoming: None,
+                migrations: None,
+            });
+        }
+        let [first, second]: [_; 2] = items.try_into().ok().unwrap();
+        let mut other = Some(second);
+        forward::explore(first, 4, |mut item, queue| {
+            if let Some(second) = other.take() {
+                queue.schedule(second, None);
+            }
+            entities.install(&mut item.state, &item.global, evaluator.shared)?;
+            if let Some(m) = graph.migrations.get(&item.pc) {
+                item.migrate(
+                    queue,
+                    &graph,
+                    m,
+                    &mut forest,
+                    &mut evaluator,
+                    &mut directions,
+                )
+            } else {
+                item.apply_source(
+                    queue,
+                    &graph,
+                    &mut forest,
+                    &mut histories,
+                    &mut evaluator,
+                    &mut reuse,
+                )
+            }
+        })?;
+
+        Ok((forest, cuts))
+    })
+}
+
+fn history_at(cuts: &[Cut], checkpoint: &Cut) -> usize {
+    let pasts: Vec<_> = cuts
+        .iter()
+        .enumerate()
+        .filter(|(_, start)| fresh_domains::suffix(start, checkpoint).is_ok())
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(pasts.len(), 1);
+    pasts[0]
+}
+
+#[test]
+fn replay_a_deep_continuation_across_unvisited_single_entry_nodes() -> Result<(), String> {
+    let mut code = String::new();
+    for i in 0..21 {
+        code.push_str(&format!("r0=2\ngoto step_{i}\nstep_{i}:\n"));
+    }
+    code.push_str("r2=*(u32*)(r1+0)\nr3=*(u8*)(r2+0)\n*(u8*)(r2+0)=r3\nexit");
+
+    let (forest, cuts) = two_prefixes(&code, Some(1), [64; 2])?;
+    assert!(forest.pending.is_empty());
+    assert_eq!(forest.instances.len(), 44);
+    let mut seen = BTreeMap::<_, Vec<_>>::new();
+    for (id, instance) in forest.instances.iter().enumerate() {
+        seen.entry(instance.source).or_default().push(id);
+    }
+    for (pc, ids) in &seen {
+        assert_eq!(ids.len(), 2);
+        let origins = ids
+            .iter()
+            .map(|id| forest.reused.get(id).unwrap_or(id))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(origins.len(), 1, "unshared continuation at {pc}");
+        assert!(ids.contains(*origins.first().unwrap()));
+    }
+    let mut endings = BTreeSet::new();
+    for ins in forest.instances.iter().filter(|ins| ins.terminated) {
+        let [_, read, write, finish] = ins.observations.as_slice() else {
+            panic!("missing terminal observation")
+        };
+        assert_eq!(write.event.kind, "packet_write");
+        assert_eq!(finish.event.kind, "finish");
+        assert!(endings.insert(history_at(&cuts, write.relation.global.checkpoint())));
+        let loc = SourceLoc::unknown();
+        let ne = Exp::Neq(
+            smt_value(&read.event.fields["value"], loc).unwrap().into(),
+            smt_value(&write.event.fields["value"], loc).unwrap().into(),
+        );
+        assert_eq!(write.relation.global.check(&ne)?, SmtResult::Unsat);
+    }
+    assert_eq!(endings, BTreeSet::from([0, 1]));
+
+    Ok(())
+}
+
+#[test]
+fn the_cached_descendant_never_supplies_the_remaining_steps() -> Result<(), String> {
+    let code = "r0=2\ngoto next\nnext:\nr2=*(u32*)(r1+0)\n*(u8*)(r2+0)=r0\nexit";
+    for budgets in [[5, 4], [4, 5]] {
+        let (forest, cuts) = two_prefixes(code, Some(1), budgets)?;
+        let [pending] = forest.pending.as_slice() else {
+            panic!("exactly one shorter history")
+        };
+        assert!(pending.detail.contains("step"));
+        assert_eq!(
+            budgets[history_at(&cuts, pending.condition.global.checkpoint())],
+            4
+        );
+        let mut written = BTreeSet::new();
+        let mut returned = vec![];
+        for event in forest.instances.iter().flat_map(|i| &i.observations) {
+            let past = history_at(&cuts, event.relation.global.checkpoint());
+            match event.event.kind {
+                "finish" => returned.push(budgets[past]),
+                "packet_write" => assert!(written.insert(past)),
+                _ => (),
+            }
+        }
+        assert_eq!(written.len(), 2);
+        assert_eq!(returned, [5]);
+    }
+    Ok(())
+}
+
+#[test]
+fn replay_both_continuations_without_confusing_equal_branch_targets() -> Result<(), String> {
+    let (forest, cuts) = two_prefixes(
+        "r2=*(u32*)(r1+0)\nr3=*(u32*)(r1+4)\nif r2 == r3 goto both\nboth:\nr0=2\nexit",
+        None,
+        [5, 5],
+    )?;
+    let entry = forest.entry.as_ref().unwrap();
+    assert!(forest.pending.is_empty());
+    let len = smt_value(&entry.original["packet_length"], SourceLoc::unknown()).unwrap();
+    // A free input with an identical native number is still an independent
+    // choice when its global binding changes. A fresh label is safe only
+    // for a definition, after proving the definition in its own prefix.
+    let Exp::Var(length) = len else {
+        panic!("symbolic length required")
+    };
+    let mut other = (**entry).clone();
+    other.symbols.get_mut(&length).unwrap().scope = fresh_scope()?;
+    assert!(!other.retains_state(entry));
+    assert!(!entry.retains_state(&other));
+    let empty = Exp::Eq(Box::new(Exp::Var(length)), bits64(0, 64).into());
+    let mut origins = BTreeMap::<usize, (bool, BTreeSet<usize>)>::new();
+    for (id, result) in forest
+        .instances
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.terminated)
+    {
+        let prev = result.predecessor.as_ref().unwrap();
+        let taken = prev.edge.arm == Arm::Taken;
+        let [last] = result.observations.as_slice() else {
+            panic!("one observed return")
+        };
+        assert_eq!(last.event.kind, "finish");
+        let finish = &last.relation.global;
+        assert_eq!(
+            finish.check(&empty)?,
+            if taken {
+                SmtResult::Sat
+            } else {
+                SmtResult::Unsat
+            }
+        );
+        assert_eq!(
+            finish.check(&Exp::Not(empty.clone().into()))?,
+            if taken {
+                SmtResult::Unsat
+            } else {
+                SmtResult::Sat
+            }
+        );
+        let origin = forest.reused.get(&id).copied().unwrap_or(id);
+        let (arm, pasts) = origins.entry(origin).or_insert((taken, BTreeSet::new()));
+        assert_eq!(*arm, taken, "branches with opposite guards shared a result");
+        assert!(pasts.insert(history_at(&cuts, finish.checkpoint())));
+    }
+    assert_eq!(origins.len(), 2, "one reusable successor per direction");
+    assert!(origins.values().all(|(_, pasts)| pasts.len() == 2));
+    assert_eq!(
+        origins
+            .values()
+            .map(|(taken, _)| taken)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        2
+    );
+
+    Ok(())
+}
+
+#[test]
+fn outstanding_arrivals_keep_their_own_compatible_arm_across_interleaved_work() {
+    let object = xdp("r0=2\nexit");
+    with_xdp_sources(&object, &Limits::default(), None, |sources| {
+        let initial = &sources.execution.initial;
+        let frame = &initial.frame;
+        let entry = initial.checkpoint();
+        let mut cache = Continuations::default();
+        let mut parent = cache.begin(1, true, frame, entry).unwrap();
+        for id in [0, 1] {
+            parent.record(id, frame, entry, []);
+        }
+        let (left, right) = (parent.ticket(0).unwrap(), parent.ticket(1).unwrap());
+        cache.remember(parent, 1, 2);
+        let repeated = cache.find(1, frame, entry, 1, |_, _| true).unwrap();
+        // Two active consumers of each arm reach the same target.
+        for (t, id) in [(&left, 10), (&right, 20)] {
+            cache.arrive(Some(t));
+            let mut work = cache.begin(2, false, frame, entry).unwrap();
+            work.record(id, frame, entry, []);
+            cache.remember(work, 1, 1);
+        }
+        drop((left, right));
+        cache.arrive(None);
+        for i in 3..70 {
+            let mut other = cache.begin(i, true, frame, entry).unwrap();
+            other.record(0, frame, entry, []);
+            cache.remember(other, 1, 1);
+        }
+        for (_, hit) in repeated {
+            cache.arrive(Some(&hit.next));
+            let expected = if hit.result == 0 { 10 } else { 20 };
+            assert!(cache.find(2, frame, entry, 1, |_, _| false).is_none());
+            assert!(cache.find(2, frame, entry, 0, |_, _| true).is_none());
+            let result = cache
+                .find(2, frame, entry, 1, |&id, _| id == expected)
+                .unwrap();
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].1.result, expected);
+        }
+        // The first two consumers have both left the queue. Another
+        // incoming condition now completes at the same PC. A later visit
+        // through the parent must still discover both earlier successors.
+        cache.arrive(None);
+        let mut unrelated = cache.begin(2, true, frame, entry).unwrap();
+        unrelated.record(30, frame, entry, []);
+        cache.remember(unrelated, 1, 1);
+        for (_, hit) in cache.find(1, frame, entry, 1, |_, _| true).unwrap() {
+            cache.arrive(Some(&hit.next));
+            let expected = if hit.result == 0 { 10 } else { 20 };
+            assert!(
+                cache
+                    .find(2, frame, entry, 1, |&id, _| id == expected)
+                    .is_some()
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}

@@ -235,3 +235,37 @@ fn constant_overwrites_recur_but_each_read_uses_its_own_latest_writer() {
     assert_eq!(tree(24, "packet_write").leaves.len(), rounds);
     assert_eq!(tree(32, "packet_read").leaves.len(), rounds);
 }
+
+#[test]
+fn a_long_cycle_keeps_reusable_children_for_delayed_visits() {
+    let blocks = 23;
+    let mut code = String::from("r0=2\nring:\n");
+    for i in 1..blocks {
+        code.push_str(&format!("r0=2\ngoto next_{i}\nnext_{i}:\n"));
+    }
+    code.push_str("r0=2\ngoto ring");
+    let rounds = 4;
+    let result = infer(&code, 1 + 2 * blocks * rounds);
+    let forest = &result.forest;
+    let origins = origins(&result);
+    let mut by_pc = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for (i, node) in forest.instances.iter().enumerate() {
+        if node.source != 0 && !node.factors.is_empty() {
+            by_pc.entry(node.source).or_default().push(origins[i]);
+        }
+    }
+    assert_eq!(by_pc.len(), blocks);
+    for (pc, sources) in by_pc {
+        assert_eq!(sources.len(), rounds);
+        assert!(
+            sources
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                < rounds,
+            "did not reuse a visit at {pc}"
+        );
+    }
+    assert_eq!(forest.pending.len(), 1);
+    assert_eq!(result.references().count(), 0);
+}

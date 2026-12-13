@@ -372,6 +372,8 @@ fn expand<'ir>(
             let incoming = forest.input(from).ok_or("missing RV32 arrival")?.clone();
             let stop = |reason: String| Exit::Stop(Outcome::Unresolved { pc, reason });
             let mut results = Vec::new();
+            reuse.arrive(queue.incoming.as_ref());
+            let mut tickets = Vec::new();
             let mut start = None;
             let issue = match queue.budget.begin(remaining, engine.fetch(pc)) {
                 Err(detail) => Some(detail),
@@ -402,6 +404,7 @@ fn expand<'ir>(
                         );
                         let mut scopes = HashMap::new();
                         for (next, hit) in hits {
+                            tickets.push(Some(hit.next.clone()));
                             let origin = hit.result;
                             let prior = &forest.migrations[origin];
                             let step = prior.step.clone().ok_or("missing cached instruction")?;
@@ -493,14 +496,18 @@ fn expand<'ir>(
                         );
                     }
                 }
+                tickets = (0..results.len()).map(|i| prior.ticket(i)).collect();
                 reuse.remember(prior, 1, results.len());
             }
 
-            for NativeStep {
-                result,
-                output,
-                events,
-            } in results
+            for (
+                arm,
+                NativeStep {
+                    result,
+                    output,
+                    events,
+                },
+            ) in results.into_iter().enumerate()
             {
                 let (step, exit) = match result {
                     Err(reason) => (None, stop(reason)),
@@ -531,12 +538,15 @@ fn expand<'ir>(
                                     predecessor: Some(forest.migrations.len()),
                                     results: vec![],
                                 });
-                                queue.schedule((
-                                    arrival,
-                                    next,
-                                    remaining - 1,
-                                    events.last().copied().or(previous),
-                                ));
+                                queue.schedule(
+                                    (
+                                        arrival,
+                                        next,
+                                        remaining - 1,
+                                        events.last().copied().or(previous),
+                                    ),
+                                    tickets.get(arm).cloned().flatten(),
+                                );
                                 Exit::Next(arrival)
                             }
                         } else {

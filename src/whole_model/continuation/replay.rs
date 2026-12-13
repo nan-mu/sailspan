@@ -1,7 +1,7 @@
 //! Reattach a deterministic instruction trace to another incoming history.
 //! Rebuild the original observation cutoffs during the same pass. No memory
 //! callback is invoked here. Accesses are already resolved native events.
-use super::{Hit, conditions::rename};
+use super::{Hit, Ticket, conditions::rename};
 use crate::whole_model::Frame;
 use isla_lib::{
     bitvector::b129::B129,
@@ -10,11 +10,14 @@ use isla_lib::{
 use std::collections::HashMap;
 
 // A second compact projection of an RV32 register prefix can contain
-// independent copies of the same register events. A solver declaration
-// or a memory marker must always have the same persistent identity.
+// copies of register events or type definitions in the initialized model.
+// A value declaration or memory marker must retain persistent identity.
 pub(super) fn same_event(a: &Event<B129>, b: &Event<B129>) -> bool {
     std::ptr::eq(a, b)
         || match (a, b) {
+            (Event::Smt(Def::DefineEnum(x, n), ..), Event::Smt(Def::DefineEnum(y, m), ..)) => {
+                x == y && n == m
+            }
             (Event::WriteReg(x, p, u), Event::WriteReg(y, q, v))
             | (Event::ReadReg(x, p, u), Event::ReadReg(y, q, v)) => {
                 x == y && p.is_empty() && q.is_empty() && u == v
@@ -64,10 +67,12 @@ pub(super) fn reattach<R>(
     input: &Checkpoint<B129>,
     events: &[&Event<B129>],
     cuts: &[usize],
+    next: Ticket,
 ) -> Option<(Hit<R>, bool)> {
     if events.is_empty() && cuts.is_empty() {
         return Some((
             Hit {
+                next,
                 result,
                 names: HashMap::new(),
                 output: input.clone(),
@@ -108,6 +113,7 @@ pub(super) fn reattach<R>(
     (prefixes.len() == cuts.len()).then(|| {
         (
             Hit {
+                next,
                 result,
                 names,
                 output: smt::checkpoint(&mut solver),

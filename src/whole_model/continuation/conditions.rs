@@ -34,6 +34,7 @@ pub(in crate::whole_model) fn same_block<'a>(
                     return false;
                 }
             }
+            (Some(Def::DefineEnum(a, n)), Def::DefineEnum(b, m)) if a == b && n == m => (),
             (Some(Def::Assert(a)), Def::Assert(b)) if rename(b, &names) == *a => (),
             _ => return false,
         }
@@ -43,6 +44,10 @@ pub(in crate::whole_model) fn same_block<'a>(
 
 /// A common declaration is identified by its persistent trace event.
 /// An independently allocated assertion over that namespace is harmless.
+/// An enum is a fixed type in this initialized model. Reissuing the same
+/// name and cardinality cannot introduce a private value declaration.
+/// Equal ordered definitions with the same result name are abbreviations
+/// over this common prefix. Fresh declarations still need identity.
 /// A longer current path may repeat a deterministic suffix of the older
 /// path. Its guards already hold, with the same values of the free names.
 pub(in crate::whole_model) fn same_conditions(
@@ -59,15 +64,24 @@ pub(in crate::whole_model) fn same_conditions(
             .filter(|e| e.is_smt())
             .collect::<Vec<_>>()
     }
+    fn def(e: &Event<B129>) -> &Def {
+        match e {
+            Event::Smt(d, ..) => d,
+            _ => unreachable!(),
+        }
+    }
+    fn same_fact(a: &Event<B129>, b: &Event<B129>) -> bool {
+        std::ptr::eq(a, b)
+            || match (def(a), def(b)) {
+                (Def::Assert(x), Def::Assert(y)) => x == y,
+                (Def::DefineEnum(x, n), Def::DefineEnum(y, m)) => x == y && n == m,
+                (Def::DefineConst(x, u), Def::DefineConst(y, v)) => x == y && u == v,
+                _ => false,
+            }
+    }
     let old = smt(earlier);
     let now = smt(current);
-    if now.len() < old.len()
-        || !old.iter().zip(&now).all(|(&a, &b)| {
-            std::ptr::eq(a, b)
-                || matches!((a, b),
-            (Event::Smt(Def::Assert(x), ..), Event::Smt(Def::Assert(y), ..)) if x == y)
-        })
-    {
+    if now.len() < old.len() || !old.iter().zip(&now).all(|(a, b)| same_fact(a, b)) {
         return false;
     }
     let extra = &now[old.len()..];
@@ -84,12 +98,6 @@ pub(in crate::whole_model) fn same_conditions(
         .any(|sym| !names.insert(sym))
     {
         return false;
-    }
-    fn def(e: &Event<B129>) -> &Def {
-        match e {
-            Event::Smt(d, ..) => d,
-            _ => unreachable!(),
-        }
     }
     (1..=old.len().min(extra.len())).any(|period| {
         extra.len().is_multiple_of(period)

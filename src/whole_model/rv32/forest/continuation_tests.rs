@@ -331,3 +331,145 @@ fn replay_both_native_branch_guards_from_the_current_register_history() {
     )
     .unwrap();
 }
+
+#[test]
+fn delayed_entry_replays_descendants_and_their_observations() {
+    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    binding.code_base = 0x8000;
+    binding.ctx_base = 0x30000;
+    binding.stack_top = 0x40000;
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    let pins = BTreeMap::from([("packet_length".into(), 1), ("packet_0".into(), 41)]);
+    let code = assemble(
+        ".option norvc\nli a1,1\nlw a2,0(a0)\naddi a3,a2,1\nlbu a4,0(a2)\naddi a5,a4,1\nsb a5,0(a2)\nret",
+    );
+    graph::with_graph(
+        &code,
+        None,
+        &binding,
+        &limits,
+        Some(&pins),
+        false,
+        |graph, engine, mut frame, checkpoint| {
+            let mut pc = graph.entry;
+            let first = engine.fetch(pc)?;
+            let entry = NativeScope::entry(engine, &pins, checkpoint)?;
+            let mut events = Vec::new();
+            let mut recorder = Recorder::new(&mut events, 0, None, first.file_offset, &entry);
+            engine.prepare_site(pc, &mut frame)?;
+            let [init]: [_; 1] = recorder
+                .execute(engine, pc, first, &frame)?
+                .try_into()
+                .ok()
+                .unwrap();
+            let (mut frame, _, None) = init.result? else {
+                panic!("did not retire")
+            };
+            let initial = freeze_frame(&frame);
+            pc = as_u64(field(engine.shared, &frame, "xdp_pc")?).unwrap();
+            let entry_pc = pc;
+            let with_read = |r: &str| -> Result<NativeScope, String> {
+                let id = name(engine.shared, r)?;
+                let ctx = smt::Context::new(smt::Config::new());
+                let mut solver = Solver::from_checkpoint(&ctx, init.output.checkpoint().clone());
+                solver.add_event(Event::ReadReg(id, vec![], reg(&frame, id).unwrap().clone()));
+                init.output.extend(&mut solver, &HashMap::new())
+            };
+            let mut original = with_read("x10")?;
+            let delayed = with_read("x2")?;
+            let mut cache = Continuations::default();
+            let mut steps = Vec::new();
+            let mut via = None;
+            // The second request is made only once this entire suffix is known.
+            for i in 0..5 {
+                let insn = engine.fetch(pc)?;
+                cache.arrive(via.as_ref());
+                let mut start = cache
+                    .begin(pc, i == 0, &frame, original.checkpoint())
+                    .unwrap();
+                let last = events.last().map(|o| o.reference);
+                let mut recorder =
+                    Recorder::new(&mut events, 1 + i, last, insn.file_offset, &original);
+                engine.prepare_site(pc, &mut frame)?;
+                let [step]: [_; 1] = recorder
+                    .execute(engine, pc, insn, &frame)?
+                    .try_into()
+                    .ok()
+                    .unwrap();
+                let (next, op, None) = step.result? else {
+                    panic!("incomplete step")
+                };
+                assert!(
+                    op.can_replay(&events, &step.output, &step.events),
+                    "ineligible step {i}"
+                );
+                start.record(
+                    i,
+                    &next,
+                    step.output.checkpoint(),
+                    step.events
+                        .iter()
+                        .map(|id| events[id.index].prefix.checkpoint()),
+                );
+                via = start.ticket(0);
+                assert!(via.is_some(), "ineligible trace {i}");
+                cache.remember(start, 1, 1);
+                steps.push((step.events, step.output.clone(), freeze_frame(&next)));
+                pc = as_u64(field(engine.shared, &next, "xdp_pc")?).unwrap();
+                original = step.output;
+                frame = next;
+            }
+            via = None;
+            let mut fresh = delayed.clone();
+            let mut frame = unfreeze_frame(&initial);
+            let mut previous = None;
+            let mut seen = Vec::new();
+            pc = entry_pc;
+            for (i, (prior, boundary, expected)) in steps.iter().enumerate() {
+                cache.arrive(via.as_ref());
+                let [(next, hit)]: [_; 1] = cache
+                    .find(pc, &frame, fresh.checkpoint(), 5 - i, |&id, _| id == i)
+                    .unwrap_or_else(|| panic!("unshared step {i}"))
+                    .try_into()
+                    .ok()
+                    .unwrap();
+                via = Some(hit.next.clone());
+                assert!(same_frame(&next, &unfreeze_frame(expected)));
+                let mut recorder = Recorder::new(
+                    &mut events,
+                    10 + i,
+                    previous,
+                    engine.fetch(pc)?.file_offset,
+                    &fresh,
+                );
+                let (output, replayed) =
+                    recorder.replay(prior, boundary, hit, &mut HashMap::new())?;
+                for id in replayed {
+                    let at = &events[id.index];
+                    assert_eq!(at.previous, previous);
+                    suffix(delayed.checkpoint(), at.prefix.checkpoint())?;
+                    seen.push((at.event.kind, as_u64(&at.event.fields["value"]).unwrap()));
+                    previous = Some(id);
+                }
+                suffix(delayed.checkpoint(), output.checkpoint())?;
+                assert!(suffix(boundary.checkpoint(), output.checkpoint()).is_err());
+                pc = as_u64(field(engine.shared, &next, "xdp_pc")?).unwrap();
+                frame = next;
+                fresh = output;
+            }
+            assert_eq!(
+                seen,
+                [
+                    ("context_read", binding.packet_base),
+                    ("packet_read", 41),
+                    ("packet_write", 42)
+                ]
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+}

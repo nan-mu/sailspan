@@ -1072,7 +1072,9 @@ fn bind_exit<'a>(
         accesses,
         factors,
         attempted_factor: exit.attempted_factor,
-        remaining: remaining - exit.consumed_steps,
+        remaining: remaining
+            .checked_sub(exit.consumed_steps)
+            .ok_or("eBPF result exceeds this arrival's remaining step allowance")?,
         location,
     })
 }

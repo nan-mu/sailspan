@@ -47,6 +47,7 @@ impl<'ir> WorkItem<'ir> {
         let written = BTreeSet::new();
         let mut bindings = LocalBindings::default();
         let predecessor = incoming.as_ref().map(|inlet| inlet.predecessor);
+        reuse.arrive(queue.incoming.as_ref());
         let eligible = queue
             .budget
             .begin(
@@ -59,12 +60,14 @@ impl<'ir> WorkItem<'ir> {
             .flatten()
             .filter(|group| group.len() <= queue.budget.capacity());
         let mut start = None;
+        let mut tickets = Vec::new();
         let exits = if let Some(hits) = hits {
             // A short budget uses the ordinary all-guards cut, never the
             // strict subset that happens to fit.
             if !queue.budget.admit(hits.len()) {
                 return Err("migration partition no longer fits its reservation".into());
             }
+            tickets = hits.iter().map(|(_, hit)| hit.next.clone()).collect();
             continuations::apply_directions(
                 hits,
                 &input,
@@ -90,7 +93,7 @@ impl<'ir> WorkItem<'ir> {
             )?
         };
         let expected = exits.len();
-        for exit in exits {
+        for (arm, exit) in exits.into_iter().enumerate() {
             let reusable = exit.consumed_steps == 1
                 && exit.factors.len() == 1
                 && exit.attempted_factor.is_none()
@@ -196,21 +199,28 @@ impl<'ir> WorkItem<'ir> {
                     std::iter::empty(),
                 );
             }
+            let via = tickets
+                .get(arm)
+                .cloned()
+                .or_else(|| start.as_ref()?.ticket(arm));
             let history = queue.words.extend(history, edge);
-            queue.schedule(WorkItem {
-                pc: edge.target.ok_or("feasible migration lacks a target")?,
-                history,
-                state: *state,
-                remaining,
-                global: Arc::clone(&output.global),
-                incoming: predecessor.map(|predecessor| Incoming {
-                    predecessor,
-                    edge,
-                    input: Arc::clone(&input),
-                    output,
-                }),
-                migrations: Some(step),
-            });
+            queue.schedule(
+                WorkItem {
+                    pc: edge.target.ok_or("feasible migration lacks a target")?,
+                    history,
+                    state: *state,
+                    remaining,
+                    global: Arc::clone(&output.global),
+                    incoming: predecessor.map(|predecessor| Incoming {
+                        predecessor,
+                        edge,
+                        input: Arc::clone(&input),
+                        output,
+                    }),
+                    migrations: Some(step),
+                },
+                via,
+            );
         }
         if let Some(start) = start {
             reuse.remember(start, 1, expected);
@@ -282,6 +292,7 @@ impl<'ir> WorkItem<'ir> {
                 results: Vec::new(),
             },
         );
+        reuse.arrive(queue.incoming.as_ref());
         let eligible = queue.budget.capacity() != 0;
         let cached = if eligible {
             forest.replay_source(reuse, &local, predecessor, &input, pc)
@@ -289,7 +300,9 @@ impl<'ir> WorkItem<'ir> {
             None
         };
         let mut start = None;
+        let mut via = None;
         let exits = if let Some((frame, hit)) = cached {
+            via = Some(hit.next.clone());
             local.state.frame = frame;
             forest.reused.insert(forest.instances.len(), hit.result);
             vec![forest.apply_hit(hit, local, program, evaluator)?]
@@ -393,6 +406,7 @@ impl<'ir> WorkItem<'ir> {
                             .iter()
                             .map(|o| o.relation.global.checkpoint()),
                     );
+                    via = prior.ticket(0);
                     reuse.remember(prior, program.factors.len(), 1);
                 }
             }
@@ -436,20 +450,23 @@ impl<'ir> WorkItem<'ir> {
             } else {
                 (history, migrations.clone())
             };
-            queue.schedule(WorkItem {
-                pc: target,
-                history,
-                state: *state,
-                remaining,
-                global: Arc::clone(&relation.global),
-                incoming: Some(Incoming {
-                    predecessor: id,
-                    edge,
-                    input: connector_input,
-                    output: connector_output,
-                }),
-                migrations,
-            });
+            queue.schedule(
+                WorkItem {
+                    pc: target,
+                    history,
+                    state: *state,
+                    remaining,
+                    global: Arc::clone(&relation.global),
+                    incoming: Some(Incoming {
+                        predecessor: id,
+                        edge,
+                        input: connector_input,
+                        output: connector_output,
+                    }),
+                    migrations,
+                },
+                via.take(),
+            );
         }
         forest.helper_keys.extend(bindings.helper_keys);
         Ok(())

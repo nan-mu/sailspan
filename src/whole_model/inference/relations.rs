@@ -74,16 +74,45 @@ pub struct GlobalRelation {
 impl GlobalRelation {
     pub(super) fn retains_state(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.original, &other.original)
-            && other
-                .symbols
-                .iter()
-                .all(|(k, v)| self.symbols.get(k) == Some(v))
             && self.state == other.state
+            && self.retains_bindings(other)
             && match (&self.provenance, &other.provenance) {
                 (None, None) => true,
                 (Some(a), Some(b)) => a.same_bindings(b),
                 _ => false,
             }
+    }
+
+    // Replaying an expression gives its definition a fresh local scope.
+    // The two identifiers stay distinct in the forests. Only a deterministic
+    // abbreviation with the same ordered definition over the same free
+    // input declarations may have a different scope here.
+    fn retains_bindings(&self, other: &Self) -> bool {
+        let mut changed = HashSet::new();
+        for (&native, old) in &other.symbols {
+            let Some(new) = self.symbols.get(&native) else {
+                return false;
+            };
+            if new.native != native || old.native != native {
+                return false;
+            }
+            if new != old {
+                changed.insert(native);
+            }
+        }
+        if changed.is_empty() {
+            return true;
+        }
+        if !crate::whole_model::continuation::same_conditions(self.checkpoint(), other.checkpoint())
+        {
+            return false;
+        }
+        for def in other.definitions() {
+            if let Def::DefineConst(name, _) = def {
+                changed.remove(name);
+            }
+        }
+        changed.is_empty()
     }
 
     pub(super) fn bindings(&self) -> Option<&Registers> {

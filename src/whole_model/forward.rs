@@ -1,6 +1,6 @@
 //! The queue owns the producer's original work items. Interning a control
 //! word never coalesces frames, constraints or prefixes of observations.
-use super::control::history::Words;
+use super::{continuation::Ticket, control::history::Words};
 use std::collections::VecDeque;
 
 pub(super) const PATH_LIMIT: &str = "path exploration budget exhausted";
@@ -46,7 +46,8 @@ impl Budget {
 }
 
 pub(super) struct Frontier<T> {
-    ready: VecDeque<T>,
+    ready: VecDeque<(T, Option<Ticket>)>,
+    pub incoming: Option<Ticket>,
     pub words: Words,
     pub budget: Budget,
 }
@@ -56,8 +57,8 @@ impl<T> Frontier<T> {
         !self.ready.is_empty()
     }
 
-    pub(super) fn schedule(&mut self, item: T) {
-        self.ready.push_back(item);
+    pub(super) fn schedule(&mut self, item: T, via: Option<Ticket>) {
+        self.ready.push_back((item, via));
     }
 }
 
@@ -69,13 +70,15 @@ pub(super) fn explore<T>(
     mut expand: impl FnMut(T, &mut Frontier<T>) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut frontier = Frontier {
-        ready: VecDeque::from([root]),
+        ready: VecDeque::from([(root, None)]),
+        incoming: None,
         words: Words::default(),
         budget: Budget {
             capacity: max_paths,
         },
     };
-    while let Some(work) = frontier.ready.pop_front() {
+    while let Some((work, via)) = frontier.ready.pop_front() {
+        frontier.incoming = via;
         expand(work, &mut frontier)?;
     }
     Ok(())

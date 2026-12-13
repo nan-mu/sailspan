@@ -9,17 +9,22 @@ use isla_lib::{
     ir::UVal,
     smt::{Checkpoint, Event, Sym, smtlib::Def},
 };
-use std::collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry};
-
-// Cached frames are short-lived Isla values, never part of the forest or
-// an observation. Eviction can only cause ordinary evaluation.
-const RETAINED: usize = 16;
+use std::collections::{BTreeSet, HashMap, hash_map::Entry};
+use std::rc::{Rc, Weak};
 
 mod conditions;
 mod replay;
 pub(super) use conditions::{same_block, same_conditions};
 
+/// An arm and the work queued through it keep one scheduling hint alive.
+/// A descendant holds only a weak link back. A later visitor to the arm
+/// can therefore discover its children even after the queue drained them.
+/// The hint never authorizes a replay.
+#[derive(Clone, Default)]
+pub(super) struct Ticket(Rc<()>);
+
 pub(super) struct Start<'ir, R> {
+    subscribers: Weak<()>,
     arms: Vec<Arm<'ir, R>>,
     pc: Address,
     frame: executor::Frame<'ir, B129>,
@@ -32,6 +37,7 @@ struct Ready<'ir, R> {
 }
 
 struct Arm<'ir, R> {
+    next: Ticket,
     result: R,
     frame: executor::Frame<'ir, B129>,
     output: Checkpoint<B129>,
@@ -40,20 +46,23 @@ struct Arm<'ir, R> {
 }
 
 pub(super) struct Continuations<'ir, R = usize> {
+    via: Weak<()>,
     visited: BTreeSet<Address>,
-    ready: VecDeque<Ready<'ir, R>>,
+    ready: HashMap<Address, Vec<Ready<'ir, R>>>,
 }
 
 impl<R> Default for Continuations<'_, R> {
     fn default() -> Self {
         Self {
+            via: Weak::new(),
             visited: BTreeSet::new(),
-            ready: VecDeque::new(),
+            ready: HashMap::new(),
         }
     }
 }
 
 pub(super) struct Hit<R = usize> {
+    pub next: Ticket,
     pub result: R,
     names: HashMap<Sym, Sym>,
     pub output: Checkpoint<B129>,
@@ -125,6 +134,12 @@ pub(super) fn same_lets(a: &Frame, b: &Frame) -> bool {
 }
 
 impl<'ir, R: Clone> Continuations<'ir, R> {
+    /// A prior hit only tells us where to look. Every descendant still
+    /// needs the usual state, condition, predecessor and resource checks.
+    pub fn arrive(&mut self, ticket: Option<&Ticket>) {
+        self.via = ticket.map_or_else(Weak::new, |t| Rc::downgrade(&t.0));
+    }
+
     pub fn begin(
         &mut self,
         pc: Address,
@@ -133,10 +148,14 @@ impl<'ir, R: Clone> Continuations<'ir, R> {
         checkpoint: &Checkpoint<B129>,
     ) -> Option<Start<'ir, R>> {
         let first = self.visited.insert(pc);
-        if !join && first {
+        // A later equivalent arrival can be more than one instruction
+        // behind us. Keep descendants of a discovered expansion even
+        // before the second consumer reaches its root.
+        if !join && first && self.via.strong_count() == 0 {
             return None;
         }
         Some(Start {
+            subscribers: self.via.clone(),
             arms: Vec::new(),
             pc,
             frame: freeze_frame(frame),
@@ -150,11 +169,13 @@ impl<'ir, R: Clone> Continuations<'ir, R> {
         if steps == 0 || expected == 0 || expected != start.arms.len() {
             return;
         }
-        self.ready.retain(|old| old.start.pc != start.pc);
-        if self.ready.len() == RETAINED {
-            self.ready.pop_front();
-        }
-        self.ready.push_back(Ready { start, steps });
+        // A cycle can visit arbitrarily many other locations before
+        // returning. Retain the latest complete expansion at this PC and
+        // any children of retained arms or queued arrivals. Since a hit
+        // creates no new entry, even a back edge needs no reference cycle.
+        let here = self.ready.entry(start.pc).or_default();
+        here.retain(|old| old.start.subscribers.strong_count() != 0);
+        here.push(Ready { start, steps });
     }
 
     /// No caller-owned frame is mutated until all alternatives have been
@@ -167,15 +188,34 @@ impl<'ir, R: Clone> Continuations<'ir, R> {
         remaining: usize,
         compatible: impl Fn(&R, bool) -> bool,
     ) -> Option<Vec<(Frame<'ir>, Hit<R>)>> {
-        let ready = self.ready.iter().find(|e| e.start.pc == pc)?;
-        if ready.steps > remaining
-            || !same_frame(frame, &unfreeze_frame(&ready.start.frame))
-            || !same_conditions(checkpoint, &ready.start.checkpoint)
+        let candidates = self.ready.get(&pc)?.iter().rev();
+        let preferred = |r: &&Ready<'ir, R>| {
+            self.via.strong_count() > 0 && self.via.ptr_eq(&r.start.subscribers)
+        };
+        candidates
+            .clone()
+            .filter(preferred)
+            .chain(candidates.filter(|r| !preferred(r)))
+            .find_map(|r| r.replay(frame, checkpoint, remaining, &compatible))
+    }
+}
+
+impl<'ir, R: Clone> Ready<'ir, R> {
+    fn replay(
+        &self,
+        frame: &Frame<'ir>,
+        checkpoint: &Checkpoint<B129>,
+        remaining: usize,
+        compatible: impl Fn(&R, bool) -> bool,
+    ) -> Option<Vec<(Frame<'ir>, Hit<R>)>> {
+        if self.steps > remaining
+            || !same_frame(frame, &unfreeze_frame(&self.start.frame))
+            || !same_conditions(checkpoint, &self.start.checkpoint)
         {
             return None;
         }
         let entry = freeze_frame(frame);
-        let hits = ready
+        let hits = self
             .start
             .arms
             .iter()
@@ -186,8 +226,13 @@ impl<'ir, R: Clone> Continuations<'ir, R> {
                     .as_ref()
                     .map_or_else(Vec::new, |t| t.to_vec());
                 let events = &trace[..arm.events];
-                let (hit, shifted) =
-                    replay::reattach(arm.result.clone(), checkpoint, events, &arm.cuts)?;
+                let (hit, shifted) = replay::reattach(
+                    arm.result.clone(),
+                    checkpoint,
+                    events,
+                    &arm.cuts,
+                    arm.next.clone(),
+                )?;
                 let result = unfreeze_frame(&arm.frame);
                 if (shifted && !replay::can_shift(&result, events))
                     || !compatible(&arm.result, shifted)
@@ -210,6 +255,10 @@ impl<'ir, R: Clone> Continuations<'ir, R> {
 }
 
 impl<'ir, R> Start<'ir, R> {
+    pub fn ticket(&self, arm: usize) -> Option<Ticket> {
+        self.arms.get(arm).map(|a| a.next.clone())
+    }
+
     pub fn record<'c>(
         &mut self,
         result: R,
@@ -255,6 +304,7 @@ impl<'ir, R> Start<'ir, R> {
             cuts.push(cut.len());
         }
         self.arms.push(Arm {
+            next: Ticket::default(),
             result,
             frame: freeze_frame(frame),
             output: output.clone(),
@@ -299,7 +349,7 @@ mod tests {
         let mut destination = Solver::from_checkpoint(&ctx, entry);
         destination.define_const(Exp::Var(input), loc);
         let next = smt::checkpoint(&mut destination);
-        let (hit, shifted) = replay::reattach(0, &next, &events, &[]).unwrap();
+        let (hit, shifted) = replay::reattach(0, &next, &events, &[], Ticket::default()).unwrap();
         assert!(shifted);
         let guard = hit.names[&old];
         assert_ne!(old, guard);
@@ -380,5 +430,52 @@ mod tests {
         add(&mut solver, x, false);
         add(&mut solver, y, false);
         assert!(!same_conditions(&smt::checkpoint(&mut solver), &old));
+    }
+    #[test]
+    fn deterministic_siblings_share_only_over_the_same_free_bindings() {
+        let loc = SourceLoc::unknown();
+        let ctx = smt::Context::new(smt::Config::new());
+        let mut source = Solver::<B129>::new(&ctx);
+        let shared = source.declare_const(Ty::Bool, loc);
+        let start = smt::checkpoint(&mut source);
+        let branch = |name, size, private, negate| {
+            let ctx = smt::Context::new(smt::Config::new());
+            let mut s = Solver::from_checkpoint(&ctx, start.clone());
+            s.get_enum(isla_lib::ir::Name::from_u32(name), size);
+            let input = if private {
+                s.declare_const(Ty::Bool, loc)
+            } else {
+                shared
+            };
+            let term = Exp::Var(input);
+            let v = s.define_const(
+                if negate {
+                    Exp::Not(Box::new(term))
+                } else {
+                    term
+                },
+                loc,
+            );
+            s.assert(Exp::Var(v));
+            smt::checkpoint(&mut s)
+        };
+        // Isolate type identity from the numeric names allocated after it.
+        let typed = |size| {
+            let ctx = smt::Context::new(smt::Config::new());
+            let mut s = Solver::from_checkpoint(&ctx, start.clone());
+            s.get_enum(isla_lib::ir::Name::from_u32(1), size);
+            smt::checkpoint(&mut s)
+        };
+        assert!(same_conditions(&typed(2), &typed(2)));
+        assert!(!same_conditions(&typed(2), &typed(3)));
+        let a = branch(1, 2, false, false);
+        assert!(same_conditions(&a, &branch(1, 2, false, false)));
+        assert!(!same_conditions(&a, &branch(1, 2, false, true)));
+        assert!(!same_conditions(&a, &branch(2, 2, false, false)));
+        assert!(!same_conditions(&a, &branch(1, 3, false, false)));
+        assert!(!same_conditions(
+            &branch(1, 2, true, true),
+            &branch(1, 2, true, true)
+        ));
     }
 }

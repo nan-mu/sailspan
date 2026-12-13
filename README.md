@@ -101,6 +101,14 @@ declarations and its own guards. The path and step budgets still apply.
 The cache never certifies termination. A new private choice, a missing
 arm or an inconsistent renaming requires ordinary evaluation.
 
+After a shared step, its consumers can also share each eligible descendant.
+The index retains the latest expansion at each discovered location and
+keeps competing expansions available to queued arrivals and to later
+visitors of a retained parent. This uses more memory for wide forests.
+Each consumer must still pass the relation checks at every step. A repeated
+definition can use a new local scope when the ordered expression and its
+free bindings agree. A new independent declaration cannot.
+
 ## Inspect control flow
 
 The Rust API exposes `rv32::source_graph` independently of forward execution.
