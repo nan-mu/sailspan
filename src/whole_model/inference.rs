@@ -68,7 +68,8 @@ pub type ArrivalId = usize;
 pub struct Inference {
     pub graph: SourceGraph,
     pub forest: Forest,
-    /// One tree per observed instruction, intra-instruction ordinal and kind.
+    /// One tree per observation target, including roles known only from
+    /// unresolved prefixes. Such trees have no leaves.
     pub trees: BTreeMap<ObservationKey, ObservationTree>,
     /// Indices into Forest::pending, even when no observation was confirmed.
     pub pending: Vec<usize>,
@@ -79,7 +80,7 @@ pub struct Inference {
 #[derive(Default)]
 pub struct Forest {
     // An empty, uninitialized forest owns no references.
-    scope: Option<usize>,
+    pub(in crate::whole_model) scope: Option<usize>,
     pub program: LocalProgram,
     pub entry: Option<Arc<GlobalRelation>>,
     /// First segments reached from the single program entry, possibly after jumps.
@@ -87,6 +88,7 @@ pub struct Forest {
     pub arrivals: Vec<Arrival>,
     pub instances: Vec<Instance>,
     pub pending: Vec<Pending>,
+    pub(in crate::whole_model) targets: observation::Targets,
     /// Indexed by the shared request's [`Occurrence::reference`].
     pub helper_keys: BTreeMap<ObservationRef, Vec<Arc<HelperKeyProjection>>>,
 }
@@ -650,7 +652,10 @@ impl Forest {
     /// Build all input trees in one scan of the sealed forest. A shared
     /// event appears only at its canonical slot, even if later exits copy it.
     pub fn input_trees(&self) -> BTreeMap<ObservationKey, ObservationTree> {
-        self.collect_trees(|_, event| Some(event.observation_key()))
+        self.targets.include(
+            self.scope,
+            self.collect_trees(|_, event| Some(event.observation_key())),
+        )
     }
 
     fn empty_tree(&self) -> ObservationTree {
@@ -1105,7 +1110,7 @@ fn evaluate(
                 detail: "Isla solver returned unknown for the XDP entry".into(),
                 condition: OutputRelation::identity(&input),
             });
-            return Ok(forest);
+            return Ok(forest.with_targets(graph));
         }
         SmtResult::Sat => {}
     }
@@ -1127,7 +1132,7 @@ fn evaluate(
             item.apply_source(queue, graph, &mut forest, &mut histories, &mut evaluator)
         }
     })?;
-    Ok(forest)
+    Ok(forest.with_targets(graph))
 }
 
 fn identify_edge(

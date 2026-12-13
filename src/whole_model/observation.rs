@@ -1,6 +1,8 @@
 //! Observation trees are indices into the producing forest. The order of
 //! leaves and alternatives is immaterial. Execution order lives on the
 //! original predecessor edges, never on a position in this index.
+mod frontier;
+pub(crate) use frontier::Targets;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -38,7 +40,9 @@ pub struct ObservationTree<R: Reference> {
     /// Actual predecessor instances, including alternatives on the same history.
     pub instances: BTreeSet<usize>,
     pub leaves: Vec<Leaf<R>>,
-    /// Conservatively retain the producing forest's whole unresolved frontier.
+    /// Forest-local unresolved references. For a tree with no confirmed
+    /// leaves these are the prefixes that could still reach this role.
+    /// Confirmed trees conservatively retain the entire frontier.
     pub pending: Vec<usize>,
 }
 
@@ -116,13 +120,30 @@ pub(crate) fn index<K: Ord + Copy, R: Reference>(
 /// for every canonical occurrence, including omissions of an entire tree.
 pub(crate) fn validate<R: Reference>(
     trees: &BTreeMap<ObservationKey, ObservationTree<R>>,
+    owner: Option<R::Forest>,
     pending: &BTreeSet<usize>,
+    targets: &Targets,
     locate: impl Fn(R) -> Option<(ObservationKey, usize)>,
     predecessor: impl Fn(usize) -> (usize, Option<usize>),
 ) -> Result<(), String> {
+    if targets.sites.keys().any(|k| !trees.contains_key(k)) {
+        return Err("missing target behind an unresolved prefix".into());
+    }
     let mut seen = BTreeSet::new();
     for (&site, tree) in trees {
-        if tree.leaves.is_empty() || !covers(&tree.pending, pending) {
+        if tree.scope.is_none() || tree.scope != owner {
+            return Err(format!("tree belongs to another forest at {site:?}"));
+        }
+        let required = if tree.leaves.is_empty() {
+            targets
+                .sites
+                .get(&site)
+                .filter(|ids| !ids.is_empty() && ids.is_subset(pending))
+                .ok_or_else(|| format!("empty tree lacks a pending prefix at {site:?}"))?
+        } else {
+            pending
+        };
+        if !covers(&tree.pending, required) {
             return Err(format!("incomplete index for {site:?}"));
         }
         let mut histories = BTreeSet::new();

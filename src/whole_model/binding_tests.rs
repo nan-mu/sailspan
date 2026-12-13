@@ -248,15 +248,34 @@ mod relocation {
         assert_eq!(words(&pointer), words(&scalar));
         let loaded = analyze_xdp(&pointer, &limits, None).unwrap();
         assert!(loaded.pending.is_empty() && loaded.faults.is_empty());
-        assert!(loaded.trees.keys().any(|k| k.kind == "rodata_read"));
-        assert!(loaded.trees.keys().any(|k| k.kind == "finish"));
+        use crate::whole_model::inference::Expression as E;
+        use isla_lib::{
+            primop_util::smt_value,
+            smt::{SmtResult, smtlib::bits64},
+            source_loc::SourceLoc,
+        };
         let refused = analyze_xdp(&scalar, &limits, None).unwrap();
-        assert!(
-            !refused
+        for (kind, field, width) in [("rodata_read", "value", 8), ("finish", "action", 64)] {
+            let tree = loaded.forest.query(kind);
+            assert_eq!(tree.references().count(), 1);
+            let event = loaded
+                .forest
+                .occurrence(tree.references().next().unwrap())
+                .unwrap();
+            let value = smt_value(&event.event.fields[field], SourceLoc::unknown()).unwrap();
+            let guard = &event.relation.global;
+            assert_eq!(guard.check(&E::Bool(true)).unwrap(), SmtResult::Sat);
+            let wrong = E::Not(E::Eq(value.into(), bits64(2, width).into()).into());
+            assert_eq!(guard.check(&wrong).unwrap(), SmtResult::Unsat);
+            assert_eq!(refused.forest.query(kind).references().count(), 0);
+            let rows = refused
                 .trees
-                .keys()
-                .any(|k| matches!(k.kind, "rodata_read" | "finish"))
-        );
+                .iter()
+                .filter(|(s, _)| s.kind == kind)
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].1.leaves.is_empty() && rows[0].1.pending == refused.pending);
+        }
         assert!(
             refused
                 .forest

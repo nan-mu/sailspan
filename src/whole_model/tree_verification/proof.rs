@@ -310,7 +310,9 @@ impl ProofIndex {
             not(entry.guard.clone()),
             "entry does not cover the legal input contract",
         )?;
+        let mut excluded_stops = false;
         for (prefix, reason) in index.stops() {
+            excluded_stops = true;
             let stop = scope.import(engine, prefix)?;
             engine.exclude(stop.guard, &reason)?;
         }
@@ -415,6 +417,11 @@ impl ProofIndex {
                 }
             }
             if word.is_empty() {
+                if excluded_stops && !index.pending(tree).is_empty() {
+                    // This row was justified only by the producing forest's
+                    // wider domain. Its pending guards were all excluded.
+                    continue;
+                }
                 return Err(format!("empty tree at {site:?}"));
             }
             trees.push(Tree { site, word });

@@ -48,6 +48,14 @@ pub trait ObservationIndex {
     }
     /// Include terminal faults and all pending prefixes.
     fn stops(&self) -> impl Iterator<Item = (&Self::Scope, String)>;
+    /// Pending references in the same namespace as the producing forest.
+    fn pending<'a>(&self, _tree: &'a Self::Tree) -> &'a [usize] {
+        &[]
+    }
+    /// Subset whose structural continuations cannot be bounded by the graph.
+    fn unclassified(&self) -> &[usize] {
+        &[]
+    }
     fn trees(&self) -> impl Iterator<Item = (ObservationKey, &Self::Tree)>;
     fn leaves<'a>(&'a self, tree: &'a Self::Tree) -> impl Iterator<Item = &'a [Self::Ref]>;
     /// Every canonical observation exactly once, independently of the index.
@@ -137,7 +145,9 @@ impl ObservationIndex for Inference {
         }
         observation::validate(
             &self.trees,
+            forest.scope,
             &pending,
+            &forest.targets,
             |r| {
                 let o = forest.occurrence(r)?;
                 (o.reference == r).then_some((o.observation_key(), r.instance))
@@ -165,10 +175,11 @@ impl ObservationIndex for Inference {
         self.forest
             .pending
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(id, p)| {
                 (
                     p.condition.global.as_ref(),
-                    format!("pending at {:#x}: {}", p.location, p.detail),
+                    format!("pending at {:#x} (ref {id}): {}", p.location, p.detail),
                 )
             })
             .chain(self.forest.instances.iter().filter_map(|node| {
@@ -180,6 +191,12 @@ impl ObservationIndex for Inference {
             }))
     }
 
+    fn pending<'a>(&self, tree: &'a Self::Tree) -> &'a [usize] {
+        &tree.pending
+    }
+    fn unclassified(&self) -> &[usize] {
+        &self.forest.targets.unclassified
+    }
     fn trees(&self) -> impl Iterator<Item = (ObservationKey, &ObservationTree)> {
         self.trees.iter().map(|(&site, t)| (site, t))
     }

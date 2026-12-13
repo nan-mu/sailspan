@@ -249,3 +249,59 @@ pub(super) fn analyze_linked(
         evaluate(graph, program, execution)
     })
 }
+
+impl Forest {
+    /// A pending location is a file offset, while the linked graph and
+    /// the eBPF observation keys use section-relative instruction PCs.
+    pub(super) fn with_targets(mut self, graph: &SourceGraph) -> Self {
+        if self.pending.is_empty() {
+            return self;
+        }
+        let program = &self.program;
+        let steps = program
+            .sources
+            .values()
+            .flat_map(|s| &s.factors)
+            .chain(program.migrations.values());
+        let positions: BTreeMap<_, _> = steps
+            .clone()
+            .map(|s| (s.instruction.file_offset, s.instruction.pc))
+            .collect();
+        self.targets = observation::Targets::collect(
+            self.pending.iter().enumerate().map(|(id, p)| {
+                let start = match p.edge {
+                    Some(e) => e.target,
+                    None => positions.get(&p.location).copied(),
+                };
+                (id, start)
+            }),
+            graph
+                .sources
+                .values()
+                .map(|s| (s.ir.iter().map(|i| i.pc), s.exits.as_slice())),
+            graph
+                .migrations
+                .iter()
+                .map(|(&pc, m)| (pc, m.edges.as_slice())),
+            program
+                .sources
+                .values()
+                .flat_map(|s| s.observation_candidates())
+                .map(|c| {
+                    let pc = c.choice.pc;
+                    (
+                        pc,
+                        ObservationKey {
+                            pc,
+                            ordinal: c.observation.ordinal,
+                            kind: c.observation.kind,
+                        },
+                    )
+                }),
+            steps
+                .filter(|s| s.relation.is_none())
+                .map(|s| s.instruction.pc),
+        );
+        self
+    }
+}

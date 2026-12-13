@@ -141,11 +141,11 @@ pub fn summary(index: &impl ObservationIndex) -> Result<Value> {
             let (leaves, cases) = index
                 .leaves(t)
                 .fold((0, 0), |(l, c), leaf| (l + 1, c + leaf.len()));
-            json!({"site":site,"leaves":leaves,"cases":cases})
+            json!({"site":site,"leaves":leaves,"cases":cases,"pending":index.pending(t)})
         })
         .collect();
     let stops: Vec<_> = index.stops().map(|(_, detail)| detail).collect();
-    Ok(json!({"trees":trees,"stops":stops}))
+    Ok(json!({"trees":trees,"stops":stops,"unclassified":index.unclassified()}))
 }
 
 fn execute(job: Job, dir: &Path, paired: bool, claims: Option<&[Assignment]>) -> Result<Value> {

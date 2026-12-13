@@ -137,3 +137,30 @@ fn split_private_storage_and_split_shared_reads_have_different_contracts() {
             .any(|w| w["left"][0]["fields"]["width"] == 8 && w["right"][0]["fields"]["width"] == 4)
     );
 }
+
+#[test]
+fn incomplete_analysis_distinguishes_a_future_return_from_an_observed_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut manifest = pair(dir, "r0 = 2\nexit", "li a0, 2\nret");
+    manifest["max_steps"] = json!(1);
+    let compared = check(dir, &manifest, "Unknown");
+    for side in ["left", "right"] {
+        let result = &compared["result"][side];
+        assert_eq!(result["counts"]["complete"], false);
+        assert_eq!(result["percentages"], Value::Null);
+        let infer = json!({"packet_length":1, "left":manifest[side], "max_steps":1});
+        let single = report(run(dir, "infer", &infer, None));
+        for index in [&single["result"], result] {
+            let row = index["trees"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["site"]["kind"] == "finish")
+                .expect("report the target even before the return executes");
+            assert_eq!(row["cases"], 0);
+            assert_eq!(row["leaves"], 0);
+            assert_eq!(row["pending"].as_array().unwrap().len(), 1);
+        }
+    }
+}

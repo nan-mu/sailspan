@@ -53,10 +53,19 @@ fn one_straight_path_can_retire_multiple_native_instructions() {
                 .map(|p| &p.detail)
                 .collect::<Vec<_>>()
         );
-        assert_eq!(
-            verify(&left, &right, &InputContract::fixed_length(1)).verdict,
-            if blocked { Unknown } else { Equivalent }
-        );
+        let report = verify(&left, &right, &InputContract::fixed_length(1));
+        assert_eq!(report.verdict, if blocked { Unknown } else { Equivalent });
+        for (side, pc) in [(&report.left, 8), (&report.right, 4)] {
+            let row = side
+                .trees
+                .iter()
+                .find(|r| r.site.kind == "finish" && r.site.pc == pc)
+                .expect("a return behind the unresolved prefix still has a directory entry");
+            assert_eq!(row.cases == 0, blocked);
+            assert_eq!(row.leaves == 0, blocked);
+            assert_eq!(side.counts.complete, !blocked);
+            assert_eq!(side.percentages.is_none(), blocked);
+        }
     }
 }
 
@@ -106,6 +115,12 @@ fn inspect_fork<P: ObservationIndex>(inference: &P, limited: bool) {
             _ => (),
         }
     }
+    let returns = inference
+        .trees()
+        .filter(|(site, _)| site.kind == "finish")
+        .collect::<Vec<_>>();
+    assert_eq!(returns.len(), 1, "same return site after a fork");
+    assert_eq!(inference.leaves(returns[0].1).next().is_none(), limited);
     assert_eq!(writes, [1; 256]);
     assert_eq!(stopped, [limited as usize; 256]);
     assert_eq!(finishes, [(!limited) as usize; 256]);
@@ -229,9 +244,104 @@ fn a_refused_fork_does_not_revoke_an_admitted_sibling() {
         if max_paths == 2 {
             sibling_coverage(&left);
             sibling_coverage(&right);
+            // The even branch alone needs more paths. A second, narrower
+            // verification can prove its unresolved guards unreachable.
+            let mut subset = InputContract::fixed_length(1);
+            subset.fixed_inputs.insert("packet_0".into(), 1);
+            let selected = verify(&left, &right, &subset);
+            assert_eq!(selected.verdict, Equivalent, "{:?}", selected.obligations);
+            for side in [&selected.left, &selected.right] {
+                assert_eq!(side.counts.total, 4);
+                assert!(side.counts.complete);
+                assert!(
+                    side.trees
+                        .iter()
+                        .all(|r| r.cases > 0 && r.pending.is_empty())
+                );
+            }
+            subset.fixed_inputs.insert("packet_0".into(), 0);
+            let stopped = verify(&left, &right, &subset);
+            assert_eq!(stopped.verdict, Unknown);
+            for side in [&stopped.left, &stopped.right] {
+                assert!(!side.counts.complete);
+                assert_eq!(
+                    side.trees
+                        .iter()
+                        .filter(|row| row.site.kind == "finish" && row.leaves == 0)
+                        .count(),
+                    1
+                );
+            }
         }
         let expected = if max_paths == 2 { Unknown } else { Equivalent };
         let report = verify(&left, &right, &InputContract::fixed_length(1));
         assert_eq!(report.verdict, expected, "{:?}", report.obligations);
     }
+}
+
+#[test]
+fn closed_directions_filter_targets_without_manufacturing_occurrences() {
+    let program = xdp("goto target\nr0 = 1\nexit\ntarget:\nr0 = 2\nexit");
+    let limits = Limits {
+        packet_capacity: 1,
+        max_steps: 0,
+        ..Limits::default()
+    };
+    let mut result = analyze_xdp(&program, &limits, None).unwrap();
+    result.validate().unwrap();
+    let targets = result
+        .trees
+        .keys()
+        .map(|site| (site.pc, site.kind))
+        .collect::<Vec<_>>();
+    assert_eq!(targets, [(32, "finish")]);
+    let site = *result.trees.keys().next().unwrap();
+    let tree = &result.trees[&site];
+    assert!(tree.leaves.is_empty() && tree.instances.is_empty() && tree.arrivals.is_empty());
+    assert_eq!(tree.pending, result.pending);
+    assert_eq!(result.references().count(), 0);
+    assert_eq!(result.forest.input_trees(), result.trees);
+    let mut original = result.trees.remove(&site).unwrap();
+    assert!(result.validate().is_err(), "losing the only target");
+    let mut another = analyze_xdp(&program, &limits, None).unwrap();
+    result
+        .trees
+        .insert(site, another.trees.remove(&site).unwrap());
+    assert!(
+        result.validate().is_err(),
+        "same pending number from another forest"
+    );
+    original.pending.clear();
+    result.trees.insert(site, original);
+    assert!(result.validate().is_err(), "unjustified empty tree");
+}
+
+#[test]
+fn an_open_transfer_retains_possible_targets_and_its_unclassified_remainder() {
+    let machine = assemble(".option rvc\njr t1\nli a0, 2\nret");
+    let pins = BTreeMap::from([("packet_length".into(), 1)]);
+    let limits = Limits {
+        packet_capacity: 1,
+        max_steps: 0,
+        ..Limits::default()
+    };
+    let mut f = rv32::infer(&machine, None, &rv(), &limits, &pins).unwrap();
+    f.validate().unwrap();
+    assert_eq!(f.unclassified(), f.forest.pending);
+    let site = *f
+        .trees
+        .keys()
+        .find(|k| k.kind == "finish" && k.pc == 4)
+        .unwrap();
+    let tree = &f.trees[&site];
+    assert_eq!(*tree, f.forest.query(site.pc, site.ordinal, site.kind));
+    assert_eq!(tree.pending, f.forest.pending);
+    assert!(tree.leaves.is_empty());
+    assert_eq!(f.references().count(), 0);
+    let mut other = rv32::infer(&machine, None, &rv(), &limits, &pins).unwrap();
+    f.trees.insert(site, other.trees.remove(&site).unwrap());
+    assert!(
+        f.validate().is_err(),
+        "a pending migration belongs to its own forest"
+    );
 }

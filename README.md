@@ -107,6 +107,15 @@ static role. The shared tree constructor groups cases on the original control
 history and retains all predecessor instances. The verifier reads only the
 completed indices, Isla definitions and native values.
 
+An empty tree with pending references is a possible future observation.
+It contributes no confirmed leaf, guard or payload. Starting at each cutoff,
+inference follows instruction positions through structural successors. A
+missing rule or open destination retains all known roles and records the
+local prefix ID in `unclassified`. Such an upper bound can include
+unreachable roles. A verifier may drop pending-only rows only after ruling
+out all unresolved guards in the common domain. Reachable cutoffs keep
+the result and its denominator uncertified.
+
 ## Interpret a report
 
 A tree identifies one static observation position in its own program.

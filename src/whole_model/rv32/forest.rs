@@ -33,7 +33,8 @@ pub struct Inference {
     pub layout_sha256: Option<String>,
     pub graph: SourceGraph,
     pub forest: Forest,
-    /// One tree for each observed (file offset, static ordinal, kind).
+    /// Static roles at file offsets, including empty trees reachable
+    /// structurally from unresolved prefixes.
     pub trees: BTreeMap<ObservationKey, ObservationTree>,
 }
 
@@ -47,6 +48,7 @@ pub struct Forest {
     /// Confirmed returns and faults, separate from unresolved results.
     pub ends: Vec<MigrationId>,
     pub pending: Vec<MigrationId>,
+    targets: observation::Targets,
 }
 
 #[derive(Debug)]
@@ -195,11 +197,15 @@ impl Forest {
         };
         self.collect_trees(|key| key == site)
             .remove(&site)
-            .unwrap_or_else(|| ObservationTree::empty(Some(self.entry.forest), &self.pending))
+            .unwrap_or_else(|| {
+                self.targets
+                    .empty_at(Some(self.entry.forest), site, &self.pending)
+            })
     }
 
     pub fn trees(&self) -> BTreeMap<ObservationKey, ObservationTree> {
-        self.collect_trees(|_| true)
+        self.targets
+            .include(Some(self.entry.forest), self.collect_trees(|_| true))
     }
 
     fn tree_predecessor(&self, id: ArrivalId) -> (ArrivalId, Option<ArrivalId>) {
@@ -289,6 +295,7 @@ fn expand<'ir>(
         occurrences: vec![],
         ends: vec![],
         pending: vec![],
+        targets: observation::Targets::default(),
     };
     let root = (0, frame, engine.limits.max_steps, None);
     forward::explore(
@@ -398,6 +405,30 @@ fn expand<'ir>(
             Ok(())
         },
     )?;
+    // Runtime addresses determine control. Roles keep file offsets,
+    // including when their fetch encodings overlap.
+    forest.targets = observation::Targets::collect(
+        forest.pending.iter().map(|&id| {
+            let start = match &forest.migrations[id].exit {
+                Exit::Stop(Outcome::Unresolved { pc, .. }) => Some(*pc),
+                _ => None,
+            };
+            (id, start)
+        }),
+        graph
+            .sources
+            .values()
+            .map(|s| (s.instructions.iter().copied(), s.exits.as_slice())),
+        graph
+            .migrations
+            .iter()
+            .map(|(&pc, edges)| (pc, edges.as_slice())),
+        graph
+            .candidates
+            .iter()
+            .flat_map(|(&pc, sites)| sites.iter().map(move |&s| (pc, s))),
+        graph.unresolved.keys().copied(),
+    );
     Ok((graph, forest))
 }
 

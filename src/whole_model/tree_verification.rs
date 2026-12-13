@@ -88,6 +88,10 @@ pub struct TreeResult {
     pub family: &'static str,
     pub leaves: usize,
     pub cases: usize,
+    /// Forest-local prefixes still relevant to this row. Zero leaves and
+    /// nonempty pending denote a possible observation only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<usize>,
     /// None retains all peers of the same kind, including unreachable sites.
     pub first_location: Option<FirstLocation>,
     /// Same-kind peers omitted from candidates by incompatible proved coordinates.
@@ -132,6 +136,9 @@ pub struct Percentages {
 
 #[derive(Debug, Serialize)]
 pub struct Directory {
+    /// Pending references whose remaining static roles are not bounded.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unclassified: Vec<usize>,
     pub counts: Counts,
     pub percentages: Option<Percentages>,
     /// Index of the first failed static site in this directory's order.

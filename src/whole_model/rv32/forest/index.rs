@@ -166,7 +166,9 @@ impl ObservationIndex for Inference {
         let pending = f.pending.iter().copied().collect();
         observation::validate(
             &self.trees,
+            Some(f.entry.forest),
             &pending,
+            &f.targets,
             |r| f.occurrence(r).map(|o| (o.observation_key(), o.arrival)),
             |id| f.tree_predecessor(id),
         )
@@ -181,18 +183,28 @@ impl ObservationIndex for Inference {
         Some((self.binding.packet_base, self.binding.ctx_base))
     }
     fn stops(&self) -> impl Iterator<Item = (&NativeScope, String)> {
-        self.forest.migrations.iter().filter_map(|m| {
-            let reason = match &m.exit {
-                Exit::Stop(Outcome::Fault) => {
-                    format!("fault at {:#x}", self.forest.arrivals[m.from].pc)
-                }
-                Exit::Stop(Outcome::Unresolved { pc, reason }) => {
-                    format!("pending at {pc:#x}: {reason}")
-                }
-                _ => return None,
-            };
-            Some((&m.output, reason))
-        })
+        self.forest
+            .migrations
+            .iter()
+            .enumerate()
+            .filter_map(|(id, m)| {
+                let reason = match &m.exit {
+                    Exit::Stop(Outcome::Fault) => {
+                        format!("fault at {:#x}", self.forest.arrivals[m.from].pc)
+                    }
+                    Exit::Stop(Outcome::Unresolved { pc, reason }) => {
+                        format!("pending at {pc:#x} (ref {id}): {reason}")
+                    }
+                    _ => return None,
+                };
+                Some((&m.output, reason))
+            })
+    }
+    fn pending<'a>(&self, tree: &'a Self::Tree) -> &'a [usize] {
+        &tree.pending
+    }
+    fn unclassified(&self) -> &[usize] {
+        &self.forest.targets.unclassified
     }
     fn trees(&self) -> impl Iterator<Item = (ObservationKey, &ObservationTree)> {
         self.trees.iter().map(|(&site, t)| (site, t))

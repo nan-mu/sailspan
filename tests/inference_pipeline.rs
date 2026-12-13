@@ -236,11 +236,23 @@ fn check_stops() {
         assert_eq!(result.pending.len(), 1);
         let pending = &result.forest.pending[result.pending[0]];
         assert!(pending.detail.contains("step budget"));
+        let finish = &result.trees[&key(3, 0, "finish")];
+        assert!(finish.leaves.is_empty() && finish.instances.is_empty());
+        assert_eq!(finish.pending, result.pending);
+        let confirmed = result
+            .trees
+            .values()
+            .filter(|tree| !tree.leaves.is_empty())
+            .count();
         if max_steps == 0 {
-            assert!(result.trees.is_empty() && result.faults.is_empty());
+            assert!(result.faults.is_empty());
+            assert_eq!(confirmed, 0);
+            for site in [key(0, 0, "context_read"), key(1, 0, "packet_read")] {
+                assert_eq!(result.trees[&site].pending, result.pending);
+            }
             continue;
         }
-        assert_eq!(result.trees.len(), 2);
+        assert_eq!(confirmed, 2);
         assert!(
             result
                 .trees

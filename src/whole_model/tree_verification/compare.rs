@@ -21,20 +21,27 @@ impl Counts {
 }
 
 impl Directory {
-    fn build(rows: impl Iterator<Item = (Site, usize, usize)>) -> Self {
-        let mut trees: Vec<_> = rows
-            .map(|(site, leaves, cases)| TreeResult {
-                site,
-                family: family(site.kind),
-                leaves,
-                cases,
-                first_location: None,
-                excluded_by_location: 0,
-                candidates: vec![],
-                counterpart: None,
-                verdict: Unknown,
-                reason: String::new(),
-                witnesses: vec![],
+    pub(super) fn new(index: &impl ObservationIndex) -> Self {
+        let mut trees: Vec<_> = index
+            .trees()
+            .map(|(site, tree)| {
+                let (leaves, cases) = index
+                    .leaves(tree)
+                    .fold((0, 0), |(n, m), leaf| (n + 1, m + leaf.len()));
+                TreeResult {
+                    site,
+                    pending: index.pending(tree).to_vec(),
+                    family: family(site.kind),
+                    leaves,
+                    cases,
+                    first_location: None,
+                    excluded_by_location: 0,
+                    candidates: vec![],
+                    counterpart: None,
+                    verdict: Unknown,
+                    reason: String::new(),
+                    witnesses: vec![],
+                }
             })
             .collect();
         // Match rows back to the local proof by site, independently of the
@@ -49,6 +56,7 @@ impl Directory {
             unknown: total,
         };
         Self {
+            unclassified: index.unclassified().to_vec(),
             trees,
             percentages: counts.percentages(),
             first_difference: None,
@@ -56,13 +64,16 @@ impl Directory {
         }
     }
 
-    pub(super) fn new(index: &impl ObservationIndex) -> Self {
-        Self::build(index.trees().map(|(site, tree)| {
-            let (leaves, cases) = index
-                .leaves(tree)
-                .fold((0, 0), |(n, m), leaf| (n + 1, m + leaf.len()));
-            (site, leaves, cases)
-        }))
+    // Called only after the proof has excluded every pending guard in
+    // the common domain. Never pair rows justified solely by such guards.
+    fn discharge_frontier(&mut self) {
+        self.trees.retain(|row| row.leaves != 0);
+        for row in &mut self.trees {
+            row.pending.clear();
+        }
+        self.unclassified.clear();
+        self.counts.total = self.trees.len();
+        self.counts.unknown = self.trees.len();
     }
 
     fn recount(&mut self) {
@@ -576,6 +587,8 @@ pub(super) fn compare(
     right: &ProofIndex,
     report: &mut Report,
 ) -> Result<(), String> {
+    report.left.discharge_frontier();
+    report.right.discharge_frontier();
     let left_index = Index::build(engine, left, &mut report.left)?;
     let right_index = Index::build(engine, right, &mut report.right)?;
     let mut check = Check {
