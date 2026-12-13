@@ -3,15 +3,15 @@ use isla_lib::{
     bitvector::b129::B129,
     error::ExecError,
     executor::LocalFrame,
-    ir::{Def, Instr, Name, Ty, Val},
+    ir::{Def, Exp as Expr, Instr, Loc, Name, Ty, Val},
     primop_util::{smt_i128, smt_value},
     smt::{
-        Solver, Sym,
+        Event, Solver, Sym,
         smtlib::{Exp, bits64},
     },
     source_loc::SourceLoc,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::storage;
 
@@ -19,6 +19,7 @@ pub(super) fn install(
     defs: &mut [Def<Name, B129>],
     formal_storage: bool,
     storage_consumers: &[Name],
+    marker: Name,
 ) {
     let mut storage_update = HashSet::new();
     let access: HashSet<Name> = defs
@@ -42,34 +43,121 @@ pub(super) fn install(
             _ => None,
         })
         .collect();
+    let roots: HashSet<_> = defs
+        .iter()
+        .filter_map(|d| match d {
+            Def::Register(id, Ty::Vector(_) | Ty::FixedVector(..), _) => Some(*id),
+            _ => None,
+        })
+        .collect();
     for def in defs {
         let storage = matches!(def, Def::Fn(name, ..) if storage_consumers.contains(name));
         let (Def::Fn(_, _, instrs) | Def::Let(_, instrs) | Def::Register(_, _, instrs)) = def
         else {
             continue;
         };
-        for instr in instrs {
-            if let Instr::Call(dst, _, id, args, loc) = instr {
-                if access.contains(id)
-                    && let [vec, index] = args.as_slice()
-                {
-                    let op = match (storage, formal_storage) {
-                        (true, true) => formal_lookup,
-                        (true, false) => storage::read,
-                        _ => lookup,
-                    };
-                    *instr = Instr::PrimopBinary(dst.clone(), op, vec.clone(), index.clone(), *loc);
-                } else if storage && storage_update.contains(id) {
-                    let op = if formal_storage {
-                        formal_update
-                    } else {
-                        storage::write
-                    };
-                    *instr = Instr::PrimopVariadic(dst.clone(), op, args.clone(), *loc);
+        // Jib often copies a vector to a temporary before evaluating the
+        // index expression. Follow only actual copies in a basic block.
+        // An ambiguous vector expression has no claimed root register.
+        let joins: HashSet<_> = instrs
+            .iter()
+            .filter_map(|i| match i {
+                Instr::Jump(_, to, _) | Instr::Goto(to) => Some(*to),
+                _ => None,
+            })
+            .collect();
+        let mut from = HashMap::<Name, Name>::new();
+        for (at, instr) in instrs.iter_mut().enumerate() {
+            if joins.contains(&at) {
+                from.clear();
+            }
+            let root = |e: &Expr<Name>| match e {
+                Expr::Id(v) if roots.contains(v) => Some(*v),
+                Expr::Id(v) => from.get(v).copied(),
+                _ => None,
+            };
+            let (dst, alias) = match &*instr {
+                Instr::Decl(id, ..) | Instr::Monomorphize(id, ..) => (*id, None),
+                Instr::Init(id, _, e, _) => (*id, root(e)),
+                Instr::Copy(Loc::Id(id), e, _) => (*id, root(e)),
+                Instr::Call(dst, _, id, args, loc) => {
+                    let result = dst.id();
+                    if (access.contains(id) && args.len() == 2)
+                        || (storage_update.contains(id) && args.len() == 3)
+                    {
+                        let source = root(&args[0]).map(Expr::Ref).unwrap_or(Expr::Unit);
+                        let mut measured = args.clone();
+                        measured.extend([Expr::Ref(marker), Expr::Ref(*id), source]);
+                        let op = match (storage, formal_storage) {
+                            (true, true) => indexed::<true, true>,
+                            (true, false) => indexed::<true, false>,
+                            (false, _) => indexed::<false, false>,
+                        };
+                        *instr = Instr::PrimopVariadic(dst.clone(), op, measured, *loc);
+                    }
+                    (result, None)
                 }
+                Instr::Copy(dst, ..)
+                | Instr::PrimopReset(dst, ..)
+                | Instr::PrimopUnary(dst, ..)
+                | Instr::PrimopBinary(dst, ..)
+                | Instr::PrimopVariadic(dst, ..) => (dst.id(), None),
+                _ => {
+                    from.clear();
+                    continue;
+                }
+            };
+            from.remove(&dst);
+            if let Some(src) = alias {
+                from.insert(dst, src);
             }
         }
     }
+}
+
+// Keep the original operation, its evaluated index and the actual item on
+// the Isla trace. An update is a computation, not a register commit.
+fn indexed<const STORAGE: bool, const FORMAL: bool>(
+    mut args: Vec<Val<B129>>,
+    solver: &mut Solver<B129>,
+    frame: &mut LocalFrame<B129>,
+    loc: SourceLoc,
+) -> Result<Val<B129>, ExecError> {
+    let (Some(source), Some(prim), Some(Val::Ref(marker))) = (args.pop(), args.pop(), args.pop())
+    else {
+        return Err(ExecError::Type(
+            "invalid vector access instrumentation".into(),
+            loc,
+        ));
+    };
+    let index = args[1].clone();
+    let update = args.get(2).cloned();
+    let result = if update.is_some() {
+        if FORMAL {
+            formal_update(args, solver, frame, loc)
+        } else if STORAGE {
+            storage::write(args, solver, frame, loc)
+        } else {
+            isla_lib::primop::vector_update(args, solver, frame, loc)
+        }
+    } else {
+        let mut iter = args.into_iter();
+        let read = if FORMAL {
+            formal_lookup
+        } else if STORAGE {
+            storage::read
+        } else {
+            lookup
+        };
+        read(iter.next().unwrap(), iter.next().unwrap(), solver, loc)
+    }?;
+    solver.add_event(Event::Abstract {
+        name: marker,
+        primitive: true,
+        args: vec![prim, source, index, Val::Bool(update.is_some())],
+        return_value: update.unwrap_or_else(|| result.clone()),
+    });
+    Ok(result)
 }
 
 fn formal_index(index: &Val<B129>, loc: SourceLoc) -> Result<Box<Exp<Sym>>, ExecError> {

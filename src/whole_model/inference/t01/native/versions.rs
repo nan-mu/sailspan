@@ -510,13 +510,15 @@ pub(super) fn check(forest: &Forest, slots: &Slots) {
         } else {
             None
         };
+        let mut parent = None;
         let expected = rows
             .iter()
             .zip(&src.factors)
             .map(|(row, step)| {
                 let case = &step.relation.as_ref().unwrap().cases[&row.tag];
-                let mut matches =
-                    retired(case).filter(|(_, e)| row.slot != 26 || e.candidates[2].hit == hit);
+                let mut matches = retired(case).filter(|(_, e)| {
+                    e.origin.parent == parent && (row.slot != 26 || e.candidates[2].hit == hit)
+                });
                 let (exit, _) = matches
                     .next()
                     .unwrap_or_else(|| panic!("#94 {label} {row:?} no matching exit"));
@@ -524,11 +526,13 @@ pub(super) fn check(forest: &Forest, slots: &Slots) {
                     matches.next().is_none(),
                     "#94 {label} {row:?} ambiguous exit"
                 );
-                FactorChoice {
+                let choice = FactorChoice {
                     pc: pc(row.slot),
                     case: row.tag,
                     exit,
-                }
+                };
+                parent = Some(choice);
+                choice
             })
             .collect::<Vec<_>>();
         assert_eq!(

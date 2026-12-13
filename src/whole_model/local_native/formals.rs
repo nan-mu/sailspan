@@ -11,11 +11,11 @@ pub(in crate::whole_model) struct Formals<'ir> {
 }
 
 impl<'ir> Formals<'ir> {
-    pub(super) fn for_object(
+    pub(in crate::whole_model) fn for_tags(
         shared: &State<'ir>,
         template: &Frame<'ir>,
-        tag: u64,
-        selector: Option<ebpf::AccessRule>,
+        tags: &[u64],
+        lookup: bool,
     ) -> Result<Self, String> {
         let ctx = smt::Context::new(smt::Config::new());
         let mut solver = Solver::new(&ctx);
@@ -49,11 +49,11 @@ impl<'ir> Formals<'ir> {
             .regs_mut()
             .assign(gprs, Value::Vector(formal_gprs), shared);
         frame.regs_mut().assign(dirty, formal_dirty, shared);
-        frame
-            .regs_mut()
-            .assign(name(shared, "xdp_ebpf_object")?, bv(tag, 8), shared);
-        let mut arrays: Vec<_> = crate::model::memory::xdp_array(tag)?.into_iter().collect();
-        if tag == 3 {
+        let mut arrays = vec![];
+        for &t in tags {
+            arrays.extend(crate::model::memory::xdp_array(t)?);
+        }
+        if tags.contains(&3) {
             arrays.push(("xdp_stack_initialized", 1));
         }
         for (register, width) in arrays {
@@ -63,7 +63,7 @@ impl<'ir> Formals<'ir> {
                 .regs_mut()
                 .assign(register, declare(register, None, width, ty), shared);
         }
-        if selector.is_some_and(|rule| rule.direction == Direction::LookupKey)
+        if lookup
             && reg(template, name(shared, "xdp_map_is_array")?) == Some(&Value::Bool(false))
             && let Some(size) = reg(template, name(shared, "xdp_map_entries")?).and_then(as_u64)
             && size != 0
@@ -89,25 +89,12 @@ impl<'ir> Formals<'ir> {
                     .assign(register, Value::Vector(formal), shared);
             }
         }
-        let scalars: &[(&str, u32)] = match tag {
-            1 => &[("xdp_len", 64)],
-            5 => &[("xdp_ebpf_map_pointer", 64)],
-            _ => &[],
-        };
-        for &(register, width) in scalars {
-            let register = name(shared, register)?;
-            frame.regs_mut().assign(
-                register,
-                declare(register, None, width, Ty::BitVec(width)),
-                shared,
-            );
+        if tags.contains(&1) {
+            let len = name(shared, "xdp_len")?;
+            frame
+                .regs_mut()
+                .assign(len, declare(len, None, 64, Ty::BitVec(64)), shared);
         }
-        // The pointer is an input to Sail's bounds check. The business
-        // key is a projection operand bound from that same lookup.
-        if tag == 5 {
-            declare(name(shared, ebpf::LOOKUP_KEY)?, None, 32, Ty::BitVec(32));
-        }
-        crate::model::memory::install_xdp(shared, &mut frame, tag)?;
         let start = smt::checkpoint(&mut solver);
         Ok(Self {
             frame,

@@ -109,6 +109,17 @@ pub(crate) fn collect_model<'a, T>(
         .get(&f)
         .ok_or_else(|| format!("missing {function} body"))?;
     let call = frame.new_call(f, params, ty, Some(arguments), body);
+    Ok(collect_call(shared, &call, task_state, cp, collect))
+}
+
+/// One executor task for one caller-provided block, including all its forks.
+pub(crate) fn collect_call<'a, T>(
+    shared: &State<'a>,
+    call: &Frame<'a>,
+    task_state: &TaskState<B129>,
+    cp: Checkpoint<B129>,
+    collect: impl FnMut(ModelExit<'a>, &mut Solver<B129>) -> T,
+) -> Vec<T> {
     let task = call.task_with_checkpoint(TaskId::fresh(), task_state, cp);
     let results = RefCell::new((Vec::new(), collect));
     executor::start_single(
@@ -127,5 +138,5 @@ pub(crate) fn collect_model<'a, T>(
             results.push(collect(outcome, &mut solver));
         },
     );
-    Ok(results.into_inner().0)
+    results.into_inner().0
 }

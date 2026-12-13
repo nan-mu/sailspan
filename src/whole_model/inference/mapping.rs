@@ -66,8 +66,18 @@ fn project_respects_the_last_executed_instruction() {
         let exit = mov
             .exits
             .iter()
-            .position(|e| e.disposition == Some(0))
-            .unwrap();
+            .position(|e| e.disposition == Some(0) && e.origin.parent == Some(first));
+        assert_eq!(
+            exit.is_some(),
+            disposition == 0,
+            "{label} continued past a stop"
+        );
+        let exit = exit.unwrap_or_else(|| {
+            mov.exits
+                .iter()
+                .position(|e| e.disposition == Some(0))
+                .unwrap()
+        });
         let next = FactorChoice {
             pc: 8,
             case: 0,
@@ -511,13 +521,26 @@ fn free_inputs_and_values_on_every_normal_alu_branch() {
             single(SignExtend(56, Extract(7, 0, Var(r6).into()).into())),
         ),
     ];
-    let words: Vec<_> = rows.iter().map(|r| r.1).chain([0x70bf, 0x95]).collect();
-    let f = run(&words, &[]);
-    assert!(f.pending.is_empty());
-    let factors = &f.program.sources[&0].factors;
-    for (i, (label, word, regs, dst, mut expected)) in rows.into_iter().enumerate() {
-        assert_eq!(factors[i].instruction.word, word);
-        let case = &factors[i].relation.as_ref().unwrap().cases[&0];
+    for (label, word, regs, dst, mut expected) in rows {
+        // Each equation quantifies over independently free source operands.
+        // A preceding constant write would specialize the denominator and
+        // eliminate one of the two division guards.
+        let program = with_xdp_sources(
+            &elf(&[word, 0x95]),
+            &Limits {
+                packet_capacity: 1,
+                ..Default::default()
+            },
+            None,
+            |mut src| {
+                src.compile_all();
+                Ok(src.into_parts().1)
+            },
+        )
+        .unwrap();
+        let step = &program.sources[&0].factors[0];
+        assert_eq!(step.instruction.word, word);
+        let case = &step.relation.as_ref().unwrap().cases[&0];
         let mask = regs
             .iter()
             .fold(0, |m, slot| m | (1 << slot.index.unwrap()));

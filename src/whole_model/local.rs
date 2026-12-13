@@ -21,12 +21,14 @@ use crate::model::collect_model;
 
 use super::fresh_domains;
 mod abi;
+pub(super) mod blocks;
 mod decode;
 #[path = "inference.rs"]
 pub mod inference;
 mod live;
 #[path = "local_native.rs"]
 mod native;
+mod operands;
 pub(super) use native::Formals;
 pub(super) mod scopes;
 pub(super) mod step;
@@ -82,6 +84,7 @@ struct LocalInput<'a> {
 
 #[derive(Clone, Copy)]
 struct ReachingInputs<'a> {
+    cursor: Option<&'a native::Cursor>,
     entry: &'a inference::InputRelation,
     interface: &'a inference::OperandInterface,
     written: &'a BTreeSet<native::Slot>,
@@ -106,6 +109,7 @@ enum Transfer<'a> {
 }
 
 struct LocalOutput<'a> {
+    cursor: Option<native::Cursor>,
     allocations: Vec<(*const Event<B129>, usize)>,
     transfer: Transfer<'a>,
     records: Vec<LocalRecord>,
@@ -175,6 +179,7 @@ pub(super) struct RelationState {
 
 struct Evaluator<'a, 'b> {
     declarations: Arc<inference::Declarations>,
+    bodies: &'a blocks::Bodies,
     abi: abi::Abi<'a, 'b>,
     shared: &'b State<'a>,
     image: &'b Image,
@@ -200,6 +205,7 @@ impl<'a> Evaluator<'a, '_> {
             Vec::new(),
             Vec::new(),
             BTreeSet::new(),
+            None,
             0,
         )];
         let mut steps = steps.peekable();
@@ -207,7 +213,8 @@ impl<'a> Evaluator<'a, '_> {
             let relation = step.relation.as_deref();
             let next_address = steps.peek().map(|step| step.instruction.pc);
             let mut next = Vec::new();
-            for (input, records, accesses, factors, allocations, written, steps) in frontier {
+            for (input, records, accesses, factors, allocations, written, cursor, steps) in frontier
+            {
                 let remaining = input.remaining_steps;
                 let reaching =
                     entry
@@ -216,6 +223,7 @@ impl<'a> Evaluator<'a, '_> {
                             entry,
                             interface,
                             written: &written,
+                            cursor: cursor.as_ref(),
                         });
                 for mut output in self.instruction_step(budget, step, input, reaching)? {
                     let mut written = written.clone();
@@ -248,10 +256,14 @@ impl<'a> Evaluator<'a, '_> {
                                 output.factors,
                                 output.allocations,
                                 written,
+                                output.cursor,
                                 output.consumed_steps,
                             ));
                         }
-                        _ => completed.push(output),
+                        _ => {
+                            output.cursor = None;
+                            completed.push(output)
+                        }
                     }
                 }
             }
@@ -280,6 +292,7 @@ impl<'a> Evaluator<'a, '_> {
             ));
         }
         let fail = |detail, checkpoint, state: &MachineState<'a>| LocalOutput {
+            cursor: None,
             allocations: Vec::new(),
             transfer: Transfer::Unresolved {
                 detail,
@@ -463,6 +476,7 @@ impl<'a> Evaluator<'a, '_> {
                         unresolved,
                     );
                     results.push(LocalOutput {
+                        cursor: None,
                         allocations: allocations.clone(),
                         transfer,
                         records: trace.records.clone(),
@@ -485,20 +499,28 @@ impl<'a> Evaluator<'a, '_> {
                 &input.state,
                 reaching,
                 |factor, outcome, exit, checkpoints, solver| {
-                    let (outcome, finished) = match outcome {
-                        native::ReplayedExit::Finished(outcome) => (outcome, true),
+                    let (outcome, bindings) = match outcome {
+                        native::ReplayedExit::Finished(outcome, bindings) => {
+                            (outcome, Some(bindings))
+                        }
                         native::ReplayedExit::Incomplete(detail) => (
                             Err(format!(
                                 "Sail case {} exit {} stopped during application: {detail}",
                                 factor.case, factor.exit
                             )),
-                            false,
+                            None,
                         ),
                     };
                     consume(outcome, solver, (exit, checkpoints)).map(|mut output| {
                         for output in &mut output {
-                            if finished {
+                            if let Some(bindings) = &bindings {
                                 output.factors.push(factor);
+                                if self.abi.has_bindings() {
+                                    output.cursor = Some(native::Cursor {
+                                        choice: factor,
+                                        bindings: bindings.clone(),
+                                    });
+                                }
                             } else {
                                 output.attempted_factor = Some(factor);
                             }
@@ -520,6 +542,9 @@ impl<'a> Evaluator<'a, '_> {
                     .collect::<HashSet<_>>();
                 let mut seen_unknown = HashSet::new();
                 for native in &case.exits {
+                    if native.origin.parent != reaching.and_then(|r| r.cursor.map(|c| c.choice)) {
+                        continue;
+                    }
                     let trace = self.record_observations(
                         (address, location),
                         operands,

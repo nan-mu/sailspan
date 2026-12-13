@@ -164,7 +164,7 @@ fn actions(source: &SourceRelation, start: u64, markers: &Markers) {
                         .values()
                         .copied()
                         .collect::<std::collections::HashSet<_>>();
-                    for def in action.definitions() {
+                    for def in action.native.origin.inherited().chain(action.definitions()) {
                         use isla_lib::smt::smtlib::Def;
                         if let Def::DefineConst(id, _) | Def::DeclareConst(id, _) = def {
                             bound.insert(*id);
@@ -191,16 +191,37 @@ fn actions(source: &SourceRelation, start: u64, markers: &Markers) {
                 "#66 slot {slot} lacks successful case {case}"
             );
             if slot == 26 {
-                outcomes.sort();
-                assert_eq!(outcomes, [Some(false), Some(true)], "#66 slot 26 lookup");
-                // A single request and key read precede the hit/miss fork.
-                for ordinal in [0, 1] {
-                    let prefixes = candidates.iter().filter(|a| {
-                        a.choice.pc == at
-                            && a.choice.case == case
-                            && a.observation.ordinal == ordinal
-                    });
-                    assert_eq!(prefixes.count(), 1, "#66 slot 26 shared prefix {ordinal}");
+                // There is a request per distinct preceding native prefix.
+                // Check both results and exact sharing *within* each one.
+                let mut per_parent = BTreeMap::new();
+                for (i, arm) in relation.cases[&case].exits.iter().enumerate() {
+                    if arm.fault.is_some() || arm.disposition != Some(0) {
+                        continue;
+                    }
+                    let p = arm.origin.parent.map(|p| (p.pc, p.case, p.exit));
+                    per_parent.entry(p).or_insert_with(Vec::new).push((
+                        FactorChoice {
+                            pc: at,
+                            case,
+                            exit: i,
+                        },
+                        arm.candidates[2].hit,
+                    ));
+                }
+                for owned in per_parent.values() {
+                    let mut outcomes = owned.iter().map(|(_, hit)| *hit).collect::<Vec<_>>();
+                    outcomes.sort();
+                    assert_eq!(outcomes, [Some(false), Some(true)], "#66 slot 26 lookup");
+                    // A single request and key read precede the hit/miss fork.
+                    for ordinal in [0, 1] {
+                        let prefixes = candidates.iter().filter(|a| {
+                            a.choice.pc == at
+                                && a.choice.case == case
+                                && a.observation.ordinal == ordinal
+                                && owned.iter().all(|(c, _)| a.choices.contains(c))
+                        });
+                        assert_eq!(prefixes.count(), 1, "#66 slot 26 shared prefix {ordinal}");
+                    }
                 }
             }
         }
@@ -230,6 +251,7 @@ fn branch_sources(program: &LocalProgram) {
     ];
     for &(entry, jump, tags, hit, expected) in rows {
         let source = &program.sources[&pc(entry)];
+        let mut parent = None;
         let choices = source
             .factors
             .iter()
@@ -240,12 +262,15 @@ fn branch_sources(program: &LocalProgram) {
                 let exit = exits
                     .iter()
                     .position(|e| {
-                        e.fault.is_none()
+                        e.origin.parent == parent
+                            && e.fault.is_none()
                             && e.disposition == Some(0)
                             && (at != pc(26) || e.candidates.last().unwrap().hit == hit)
                     })
                     .unwrap_or_else(|| panic!("#66 missing case {case} at {at}, hit {hit:?}"));
-                FactorChoice { pc: at, case, exit }
+                let choice = FactorChoice { pc: at, case, exit };
+                parent = Some(choice);
+                choice
             })
             .collect::<Vec<_>>();
         let projection = source.project(&choices).expect("#66 source projection");

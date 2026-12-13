@@ -77,6 +77,7 @@ impl<'ir> Evaluator<'ir, '_> {
                     }
                 };
                 Ok::<_, String>(Some(LocalOutput {
+                    cursor: None,
                     transfer,
                     records: captured.records,
                     accesses: captured.accesses,

@@ -17,6 +17,13 @@ mod trace;
 pub(in crate::whole_model) use formals::Formals;
 #[path = "local_native/compile.rs"]
 mod compile;
+#[path = "local_native/execution.rs"]
+mod execution;
+pub use execution::NativeCut;
+#[path = "local_native/locations.rs"]
+mod locations;
+pub(super) use locations::Roles;
+pub use locations::{NativeRequest, Phase, RegisterAccess, RegisterUse, VectorItem};
 
 pub use crate::whole_model::local_relation::Slot;
 use crate::whole_model::local_relation::{self, LocalRelation, substitute_value};
@@ -48,8 +55,14 @@ pub(super) fn refusal_reason(status: u64) -> Option<&'static str> {
 /// A direction of a fixed Isla relation. Expressions refer to formal inputs
 /// and to definitions in this exit, in definition order.
 pub struct NativeExit {
+    pub origin: NativeCut,
     pub definitions: Vec<Def>,
+    /// Entry names referenced by this slice of replay equations. A name
+    /// may be reused through multiple copies of a register.
     pub reads: BTreeMap<Slot, Sym>,
+    /// Values at this instruction, including concrete and previously
+    /// defined intermediates. The individual accesses are in origin.
+    pub operands: BTreeMap<Slot, Value>,
     pub writes: BTreeMap<Slot, Value>,
     pub target: Option<u64>,
     pub taken: Option<bool>,
@@ -101,8 +114,15 @@ pub(super) struct NativeReplay<'a, T> {
     pub checkpoints: PrefixCheckpoints,
 }
 
+/// A continuation is only valid inside the segment in which the symbols
+/// were declared. Never re-read an entry slot to interpret a retained value.
+pub(super) struct Cursor {
+    pub choice: FactorChoice,
+    pub bindings: Arc<HashMap<Sym, Value>>,
+}
+
 pub(super) enum ReplayedExit<'a> {
-    Finished(Result<Box<Frame<'a>>, String>),
+    Finished(Result<Box<Frame<'a>>, String>, Arc<HashMap<Sym, Value>>),
     Incomplete(String),
 }
 
@@ -142,6 +162,41 @@ impl NativeExit {
 impl LocalRelation for NativeExit {
     fn inputs(&self) -> &BTreeMap<Slot, Sym> {
         &self.reads
+    }
+    fn free_inputs(&self, expression: &isla_lib::smt::smtlib::Exp<Sym>) -> Option<BTreeSet<Slot>> {
+        use isla_lib::smt::smtlib::Exp;
+        let mut needed = expression.variables();
+        let mut callbacks = HashSet::new();
+        for event in self.origin.prefix().rev() {
+            match event {
+                Event::ReadMem {
+                    value: Value::Symbolic(symbol),
+                    ..
+                }
+                | Event::WriteMem { value: symbol, .. } => {
+                    callbacks.insert(*symbol);
+                }
+                Event::Smt(Def::DefineConst(name, term), ..) if needed.remove(name) => {
+                    needed.extend(term.variables())
+                }
+                Event::Smt(Def::Assert(Exp::Eq(left, right)), ..) => {
+                    if let Exp::Var(name) = &**left
+                        && callbacks.remove(name)
+                        && needed.remove(name)
+                    {
+                        needed.extend(right.variables());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let inputs = self
+            .origin
+            .formal_inputs()
+            .iter()
+            .filter_map(|(&slot, id)| needed.remove(id).then_some(slot))
+            .collect();
+        needed.is_empty().then_some(inputs)
     }
     fn outputs(&self) -> &BTreeMap<Slot, Value> {
         &self.writes
@@ -224,7 +279,7 @@ pub struct NativeRelation {
 }
 
 pub struct NativeCase {
-    pub inputs: BTreeMap<Slot, Sym>,
+    pub inputs: BTreeSet<Slot>,
     pub exits: Vec<NativeExit>,
     pub lookup_operands: BTreeMap<Slot, LookupOperand>,
     register_names: BTreeMap<Name, String>,
@@ -243,28 +298,10 @@ impl NativeRelation {
         if observes && evaluator.abi.requires_live_markers() {
             return Err("requires live observation cutoffs".into());
         }
-        use ebpf::{Direction, ObjectId::*};
-        let objects: &[ebpf::ObjectId] = match selector {
-            Some(rule) if rule.direction == Direction::LookupKey => {
-                &[Packet, Stack, ReadOnly, MapValue(0)]
-            }
-            Some(_) => &[Packet, Context, Stack, ReadOnly, MapValue(0)],
-            None => &[],
-        };
-        // A request still occurs when no supported map/key binding exists.
-        let unbound = selector.is_none_or(|rule| rule.direction == Direction::LookupKey);
-        let cases = objects
-            .iter()
-            .map(|object| object.tag())
-            .chain(unbound.then_some(0))
-            .map(|tag| {
-                Ok((
-                    tag,
-                    NativeCase::compile(evaluator, step, tag, selector, conditional)?,
-                ))
-            })
-            .collect::<Result<_, String>>()?;
-        Ok(Arc::new(Self { cases }))
+        let selectors = selector.map(|r| (step.pc, r)).into_iter().collect();
+        Self::compile_block(evaluator, &[step], &selectors, conditional)?
+            .pop()
+            .ok_or("no native control result".into())
     }
 
     pub(super) fn apply<'a, T>(
@@ -364,10 +401,16 @@ impl NativeCase {
             .map_or((&input.frame, input.checkpoint()), |(frame, checkpoint)| {
                 (frame, checkpoint)
             });
-        let bindings = self
-            .inputs
+        let cursor = reaching.and_then(|r| r.cursor);
+        let parent = cursor.map(|c| c.choice);
+        let arms = self
+            .exits
             .iter()
-            .map(|(&slot, &symbol)| {
+            .enumerate()
+            .filter(|(_, arm)| arm.origin.parent == parent);
+        let mut bindings = cursor.map(|c| (*c.bindings).clone()).unwrap_or_default();
+        for (&slot, &symbol) in arms.clone().flat_map(|(_, e)| &e.reads) {
+            if let std::collections::hash_map::Entry::Vacant(place) = bindings.entry(symbol) {
                 let operand = self.input_operand(slot);
                 let value = if let Some(reaching) = reaching.filter(|reaching| {
                     operand.inherited(reaching.written)
@@ -391,14 +434,14 @@ impl NativeCase {
                             .ok_or("map value operand has no reaching lookup")?,
                     }
                 };
-                Ok((symbol, value.clone()))
-            })
-            .collect::<Result<HashMap<_, _>, String>>()?;
+                place.insert(value.clone());
+            }
+        }
         let input = freeze_frame(frame);
         let mut results = Vec::new();
         let mut prefixes = HashMap::new();
         let mut checkpoints = PrefixCheckpoints::new();
-        for (exit_index, exit) in self.exits.iter().enumerate() {
+        for (exit_index, exit) in arms {
             let (skip, start, mut values) = exit
                 .events
                 .iter()
@@ -432,7 +475,10 @@ impl NativeCase {
                     }
                 }
                 if let Some(detail) = &exit.fault {
-                    return Ok(Some(ReplayedExit::Finished(Err(detail.clone()))));
+                    return Ok(Some(ReplayedExit::Finished(
+                        Err(detail.clone()),
+                        Arc::new(values),
+                    )));
                 }
                 for (&register, value) in &exit.frame_writes {
                     frame
@@ -444,7 +490,10 @@ impl NativeCase {
                         slot.commit(&mut frame, shared, substitute_value(value, &values)?)?;
                     }
                 }
-                Ok(Some(ReplayedExit::Finished(Ok(Box::new(frame)))))
+                Ok(Some(ReplayedExit::Finished(
+                    Ok(Box::new(frame)),
+                    Arc::new(values),
+                )))
             })();
             let outcome = match outcome {
                 Ok(Some(outcome)) => outcome,

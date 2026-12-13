@@ -174,6 +174,8 @@ impl<'ir> Formals<'ir> {
                 | Event::Instr(..)
                 | Event::Fork(..)
                 | Event::Function { .. } => (),
+                Event::Abstract { name, .. }
+                    if shared.symtab.to_str(*name) == "zsailspan_vector_item" => {}
                 _ => return Err("unsupported local event".into()),
             }
         }

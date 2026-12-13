@@ -222,9 +222,9 @@ fn with_linked<T>(
         binding,
         limits,
         pins,
-        |shared, original, isa, pc, state| {
+        |shared, original, isa, pc, state, bodies| {
             from_entry(
-                image, binding, limits, pins, shared, original, isa, pc, state, run,
+                image, binding, limits, pins, shared, original, isa, pc, state, bodies, run,
             )
         },
     )
@@ -264,6 +264,7 @@ pub(super) fn from_entry<'a, T>(
     isa: u64,
     pc: isla_lib::ir::Name,
     mut state: MachineState<'a>,
+    bodies: &'a super::super::blocks::Bodies,
     run: impl FnOnce(Execution<'a, '_>) -> Result<T, String>,
 ) -> Result<T, String> {
     let abi = super::super::abi::Abi::link(image, binding, limits, shared, original, &mut state)?;
@@ -281,6 +282,7 @@ pub(super) fn from_entry<'a, T>(
     let entities = Entities::new(shared, abi.interface())?;
     let evaluator = Evaluator {
         declarations: Declarations::load(shared)?,
+        bodies,
         abi,
         shared,
         image,

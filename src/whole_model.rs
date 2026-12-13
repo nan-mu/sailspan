@@ -336,6 +336,7 @@ fn with_initial<T>(
         u64,
         Name,
         local::MachineState<'ir>,
+        &'ir local::blocks::Bodies,
     ) -> Result<T, String>,
 ) -> Result<T, String> {
     let ebpf = matches!(binding.isa, Isa::Ebpf);
@@ -346,7 +347,12 @@ fn with_initial<T>(
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
     let storage = storage::consumers(&symbols);
-    vector::install(&mut defs, ebpf, &storage);
+    vector::install(
+        &mut defs,
+        ebpf,
+        &storage,
+        symbols.intern("zsailspan_vector_item"),
+    );
     if ebpf {
         symbols.intern(&lookup_key);
     }
@@ -355,7 +361,17 @@ fn with_initial<T>(
     let pc = symbols
         .get(&zencode::encode("xdp_pc"))
         .ok_or("model lacks xdp_pc")?;
-    let config = local_config(pc);
+    let mut config = local_config(pc);
+    let step = symbols
+        .get(&zencode::encode("xdp_step"))
+        .ok_or("model lacks xdp_step")?;
+    config.trace_functions.insert(step);
+    for role in ["zload_ebpf_state", "zsave_ebpf_state"] {
+        if let Some(id) = symbols.get(role) {
+            config.trace_functions.insert(id);
+        }
+    }
+    let bodies = local::blocks::Bodies::new(image, &mut symbols);
     let arch = initialize_architecture(
         &mut defs,
         symbols,
@@ -609,6 +625,7 @@ fn with_initial<T>(
         isa,
         pc,
         local::MachineState::new(frame, checkpoint),
+        &bodies,
     )
 }
 

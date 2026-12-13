@@ -35,12 +35,13 @@ fn all(guards: Vec<Expression>) -> Expression {
         .unwrap_or(Bool(true))
 }
 
-fn ty(field: Field) -> Ty {
-    let value = Ty::BitVec(field.2);
-    if field.3 {
-        Ty::Array(Box::new(Ty::BitVec(128)), Box::new(value))
-    } else {
-        value
+fn has_type(t: &Ty, field: Field) -> bool {
+    match t {
+        Ty::Array(index, value) if field.3 => {
+            matches!((&**index,&**value),(Ty::BitVec(128),Ty::BitVec(width)) if *width==field.2)
+        }
+        Ty::BitVec(width) => !field.3 && *width == field.2,
+        _ => false,
     }
 }
 
@@ -70,8 +71,17 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
     let ctx = smt::Context::new(smt::Config::new());
     let mut solver = Solver::<B129>::new(&ctx);
     let mut actual = vec![];
+    for def in exit.origin.inherited() {
+        solver.add(def.clone());
+    }
     for &field in row.reads {
-        solver.add(Def::DeclareConst(exit.reads[&slots[&field]], ty(field)));
+        let symbol = exit.origin.formal_inputs()[&slots[&field]];
+        assert!(
+            exit.origin.inherited().any(
+                |def| matches!(def, Def::DeclareConst(n,t) if *n==symbol && has_type(t,field))
+            ),
+            "{label} undeclared {field:?}"
+        );
     }
     for def in &exit.definitions {
         match def {
@@ -79,7 +89,7 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
             _ => solver.add(def.clone()),
         }
     }
-    let input = |field| Var(exit.reads[&slots[&field]]);
+    let input = |field| value_smt(&exit.operands[&slots[&field]]).unwrap();
     let g = |i| input(r(i));
     // Map keys and presence flags also carry indices. Only the named
     // architectural vector participates in the GPR validity mask.
@@ -184,7 +194,7 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
                 // Single map slot, four-byte element, exactly one legal start.
                 guards.push(eq(input(RESULT), u(0x9000)));
                 guards.push(eq(addr.clone(), u(0x9000)));
-                let key = Value::Symbolic(exit.reads[&slots[&BUSINESS]]);
+                let key = exit.operands[&slots[&BUSINESS]].clone();
                 let lane = Bvlshr(b(sub(addr.clone(), 0x9000)), b(u(3)));
                 (
                     LogicalObject::MapValue {
@@ -359,14 +369,18 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
             if !seen.insert(id) {
                 continue;
             }
-            if let Some((&slot, _)) = exit.reads.iter().find(|(_, sym)| **sym == id) {
+            if let Some((&slot, _)) = exit
+                .origin
+                .formal_inputs()
+                .iter()
+                .find(|(_, sym)| **sym == id)
+            {
                 inputs.insert(slot);
             } else {
-                let rhs = exit
-                    .definitions
-                    .iter()
+                let rhs = exit.origin.definitions()
                     .find_map(|def| match def {
                         Def::DefineConst(name, term) if *name == id => Some(term),
+                        Def::Assert(Eq(lhs,rhs)) if **lhs==Var(id) && exit.origin.prefix().any(|ev|matches!(ev, isla_lib::smt::Event::ReadMem{value:Value::Symbolic(name),..} if *name==id))=>Some(&**rhs),
                         _ => None,
                     })
                     .unwrap_or_else(|| panic!("{label} independent input {id}"));

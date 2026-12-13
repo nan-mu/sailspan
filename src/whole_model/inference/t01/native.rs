@@ -107,7 +107,7 @@ pub(super) type Slots = BTreeMap<Field, Slot>;
 // Bind names using the Sail symbol table, never by asking the mapping under test.
 pub(super) fn sail_slots() -> Slots {
     let (image, binding, limits) = loaded();
-    with_initial(&image, &binding, &limits, None, |shared, _, _, _, _| {
+    with_initial(&image, &binding, &limits, None, |shared, _, _, _, _, _| {
         let mut slots = Slots::new();
         for &field @ Field(label, index, width, array) in ROWS
             .iter()
@@ -163,11 +163,7 @@ fn slots_for(fields: &[Field], slots: &Slots) -> BTreeSet<Slot> {
 }
 
 fn verify_slots(label: &str, row: Row, slots: &Slots, case: &NativeCase, e: &NativeExit) {
-    assert_eq!(
-        case.inputs.keys().copied().collect::<BTreeSet<_>>(),
-        slots_for(row.reads, slots),
-        "{label} formals"
-    );
+    assert_eq!(case.inputs, slots_for(row.reads, slots), "{label} formals");
     let lookups = row
         .reads
         .iter()
@@ -187,7 +183,7 @@ fn verify_slots(label: &str, row: Row, slots: &Slots, case: &NativeCase, e: &Nat
         assert!(!pointer.inherited(&BTreeSet::from([slots[&r(0)]])));
     }
     assert_eq!(
-        e.reads.keys().copied().collect::<BTreeSet<_>>(),
+        e.operands.keys().copied().collect::<BTreeSet<_>>(),
         slots_for(row.reads, slots),
         "{label} reads"
     );
@@ -196,21 +192,8 @@ fn verify_slots(label: &str, row: Row, slots: &Slots, case: &NativeCase, e: &Nat
         slots_for(row.writes, slots),
         "{label} writes"
     );
-    assert_eq!(
-        e.reads
-            .values()
-            .collect::<std::collections::HashSet<_>>()
-            .len(),
-        row.reads.len(),
-        "{label} aliased formals"
-    );
     for &f in row.reads {
         let slot = slots[&f];
-        assert_eq!(
-            case.inputs.get(&slot),
-            e.reads.get(&slot),
-            "{label} {f:?} formal"
-        );
         assert_eq!(
             case.input_operand(slot),
             operand(f, slots),
@@ -287,22 +270,26 @@ fn native_io_table() {
             &[false][..]
         } {
             let rows: Vec<_> = segment.iter().map(|&s| source_row(s, second)).collect();
+            let mut parent = None;
             let choices: Vec<_> = rows
                 .iter()
                 .zip(&src.factors)
                 .map(|(&row, step)| {
                     let case = &step.relation.as_ref().unwrap().cases[&row.tag];
                     let exits: Vec<_> = retired(case)
+                        .filter(|(_, e)| e.origin.parent == parent)
                         .filter(|(_, e)| {
                             row.slot != 26 || e.candidates.last().unwrap().hit == Some(second)
                         })
                         .collect();
                     assert_eq!(exits.len(), 1, "#93 {row:?} result {second}");
-                    FactorChoice {
+                    let choice = FactorChoice {
                         pc: pc(row.slot),
                         case: row.tag,
                         exit: exits[0].0,
-                    }
+                    };
+                    parent = Some(choice);
+                    choice
                 })
                 .collect();
             let projection = src.project(&choices).expect("#93 source projection");
@@ -425,6 +412,25 @@ fn verify_projection(
         );
         verify_slots(&label, row, slots, case, projected);
         effects::verify(issue, row, slots, projected);
+        // Every operand must consume the actual value defined by its
+        // nearest predecessor, or the corresponding segment input.
+        for &field in row.reads {
+            let slot = slots[&field];
+            let expected = match writer(field, index) {
+                Some(write) => projection.p[..index]
+                    .iter()
+                    .find(|f| f.choice == write)
+                    .unwrap()
+                    .native
+                    .writes[&slot]
+                    .clone(),
+                None => Value::Symbolic(projected.origin.formal_inputs()[&slot]),
+            };
+            assert_eq!(
+                projected.operands[&slot], expected,
+                "{label} incoming {field:?}"
+            );
+        }
         assert_eq!(
             factor.provenance_from,
             choices[..index].last().copied(),
@@ -470,48 +476,60 @@ pub(super) fn check_stage1_actions(program: &LocalProgram) {
             .find(|step| step.instruction.pc == pc(row.slot))
             .unwrap();
         let case = &step.relation.as_ref().unwrap().cases[&row.tag];
-        let exits: Vec<_> = retired(case).map(|(_, e)| e).collect();
-        let directions: Vec<_> = exits.iter().map(|e| (e.target, e.taken)).collect();
-        match row.slot {
-            3 | 9 | 17 | 20 | 27 => {
-                let target = match row.slot {
-                    3 => 35,
-                    9 => 13,
-                    17 => 21,
-                    20 => 18,
-                    _ => 31,
-                };
-                assert_eq!(directions.len(), 2, "#66 {row:?} {directions:?}");
-                assert!(
-                    directions.contains(&(Some(pc(target)), Some(true))),
-                    "#66 {row:?} {directions:?}"
-                );
-                assert!(
-                    directions.contains(&(Some(pc(row.slot + 1)), Some(false))),
-                    "#66 {row:?} {directions:?}"
-                );
+        let mut parents = vec![];
+        for (_, e) in retired(case) {
+            if !parents.contains(&e.origin.parent) {
+                parents.push(e.origin.parent);
             }
-            12 | 34 => assert_eq!(
-                directions,
-                [(Some(pc(if row.slot == 12 { 15 } else { 36 })), None)],
-                "#66 {row:?}"
-            ),
-            26 => {
-                assert_eq!(exits.len(), 2);
-                for hit in [false, true] {
+        }
+        assert!(!parents.is_empty(), "#66 no retired arm for {row:?}");
+        for parent in parents {
+            let exits: Vec<_> = retired(case)
+                .map(|(_, e)| e)
+                .filter(|e| e.origin.parent == parent)
+                .collect();
+            let directions: Vec<_> = exits.iter().map(|e| (e.target, e.taken)).collect();
+            match row.slot {
+                3 | 9 | 17 | 20 | 27 => {
+                    let target = match row.slot {
+                        3 => 35,
+                        9 => 13,
+                        17 => 21,
+                        20 => 18,
+                        _ => 31,
+                    };
+                    assert_eq!(directions.len(), 2, "#66 {row:?} {directions:?}");
                     assert!(
-                        exits
-                            .iter()
-                            .any(|e| e.candidates.last().unwrap().hit == Some(hit)),
-                        "#66 H {hit}"
+                        directions.contains(&(Some(pc(target)), Some(true))),
+                        "#66 {row:?} {directions:?}"
+                    );
+                    assert!(
+                        directions.contains(&(Some(pc(row.slot + 1)), Some(false))),
+                        "#66 {row:?} {directions:?}"
                     );
                 }
+                12 | 34 => assert_eq!(
+                    directions,
+                    [(Some(pc(if row.slot == 12 { 15 } else { 36 })), None)],
+                    "#66 {row:?}"
+                ),
+                26 => {
+                    assert_eq!(exits.len(), 2);
+                    for hit in [false, true] {
+                        assert!(
+                            exits
+                                .iter()
+                                .any(|e| e.candidates.last().unwrap().hit == Some(hit)),
+                            "#66 H {hit}"
+                        );
+                    }
+                }
+                _ => assert_eq!(exits.len(), 1, "#66 {row:?} {directions:?}"),
             }
-            _ => assert_eq!(exits.len(), 1, "#66 {row:?} {directions:?}"),
-        }
-        for e in exits {
-            verify_slots(&format!("#66 {row:?}"), row, &slots, case, e);
-            effects::verify("#66", row, &slots, e);
+            for e in exits {
+                verify_slots(&format!("#66 {row:?}"), row, &slots, case, e);
+                effects::verify("#66", row, &slots, e);
+            }
         }
     }
 }

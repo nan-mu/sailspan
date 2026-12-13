@@ -92,6 +92,7 @@ impl<'ir> WorkItem<'ir> {
                     entry: &input,
                     interface: &operation.operands,
                     written: &written,
+                    cursor: None,
                 }),
             )?
         };

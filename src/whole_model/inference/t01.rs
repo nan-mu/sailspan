@@ -41,7 +41,7 @@ fn compiled() -> (LocalProgram, Markers) {
         &binding,
         &limits,
         None,
-        |shared, inputs, isa, pc, mut state| {
+        |shared, inputs, isa, pc, mut state, bodies| {
             let graph = SourceNodes::decode(
                 &image,
                 &ebpf::INTERFACE,
@@ -54,6 +54,7 @@ fn compiled() -> (LocalProgram, Markers) {
             let entities = Entities::new(shared, graph.interface)?;
             let evaluator = Evaluator {
                 declarations: graph.decode.declarations.clone(),
+                bodies,
                 abi: super::super::abi::Abi::link(
                     &image, &binding, &limits, shared, inputs, &mut state,
                 )?,

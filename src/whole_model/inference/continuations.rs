@@ -176,6 +176,7 @@ impl Forest {
             }
         };
         Ok(LocalOutput {
+            cursor: None,
             allocations: Vec::new(),
             transfer,
             records,
@@ -212,6 +213,7 @@ pub(super) fn apply_directions<'ir>(
             let mut state = MachineState::reachable(frame, hit.output);
             state.provenance = prior.output.global.bindings().cloned();
             Ok(LocalOutput {
+                cursor: None,
                 allocations: Vec::new(),
                 transfer: Transfer::Continue {
                     state: Box::new(state),

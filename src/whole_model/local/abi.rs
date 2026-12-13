@@ -61,6 +61,46 @@ impl<'ir, 'run> Abi<'ir, 'run> {
         }
     }
 
+    pub(super) fn roles(&self, shared: &State) -> Result<native::Roles, String> {
+        let mut gprs = BTreeMap::new();
+        match self {
+            Self::Typed(_) => {
+                let register = name(shared, "xdp_regs")?;
+                for index in 0..=10 {
+                    gprs.insert(
+                        name(shared, &format!("r{index}"))?,
+                        native::Slot {
+                            register,
+                            index: Some(index),
+                            width: 64,
+                            array: false,
+                        },
+                    );
+                }
+            }
+            Self::Registers(_) => {
+                for index in 1..=31 {
+                    let register = name(shared, &format!("x{index}"))?;
+                    gprs.insert(
+                        register,
+                        native::Slot {
+                            register,
+                            index: None,
+                            width: 32,
+                            array: false,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(native::Roles {
+            gprs,
+            vector: name(shared, "sailspan_vector_item")?,
+            load: shared.symtab.get("zload_ebpf_state"),
+            save: shared.symtab.get("zsave_ebpf_state"),
+        })
+    }
+
     pub fn requires_live_markers(&self) -> bool {
         matches!(self, Self::Registers(_))
     }

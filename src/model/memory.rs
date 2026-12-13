@@ -13,12 +13,12 @@ use isla_lib::{
     source_loc::SourceLoc,
 };
 
-use super::{Frame, State, Value, name};
+use super::{Frame, Value};
 use crate::relation::value_smt;
 
 type Array = (&'static str, u32);
 
-fn xdp_storage(tag: u64) -> Result<Option<(Array, &'static str)>, String> {
+pub(crate) fn xdp_storage(tag: u64) -> Result<Option<(Array, &'static str)>, String> {
     Ok(match tag {
         0 => None,
         1 => Some((("xdp_packet", 8), "xdp_packet_base")),
@@ -37,16 +37,18 @@ pub(crate) fn xdp_array(tag: u64) -> Result<Option<Array>, String> {
 
 /// Each formal XDP case binds the operand's object before Sail computes
 /// the address and checks the access. A fault before the primop has no effect.
-pub(crate) fn install_xdp(shared: &State, frame: &mut Frame, tag: u64) -> Result<(), String> {
-    let Some(((array, width), origin)) = xdp_storage(tag)? else {
-        return Ok(());
-    };
-    let register = name(shared, array)?;
+pub(crate) fn install_version(
+    frame: &mut Frame,
+    tag: u64,
+    register: Name,
+    origin: Name,
+    width: u32,
+) -> Result<(), String> {
     let Some(&Val::Symbolic(version)) = frame.regs().get_last_if_initialized(register) else {
-        return Err(format!("missing formal array {array}"));
+        return Err(format!("missing formal array {register:?}"));
     };
-    let Some(Val::Bits(base)) = frame.regs().get_last_if_initialized(name(shared, origin)?) else {
-        return Err(format!("missing concrete XDP binding {origin}"));
+    let Some(Val::Bits(base)) = frame.regs().get_last_if_initialized(origin) else {
+        return Err(format!("missing concrete XDP binding {origin:?}"));
     };
     let base = base.lower_u64();
     let layout = match (tag, width) {

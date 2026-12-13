@@ -46,8 +46,9 @@ mod relations;
 #[path = "inference/t01.rs"]
 mod t01;
 pub use super::native::{
-    FactorChoice, InputOperand, LookupField, LookupOperand, NativeCandidate, NativeCase,
-    NativeExit, NativeMemory, NativeRelation, Profile, Slot,
+    FactorChoice, InputOperand, LookupField, LookupOperand, NativeCandidate, NativeCase, NativeCut,
+    NativeExit, NativeMemory, NativeRelation, NativeRequest, Phase, Profile, RegisterAccess,
+    RegisterUse, Slot, VectorItem,
 };
 pub use crate::whole_model::helper::HelperRead;
 pub use graph::{
@@ -200,7 +201,7 @@ impl OperandInterface {
             .flat_map(|relation| relation.cases.values())
             .flat_map(|case| {
                 case.inputs
-                    .keys()
+                    .iter()
                     .filter(|slot| {
                         !case
                             .exits
@@ -358,8 +359,43 @@ impl SourceRelation {
         start: usize,
         remaining: usize,
     ) {
-        for step in self.factors.iter_mut().skip(start).take(remaining) {
-            step.prepare(decode, false, evaluator);
+        if evaluator.abi.has_bindings() {
+            if self
+                .factors
+                .iter()
+                .any(|step| step.relation.is_some() || step.unresolved.is_some())
+            {
+                return;
+            }
+            let steps = self
+                .factors
+                .iter()
+                .map(|s| s.instruction)
+                .collect::<Vec<_>>();
+            match NativeRelation::compile_block(evaluator, &steps, &self.operands.selectors, false)
+            {
+                Ok(relations) => {
+                    for (step, relation) in self.factors.iter_mut().zip(relations) {
+                        let instruction = step.instruction;
+                        step.operands = OperandInterface::instruction(
+                            instruction,
+                            self.operands.selectors.get(&instruction.pc).copied(),
+                            Some(&relation),
+                            true,
+                        );
+                        step.relation = Some(relation);
+                    }
+                }
+                Err(detail) => {
+                    for step in &mut self.factors {
+                        step.unresolved = Some(detail.clone());
+                    }
+                }
+            }
+        } else {
+            for step in self.factors.iter_mut().skip(start).take(remaining) {
+                step.prepare(decode, false, evaluator);
+            }
         }
         self.operands = OperandInterface::source(&self.factors);
     }
@@ -427,6 +463,9 @@ impl SourceRelation {
             }
             let case = step.relation.as_ref()?.cases.get(&choice.case)?;
             let native = case.exits.get(choice.exit)?;
+            if native.origin.parent.is_some() && native.origin.parent != provenance_from {
+                return None;
+            }
             if let Some(next) = path.get(index + 1)
                 && (native.fault.is_some()
                     || native.disposition != Some(0)
@@ -435,7 +474,7 @@ impl SourceRelation {
                 return None;
             }
             let mut bindings = BTreeMap::new();
-            for &slot in native.reads.keys() {
+            for &slot in native.operands.keys() {
                 let input_operand = case.input_operand(slot);
                 let producer = if let InputOperand::Lookup {
                     pointer: operand, ..
