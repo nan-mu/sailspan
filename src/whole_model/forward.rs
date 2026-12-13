@@ -1,7 +1,7 @@
 //! The queue owns the producer's original work items. Interning a control
 //! word never coalesces frames, constraints or prefixes of observations.
-use super::control::Edge;
-use std::collections::{HashMap, VecDeque};
+use super::control::history::Words;
+use std::collections::VecDeque;
 
 pub(super) const PATH_LIMIT: &str = "path exploration budget exhausted";
 
@@ -47,18 +47,11 @@ impl Budget {
 
 pub(super) struct Frontier<T> {
     ready: VecDeque<T>,
-    extensions: HashMap<(usize, Edge), usize>,
+    pub words: Words,
     pub budget: Budget,
 }
 
 impl<T> Frontier<T> {
-    /// Zero is the empty word. A back edge extends the word even when the
-    /// destination and the state are identical to a previous arrival.
-    pub(super) fn extend(&mut self, previous: usize, edge: Edge) -> usize {
-        let next = self.extensions.len() + 1;
-        *self.extensions.entry((previous, edge)).or_insert(next)
-    }
-
     pub(super) fn schedule(&mut self, item: T) {
         self.ready.push_back(item);
     }
@@ -73,7 +66,7 @@ pub(super) fn explore<T>(
 ) -> Result<(), String> {
     let mut frontier = Frontier {
         ready: VecDeque::from([root]),
-        extensions: HashMap::new(),
+        words: Words::default(),
         budget: Budget {
             capacity: max_paths,
         },

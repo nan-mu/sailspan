@@ -149,7 +149,7 @@ impl<'ir> WorkItem<'ir> {
                 input: Arc::clone(&input),
                 output: Arc::clone(&output),
             });
-            let history = queue.extend(history, edge);
+            let history = queue.words.extend(history, edge);
             queue.schedule(WorkItem {
                 pc: edge.target.ok_or("feasible migration lacks a target")?,
                 history,
@@ -324,7 +324,7 @@ impl<'ir> WorkItem<'ir> {
             let connector_output = Arc::new(OutputRelation::identity(&connector_input));
             let (history, migrations) = if graph.sources.contains_key(&target) {
                 (
-                    queue.extend(history, edge),
+                    queue.words.extend(history, edge),
                     Some(Arc::new(MigrationStep {
                         previous: migrations.clone(),
                         edge,

@@ -29,6 +29,8 @@ use crate::{
 mod advance;
 #[path = "inference/graph.rs"]
 mod graph;
+#[path = "inference/history.rs"]
+mod history;
 #[path = "inference/origins.rs"]
 mod origins;
 pub use origins::{ByteSource, ReadHistory};

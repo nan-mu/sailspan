@@ -1,6 +1,7 @@
 //! Static control positions shared by the ISA adapters. A jump carries its
 //! own direction and is a boundary even if it goes to the following PC.
 //! Control reachability is independent of satisfiability in one history.
+pub(crate) mod history;
 pub(crate) mod targets;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};

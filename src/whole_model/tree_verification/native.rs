@@ -80,36 +80,6 @@ impl NativeScope for GlobalRelation {
     }
 }
 
-fn validate_predecessors(forest: &super::super::inference::Forest) -> Result<(), String> {
-    // Each predecessor walk joins a finished chain or reaches the entry.
-    // Active nodes are precisely those on the current unfinished walk.
-    let mut done = vec![false; forest.instances.len()];
-    let mut active = vec![false; done.len()];
-    for root in 0..done.len() {
-        let mut path = Vec::new();
-        let mut at = Some(root);
-        while let Some(id) = at {
-            let node = forest
-                .instances
-                .get(id)
-                .ok_or("invalid forest predecessor")?;
-            if done[id] {
-                break;
-            }
-            if active[id] {
-                return Err("cyclic forest predecessor".into());
-            }
-            active[id] = true;
-            path.push(id);
-            at = node.predecessor.as_ref().map(|e| e.predecessor);
-        }
-        for id in path {
-            done[id] = true;
-        }
-    }
-    Ok(())
-}
-
 impl ObservationIndex for Inference {
     type Scope = GlobalRelation;
     type Ref = ObservationRef;
@@ -118,23 +88,35 @@ impl ObservationIndex for Inference {
 
     fn validate(&self) -> Result<(), String> {
         let forest = &self.forest;
-        validate_predecessors(forest)?;
+        self.validate_histories()?;
         let pending = (0..forest.pending.len()).collect();
         if !covers(&self.pending, &pending) {
             return Err("incomplete pending index".into());
         }
         let mut faults = BTreeSet::new();
         for (id, instance) in forest.instances.iter().enumerate() {
-            if forest.arrivals.get(instance.arrival).is_none() {
-                return Err("unknown arrival in forest".into());
-            }
             if instance.fault.is_some() {
                 faults.insert(id);
             }
+            let source = &self.graph.sources[&instance.source];
             for (index, o) in instance.observations.iter().enumerate() {
+                if !source
+                    .ir
+                    .iter()
+                    .any(|slot| slot.pc == o.pc && slot.file_offset == o.event.file_offset)
+                {
+                    return Err(format!(
+                        "observation {id}/{index} is outside source {:#x}",
+                        instance.source
+                    ));
+                }
                 let r = o.reference;
                 let owner = forest.occurrence(r).ok_or("unresolved observation owner")?;
                 if owner.reference != r
+                    || forest.instances[r.instance].arrival != instance.arrival
+                    || (r.instance != id
+                        && forest.previous_at(r.instance, r.event)?
+                            != forest.previous_at(id, index)?)
                     || owner.observation_key() != o.observation_key()
                     || owner.event.file_offset != o.event.file_offset
                     || owner.event.fields != o.event.fields
@@ -234,14 +216,15 @@ impl ObservationIndex for Inference {
         &event.event.fields
     }
     fn previous(&self, reference: ObservationRef) -> Result<Option<ObservationRef>, String> {
-        let history = self
+        let r = self
             .forest
-            .history(reference)
-            .ok_or("missing prefix history")?;
-        if history.last() != Some(&reference) {
-            return Err("inconsistent prefix cutoff".into());
+            .occurrence(reference)
+            .ok_or("missing prefix history")?
+            .reference;
+        if r != reference {
+            return Err("expected a canonical occurrence".into());
         }
-        Ok(history.into_iter().rev().nth(1))
+        self.forest.previous_at(r.instance, r.event)
     }
     fn helper_keys<'a>(
         &'a self,

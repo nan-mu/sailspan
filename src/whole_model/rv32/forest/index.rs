@@ -1,6 +1,7 @@
 //! Direct access to the RV32 producer's native prefixes and references.
 use super::*;
 use crate::whole_model::{
+    control::history::Histories,
     observation::covers,
     tree_verification::{NativeScope as Scope, ObservationIndex},
 };
@@ -24,13 +25,23 @@ impl Inference {
     /// This reads references only, independently of their allocation order.
     fn validate_histories(&self) -> Result<(), String> {
         let f = &self.forest;
-        let mut work = vec![(0, None, None)];
+        let mut roots = f
+            .arrivals
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.predecessor.is_none());
+        let (entry, _) = roots.next().ok_or("missing RV32 root")?;
+        if roots.next().is_some() {
+            return Err("multiple RV32 roots".into());
+        }
+        let mut histories = Histories::default();
+        let mut work = vec![(entry, None, None, 0)];
         let mut arrivals = BTreeSet::new();
         let mut edges = BTreeSet::new();
         let mut seen = BTreeSet::new();
         let mut ends = BTreeSet::new();
         let mut pending = BTreeSet::new();
-        while let Some((id, incoming, previous)) = work.pop() {
+        while let Some((id, incoming, previous, word)) = work.pop() {
             let at = f.arrivals.get(id).ok_or("missing RV32 arrival")?;
             if !arrivals.insert(id)
                 || at.predecessor != incoming
@@ -39,6 +50,7 @@ impl Inference {
             {
                 return Err("invalid RV32 arrival or incomplete continuation".into());
             }
+            histories.record(word, at.pc, at.history)?;
             for &edge in &at.results {
                 let step = f.migrations.get(edge).ok_or("missing RV32 migration")?;
                 if !edges.insert(edge) || step.from != id || step.output.forest != f.entry.forest {
@@ -95,14 +107,16 @@ impl Inference {
                     Exit::Next(next) => {
                         let transition = step.step.as_ref().ok_or("missing RV32 transition")?;
                         let target = f.arrivals.get(next).ok_or("missing RV32 target")?.pc;
-                        if self
+                        let edge_word = self
                             .graph
                             .direction(at.pc, transition.redirected, target)
-                            .is_none()
-                        {
-                            return Err("RV32 transition is absent from static directions".into());
-                        }
-                        work.push((next, Some(edge), last));
+                            .ok_or("RV32 transition is absent from static directions")?;
+                        work.push((
+                            next,
+                            Some(edge),
+                            last,
+                            histories.words.extend(word, edge_word),
+                        ));
                     }
                     Exit::Stop(Outcome::Unresolved { .. }) => {
                         pending.insert(edge);

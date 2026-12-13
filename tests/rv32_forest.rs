@@ -260,7 +260,7 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
         }),
         ..Limits::default()
     };
-    let result = rv32::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    let mut result = rv32::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
     let forest = &result.forest;
     let requests = forest.query(20, 0, "helper_call");
     let reads = forest.query(20, 1, "packet_read");
@@ -361,6 +361,25 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
             ),
         );
     }
+
+    // The two return frames differ but share their control word. Even
+    // rebuilding every tree cannot certify an invented distinction.
+    use sailspan::whole_model::tree_verification::ObservationIndex;
+    result.validate().unwrap();
+    let arrivals: Vec<_> = result
+        .forest
+        .occurrences
+        .iter()
+        .filter(|o| o.event.kind == "finish")
+        .map(|o| o.arrival)
+        .collect();
+    assert_eq!(arrivals.len(), 2);
+    assert_ne!(arrivals[0], arrivals[1]);
+    let names = &mut result.forest.arrivals;
+    assert_eq!(names[arrivals[0]].history, names[arrivals[1]].history);
+    names[arrivals[1]].history = usize::MAX;
+    result.trees = result.forest.trees();
+    assert!(result.validate().is_err(), "one control word got two names");
 
     // Exhaust the frontier inside this call. The failing request and both
     // successful results survive without executing the following instruction.

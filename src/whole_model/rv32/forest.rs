@@ -366,7 +366,7 @@ fn expand<'ir>(
                             } else {
                                 let arrival = forest.arrivals.len();
                                 let history =
-                                    queue.extend(forest.arrivals[from].history, direction);
+                                    queue.words.extend(forest.arrivals[from].history, direction);
                                 forest.arrivals.push(Arrival {
                                     pc: target,
                                     history,

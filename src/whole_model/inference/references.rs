@@ -73,4 +73,36 @@ impl Forest {
         }
         Some(occurrence)
     }
+
+    /// Resolve the immediately preceding occurrence at a physical slot.
+    /// This also works at a shared copy before following its owner.
+    pub(crate) fn previous_at(
+        &self,
+        id: InstanceId,
+        index: usize,
+    ) -> Result<Option<ObservationRef>, String> {
+        let mut node = self
+            .instances
+            .get(id)
+            .ok_or("missing observation instance")?;
+        if index >= node.observations.len() {
+            return Err("invalid observation slot".into());
+        }
+        if index != 0 {
+            return Ok(Some(node.observations[index - 1].reference));
+        }
+        for _ in 0..self.instances.len() {
+            let Some(inlet) = &node.predecessor else {
+                return Ok(None);
+            };
+            node = self
+                .instances
+                .get(inlet.predecessor)
+                .ok_or("missing predecessor result")?;
+            if let Some(last) = node.observations.last() {
+                return Ok(Some(last.reference));
+            }
+        }
+        Err("cyclic forest predecessor".into())
+    }
 }
