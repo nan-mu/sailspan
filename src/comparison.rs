@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, bail};
 use sailspan::whole_model::{
     Binding, Isa, Limits, MAX_PACKET_LENGTH, MapContract, ebpf, inference, rv32,
-    tree_verification::{InputContract, ObservationIndex, Report, replay, verify},
+    tree_verification::{Criterion, InputContract, ObservationIndex, Report, replay, verify},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +25,8 @@ struct Program {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Job {
+    #[serde(default)]
+    criterion: Criterion,
     left: Program,
     right: Option<Program>,
     packet_length: usize,
@@ -155,6 +157,9 @@ fn execute(job: Job, dir: &Path, paired: bool, claims: Option<&[&Assignment]>) -
     if job.packet_length > MAX_PACKET_LENGTH {
         bail!("packet length exceeds the model capacity")
     }
+    if !paired && job.criterion != Criterion::default() {
+        bail!("a comparison criterion cannot be used to infer a program")
+    }
     let left = job.left.load(dir).context("left program")?;
     let right = job
         .right
@@ -194,6 +199,7 @@ fn execute(job: Job, dir: &Path, paired: bool, claims: Option<&[&Assignment]>) -
     let mut contract = InputContract::from_limits(&limits);
     contract.min_packet_length = job.packet_length;
     contract.fixed_inputs = pins;
+    contract.criterion = job.criterion;
 
     let mut evidence =
         json!({"limits":limits,"fixed_inputs":contract.fixed_inputs,"left":left.evidence()});
@@ -229,14 +235,15 @@ fn execute(job: Job, dir: &Path, paired: bool, claims: Option<&[&Assignment]>) -
 }
 
 pub fn run(path: &Path, paired: bool) -> Result<()> {
-    let job =
+    let job: Job =
         serde_json::from_slice(&fs::read(path)?).context("invalid native analysis manifest")?;
     let dir = path.parent().unwrap_or(Path::new("."));
+    let criterion = job.criterion;
     match execute(job, dir, paired, None) {
         Ok(value) => println!("{value}"),
         Err(e) if paired => println!(
             "{}",
-            json!({"result":{"criterion":"mutually unique static observation tree refinement","verdict":"Unknown","obligations":[format!("{e:#}")]}})
+            json!({"result":{"criterion":criterion,"verdict":"Unknown","obligations":[format!("{e:#}")]}})
         ),
         Err(e) => return Err(e),
     }

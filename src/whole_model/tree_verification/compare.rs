@@ -2,14 +2,17 @@ use crate::whole_model::inference::{Expression as E, ObservationKey as Site};
 use std::collections::BTreeMap;
 
 use super::{
-    Candidate, Conflict, Counts, Directory, Exchange, Observation, ObservationIndex, Percentages,
-    Refutation, Report, TreeResult, Verdict, Witness, families,
+    Candidate, Conflict, Counts, Criterion, Directory, Exchange, Observation, ObservationIndex,
+    Percentages, Refutation, Report, TreeResult, Verdict, Witness, families,
     locations::{Index, resource},
     proof::{CaseProof, ProofIndex, initial_context_pair},
     solver::{Engine, and, combine, eq, not},
     synchronization,
 };
 use Verdict::{Different, Equivalent, Unknown};
+
+#[cfg(feature = "write-order-study")]
+mod write_order;
 
 impl Counts {
     fn percentages(&self) -> Option<Percentages> {
@@ -90,11 +93,11 @@ impl Directory {
 }
 
 impl Report {
-    pub(super) fn new(left: Directory, right: Directory) -> Self {
+    pub(super) fn new(criterion: Criterion, left: Directory, right: Directory) -> Self {
         Self {
             families: vec![],
             exchanges: vec![],
-            criterion: "mutually unique static observation tree refinement",
+            criterion,
             verdict: Unknown,
             left,
             right,
@@ -269,6 +272,8 @@ impl Check<'_, '_> {
             refutation,
             first_divergence,
             conflict,
+            #[cfg(feature = "write-order-study")]
+            preceding_writes: None,
             left_sites: left.iter().map(|&i| self.left.trees[i].site).collect(),
             right_sites: right.iter().map(|&i| self.right.trees[i].site).collect(),
             input_index,
@@ -573,7 +578,19 @@ impl TreeResult {
             {
                 format!("all candidates refuted by {}", self.candidates[0].reason)
             } else {
-                "all candidates refuted by occurrence conditions or fields".into()
+                let mixed = "all candidates refuted by occurrence conditions or fields";
+                #[cfg(feature = "write-order-study")]
+                let mixed = if self
+                    .candidates
+                    .iter()
+                    .filter_map(|c| c.witness)
+                    .any(|id| check.witnesses[id].refutation == Refutation::PrecedingWrites)
+                {
+                    "all candidates refuted by occurrence conditions, fields or preceding writes"
+                } else {
+                    mixed
+                };
+                mixed.into()
             };
             self.witnesses
                 .extend(self.candidates.iter().filter_map(|c| c.witness));
@@ -641,6 +658,10 @@ pub(super) fn compare(
             a.candidate(b.site, &result, check.witnesses);
             b.candidate(a.site, &result, check.witnesses);
         }
+    }
+    #[cfg(feature = "write-order-study")]
+    if report.criterion == Criterion::WriteOrderStudy {
+        check.refine_write_ties(&mut report.left, &mut report.right)?;
     }
     check.explain_exclusions(true, &mut report.left, &mut report.right, &right_index)?;
     check.explain_exclusions(false, &mut report.right, &mut report.left, &left_index)?;
@@ -734,11 +755,17 @@ pub(super) fn replay(
         witnesses: &mut Vec::new(),
         exchanges: &mut Vec::new(),
     };
+    #[cfg(feature = "write-order-study")]
+    let mut ranks = write_order::Ranks::default();
     for (w, input) in report.witnesses.iter_mut().zip(inputs) {
         check.engine.select(input)?;
         let l = ids(left, &w.left_sites)?;
         let r = ids(right, &w.right_sites)?;
         let id = match (l.as_slice(), r.as_slice()) {
+            #[cfg(feature = "write-order-study")]
+            ([i], [j]) if w.refutation == Refutation::PrecedingWrites => check
+                .write_order(*i, *j, &mut ranks)?
+                .ok_or("write counts agree at supplied input")?,
             ([i], [j]) => check
                 .refine(*i, *j)?
                 .ok_or("candidate matches at supplied input")?,

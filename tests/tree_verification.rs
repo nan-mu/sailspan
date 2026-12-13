@@ -1611,3 +1611,205 @@ fn a_forwarded_read_can_supply_the_address_of_a_disjoint_write() {
         assert_eq!(read.family, Some(write_family(d, 2)));
     }
 }
+
+#[cfg(feature = "write-order-study")]
+mod write_order_study {
+    use super::*;
+    use sailspan::whole_model::tree_verification::{Criterion, Refutation, replay};
+
+    fn study() -> InputContract {
+        let mut c = InputContract::fixed_length(8);
+        c.criterion = Criterion::WriteOrderStudy;
+        c
+    }
+
+    #[test]
+    fn same_interval_restricts_writes_without_giving_them_a_global_rank() {
+        let a = addressed_writes(&[0, 1, 0], 0);
+        let b = addressed_writes(&[1, 0, 0], 50);
+        let base = verify(&a, &b, &InputContract::fixed_length(8));
+        assert_eq!(base.verdict, Unknown);
+        assert_eq!(base.left.counts.unknown, 2);
+        let r = verify(&a, &b, &study());
+        assert_eq!(r.verdict, Equivalent, "{r:?}");
+        assert_eq!(r.criterion, Criterion::WriteOrderStudy);
+        assert_eq!(r.left.counts.equivalent, 4);
+        for (pc, other) in [(0, 51), (1, 50), (2, 52)] {
+            let row = r.left.trees.iter().find(|row| row.site.pc == pc).unwrap();
+            assert_eq!(row.counterpart, Some(site(other, "packet_write")));
+        }
+        assert!(!r.exchanges.is_empty());
+        assert_eq!(replay(&a, &b, &study(), &[]).unwrap().verdict, Equivalent);
+    }
+
+    // Both sites always write 7 to p[0]. The right side may choose their
+    // order by a packet bit. No one fixed correspondence works for both
+    // choices, despite identical executed sequences of values.
+    fn twins(bit: u32, pcs: [u64; 2], reverse: bool) -> Example {
+        let mut program = Example::new();
+        program.exclusive = true;
+        for yes in [false, true] {
+            let cut = program.entry.arm(program.entry.bit(bit), yes);
+            let first = usize::from(yes && reverse);
+            let mut previous = None;
+            for pc in [pcs[first], pcs[1 - first]] {
+                previous = Some(program.push(
+                    site(pc, "packet_write"),
+                    previous,
+                    cut.clone(),
+                    memory(0, 1, bits(7, 8)),
+                ));
+            }
+            program.push(site(900, "finish"), previous, cut, action(1));
+        }
+        program
+    }
+
+    #[test]
+    fn choices_need_one_fixed_partner_and_a_replay_for_every_crossed_edge() {
+        let a = twins(0, [7, 2], false);
+        let b = twins(0, [5, 3], true);
+        let r = verify(&a, &b, &study());
+        assert_eq!(r.verdict, Different, "{r:?}");
+        assert_eq!(r.left.counts.different, 2);
+        assert_eq!(r.right.counts.different, 2);
+        assert_eq!(r.witnesses.len(), 4);
+        for w in &r.witnesses {
+            let x = r.inputs[w.input_index]["packet_0"];
+            let left = usize::from(w.left_sites[0].pc == 2);
+            let right = usize::from(w.right_sites[0].pc == 3) ^ (x as usize & 1);
+            assert_eq!(w.refutation, Refutation::PrecedingWrites);
+            assert_eq!(w.preceding_writes, Some([left, right]));
+            assert_ne!(left, right);
+            assert_eq!(w.left[0].fields, w.right[0].fields);
+            assert_eq!(w.first_divergence, 0);
+        }
+        let mut assignments: Vec<_> = r
+            .witnesses
+            .iter()
+            .map(|w| &r.inputs[w.input_index])
+            .collect();
+        assert_eq!(
+            replay(&a, &b, &study(), &assignments).unwrap().verdict,
+            Different
+        );
+        let mut other = assignments[0].clone();
+        *other.get_mut("packet_0").unwrap() ^= 1;
+        assignments[0] = &other;
+        assert!(replay(&a, &b, &study(), &assignments).is_err());
+        assert_eq!(verify(&b, &b, &study()).verdict, Equivalent);
+        let c = twins(1, [3, 5], true);
+        assert_eq!(verify(&b, &c, &study()).verdict, Different);
+    }
+
+    #[test]
+    fn repeated_site_requires_the_count_at_each_reentry() {
+        let writes = |order: [u64; 4]| {
+            let mut p = Example::new();
+            p.exclusive = true;
+            for pc in order {
+                p.append(site(pc, "packet_write"), memory(0, 1, bits(7, 8)));
+            }
+            p.finish();
+            p
+        };
+        let a = writes([4, 7, 4, 7]);
+        let b = writes([9, 9, 8, 8]);
+        let r = verify(&a, &b, &study());
+        assert_eq!(r.verdict, Different);
+        assert_eq!(r.left.counts.different, 2);
+        let w = r
+            .witnesses
+            .iter()
+            .find(|w| w.left_sites[0].pc == 4 && w.right_sites[0].pc == 9)
+            .unwrap();
+        assert_eq!(w.first_divergence, 1);
+        assert_eq!(w.preceding_writes, Some([2, 1]));
+        let inputs: Vec<_> = r
+            .witnesses
+            .iter()
+            .map(|w| &r.inputs[w.input_index])
+            .collect();
+        assert_eq!(
+            replay(&a, &b, &study(), &inputs).unwrap().verdict,
+            Different
+        );
+        assert_eq!(
+            verify(&a, &writes([9, 8, 9, 8]), &study()).verdict,
+            Equivalent
+        );
+    }
+
+    // An earlier site writes a different value. Only its active interval
+    // matters, and it must count even though its payload differs.
+    #[test]
+    fn earlier_branch_counts_its_selected_interval_once() {
+        let make = |move_on: [bool; 2]| {
+            let mut p = Example::new();
+            p.exclusive = true;
+            for odd in [false, true] {
+                let cut = p.entry.arm(p.entry.bit(0), odd);
+                let mut prev = None;
+                let seq = if move_on[usize::from(odd)] {
+                    [2, 3, 1]
+                } else {
+                    [1, 2, 3]
+                };
+                for pc in seq {
+                    let (offset, n) = if pc == 1 { (u64::from(odd), 9) } else { (0, 7) };
+                    prev = Some(p.push(
+                        site(pc, "packet_write"),
+                        prev,
+                        cut.clone(),
+                        memory(offset, 1, bits(n, 8)),
+                    ));
+                }
+                p.push(site(900, "finish"), prev, cut, action(1));
+            }
+            p
+        };
+        let a = make([false, false]);
+        let b = make([false, true]);
+        let r = verify(&a, &b, &study());
+        assert_eq!(r.verdict, Equivalent, "{r:?}");
+        // Now move the write on the overlapping arm as well.
+        let c = make([true, true]);
+        let d = verify(&a, &c, &study());
+        assert_eq!(d.verdict, Different, "{d:?}");
+        let w = d
+            .witnesses
+            .iter()
+            .find(|w| w.left_sites[0].pc == 2 && w.right_sites[0].pc == 2)
+            .unwrap();
+        assert_eq!(w.preceding_writes, Some([1, 0]));
+        assert_eq!(d.inputs[w.input_index]["packet_0"] & 1, 0);
+    }
+
+    #[test]
+    fn same_start_different_width_still_needs_the_joint_order_check() {
+        let build = |seq: [u64; 3]| {
+            let mut p = Example::new();
+            p.exclusive = true;
+            for pc in seq {
+                let width = if pc == 5 { 2 } else { 1 };
+                p.append(
+                    site(pc, "packet_write"),
+                    memory(0, width, bits(7, 8 * width as u32)),
+                );
+            }
+            p.finish();
+            p
+        };
+        let a = build([1, 5, 3]);
+        let b = build([1, 3, 5]);
+        let r = verify(&a, &b, &study());
+        assert_eq!(r.verdict, Different, "{r:?}");
+        assert!(!r.witnesses.is_empty());
+        assert!(
+            r.witnesses
+                .iter()
+                .all(|w| w.refutation == Refutation::ConflictingOrder)
+        );
+        assert_eq!(r.left.counts.different, 2);
+    }
+}
