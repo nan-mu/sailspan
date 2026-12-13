@@ -2,7 +2,10 @@
 //! Arrival zero is the unique entry. Every other arrival borrows the output
 //! of exactly one native migration, even at joins and on loop back edges.
 use super::*;
-use crate::whole_model::{continuation::Continuations, forward, fresh_domains, observation};
+use crate::whole_model::{
+    continuation::{Continuations, Hit},
+    forward, fresh_domains, observation,
+};
 pub use observation::ObservationKey;
 use std::collections::{BTreeSet, HashMap};
 
@@ -376,16 +379,16 @@ fn expand<'ir>(
                             .step
                             .clone()
                             .ok_or("missing cached instruction")?;
-                        let events = Recorder::new(
+                        let origin = hit.result;
+                        let (output, events) = Recorder::new(
                             &mut forest.occurrences,
                             from,
                             previous,
                             insn.file_offset,
                             &incoming,
                         )
-                        .replay(&forest.migrations[hit.result].observations, hit.prefixes)?;
-                        let output = incoming.replayed(hit.output)?;
-                        forest.reused.insert(forest.migrations.len(), hit.result);
+                        .replay(&forest.migrations[origin].observations, hit)?;
+                        forest.reused.insert(forest.migrations.len(), origin);
                         results.push(NativeStep {
                             result: Ok((frame, step, None)),
                             output,
@@ -631,8 +634,9 @@ impl<'a> Recorder<'a> {
     fn replay(
         &mut self,
         events: &[ObservationRef],
-        prefixes: Vec<Checkpoint<B129>>,
-    ) -> Result<Vec<ObservationRef>, String> {
+        hit: Hit,
+    ) -> Result<(NativeScope, Vec<ObservationRef>), String> {
+        let prefixes = hit.prefixes;
         if events.len() != prefixes.len() {
             return Err("missing replayed RV32 observation prefix".into());
         }
@@ -656,7 +660,7 @@ impl<'a> Recorder<'a> {
             self.occurrences.push(occurrence);
             result.push(reference);
         }
-        Ok(result)
+        Ok((self.incoming.replayed(hit.output)?, result))
     }
 
     fn step<'ir>(

@@ -109,9 +109,8 @@ fn check_replay(instruction: &str, read: bool) {
             let hit = cache
                 .find(pc, &mut other, right.checkpoint(), 1, |_, _| true)
                 .expect("equivalent native entries");
-            let output = right.replayed(hit.output)?;
             let mut recorder = Recorder::new(&mut occurrences, 3, prior, insn.file_offset, &right);
-            let replay = recorder.replay(&first.events, hit.prefixes)?;
+            let (output, replay) = recorder.replay(&first.events, hit)?;
             if read {
                 let old = &occurrences[first.events[0].index];
                 let fresh = &occurrences[replay[0].index];
