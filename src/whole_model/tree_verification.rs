@@ -12,6 +12,8 @@
 
 mod compare;
 mod families;
+#[cfg(feature = "length-study")]
+pub mod lengths;
 mod locations;
 mod native;
 mod proof;

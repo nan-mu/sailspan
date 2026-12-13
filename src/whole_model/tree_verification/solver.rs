@@ -35,6 +35,9 @@ pub(super) fn eq(a: E, b: E) -> E {
 
 pub(super) use crate::relation::combine;
 
+#[cfg(feature = "length-study")]
+mod representative;
+
 pub(super) struct Engine<'ctx> {
     solver: Solver<'ctx, B129>,
     next_enum: u32,

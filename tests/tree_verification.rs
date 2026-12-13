@@ -1614,3 +1614,7 @@ fn a_forwarded_read_can_supply_the_address_of_a_disjoint_write() {
 
 #[path = "tree_verification/enum_domains.rs"]
 mod enum_domains;
+
+#[cfg(feature = "length-study")]
+#[path = "tree_verification/lengths.rs"]
+mod lengths;

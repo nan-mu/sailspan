@@ -248,3 +248,17 @@ their declared model and all relevant execution alternatives. The verifier
 covers a bounded deterministic class. Its verdict is neither a proof about
 all XDP deployments nor a general decision procedure for infinite traces.
 See [the model contract](model/README.md) for its limits.
+
+## Research on representative packet lengths
+
+The optional [length study](src/whole_model/tree_verification/lengths.rs)
+checks a candidate set against one existing inference over a length range.
+It preserves a chosen local classification, the common packet bytes and
+all non-packet inputs. It can certify a cover, exhibit a missing class,
+or leave the question open. A lower bound uses disjoint length intervals
+from checked examples. Neither the CLI nor its comparison policy changes.
+
+```sh
+cargo test --locked --features length-study --test lengths
+cargo test --locked --features length-study --test tree_verification lengths::
+```
