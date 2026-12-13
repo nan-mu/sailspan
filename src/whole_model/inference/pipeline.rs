@@ -122,6 +122,31 @@ impl ForwardInference {
     }
 }
 
+/// Obtain the static graph without evaluating local execution relations.
+/// The layout and binding have the same meaning as in [infer].
+pub fn source_graph(
+    machine: &[u8],
+    layout: Option<&str>,
+    binding: &Binding,
+    limits: &Limits,
+) -> Result<SourceGraph, String> {
+    std::panic::catch_unwind(|| {
+        let image = checked_image(machine, binding, limits, layout)?;
+        decode_linked(&image, binding, limits)
+    })
+    .map_err(panic_detail)?
+}
+
+pub(super) fn decode_linked(
+    image: &Image,
+    binding: &Binding,
+    limits: &Limits,
+) -> Result<SourceGraph, String> {
+    with_linked(image, binding, limits, None, |execution| {
+        Ok(execution.decode()?.into_graph())
+    })
+}
+
 /// Decode one linked machine. The Sail binding selects the model at
 /// initialization only. Each invocation owns its local symbol namespace.
 pub fn with_sources<T>(
@@ -209,11 +234,17 @@ fn with_linked<T>(
 }
 
 impl<'ir, 'run> Execution<'ir, 'run> {
+    fn decode(&self) -> Result<SourceNodes, String> {
+        SourceNodes::decode(
+            self.evaluator.image,
+            self.evaluator.abi.interface(),
+            self.evaluator.shared,
+            &self.initial.frame,
+            self.initial.checkpoint(),
+        )
+    }
     pub(super) fn compile(self) -> Result<XdpSources<'ir, 'run>, String> {
-        let nodes = self
-            .evaluator
-            .abi
-            .decode(self.evaluator.image, &self.initial)?;
+        let nodes = self.decode()?;
         let program = LocalProgram::compile_parts(
             &nodes.decode,
             &nodes.sources,
@@ -335,11 +366,12 @@ impl Forest {
                     )
                 })
                 .chain(
-                    graph
-                        .decode
-                        .roles
-                        .iter()
-                        .flat_map(|(&pc, roles)| roles.iter().map(move |&role| (pc, role))),
+                    steps
+                        .clone()
+                        .filter(|s| s.relation.is_none())
+                        .filter_map(|s| graph.decode.roles.get(&s.instruction.pc))
+                        .flatten()
+                        .map(|&role| (role.pc, role)),
                 ),
             steps
                 .filter(|s| {

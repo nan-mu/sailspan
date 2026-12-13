@@ -14,7 +14,7 @@
 @@ -52,0 +60,7 @@
 +
 +xdp_adapter {
-+  requires prelude, core, mem, program, xdp_environment
++  requires prelude, core, mem, jmp, program, xdp_environment
 +
 +  files
 +    ebpf_adapter.sail,

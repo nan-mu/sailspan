@@ -38,48 +38,6 @@ pub struct SailInterface {
     pub entities: &'static [&'static str],
 }
 
-pub(in crate::whole_model::local) static XDP_INTERFACE: SailInterface = SailInterface {
-    step: "xdp_step",
-    redirect: None,
-    alignment: 8,
-    architectural_pc: None,
-    entities: &[
-        "xdp_pc",
-        "xdp_regs",
-        "xdp_len",
-        "xdp_packet",
-        "xdp_ctx_extra",
-        "xdp_stack",
-        "xdp_stack_initialized",
-        "xdp_packet_base",
-        "xdp_packet_extent",
-        "xdp_ctx_base",
-        "xdp_stack_top",
-        "xdp_map_keys",
-        "xdp_map_values",
-        "xdp_map_present",
-        "xdp_map_base",
-        "xdp_map_values_base",
-        "xdp_map_entries",
-        "xdp_map_id",
-        "xdp_map_is_array",
-        "xdp_map_value_width",
-        "xdp_last_map_ptr",
-        "xdp_last_map_key",
-        "xdp_last_map_hit",
-        "xdp_lookup_target",
-        "xdp_rodata_base",
-        "xdp_rodata_len",
-        "xdp_rodata",
-        "host_endian",
-        "rax",
-        "runtime_control",
-        "tail_call_map_max_entries",
-        "probe_load_active",
-        "ebpf_dirty_gprs",
-    ],
-};
-
 #[derive(Debug, Serialize)]
 pub struct Migration {
     pub instruction: SailInstruction,
@@ -129,59 +87,13 @@ pub struct SourceGraph {
     pub tasks: BTreeMap<Address, BaseTask>,
 }
 
-fn next(pc: Address, word: u64) -> Option<Address> {
-    pc.checked_add(if word as u8 == 0x18 { 16 } else { 8 })
-}
-
-fn flow(pc: Address, word: u64) -> Flow {
-    let opcode = word as u8;
-    if !matches!(opcode & 7, 5 | 6) {
-        return Flow::Sequential;
-    }
-    let off = i64::from((word >> 16) as i16);
-    let relative = |slots| pc.checked_add_signed(8 + slots * 8);
-    match opcode {
-        0x05 => Flow::Jump(relative(off)),
-        0x06 => Flow::Jump(relative(i64::from((word >> 32) as i32))),
-        0x85 if matches!((word >> 12) & 0xf, 0 | 2) => Flow::Sequential,
-        0x95 => Flow::Exit,
-        _ if matches!(opcode >> 4, 1..=7 | 10..=13) => Flow::Compare(relative(off)),
-        _ => Flow::Unsupported,
-    }
-}
-
 impl SourceNodes {
-    pub(in crate::whole_model::local) fn decode(image: &Image) -> Self {
-        let positions = image
-            .instructions
-            .iter()
-            .map(|(&pc, i)| (pc, (flow(pc, i.word), next(pc, i.word))))
-            .collect();
-        Self::partition(
-            image,
-            &XDP_INTERFACE,
-            positions,
-            Decode::default(),
-            |i, flow| {
-                let access = AccessRule::decode(i.word);
-                let helper = i.word as u8 == 0x85;
-                let finish = matches!(flow, Flow::Exit);
-                (access.is_some() || helper || finish).then_some(Candidate {
-                    pc: i.pc,
-                    access,
-                    helper,
-                    finish,
-                })
-            },
-        )
-    }
-
     pub(in crate::whole_model) fn partition(
         image: &Image,
         interface: &'static SailInterface,
         positions: BTreeMap<Address, (Flow, Option<Address>)>,
         decode: Decode,
-        candidate: impl Fn(SailInstruction, Flow) -> Option<Candidate>,
+        mut candidates: BTreeMap<Address, Candidate>,
     ) -> Self {
         let partition = control::partition(image.entry, &positions);
         let linked = |pc| {
@@ -213,7 +125,7 @@ impl SourceNodes {
                 let body: Vec<_> = segment.instructions.into_iter().map(linked).collect();
                 let candidates = body
                     .iter()
-                    .filter_map(|&i| candidate(i, positions[&i.pc].0))
+                    .filter_map(|i| candidates.remove(&i.pc))
                     .collect();
                 (
                     entry,
@@ -256,10 +168,6 @@ impl SourceGraph {
         (source.ir.get(index)?.pc == pc).then_some((source, index))
     }
 
-    pub(super) fn build(image: &Image) -> Self {
-        SourceNodes::decode(image).into_graph()
-    }
-
     #[cfg(test)]
     pub(super) fn from_parts(
         entry: Address,
@@ -268,7 +176,7 @@ impl SourceGraph {
     ) -> Self {
         Self::connect(
             entry,
-            &XDP_INTERFACE,
+            &crate::whole_model::ebpf::INTERFACE,
             Decode::default(),
             sources,
             migrations,

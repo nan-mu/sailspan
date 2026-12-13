@@ -17,8 +17,6 @@ use super::{
 use crate::{model::collect_model, relation::Inputs};
 
 pub(super) mod checkpoint;
-mod graph;
-pub(super) use graph::decode;
 mod memory;
 mod relations;
 pub(super) use relations::Formals;

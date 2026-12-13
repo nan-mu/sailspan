@@ -28,7 +28,7 @@ stage=$scratch/model
 patch -s -d "$stage" -p1 < "$model_dir/upstream/rv32-platform.patch"
 python3 "$model_dir/upstream/stage-environment.py" xdp-environment.sail "$stage/xdp_environment.sail"
 cp "$model_dir/upstream/rv32-memory.sail" "$stage/core/rv32_xdp_memory.sail"
-cp "$model_dir/upstream/rv32-adapter.sail" "$stage/postlude/rv32_xdp_adapter.sail"
+cat "$model_dir/upstream/xdp-decode.sail" "$model_dir/upstream/rv32-adapter.sail" > "$stage/postlude/rv32_xdp_adapter.sail"
 cp "$model_dir/upstream/rv32-xdp.json" "$stage/rv32_profile.json"
 
 docker build --iidfile "$scratch/toolchain" - >&2 <<'DOCKERFILE'
@@ -39,7 +39,7 @@ tar -cf "$scratch/adapted.tar" -C "$scratch" model
 docker run --network none --rm -i "$(cat "$scratch/toolchain")" /bin/sh -ec '
     cd /tmp
     tar -xf -
-    isla-sail --all-modules --config model/rv32_profile.json --isla-preserve xdp_step \
+    isla-sail --all-modules --config model/rv32_profile.json --isla-preserve xdp_decode --isla-preserve xdp_step \
         --isla-preserve xdp_initialize -o rv32-xdp model/riscv.sail_project >&2
     cat rv32-xdp.ir
 ' < "$scratch/adapted.tar" > "$scratch/rv32-xdp.ir"

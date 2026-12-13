@@ -110,3 +110,69 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
   };
   xdp_pc = zero_extend(PC)
 }
+
+function rv32_link(s : xdp_shape, target : bits(32), link : bool) -> xdp_shape = {
+  let address : bits(64) = zero_extend(target);
+  if link & address != sail_zeros(64) & address == xdp_lookup_target then {s with role = 0x03}
+  else {s with flow = 0x02, destination = address}
+}
+
+function rv32_indirect(s : xdp_shape, link : bool, returns : bool,
+                       zero_site : bool) -> xdp_shape = {
+  let helper = link & (zero_site | xdp_lookup_target != sail_zeros(64));
+  {s with flow = 0x03, role = if returns then 0x04 else if helper then 0x03 else 0x00}
+}
+
+// Decode uses the same initialized extension profile as try_step. Compressed
+// branch constructors omit bit zero until ExecuteAs expands them.
+function xdp_decode(address : bits(64), word : bits(64), extra : bits(64),
+                    zero_site : bool) -> option(xdp_shape) = {
+  let pc = address[31..0];
+  let fall : bits(64) = zero_extend(pc + extra[31..0]);
+  let op = if extra == 0x0000000000000002 then ext_decode_compressed(word[15..0])
+           else ext_decode(word[31..0]);
+  let s = xdp_shape_of(op,fall,fall,0x00,0x00);
+  Some(match op {
+    BTYPE(imm,_,_,_) => {s with flow = 0x01, destination = zero_extend(pc + sign_extend(imm))},
+    C_BEQZ(imm,_) => {s with flow = 0x01, destination = zero_extend(pc + sign_extend(imm @ 0b0))},
+    C_BNEZ(imm,_) => {s with flow = 0x01, destination = zero_extend(pc + sign_extend(imm @ 0b0))},
+    JAL(imm,rd) => rv32_link(s,pc + sign_extend(imm),rd == ra),
+    C_J(imm) => rv32_link(s,pc + sign_extend(imm @ 0b0),false),
+    C_JAL(imm) => rv32_link(s,pc + sign_extend(imm @ 0b0),true),
+    JALR(imm,rs,rd) => rv32_indirect(s,rd == ra,rd == zreg & rs == ra & imm == 0x000,zero_site),
+    C_JR(rs) => rv32_indirect(s,false,rs == ra,zero_site),
+    C_JALR(_) => rv32_indirect(s,true,false,zero_site),
+    LOAD(_,_,_,_,_) => {s with role = 0x01},
+    C_LW(_,_,_) => {s with role = 0x01},
+    C_LWSP(_,_) => {s with role = 0x01},
+    STORE(_,_,_,_) => {s with role = 0x02},
+    C_SW(_,_,_) => {s with role = 0x02},
+    C_SWSP(_,_) => {s with role = 0x02},
+    ITYPE(_,_,_,_) => s,
+    UTYPE(_,_,_) => s,
+    RTYPE(_,_,_,_) => s,
+    SHIFTIOP(_,_,_,_) => s,
+    MUL(_,_,_,_) => s,
+    DIV(_,_,_,_) => s,
+    REM(_,_,_,_) => s,
+    FENCE(_,_,_,_,_) => s,
+    FENCEI(_,_,_) => s,
+    C_ADD(_,_) => s,
+    C_ADDI(_,_) => s,
+    C_ADDI16SP(_) => s,
+    C_ADDI4SPN(_,_) => s,
+    C_AND(_,_) => s,
+    C_ANDI(_,_) => s,
+    C_LI(_,_) => s,
+    C_LUI(_,_) => s,
+    C_MV(_,_) => s,
+    C_NOP(_) => s,
+    C_OR(_,_) => s,
+    C_SLLI(_,_) => s,
+    C_SRAI(_,_) => s,
+    C_SRLI(_,_) => s,
+    C_SUB(_,_) => s,
+    C_XOR(_,_) => s,
+    _ => {s with flow = 0x05},
+  })
+}

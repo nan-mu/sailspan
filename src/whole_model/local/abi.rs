@@ -2,13 +2,12 @@
 use super::*;
 use crate::relation::Inputs;
 use crate::whole_model::{Binding, Isa, Limits, ebpf, rv32};
-use inference::{NativeRelation, SailInstruction, SourceNodes};
+use inference::{NativeRelation, SailInstruction};
 
 pub(super) struct Machine<'ir, 'run> {
     pub engine: rv32::Engine<'run, 'ir>,
     pub formals: rv32::Formals<'ir>,
     initial: Frame<'ir>,
-    lookup: Option<u64>,
 }
 
 pub(super) enum Abi<'ir, 'run> {
@@ -44,7 +43,6 @@ impl<'ir, 'run> Abi<'ir, 'run> {
                     engine,
                     formals,
                     initial: unfreeze_frame(&freeze_frame(&state.frame)),
-                    lookup: binding.lookup_target,
                 }))
             }
         })
@@ -52,24 +50,8 @@ impl<'ir, 'run> Abi<'ir, 'run> {
 
     pub fn interface(&self) -> &'static inference::SailInterface {
         match self {
-            Self::Typed => &inference::graph::XDP_INTERFACE,
+            Self::Typed => &ebpf::INTERFACE,
             Self::Registers(_) => &rv32::INTERFACE,
-        }
-    }
-
-    pub fn decode(&self, image: &Image, state: &MachineState<'ir>) -> Result<SourceNodes, String> {
-        match self {
-            Self::Typed => Ok(SourceNodes::decode(image)),
-            Self::Registers(m) => {
-                rv32::decode(&m.engine, &state.frame, state.checkpoint(), m.lookup)
-            }
-        }
-    }
-
-    pub fn selector(&self, word: u64) -> Option<ebpf::AccessRule> {
-        match self {
-            Self::Typed => ebpf::AccessRule::decode(word),
-            Self::Registers(_) => None,
         }
     }
 

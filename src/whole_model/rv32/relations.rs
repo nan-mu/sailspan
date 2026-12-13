@@ -484,7 +484,13 @@ mod tests {
                 let cp =
                     checkpoint::entry(shared, inputs, &state.frame, state.checkpoint().clone());
                 let base = state.frame;
-                let graph = decode(&engine, &base, &cp, None)?;
+                let graph = crate::whole_model::inference::SourceNodes::decode(
+                    engine.image,
+                    &INTERFACE,
+                    engine.shared,
+                    &base,
+                    &cp,
+                )?;
                 let formals = Formals::new(&engine, &base, &cp)?;
                 let mut compiled = BTreeMap::new();
                 for i in graph

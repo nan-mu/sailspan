@@ -345,11 +345,7 @@ fn with_initial<T>(
         true,
     );
     let shared = &arch.shared_state;
-    let initializer = if ebpf {
-        "xdp_initialize_ebpf"
-    } else {
-        "xdp_initialize"
-    };
+    let initializer = "xdp_initialize";
     let entry = name(shared, "xdp_step")?;
     let (params, ty, body) = shared
         .functions

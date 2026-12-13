@@ -27,20 +27,29 @@ fn load_fixture(bytes: &[u8]) -> (Image, Binding, Limits) {
     (image, binding, limits)
 }
 fn linked() -> SourceGraph {
-    SourceGraph::build(&loaded().0)
+    let (image, binding, limits) = loaded();
+    pipeline::decode_linked(&image, &binding, &limits).unwrap()
 }
 
 // Compile the local relations without creating a single arrival.
 type Markers = BTreeMap<&'static str, isla_lib::ir::Name>;
 fn compiled() -> (LocalProgram, Markers) {
     let (image, binding, limits) = loaded();
-    let graph = SourceGraph::build(&image);
+
     with_initial(
         &image,
         &binding,
         &limits,
         None,
         |shared, _, isa, pc, state| {
+            let graph = SourceNodes::decode(
+                &image,
+                &ebpf::INTERFACE,
+                shared,
+                &state.frame,
+                state.checkpoint(),
+            )?
+            .into_graph();
             let entities = Entities::new(shared, graph.interface)?;
             let evaluator = Evaluator {
                 abi: super::super::abi::Abi::Typed,
@@ -142,7 +151,7 @@ fn hand_parts(image: &Image) -> (BTreeMap<Address, Source>, BTreeMap<Address, Mi
                 pc(start),
                 Source {
                     entry: pc(start),
-                    interface: &graph::XDP_INTERFACE,
+                    interface: &ebpf::INTERFACE,
                     ir: (start..end).filter(|&slot| slot != 25).map(inst).collect(),
                     candidates: sites.iter().copied().map(candidate).collect(),
                     exits: if start == 36 {

@@ -4,6 +4,17 @@ Both builds use Sail and isla-sail 0.20.3-r1. The Rust library pins
 isla-lib at `e9b5d945394277656593a0d429466d7fa0a2b4b3`. The scripts
 compile in a fresh directory and normalize compiler-generated names.
 
+## Native decoding
+
+Both builds include [the decoder signature and result](xdp-decode.sail).
+`xdp_decode` invokes the model's decoder on a concrete fetch candidate.
+Its result carries the upstream instruction value, fallthrough address,
+transfer kind and target, and the possible observation role. A model can
+also supply a selector for an access whose base has typed object bindings.
+When the model selects storage during the step, the selector is absent.
+The graph builder consumes the same fields in both cases. Conditional guards,
+committed updates and actual accesses come from `xdp_step`.
+
 ## Shared map membership
 
 Both adapters include the same [hash lookup](xdp-hash.sail). The

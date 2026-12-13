@@ -297,10 +297,53 @@ impl InputRelation {
         Ok(input)
     }
 
+    /// Before dispatch the static interface ranges over all possible source
+    /// objects. Publish only the operands that reach a selected alternative
+    /// at this arrival, taking the union *across* its sibling results. Keep
+    /// the whole incoming state and do not specialize using any later guard.
+    pub(super) fn at_arrival(
+        mut self: Arc<Self>,
+        factors: &[super::LocalStep],
+        interface: &OperandInterface,
+        exits: &[LocalOutput<'_>],
+        entities: &Entities,
+    ) -> Result<Arc<Self>, String> {
+        if interface.live {
+            Self::complete_live(&mut self, exits, entities)?;
+            return Ok(self);
+        }
+        if exits.is_empty()
+            || exits
+                .iter()
+                .any(|e| matches!(e.transfer, Transfer::Unresolved { .. }))
+        {
+            // An open prefix does not certify a complete selection.
+            return Ok(self);
+        }
+        let mut selected = OperandInterface::default();
+        for exit in exits {
+            let p = super::SourceRelation::project_from(factors, interface, &exit.factors)
+                .ok_or("invalid local factor sequence at arrival")?;
+            selected.inputs.extend(p.i);
+            for choice in &exit.factors {
+                if let Some(&rule) = interface.selectors.get(&choice.pc) {
+                    selected.selectors.insert(choice.pc, rule);
+                }
+            }
+        }
+        if selected.inputs == interface.inputs && selected.selectors == interface.selectors {
+            return Ok(self);
+        }
+        if !selected.inputs.is_subset(&interface.inputs) {
+            return Err("arrival requires an unbound entry operand".into());
+        }
+        Self::bind_operands(Arc::clone(&self.global), &selected, entities)
+    }
+
     /// Live steps have no prior template for every operand. Complete the
     /// interface from all native alternatives before publishing this arrival.
     /// Inherited frame components which merely pass through are not reads.
-    pub(super) fn complete_live(
+    fn complete_live(
         input: &mut Arc<Self>,
         exits: &[LocalOutput<'_>],
         entities: &Entities,

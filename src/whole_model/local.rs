@@ -21,6 +21,7 @@ use crate::model::collect_model;
 
 use super::fresh_domains;
 mod abi;
+mod decode;
 mod dispatch;
 #[path = "inference.rs"]
 pub mod inference;
@@ -327,7 +328,7 @@ impl<'a> Evaluator<'a, '_> {
                 Some(provenance) => {
                     let selector = match reaching {
                         Some(reaching) => reaching.interface.selectors.get(&address).copied(),
-                        None => super::ebpf::AccessRule::decode(word),
+                        None => step.operands.selectors.get(&address).copied(),
                     };
                     match provenance.prepare(
                         address,

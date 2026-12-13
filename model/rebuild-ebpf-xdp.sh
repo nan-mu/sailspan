@@ -26,7 +26,7 @@ tar -xf "$scratch/source.tar" -C "$scratch"
 stage=$scratch/model
 patch -s -d "$stage" -p1 < "$model_dir/upstream/ebpf-project.patch"
 python3 "$model_dir/upstream/stage-environment.py" ebpf-environment.sail "$stage/xdp_environment.sail"
-cp "$model_dir/upstream/ebpf-adapter.sail" "$stage/ebpf_adapter.sail"
+cat "$model_dir/upstream/xdp-decode.sail" "$model_dir/upstream/ebpf-adapter.sail" > "$stage/ebpf_adapter.sail"
 
 docker build --iidfile "$scratch/toolchain" - >&2 <<'DOCKERFILE'
 FROM cgr.dev/chainguard/wolfi-base@sha256:f451ed0bb366a673c00f8c785c525714aee443096c7e2376b7b98aa0b74c88d7
@@ -36,7 +36,7 @@ tar -cf "$scratch/adapted.tar" -C "$stage" .
 docker run --network none --rm -i "$(cat "$scratch/toolchain")" /bin/sh -ec '
     cd /tmp
     tar -xf -
-    isla-sail --all-modules --isla-preserve xdp_step --isla-preserve xdp_initialize_ebpf -o ebpf-xdp ebpf.sail_project >&2
+    isla-sail --all-modules --isla-preserve xdp_decode --isla-preserve xdp_step --isla-preserve xdp_initialize -o ebpf-xdp ebpf.sail_project >&2
     cat ebpf-xdp.ir
 ' < "$scratch/adapted.tar" > "$scratch/ebpf-xdp.ir"
 test -s "$scratch/ebpf-xdp.ir"

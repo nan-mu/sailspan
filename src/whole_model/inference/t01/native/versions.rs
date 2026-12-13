@@ -629,7 +629,7 @@ fn lookup_reads_the_updated_value_through_an_alias() {
         ("packet_0".to_owned(), 0),
         ("packet_1".to_owned(), 1),
     ]);
-    let graph = SourceGraph::build(&image);
+    let graph = pipeline::decode_linked(&image, &binding, &limits).unwrap();
     let f = analyze_linked(&graph, &image, &binding, &limits, Some(&pins)).unwrap();
     assert!(
         f.pending.is_empty(),

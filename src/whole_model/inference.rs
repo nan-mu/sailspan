@@ -400,17 +400,25 @@ impl SourceRelation {
     /// Project a structural prefix. Its guards still determine feasibility,
     /// but only a successful step to the next PC can have a continuation.
     pub fn project(&self, path: &[FactorChoice]) -> Option<SourceProjection<'_>> {
-        if path.len() > self.factors.len() {
+        Self::project_from(&self.factors, &self.operands, path)
+    }
+
+    fn project_from<'a>(
+        factors: &'a [LocalStep],
+        operands: &OperandInterface,
+        path: &[FactorChoice],
+    ) -> Option<SourceProjection<'a>> {
+        if path.len() > factors.len() {
             return None;
         }
         let mut i = BTreeSet::new();
-        if self.operands.inputs.contains(&InputOperand::Provenance) {
+        if operands.inputs.contains(&InputOperand::Provenance) {
             i.insert(InputOperand::Provenance);
         }
         let mut provenance_from = None;
         let mut o: BTreeMap<Slot, FactorChoice> = BTreeMap::new();
         let mut p = Vec::new();
-        for (index, (step, &choice)) in self.factors.iter().zip(path).enumerate() {
+        for (index, (step, &choice)) in factors.iter().zip(path).enumerate() {
             if step.instruction.pc != choice.pc {
                 return None;
             }
@@ -526,9 +534,14 @@ impl LocalProgram {
         evaluator: &Evaluator<'a, '_>,
         frame: &Frame<'a>,
     ) -> Result<Self, String> {
+        let selectors: BTreeMap<_, _> = sources
+            .values()
+            .flat_map(|s| &s.candidates)
+            .filter_map(|c| Some((c.pc, c.access?)))
+            .collect();
         let compile = |&instruction: &SailInstruction| {
-            let SailInstruction { pc, word, .. } = instruction;
-            let selector = evaluator.abi.selector(word);
+            let pc = instruction.pc;
+            let selector = selectors.get(&pc).copied();
             let unresolved = evaluator.image.instructions[&pc]
                 .unresolved
                 .as_ref()
@@ -816,18 +829,13 @@ impl Forest {
     }
 }
 
-/// Build the length-independent graph from linked words and the XDP entry.
-pub fn source_graph(machine: &[u8]) -> Result<SourceGraph, String> {
-    let (_, _, image) = load(machine, &Limits::default())?;
-    Ok(SourceGraph::build(&image))
-}
-
 #[path = "inference/pipeline.rs"]
 mod pipeline;
 #[cfg(test)]
 use pipeline::analyze_linked;
 pub use pipeline::{
-    ForwardInference, XdpPlan, XdpSources, analyze_xdp, infer, with_sources, with_xdp_sources,
+    ForwardInference, XdpPlan, XdpSources, analyze_xdp, infer, source_graph, with_sources,
+    with_xdp_sources,
 };
 
 fn load(machine: &[u8], limits: &Limits) -> Result<(Binding, Limits, Image), String> {

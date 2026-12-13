@@ -58,7 +58,7 @@ function handle_ebpf_result(result : ExecutionResult) -> unit =
   }
 
 // Materialize the upstream call stack even for a single-function entry.
-function xdp_initialize_ebpf(isa : bits(8)) -> bool = {
+function xdp_initialize(isa : bits(8)) -> bool = {
   if isa != 0x00 | xdp_pc[2..0] != 0b000 then return(false);
   init_program_runtime(HostLittleEndian,unsigned(xdp_pc[63..3]),0,xdp_ctx_base,xdp_stack_top);
   xdp_check_stack_initialization = true;
@@ -83,5 +83,43 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
       ebpf_observe_gprs = false;
       xdp_status = status
     }
+  }
+}
+
+function ebpf_access(s : xdp_shape, RegIdx(base) : regidx, off : off16,
+                     size : mem_size, role : bits(8)) -> xdp_shape = {
+  let n : bits(8) = match size {
+    MemByte => 0x01, MemHalf => 0x02, MemWord => 0x04, MemDouble => 0x08,
+  };
+  {s with role = role, base_reg = get_slice_int(8,base,0),
+          displacement = off, width = n}
+}
+
+function xdp_decode(pc : bits(64), word : bits(64), extra : bits(64),
+                    _zero_site : bool) -> option(xdp_shape) = {
+  let canonical = canonicalize_insn_word(word);
+  let wide = canonical[7..0] == 0x18;
+  let decoded = if wide then decode_ldimm64([|word,extra|],0,canonical)
+                else Some(encdec(canonical));
+  let fall = if wide then pc + 0x0000000000000010 else pc + 0x0000000000000008;
+  match decoded {
+    None() => None(),
+    Some(op) => {
+      let s = xdp_shape_of(op,fall,fall,0x00,0x00);
+      Some(match op {
+        BPF_JA(JMP64,off,_) => {s with flow = 0x02, destination = fall + sign_extend(off @ 0b000)},
+        BPF_JA(JMP32,_,imm) => {s with flow = 0x02, destination = fall + sign_extend(imm @ 0b000)},
+        BPF_JMP_CMP(_,_,_,_,off,_,_) => {s with flow = 0x01, destination = fall + sign_extend(off @ 0b000)},
+        BPF_EXIT() => {s with flow = 0x04, role = 0x04},
+        BPF_CALL(CallInternal,_) => {s with flow = 0x05},
+        BPF_CALL(CallByStaticID,0x00000001) => ebpf_access(s,RegIdx(2),0x0000,MemWord,0x03),
+        BPF_CALL(_,_) => {s with role = 0x03},
+        BPF_LDX_MEM(size,_,src,off) => ebpf_access(s,src,off,size,0x01),
+        BPF_LDX_MEMSX(size,_,src,off) => ebpf_access(s,src,off,size,0x01),
+        BPF_ST_MEM(size,dst,off,_) => ebpf_access(s,dst,off,size,0x02),
+        BPF_STX_MEM(size,dst,_,off) => ebpf_access(s,dst,off,size,0x02),
+        _ => s,
+      })
+    },
   }
 }

@@ -95,9 +95,12 @@ impl<'ir> WorkItem<'ir> {
                 }),
             )?
         };
-        if operation.operands.live {
-            InputRelation::complete_live(&mut input, &exits, entities)?;
-        }
+        input = input.at_arrival(
+            std::slice::from_ref(operation),
+            &operation.operands,
+            &exits,
+            entities,
+        )?;
         let expected = exits.len();
         for (arm, exit) in exits.into_iter().enumerate() {
             let reusable = exit.consumed_steps == 1
@@ -355,9 +358,7 @@ impl<'ir> WorkItem<'ir> {
             }
             exits
         };
-        if operands.live {
-            InputRelation::complete_live(&mut input, &exits, entities)?;
-        }
+        input = input.at_arrival(&program.factors[start_index..], operands, &exits, entities)?;
         let (arrival, arrival_case) = histories.arrive(
             &mut forest.arrivals,
             &mut forest.first_arrivals,

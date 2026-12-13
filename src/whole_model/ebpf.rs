@@ -77,41 +77,48 @@ pub use super::access::{
     PointerOrigin,
 };
 
-impl AccessRule {
-    pub(super) fn decode(word: u64) -> Option<Self> {
-        let opcode = word as u8;
-        let class = opcode & 7;
-        if opcode == 0x85 && (word >> 32) == 1 && (word >> 12) & 0xf == 0 {
-            return Some(Self {
-                base_register: 2,
-                displacement: 0,
-                width: 4,
-                direction: Direction::LookupKey,
-            });
-        }
-        if !((opcode & 0xe0 == 0x60 && matches!(class, 1..=3))
-            || (opcode & 0xe0 == 0x80 && class == 1))
-        {
-            return None;
-        }
-        let (base_register, direction) = if class == 1 {
-            ((word >> 12) & 0xf, Direction::Read)
-        } else {
-            ((word >> 8) & 0xf, Direction::Write)
-        };
-        Some(Self {
-            base_register: base_register as usize,
-            displacement: (word >> 16) as i16,
-            width: match opcode & 0x18 {
-                0 => 4,
-                8 => 2,
-                16 => 1,
-                _ => 8,
-            },
-            direction,
-        })
-    }
-}
+use super::inference::SailInterface;
+pub(super) static INTERFACE: SailInterface = SailInterface {
+    step: "xdp_step",
+    redirect: None,
+    alignment: 8,
+    architectural_pc: None,
+    entities: &[
+        "xdp_pc",
+        "xdp_regs",
+        "xdp_len",
+        "xdp_packet",
+        "xdp_ctx_extra",
+        "xdp_stack",
+        "xdp_stack_initialized",
+        "xdp_packet_base",
+        "xdp_packet_extent",
+        "xdp_ctx_base",
+        "xdp_stack_top",
+        "xdp_map_keys",
+        "xdp_map_values",
+        "xdp_map_present",
+        "xdp_map_base",
+        "xdp_map_values_base",
+        "xdp_map_entries",
+        "xdp_map_id",
+        "xdp_map_is_array",
+        "xdp_map_value_width",
+        "xdp_last_map_ptr",
+        "xdp_last_map_key",
+        "xdp_last_map_hit",
+        "xdp_lookup_target",
+        "xdp_rodata_base",
+        "xdp_rodata_len",
+        "xdp_rodata",
+        "host_endian",
+        "rax",
+        "runtime_control",
+        "tail_call_map_max_entries",
+        "probe_load_active",
+        "ebpf_dirty_gprs",
+    ],
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pointer {

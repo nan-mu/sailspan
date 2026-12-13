@@ -113,6 +113,12 @@ free bindings agree. A new independent declaration cannot.
 
 ## Inspect control flow
 
+Use `inference::source_graph(machine, layout, binding, limits)` for a
+structural graph without running program instructions. Both models supply
+the original Sail constructor, control shape and possible observation roles
+through `xdp_decode`. The same Rust code splits either program into segments
+and migrations. A decoded candidate alone establishes no reachable event.
+
 Use `inference::with_sources` to inspect the decoded program before
 exploration. Inside its callback, `sources.nodes()` exposes straight-line
 segments, independent migrations and observation candidates.
@@ -144,7 +150,11 @@ across directions. This checks guard coverage and mutual exclusion under
 the supplied machine profile.
 
 At an arrival the engine substitutes the current operands, checks guards
-and commits native updates. Registers and environment components outside
+and commits native updates. For a closed family of template results the
+arrival binds the union of their reaching inputs. A possible storage object
+that no selected case reads can therefore remain in the global frame without
+becoming an operand of this local relation. Open prefixes keep a conservative
+interface. Registers and environment components outside
 the update pass through unchanged. A specialized template applies only
 when its machine preconditions hold. Steps requiring live data or a
 different profile run against the arriving frame and checkpoint.
