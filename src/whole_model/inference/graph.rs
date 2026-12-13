@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use serde::Serialize;
 
-use super::{Image, ObservationKey, Value};
+use super::{Declarations, Image, ObservationKey, Value};
 use crate::whole_model::access::AccessRule;
 
 use crate::whole_model::control::{self, Flow};
@@ -61,13 +61,26 @@ pub struct SourceNodes {
 
 /// Decoder facts, keyed by the linked PC. An absent role list says the
 /// roles are supplied by the local compiler, not that the step is silent.
-#[derive(Default, Debug, Serialize)]
+#[derive(Debug, Serialize)]
 pub struct Decode {
+    #[serde(skip)]
+    pub declarations: Arc<Declarations>,
     #[serde(skip)]
     pub constructors: BTreeMap<Address, Value>,
     pub roles: BTreeMap<Address, Vec<ObservationKey>>,
     /// Trusted external premises, keyed by offset relative to the code base.
     pub outer_exits: BTreeMap<Address, String>,
+}
+
+impl Decode {
+    pub(in crate::whole_model) fn new(declarations: Arc<Declarations>) -> Self {
+        Self {
+            declarations,
+            constructors: BTreeMap::new(),
+            roles: BTreeMap::new(),
+            outer_exits: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -173,7 +186,7 @@ impl SourceGraph {
         Self::connect(
             entry,
             &crate::whole_model::ebpf::INTERFACE,
-            Decode::default(),
+            Decode::new(Declarations::no_model()),
             sources,
             migrations,
         )

@@ -13,11 +13,12 @@ impl SourceNodes {
         image: &Image,
         interface: &'static inference::SailInterface,
         shared: &State<'ir>,
+        declarations: Arc<inference::Declarations>,
         frame: &Frame<'ir>,
         checkpoint: &Checkpoint<B129>,
     ) -> Result<SourceNodes, String> {
         let task = TaskState::new();
-        let mut decode = Decode::default();
+        let mut decode = Decode::new(declarations);
         let mut positions = BTreeMap::new();
         let mut candidates = BTreeMap::new();
         let mut errors = Vec::new();

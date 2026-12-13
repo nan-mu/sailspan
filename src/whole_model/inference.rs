@@ -27,6 +27,9 @@ use crate::whole_model::{
 mod advance;
 #[path = "inference/continuations.rs"]
 mod continuations;
+#[path = "inference/declarations.rs"]
+mod declarations;
+pub use declarations::{Declarations, ModelId};
 #[path = "inference/graph.rs"]
 pub(super) mod graph;
 #[path = "inference/history.rs"]

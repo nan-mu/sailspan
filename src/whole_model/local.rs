@@ -174,6 +174,7 @@ pub(super) struct RelationState {
 }
 
 struct Evaluator<'a, 'b> {
+    declarations: Arc<inference::Declarations>,
     abi: abi::Abi<'a, 'b>,
     shared: &'b State<'a>,
     image: &'b Image,

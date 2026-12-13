@@ -236,6 +236,7 @@ impl<'ir, 'run> Execution<'ir, 'run> {
             self.evaluator.image,
             self.evaluator.abi.interface(),
             self.evaluator.shared,
+            self.evaluator.declarations.clone(),
             &self.initial.frame,
             self.initial.checkpoint(),
         )
@@ -279,6 +280,7 @@ pub(super) fn from_entry<'a, T>(
         .collect();
     let entities = Entities::new(shared, abi.interface())?;
     let evaluator = Evaluator {
+        declarations: Declarations::load(shared)?,
         abi,
         shared,
         image,
