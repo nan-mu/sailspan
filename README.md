@@ -127,6 +127,20 @@ absence and every visit under the same assignment.
   unresolved execution, reachable fault, solver uncertainty or an unproved
   change of order.
 
+The verifier groups sites by resource and operation. For memory and
+helper sites it proposes logical coordinates from one reachable first
+visit. It then proves them constant across all first-visit cases. Two
+different proven locations rule out a match. A variable or unreachable
+location keeps all peers of the same kind. Matching still checks the full
+ordered word including absence, subsequent visits and payloads.
+
+Each row records its \`first_location\` and how many same-kind peers were
+omitted by this proof in \`excluded_by_location\`. A row with no viable
+match includes concrete refutations for every same-kind peer, including
+those rejected by location. One first-visit assignment can refute an
+entire group. Only demonstrated independence can authorize a change in
+order.
+
 Each directory uses its own number of static trees as denominator.
 Percentages are unavailable if coverage is uncertified or the directory is
 empty. One proven difference may coexist with undecided trees.

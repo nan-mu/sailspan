@@ -55,29 +55,35 @@ fn partition(engine: &mut Engine<'_>, parent: &E, children: &[E], cut: &str) -> 
     Ok(())
 }
 
+// These coordinates are compared literally by same_payload, even when a
+// context pointer itself is compared by role. The list is fixed per kind.
+pub(super) fn coordinates(kind: &str) -> &'static [(&'static str, u32)] {
+    match kind {
+        "packet_read" | "packet_write" | "context_read" | "context_write" | "rodata_read" => {
+            &[("offset", 64), ("width", 8)]
+        }
+        "map_read" | "map_write" => &[("map_id", 64), ("key", 32), ("offset", 64), ("width", 8)],
+        "map_lookup" => &[("map_id", 64), ("key", 32)],
+        "helper_call" => &[("helper_id", 64), ("map_id", 64), ("key", 32)],
+        _ => &[],
+    }
+}
+
 fn validate_fields(
     engine: &mut Engine<'_>,
     site: Site,
     guard: &E,
     fields: &mut BTreeMap<String, E>,
 ) -> Result<(), String> {
-    let required: &[(&str, u32)] = match site.kind {
+    let outputs: &[(&str, u32)] = match site.kind {
         "finish" => &[("action", 64)],
-        "helper_call" => &[("helper_id", 64), ("map_id", 64), ("key", 32)],
-        "map_lookup" => &[("map_id", 64), ("key", 32), ("hit", 8)],
-        "map_read" | "map_write" => &[
-            ("map_id", 64),
-            ("key", 32),
-            ("offset", 64),
-            ("width", 8),
-            ("value", 0),
-        ],
-        "packet_read" | "packet_write" | "context_read" | "context_write" | "rodata_read" => {
-            &[("offset", 64), ("width", 8), ("value", 0)]
-        }
+        "helper_call" => &[],
+        "map_lookup" => &[("hit", 8)],
+        "map_read" | "map_write" | "packet_read" | "packet_write" | "context_read"
+        | "context_write" | "rodata_read" => &[("value", 0)],
         _ => return Err(format!("unsupported observation kind {}", site.kind)),
     };
-    for &(name, width) in required {
+    for &(name, width) in coordinates(site.kind).iter().chain(outputs) {
         let term = fields
             .get(name)
             .ok_or_else(|| format!("missing {name} at {site:?}"))?;
@@ -416,6 +422,7 @@ impl ProofIndex {
         if let Some(id) = atoms.keys().next() {
             return Err(format!("tree index omits case {id:?}"));
         }
+        trees.sort_unstable_by_key(|t| t.site);
         Ok(Self {
             trees,
             exclusive_packet: index.exclusive_packet(),

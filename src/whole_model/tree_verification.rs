@@ -11,6 +11,7 @@
 //! An unproved premise leaves the affected comparison unknown.
 
 mod compare;
+mod families;
 mod native;
 mod proof;
 mod solver;
@@ -78,12 +79,20 @@ pub struct Candidate {
     pub witness: Option<usize>,
 }
 
+/// Constant logical coordinates of the first visit on its whole occurrence domain.
+pub type FirstLocation = BTreeMap<&'static str, u64>;
+
 #[derive(Debug, Serialize)]
 pub struct TreeResult {
     pub site: ObservationKey,
     pub family: &'static str,
     pub leaves: usize,
     pub cases: usize,
+    /// None retains all peers of the same kind, including unreachable sites.
+    pub first_location: Option<FirstLocation>,
+    /// Same-kind peers omitted from candidates by incompatible proved coordinates.
+    /// Omitted pairs are materialized with concrete witnesses on failed rows.
+    pub excluded_by_location: usize,
     pub candidates: Vec<Candidate>,
     pub counterpart: Option<ObservationKey>,
     pub verdict: Verdict,
@@ -236,7 +245,7 @@ fn run(
         let mut solver = solver::Engine::new(&context, contract)?;
         let l = proof::ProofIndex::prove(&mut solver, left).map_err(|e| format!("left: {e}"))?;
         let r = proof::ProofIndex::prove(&mut solver, right).map_err(|e| format!("right: {e}"))?;
-        compare::compare(&mut solver, &l, &r, &mut report);
+        compare::compare(&mut solver, &l, &r, &mut report)?;
         if let Some(inputs) = witnesses {
             compare::replay(&mut solver, &l, &r, &mut report, inputs)?;
         }

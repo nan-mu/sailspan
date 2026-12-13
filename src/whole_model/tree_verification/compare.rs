@@ -4,22 +4,11 @@ use std::collections::BTreeMap;
 use super::{
     Candidate, Conflict, Counts, Directory, Exchange, Observation, ObservationIndex, Percentages,
     Refutation, Report, TreeResult, Verdict, Witness,
+    families::{Index, family},
     proof::{CaseProof, ProofIndex, initial_context_pair},
     solver::{Engine, and, combine, eq, not},
 };
 use Verdict::{Different, Equivalent, Unknown};
-
-fn family(kind: &'static str) -> &'static str {
-    // Conservative even for symbolic aliases, different access widths and
-    // different helper argument representations.
-    match kind {
-        "packet_read" | "packet_write" => "packet",
-        "context_read" | "context_write" => "context",
-        "helper_call" | "map_lookup" | "map_read" | "map_write" => "map",
-        "rodata_read" => "rodata",
-        _ => kind,
-    }
-}
 
 impl Counts {
     fn percentages(&self) -> Option<Percentages> {
@@ -33,12 +22,14 @@ impl Counts {
 
 impl Directory {
     fn build(rows: impl Iterator<Item = (Site, usize, usize)>) -> Self {
-        let trees: Vec<_> = rows
+        let mut trees: Vec<_> = rows
             .map(|(site, leaves, cases)| TreeResult {
                 site,
                 family: family(site.kind),
                 leaves,
                 cases,
+                first_location: None,
+                excluded_by_location: 0,
                 candidates: vec![],
                 counterpart: None,
                 verdict: Unknown,
@@ -46,6 +37,9 @@ impl Directory {
                 witnesses: vec![],
             })
             .collect();
+        // Match rows back to the local proof by site, independently of the
+        // producer's iteration order. Cross-program indices never align.
+        trees.sort_unstable_by_key(|t| t.site);
         let total = trees.len();
         let counts = Counts {
             complete: false,
@@ -297,6 +291,48 @@ impl Check<'_, '_> {
         }
     }
 
+    // Failed rows require concrete evidence for every opposite tree of
+    // this kind. One enabled first visit suffices for the whole excluded
+    // group. Each peer must be absent or differ in a proved coordinate.
+    fn explain_exclusions(
+        &mut self,
+        left: bool,
+        from: &mut Directory,
+        to: &mut Directory,
+        index: &Index,
+    ) -> Result<(), String> {
+        for (i, row) in from.trees.iter_mut().enumerate() {
+            if row.candidates.len() == index.count(row)
+                || !row.candidates.iter().all(|c| c.verdict == Different)
+            {
+                continue;
+            }
+            let excluded: Vec<_> = index.excluded(row).collect();
+            let mut selected = false;
+            for j in excluded {
+                let peer = &mut to.trees[j];
+                // When both directions failed, the left pass has already
+                // materialized this edge and its witness for both endpoints.
+                if !left && peer.candidates.iter().all(|c| c.verdict == Different) {
+                    continue;
+                }
+                if !selected {
+                    let program = if left { self.left } else { self.right };
+                    if !self.engine.sat(&present(&program.trees[i].word[0]))? {
+                        return Err("proved location has no reachable first visit".into());
+                    }
+                    selected = true;
+                }
+                let (l, r) = if left { (i, j) } else { (j, i) };
+                let id = self.witness(&[l], &[r], 0)?;
+                let result = Ok(Some(id));
+                row.candidate(peer.site, &result, self.witnesses);
+                peer.candidate(row.site, &result, self.witnesses);
+            }
+        }
+        Ok(())
+    }
+
     // Check the order of each pair under the *same* input and selected
     // cases. A changed conflicting order is a refutation. Otherwise leave
     // reordering open until an independence rule is proved.
@@ -539,7 +575,9 @@ pub(super) fn compare(
     left: &ProofIndex,
     right: &ProofIndex,
     report: &mut Report,
-) {
+) -> Result<(), String> {
+    let left_index = Index::build(engine, left, &mut report.left)?;
+    let right_index = Index::build(engine, right, &mut report.right)?;
     let mut check = Check {
         engine,
         left,
@@ -547,25 +585,22 @@ pub(super) fn compare(
         witnesses: &mut report.witnesses,
         exchanges: &mut report.exchanges,
     };
-    let mut families = BTreeMap::<_, Vec<_>>::new();
-    for (j, row) in report.right.trees.iter().enumerate() {
-        families.entry(row.family).or_default().push(j);
-    }
     for (i, a) in report.left.trees.iter_mut().enumerate() {
-        for &j in families.get(a.family).into_iter().flatten() {
+        for j in right_index.candidates(a) {
             let b = &mut report.right.trees[j];
-            if a.site.kind != b.site.kind {
-                continue;
-            }
             let result = check.refine(i, j);
             a.candidate(b.site, &result, check.witnesses);
             b.candidate(a.site, &result, check.witnesses);
         }
     }
+    check.explain_exclusions(true, &mut report.left, &mut report.right, &right_index)?;
+    check.explain_exclusions(false, &mut report.right, &mut report.left, &left_index)?;
     for (i, row) in report.left.trees.iter_mut().enumerate() {
+        row.excluded_by_location = right_index.count(row) - row.candidates.len();
         row.resolve(&mut check, true, i, &report.right);
     }
     for (j, row) in report.right.trees.iter_mut().enumerate() {
+        row.excluded_by_location = left_index.count(row) - row.candidates.len();
         row.resolve(&mut check, false, j, &report.left);
     }
     let pairs: Vec<_> = report
@@ -601,6 +636,7 @@ pub(super) fn compare(
     } else {
         Equivalent
     };
+    Ok(())
 }
 
 /// Each query uses exactly the original candidate sites. A differing

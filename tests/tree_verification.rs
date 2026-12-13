@@ -960,3 +960,162 @@ fn order_witness_skips_earlier_independent_inversions() {
     let checked = replay(&a, &b, &domain, std::slice::from_ref(&w.input)).unwrap();
     assert_eq!(checked.witnesses[0].conflict, w.conflict);
 }
+
+fn addressed_writes(offsets: &[u64], base: u64) -> Example {
+    let mut program = Example::new();
+    program.exclusive = true;
+    for (rank, &offset) in offsets.iter().enumerate() {
+        program.append(
+            site(base + rank as u64, "packet_write"),
+            memory(offset, 1, bits(7, 8)),
+        );
+    }
+    program.finish();
+    program
+}
+
+#[test]
+fn proven_locations_restrict_candidates_without_authorizing_order() {
+    let input = InputContract::fixed_length(8);
+    let forward = addressed_writes(&[0, 1, 2, 3, 4, 5, 6, 7], 0);
+    let mut reverse = addressed_writes(&[7, 6, 5, 4, 3, 2, 1, 0], 12);
+    let r = verify(&forward, &reverse, &input);
+    assert_eq!(r.verdict, Equivalent, "{r:?}");
+    for d in [&r.left, &r.right] {
+        assert_eq!(d.counts.total, 9);
+        for row in d.trees.iter().filter(|row| row.site.kind == "packet_write") {
+            assert_eq!(row.excluded_by_location, 7);
+            assert_eq!(row.candidates.len(), 1);
+            assert_eq!(row.first_location.as_ref().unwrap()["width"], 1);
+            assert_eq!(row.site.pc + row.counterpart.unwrap().pc, 19);
+        }
+    }
+    reverse.exclusive = false;
+    assert_eq!(verify(&forward, &reverse, &input).verdict, Unknown);
+}
+
+#[test]
+fn discarded_pairs_have_complete_replayable_evidence_on_failure() {
+    use sailspan::whole_model::tree_verification::replay;
+    let input = InputContract::fixed_length(8);
+    let a = addressed_writes(&[0, 1, 2], 0);
+    let b = addressed_writes(&[2, 1, 3], 10);
+    let report = verify(&a, &b, &input);
+    assert_eq!(report.verdict, Different, "{report:?}");
+    for d in [&report.left, &report.right] {
+        assert_eq!(d.counts.different, 1);
+        let row = &d.trees[d.first_difference.unwrap()];
+        assert_eq!(row.witnesses.len(), 3);
+        for &w in &row.witnesses {
+            let example = &report.witnesses[w];
+            assert_eq!(example.left_sites.len(), 1);
+            assert_eq!(example.right_sites.len(), 1);
+            assert_ne!(
+                example.left[0].fields["offset"],
+                example.right[0].fields["offset"]
+            );
+        }
+    }
+    assert_eq!(report.witnesses.len(), 5);
+    let inputs: Vec<_> = report.witnesses.iter().map(|w| w.input.clone()).collect();
+    assert_eq!(replay(&a, &b, &input, &inputs).unwrap().verdict, Different);
+}
+
+#[test]
+fn a_model_is_not_a_location_proof_and_absent_sites_stay_in_the_denominator() {
+    let mut a = addressed_writes(&[0, 2], 0);
+    let mut b = addressed_writes(&[1, 2], 10);
+    for program in [&mut a, &mut b] {
+        let cut = &program.entry;
+        let atom = &mut program.events[0];
+        atom.fields
+            .insert("offset".into(), Value::Symbolic(local()));
+        atom.prefix.defs.push(Def::DefineConst(
+            local(),
+            E::Ite(
+                cut.bit(0).into(),
+                bits64(1, 64).into(),
+                bits64(0, 64).into(),
+            ),
+        ));
+    }
+    let input = InputContract::fixed_length(8);
+    let r = verify(&a, &b, &input);
+    assert_eq!(r.verdict, Equivalent, "{r:?}");
+    for (d, base) in [(&r.left, 0), (&r.right, 10)] {
+        let symbolic = d
+            .trees
+            .iter()
+            .find(|t| t.site == site(base, "packet_write"))
+            .unwrap();
+        assert!(symbolic.first_location.is_none());
+        for t in d.trees.iter().filter(|t| t.site.kind == "packet_write") {
+            assert_eq!(t.excluded_by_location, 0);
+        }
+    }
+
+    let a = partitioned(0, 0);
+    let mut b = partitioned(0, 20);
+    b.events[2].fields = memory(5, 1, bits(2, 8));
+    let mut narrowed = input;
+    narrowed.fixed_inputs.insert("packet_0".into(), 0);
+    let r = verify(&a, &b, &narrowed);
+    assert_eq!(r.verdict, Equivalent, "{r:?}");
+    for (d, base) in [(&r.left, 0), (&r.right, 20)] {
+        assert_eq!(d.counts.total, 3);
+        let absent = d
+            .trees
+            .iter()
+            .find(|t| t.site == site(base + 1, "packet_read"))
+            .unwrap();
+        assert_eq!(absent.first_location, None);
+        assert_eq!(absent.excluded_by_location, 0);
+    }
+}
+
+#[test]
+fn every_first_visit_case_is_checked_on_its_own_guard() {
+    let fixed = InputContract::fixed_length(8);
+    let mut program = Example::new();
+    let write = site(8, "packet_write");
+    // The first assignment in each arm is the same only under its own guard.
+    for arm in [false, true] {
+        let mut cut = program.entry.arm(program.entry.bit(2), arm);
+        let value = if arm { 4 } else { 6 };
+        let offset = Sym::from_u32(1234 + u32::from(arm));
+        cut.defs.push(Def::DefineConst(
+            offset,
+            E::Ite(
+                program.entry.bit(2).into(),
+                bits64(value, 64).into(),
+                bits64(10 - value, 64).into(),
+            ),
+        ));
+        let mut fields = memory(0, 1, bits(7, 8));
+        fields.insert("offset".into(), Value::Symbolic(offset));
+        let event = program.push(write, None, cut.clone(), fields);
+        program.push(site(9, "finish"), Some(event), cut, action(1));
+    }
+    let constant = addressed_writes(&[4], 10);
+    let r = verify(&program, &constant, &fixed);
+    assert_eq!(r.verdict, Equivalent, "{r:?}");
+    let row = r.left.trees.iter().find(|t| t.site == write).unwrap();
+    assert_eq!(row.first_location.as_ref().unwrap()["offset"], 4);
+
+    // An alternative reaching offset 6 refutes the same pairing.
+    program.events[2]
+        .fields
+        .insert("offset".into(), bits(6, 64));
+    let r = verify(&program, &constant, &fixed);
+    assert_eq!(r.verdict, Different, "{r:?}");
+    assert!(
+        r.left
+            .trees
+            .iter()
+            .find(|t| t.site == write)
+            .unwrap()
+            .first_location
+            .is_none()
+    );
+    assert_ne!(r.witnesses[0].input["packet_0"] & 4, 0);
+}
