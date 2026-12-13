@@ -17,7 +17,7 @@ use super::{
     image::Image,
     name, reg,
 };
-use crate::{model::collect_model, relation};
+use crate::model::collect_model;
 
 use super::fresh_domains;
 #[path = "inference.rs"]

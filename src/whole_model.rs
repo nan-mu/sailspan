@@ -36,6 +36,7 @@ mod fresh_domains;
 mod helper;
 pub(crate) mod image;
 mod local;
+pub mod local_relation;
 pub use local::inference;
 mod maps;
 pub mod observation;

@@ -1,6 +1,7 @@
 //! Compare a factor with the T01 equation over fresh formal operands. In
 //! particular, no successor assumption can make a reversed arm pass.
 use super::*;
+use crate::whole_model::local_relation::LocalRelation;
 use Exp::*;
 
 fn b(t: Expression) -> Box<Expression> {

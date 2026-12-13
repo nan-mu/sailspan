@@ -1,6 +1,7 @@
 //! Small XDP objects with independent expectations for symbolic bindings.
 use super::super::*;
 use crate::relation::value_smt;
+use crate::whole_model::local_relation::LocalRelation;
 use Exp::*;
 use isla_lib::{
     bitvector::b129::B129,
