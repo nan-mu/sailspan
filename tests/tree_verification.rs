@@ -1510,3 +1510,26 @@ fn an_ambiguous_member_cannot_hide_a_conflict_between_its_unique_peers() {
         assert_eq!(dir.counts.equivalent, 1);
     }
 }
+
+#[test]
+fn a_forwarded_read_can_supply_the_address_of_a_disjoint_write() {
+    // packet[0] = 5, i = packet[0], packet[i] = 7. Constant propagation
+    // removes the shared variable, but the third operation can still depend
+    // on the read. No independent-address certificate is available.
+    let mut p = Example::new();
+    p.append(site(0, "packet_write"), memory(0, 1, bits(5, 8)));
+    p.append(site(1, "packet_read"), memory(0, 1, bits(5, 8)));
+    p.append(site(2, "packet_write"), memory(5, 1, bits(7, 8)));
+    p.finish();
+    let r = verify(&p, &p, &InputContract::fixed_length(8));
+    assert_eq!(r.verdict, Equivalent, "{r:?}");
+    for d in [&r.left, &r.right] {
+        let read = d
+            .trees
+            .iter()
+            .find(|row| row.site == site(1, "packet_read"))
+            .unwrap();
+        assert_eq!(read.family, Some(write_family(d, 0)));
+        assert_eq!(read.family, Some(write_family(d, 2)));
+    }
+}
