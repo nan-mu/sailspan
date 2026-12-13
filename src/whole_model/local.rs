@@ -81,7 +81,7 @@ enum Transfer<'a> {
     Terminate {
         checkpoint: Checkpoint<B129>,
         frame: Box<Frame<'a>>,
-        provenance: Option<Registers>,
+        provenance: Option<Box<Registers>>,
         fault: Option<NativeObservation>,
     },
     Unresolved {
@@ -328,7 +328,7 @@ impl<'a> Evaluator<'a, '_> {
         let operands = prepared.as_ref().map(|(_, step)| step);
         let prefix = fresh_domains::sat_prefix(&input.state.checkpoint);
         let mut observation_prefixes = ObservationPrefixes::default();
-        let mut consume = |outcome: Result<(Value, Frame<'a>), String>,
+        let mut consume = |outcome: Result<Box<Frame<'a>>, String>,
                            solver: &mut Solver<B129>,
                            (exit, checkpoints): (
             &native::NativeExit,
@@ -348,8 +348,7 @@ impl<'a> Evaluator<'a, '_> {
                 (address, location),
                 operands,
                 &input.state,
-                exit,
-                checkpoints,
+                (exit, checkpoints),
                 status == SmtResult::Sat,
                 &mut observation_prefixes,
             )?;
@@ -370,15 +369,12 @@ impl<'a> Evaluator<'a, '_> {
                 );
                 return fail(detail, checkpoint, &input.state);
             }
-            let (ret, frame) = match outcome {
-                Ok(pair) => pair,
+            let frame = match outcome {
+                Ok(frame) => *frame,
                 Err(detail) => {
                     return fail(detail, smt::checkpoint(solver), &input.state);
                 }
             };
-            if !matches!(ret, Value::Unit) {
-                return Err("xdp_step did not return unit".into());
-            }
             if let Some((value, loc)) = frame.get_exception() {
                 return fail(
                     format!("model exception at {loc}: {}", value.to_string(self.shared)),
@@ -426,8 +422,7 @@ impl<'a> Evaluator<'a, '_> {
                     match provenance.advance(
                         prepared,
                         self.shared,
-                        &input.state.frame,
-                        &frame,
+                        (&input.state.frame, &frame),
                         trace.access.as_ref(),
                         trace.lookup_hit,
                         &checkpoint,
@@ -467,7 +462,7 @@ impl<'a> Evaluator<'a, '_> {
                     Transfer::Terminate {
                         checkpoint,
                         frame: Box::new(frame),
-                        provenance,
+                        provenance: provenance.map(Box::new),
                         fault: fault.clone(),
                     }
                 } else {
@@ -541,8 +536,7 @@ impl<'a> Evaluator<'a, '_> {
                     (address, location),
                     operands,
                     &input.state,
-                    native,
-                    &checkpoints,
+                    (native, &checkpoints),
                     false,
                     &mut observation_prefixes,
                 )?;
@@ -602,8 +596,7 @@ impl<'a> Evaluator<'a, '_> {
         (pc, location): (u64, u64),
         operands: Option<&super::ebpf::Prepared>,
         input: &MachineState<'a>,
-        exit: &native::NativeExit,
-        checkpoints: &native::PrefixCheckpoints,
+        (exit, checkpoints): (&native::NativeExit, &native::PrefixCheckpoints),
         known_sat: bool,
         shared: &mut ObservationPrefixes,
     ) -> Result<ObservationTrace, String> {

@@ -177,10 +177,10 @@ fn execute(job: Job, dir: &Path, paired: bool, claims: Option<&[Assignment]>) ->
         if matches!(image.binding.isa, Isa::Ebpf) && image.layout.is_none() && image.map != map {
             bail!("map shape or logical identity does not agree with the XDP declaration")
         }
-        if let Some(name) = image.binding.map.as_ref().and_then(|m| m.symbol.as_ref()) {
-            if symbol.replace(name).is_some_and(|s| s != name) {
-                bail!("no common binding for the two map names")
-            }
+        if let Some(name) = image.binding.map.as_ref().and_then(|m| m.symbol.as_ref())
+            && symbol.replace(name).is_some_and(|s| s != name)
+        {
+            bail!("no common binding for the two map names")
         }
     }
     let defaults = Limits::default();

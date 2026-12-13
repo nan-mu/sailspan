@@ -100,7 +100,7 @@ pub(super) struct NativeReplay<'a, T> {
 }
 
 pub(super) enum ReplayedExit<'a> {
-    Finished(Result<(Value, Frame<'a>), String>),
+    Finished(Result<Box<Frame<'a>>, String>),
     Incomplete(String),
 }
 
@@ -231,10 +231,9 @@ impl NativeRelation {
         shared: &State<'a>,
         template: &Frame<'a>,
         task: &TaskState<B129>,
-        address: u64,
-        word: u64,
+        step: inference::SailInstruction,
         selector: Option<ebpf::AccessRule>,
-        arguments: &[Value],
+        isa: u64,
     ) -> Result<Arc<Self>, String> {
         use ebpf::{Direction, ObjectId::*};
         let objects: &[ebpf::ObjectId] = match selector {
@@ -253,9 +252,7 @@ impl NativeRelation {
             .map(|tag| {
                 Ok((
                     tag,
-                    NativeCase::compile(
-                        shared, template, task, address, word, tag, selector, arguments,
-                    )?,
+                    NativeCase::compile(shared, template, task, step, tag, selector, isa)?,
                 ))
             })
             .collect::<Result<_, String>>()?;
@@ -314,12 +311,17 @@ impl NativeCase {
         shared: &State<'a>,
         template: &Frame<'a>,
         task: &TaskState<B129>,
-        address: u64,
-        word: u64,
+        step: inference::SailInstruction,
         tag: u64,
         selector: Option<ebpf::AccessRule>,
-        arguments: &[Value],
+        isa: u64,
     ) -> Result<Self, String> {
+        let inference::SailInstruction {
+            pc: address,
+            word,
+            extra,
+            ..
+        } = step;
         let ctx = smt::Context::new(smt::Config::new());
         let mut solver = Solver::new(&ctx);
         let mut frame = unfreeze_frame(&freeze_frame(template));
@@ -422,7 +424,7 @@ impl NativeCase {
             task,
             start.clone(),
             "xdp_step",
-            arguments,
+            &[bv(isa, 8), bv(word, 64), bv(extra, 64)],
             |outcome, solver| -> Result<NativeExit, String> {
                 let end = smt::checkpoint(solver);
                 let trace = inference::suffix(&start, &end)?;
@@ -436,7 +438,7 @@ impl NativeCase {
                 let mut events = Vec::new();
                 let mut used_inputs = Default::default();
                 let mut frame_writes = BTreeMap::new();
-                let mut actions = trace::Actions::new(business_key.clone());
+                let mut actions = trace::Actions::new(business_key.clone(), tag, selector);
                 for &raw in trace.iter().rev() {
                     let Some(event) = callbacks.normalize(raw)? else {
                         continue;
@@ -536,15 +538,7 @@ impl NativeCase {
                         id
                     });
                     events.push(id);
-                    actions.record(
-                        id,
-                        &trace_events[id],
-                        definitions.len(),
-                        shared,
-                        &frame,
-                        tag,
-                        selector,
-                    )?;
+                    actions.record(id, &trace_events[id], definitions.len(), shared, &frame)?;
                 }
                 retained.push(end);
                 if let Some(memory) = &actions.memory
@@ -836,7 +830,7 @@ impl NativeCase {
                             .assign(slot.register, Value::Vector(vector), shared);
                     }
                 }
-                Ok(Some(ReplayedExit::Finished(Ok((Value::Unit, frame)))))
+                Ok(Some(ReplayedExit::Finished(Ok(Box::new(frame)))))
             })();
             let outcome = match outcome {
                 Ok(Some(outcome)) => outcome,

@@ -64,6 +64,8 @@ impl Callbacks {
 
 #[derive(Default)]
 pub(super) struct Actions {
+    tag: u64,
+    selector: Option<ebpf::AccessRule>,
     pub(super) candidates: Vec<NativeCandidate>,
     pub(super) markers: Vec<NativeMarker>,
     pub(super) memory: Option<NativeMemory>,
@@ -75,9 +77,15 @@ pub(super) struct Actions {
 }
 
 impl Actions {
-    pub(super) fn new(business_key: Option<Value>) -> Self {
+    pub(super) fn new(
+        business_key: Option<Value>,
+        tag: u64,
+        selector: Option<ebpf::AccessRule>,
+    ) -> Self {
         Self {
             business_key,
+            tag,
+            selector,
             ..Self::default()
         }
     }
@@ -89,8 +97,6 @@ impl Actions {
         prefix_definitions: usize,
         shared: &State<'_>,
         frame: &Frame<'_>,
-        tag: u64,
-        selector: Option<ebpf::AccessRule>,
     ) -> Result<(), String> {
         let mut helper_key = false;
         let mut key = None;
@@ -137,7 +143,9 @@ impl Actions {
                 ..
             } => {
                 let write = event.is_memory_write();
-                let rule = selector.ok_or("native request lacks an XDP operand binding")?;
+                let rule = self
+                    .selector
+                    .ok_or("native request lacks an XDP operand binding")?;
                 helper_key = self.call && !write;
                 let direction = if write {
                     Direction::Write
@@ -155,7 +163,7 @@ impl Actions {
                         .and_then(as_u64)
                         .ok_or_else(|| "missing linked map identity".to_owned())
                 };
-                let (object, kind) = match tag {
+                let (object, kind) = match self.tag {
                     1 => (
                         LogicalObject::Packet,
                         Some(if write { "packet_write" } else { "packet_read" }),

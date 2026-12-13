@@ -446,9 +446,7 @@ impl LocalProgram {
         frame: &Frame<'a>,
     ) -> Result<Self, String> {
         let compile = |&instruction: &SailInstruction| {
-            let SailInstruction {
-                pc, word, extra, ..
-            } = instruction;
+            let SailInstruction { pc, word, .. } = instruction;
             let selector = ebpf::AccessRule::decode(word);
             let unresolved = evaluator.image.instructions[&pc].unresolved.clone();
             let relation = if unresolved.is_none() {
@@ -456,10 +454,9 @@ impl LocalProgram {
                     evaluator.shared,
                     frame,
                     &evaluator.task,
-                    pc,
-                    word,
+                    instruction,
                     selector,
-                    &[bv(evaluator.isa, 8), bv(word, 64), bv(extra, 64)],
+                    evaluator.isa,
                 )?)
             } else {
                 None
@@ -911,7 +908,7 @@ fn bind_exit<'a>(
             checkpoint,
             provenance,
             ..
-        } => (entities.snapshot(frame), checkpoint, provenance.as_ref()),
+        } => (entities.snapshot(frame), checkpoint, provenance.as_deref()),
         Transfer::Unresolved {
             checkpoint, prefix, ..
         } => (
