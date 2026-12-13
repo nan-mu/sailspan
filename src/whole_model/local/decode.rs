@@ -83,11 +83,12 @@ impl SourceNodes {
                     1 => Flow::Compare(Some(target)),
                     2 => Flow::Jump(Some(target)),
                     3 if binding.is_some() => Flow::Exit,
-                    3 => {
+                    3 if role == 4 => {
                         return Err(format!(
-                            "{category}: indirect control transfer without a certified outer exit"
+                            "{category}: indirect return form without a certified outer exit"
                         ));
                     }
+                    3 => return Err(format!("{category}: indirect control transfer")),
                     4 => Flow::Exit,
                     5 => {
                         return Err(format!(

@@ -43,7 +43,8 @@ fn crossing_encodings_are_independent_of_the_outer_return() {
     assert!(
         err.contains("2 errors")
             && err.contains("offset 2 (pc 0x8002): C_JR")
-            && err.contains("offset 6 (pc 0x8006): C_JR"),
+            && err.contains("offset 6 (pc 0x8006): C_JR: indirect return form")
+            && err.matches("certified outer exit").count() == 1,
         "{err}"
     );
     // The only path from entry writes t0 and a0. No path changes ra.
@@ -56,7 +57,10 @@ fn crossing_encodings_are_independent_of_the_outer_return() {
     );
     let err = rejected(&raw, &bound);
     assert!(
-        err.contains("1 error") && err.contains("offset 2 ") && !err.contains("offset 6 "),
+        err.contains("1 error")
+            && err.contains("offset 2 ")
+            && !err.contains("offset 6 ")
+            && !err.contains("outer exit"),
         "{err}"
     );
 }
@@ -209,6 +213,7 @@ fn ebpf_comparisons_and_static_ids_use_fixed_targets_but_tail_calls_do_not() {
         object[start + pc] = 0xf5;
     }
     let err = rejected_everywhere(&object, &binding);
+    assert!(!err.contains("outer exit"), "{err}");
     for pc in [48, 56] {
         assert!(
             err.contains(&format!(
