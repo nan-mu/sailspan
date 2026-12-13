@@ -98,22 +98,13 @@ impl<'ir, 'run> Abi<'ir, 'run> {
         }
     }
 
-    pub fn check_template_exit(
-        &self,
-        frame: &Frame,
-        location: u64,
-        redirected: bool,
-        expected: Option<u64>,
-    ) -> Result<(), String> {
-        let Self::Registers(m) = self else {
-            return Err("wrong native profile".into());
-        };
-        let step = m.engine.completed(frame, location, &[], None)?;
-        if step.terminal
-            || step.redirected != redirected
-            || reg(frame, name(m.engine.shared, "xdp_pc")?).and_then(as_u64) != expected
+    pub fn check_template_exit(&self, frame: &Frame, location: u64) -> Result<(), String> {
+        if let Self::Registers(m) = self
+            && m.engine
+                .check_markers(frame, location, &[], None)?
+                .is_some()
         {
-            return Err("local step disposition changed after binding".into());
+            return Err("unaccounted live request in native template".into());
         }
         Ok(())
     }

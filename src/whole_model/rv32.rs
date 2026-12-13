@@ -14,7 +14,7 @@ use isla_lib::{
 use super::{
     Frame, NativeObservation, State, Value, as_u64, bv, image::Image, name, observation, reg,
 };
-use crate::{model::collect_model, relation::Inputs};
+use crate::relation::Inputs;
 
 pub(super) mod checkpoint;
 mod memory;
@@ -26,7 +26,6 @@ pub(super) use markers::{Capture, Cut, Markers};
 use memory::{Access, Object};
 
 pub(super) static INTERFACE: SailInterface = SailInterface {
-    step: "xdp_step",
     alignment: 2,
     architectural_pc: Some(("PC", 32)),
     entities: &[
@@ -108,14 +107,6 @@ pub(super) static INTERFACE: SailInterface = SailInterface {
 
 pub(super) const IR: &str = include_str!("../../model/rv32-xdp.ir");
 
-/// Native disposition fields, before the common transfer is chosen.
-pub(super) struct Retirement {
-    pub(super) redirected: bool,
-    pub(super) terminal: bool,
-    pub(super) fault: Option<NativeObservation>,
-    request: Option<Access>,
-}
-
 pub(super) struct Engine<'s, 'ir> {
     pub(super) shared: &'s State<'ir>,
     pub(super) image: &'s Image,
@@ -153,29 +144,23 @@ impl<'ir> Engine<'_, 'ir> {
 
     /// Check the marker sequence against Sail's final disposition. No field
     /// or condition is copied back from retirement into an earlier marker.
-    pub(super) fn completed(
+    pub(super) fn check_markers(
         &self,
         next: &Frame,
         pc: u64,
         events: &[&'static str],
         key_source: Option<&Access>,
-    ) -> Result<Retirement, String> {
+    ) -> Result<Option<Access>, String> {
         let shared = self.shared;
         let get = |id: &str| field(shared, next, id);
         let mut expected = Vec::new();
-        let mut fault = None;
-        let mut terminal = false;
         for id in ["xdp_event", "xdp_event2"] {
             let value = get(id)?;
             if event_code(shared, value)? == 5 {
                 return Err("unsupported Sail operation".into());
             }
-            if let Some((event, stop)) = observation(shared, Some(value), pc)? {
+            if let Some((event, _)) = observation(shared, Some(value), pc)? {
                 expected.push(event.kind);
-                terminal |= stop;
-                if stop && event.kind != "finish" {
-                    fault = Some(event);
-                }
             }
         }
         let request = memory::request(shared, get, expected.first().copied())?;
@@ -199,16 +184,8 @@ impl<'ir> Engine<'_, 'ir> {
         if events != expected {
             return Err("RV32 observation markers disagree with completed step".into());
         }
-        let Value::Bool(redirected) = *get("xdp_redirected")? else {
-            return Err("symbolic RV32 redirect".into());
-        };
         dirty_gprs(shared, next)?;
-        Ok(Retirement {
-            redirected,
-            terminal,
-            fault,
-            request,
-        })
+        Ok(request)
     }
 }
 

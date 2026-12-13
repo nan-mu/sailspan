@@ -29,6 +29,7 @@ mod live;
 #[path = "local_native.rs"]
 mod native;
 pub(super) mod scopes;
+pub(super) mod step;
 
 /// The frame carries typed registers, object contents and call state. The
 /// checkpoint is the immutable SMT prefix in which its symbols are defined.
@@ -399,62 +400,30 @@ impl<'a> Evaluator<'a, '_> {
                         return fail(detail, smt::checkpoint(solver), &input.state);
                     }
                 };
-                if let Some((value, loc)) = frame.get_exception() {
-                    return fail(
-                        format!("model exception at {loc}: {}", value.to_string(self.shared)),
-                        smt::checkpoint(solver),
-                        &input.state,
-                    );
-                }
-                let mut allocations = Vec::new();
-                let (terminal, fault) = if let Some(redirected) = exit.profile.redirected {
-                    let trace = inference::suffix(input.state.checkpoint(), &checkpoint)?;
-                    native_scopes.record(
-                        input.state.checkpoint(),
-                        &trace,
-                        &checkpoint,
-                        &mut allocations,
-                    )?;
-                    self.abi
-                        .check_template_exit(&frame, location, redirected, exit.target)?;
-                    (false, None)
-                } else {
-                    // XDP observations come from actual requests. Only the platform
-                    // disposition decides whether control can advance.
-                    let field = |id| {
-                        reg(&frame, name(self.shared, id)?)
-                            .cloned()
-                            .ok_or_else(|| format!("missing XDP disposition field {id}"))
-                    };
-                    let status = as_u64(&field("xdp_status")?).ok_or("symbolic XDP disposition")?;
-                    let fault = match status {
-                        0 | 1 => None,
-                        4 | 10 => Some(NativeObservation {
-                            kind: if status == 4 {
-                                "runtime_packet_bounds"
-                            } else {
-                                "runtime_uninitialized_stack"
-                            },
-                            file_offset: location,
-                            fields: BTreeMap::from([
-                                ("offset".into(), field("xdp_object_offset")?),
-                                ("width".into(), field("xdp_fault_width")?),
-                            ]),
-                        }),
-                        _ => {
-                            let reason = native::refusal_reason(status)
-                                .ok_or_else(|| format!("invalid XDP disposition {status}"))?;
-                            return fail(
-                                format!("{reason} for instruction {word:#018x} at {address:#x}"),
-                                checkpoint,
-                                &input.state,
-                            );
-                        }
-                    };
-                    (status != 0, fault)
+                let disposition = match step::disposition(self.shared, &frame, step.instruction) {
+                    Ok(d) => d,
+                    Err(detail) => return fail(detail, checkpoint, &input.state),
                 };
+                if Some(step::status(self.shared, &frame)?) != exit.disposition
+                    || exit.target != reg(&frame, self.pc).and_then(as_u64)
+                    || (exit.taken.is_some()
+                        && exit.taken != Some(step::direction(self.shared, &frame)?))
+                {
+                    return Err("local step disposition changed after binding".into());
+                }
+                self.abi.check_template_exit(&frame, location)?;
+                let mut allocations = Vec::new();
+                let trace_events = inference::suffix(input.state.checkpoint(), &checkpoint)?;
+                native_scopes.record(
+                    input.state.checkpoint(),
+                    &trace_events,
+                    &checkpoint,
+                    &mut allocations,
+                )?;
                 let branches = match &prepared {
-                    Some((provenance, prepared)) if fault.is_none() => {
+                    Some((provenance, prepared))
+                        if !matches!(disposition, std::ops::ControlFlow::Break(Some(_))) =>
+                    {
                         match provenance.advance(
                             prepared,
                             self.shared,
@@ -485,33 +454,13 @@ impl<'a> Evaluator<'a, '_> {
                     } else {
                         unfreeze_frame(&freeze_frame(last_frame.as_ref().unwrap()))
                     };
-                    let transfer = if let Some(detail) = unresolved {
-                        // The instruction retired. Only the feasibility of this provenance
-                        // case is unknown. Preserve the post-instruction register file.
-                        Transfer::Unresolved {
-                            detail,
-                            checkpoint,
-                            prefix: Some(Box::new(RelationState {
-                                entities: self.inference_interface.snapshot(&frame),
-                                provenance,
-                            })),
-                        }
-                    } else if terminal {
-                        Transfer::Terminate {
-                            checkpoint,
-                            frame: Box::new(frame),
-                            provenance: provenance.map(Box::new),
-                            fault: fault.clone(),
-                        }
-                    } else {
-                        let target = reg(&frame, self.pc).and_then(as_u64);
-                        let mut state = MachineState::reachable(frame, checkpoint);
-                        state.provenance = provenance;
-                        Transfer::Continue {
-                            state: Box::new(state),
-                            target,
-                        }
-                    };
+                    let transfer = self.retire(
+                        disposition.clone(),
+                        frame,
+                        checkpoint,
+                        provenance,
+                        unresolved,
+                    );
                     results.push(LocalOutput {
                         allocations: allocations.clone(),
                         transfer,
@@ -605,7 +554,7 @@ impl<'a> Evaluator<'a, '_> {
             }
             exits
         } else {
-            self.live(address, &input.state)?
+            self.live(step.instruction, &input.state)?
         };
         if exits.is_empty() {
             exits.push(fail(

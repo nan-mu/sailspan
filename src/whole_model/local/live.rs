@@ -7,25 +7,25 @@ use crate::whole_model::rv32;
 impl<'ir> Evaluator<'ir, '_> {
     pub(super) fn live(
         &self,
-        pc: u64,
+        insn: inference::SailInstruction,
         input: &MachineState<'ir>,
     ) -> Result<Vec<LocalOutput<'ir>>, String> {
         let abi::Abi::Registers(machine) = &self.abi else {
             return Err("missing fixed native relation for resolved instruction".into());
         };
         let engine = &machine.engine;
-        let insn = &self.image.instructions[&pc];
+        let pc = insn.pc;
         let prefix = input.checkpoint();
         let checked = fresh_domains::sat_prefix(prefix);
         let mut scopes = scopes::Scopes::default();
         let mut markers = rv32::Markers::default();
-        let results = collect_model(
+        let results = step::invoke(
             self.shared,
             &input.frame,
             &self.task,
             prefix.clone(),
-            self.abi.interface().step,
-            &[bv(self.isa, 8), bv(insn.word, 64), bv(insn.extra, 64)],
+            insn,
+            self.isa,
             |result, solver| {
                 let result = match fresh_domains::check_extension(Some(&checked), solver) {
                     SmtResult::Unsat => return Ok(None),
@@ -47,17 +47,9 @@ impl<'ir> Evaluator<'ir, '_> {
                 let scanned = markers.capture(cut, &trace, &mut captured);
                 let result = (|| {
                     scanned?;
-                    let (ret, frame) = result?;
-                    if let Some((value, loc)) = frame.get_exception() {
-                        return Err(format!(
-                            "Sail exception at {loc}: {}",
-                            value.to_string(self.shared)
-                        ));
-                    }
-                    if !matches!(ret, Value::Unit) {
-                        return Err("xdp_step did not return unit".into());
-                    }
-                    let disposition = captured.completed(engine, &frame, pc)?;
+                    let frame = result?;
+                    let disposition = step::disposition(self.shared, &frame, insn)?;
+                    captured.check_markers(engine, &frame, pc)?;
                     Ok((frame, disposition))
                 })();
                 let ctx = smt::Context::new(smt::Config::new());
@@ -80,16 +72,9 @@ impl<'ir> Evaluator<'ir, '_> {
                         checkpoint,
                         prefix: Some(Box::new(self.relation_state(input, &trace))),
                     },
-                    Ok((frame, disposition)) if disposition.terminal => Transfer::Terminate {
-                        checkpoint,
-                        frame: Box::new(frame),
-                        fault: disposition.fault,
-                        provenance: None,
-                    },
-                    Ok((frame, _)) => Transfer::Continue {
-                        target: reg(&frame, self.pc).and_then(as_u64),
-                        state: Box::new(MachineState::reachable(frame, checkpoint)),
-                    },
+                    Ok((frame, disposition)) => {
+                        self.retire(disposition, frame, checkpoint, None, None)
+                    }
                 };
                 Ok::<_, String>(Some(LocalOutput {
                     transfer,

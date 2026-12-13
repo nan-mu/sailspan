@@ -29,7 +29,6 @@ pub struct Source {
 /// Persistent entities read or written by the typed Sail step ABI.
 #[derive(Debug, Serialize)]
 pub struct SailInterface {
-    pub step: &'static str,
     pub alignment: u64,
     pub architectural_pc: Option<(&'static str, u32)>,
     pub entities: &'static [&'static str],

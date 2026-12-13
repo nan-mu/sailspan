@@ -19,7 +19,6 @@ pub(super) fn check_parts(graph: &SourceGraph, image: &Image) {
     for (start, want) in sources {
         let got = &graph.sources[&start];
         assert_eq!(got.entry, start);
-        assert_eq!(got.interface.step, want.interface.step);
         assert_eq!(
             got.interface.entities.iter().collect::<BTreeSet<_>>(),
             want.interface.entities.iter().collect::<BTreeSet<_>>()

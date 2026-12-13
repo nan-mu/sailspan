@@ -3,6 +3,7 @@
 //! every specialized register read before its first write. Data accesses,
 //! external actions and profiles outside that precondition use live Sail.
 use super::*;
+use crate::whole_model::local::step;
 use crate::whole_model::{fresh_domains, local_relation::Slot};
 
 use isla_lib::{
@@ -162,22 +163,19 @@ impl<'ir> Formals<'ir> {
                 .assign(name(shared, key)?, bv(pc, width), shared);
         }
         engine.prepare_site(pc, &mut frame)?;
-        let exits = collect_model(
+        let exits = step::invoke(
             shared,
             &frame,
             &TaskState::new(),
             self.start.clone(),
-            "xdp_step",
-            &[bv(1, 8), bv(insn.word, 64), bv(insn.extra, 64)],
+            insn,
+            1,
             |result, solver| -> Result<NativeExit, String> {
-                let (Value::Unit, out) = result? else {
-                    return Err("unexpected step result".into());
-                };
-                if out.get_exception().is_some() {
-                    return Err("exception in local step".into());
-                }
-                let step = engine.completed(&out, pc, &[], None)?;
-                if step.terminal || step.request.is_some() {
+                let out = result?;
+                if out.get_exception().is_some()
+                    || step::status(shared, &out)? != 0
+                    || engine.check_markers(&out, pc, &[], None)?.is_some()
+                {
                     return Err("requires live action".into());
                 }
                 let checkpoint = smt::checkpoint(solver);
@@ -187,7 +185,7 @@ impl<'ir> Formals<'ir> {
                     &frame,
                     &out,
                     trace,
-                    step.redirected,
+                    step::direction(shared, &out)?,
                     &mut events,
                     conditional,
                 )
@@ -372,7 +370,6 @@ impl<'ir> Formals<'ir> {
                 required,
                 initialized,
                 lazy: init,
-                redirected: Some(redirected),
             },
             reads: inputs,
             writes: outputs,
@@ -557,7 +554,7 @@ mod tests {
                                 let same = eq(input(arm, gpr(11)), input(arm, gpr(12)));
                                 prove(
                                     arm,
-                                    if arm.profile.redirected.unwrap() {
+                                    if arm.taken.unwrap() {
                                         same
                                     } else {
                                         Exp::Not(same.into())
@@ -565,17 +562,14 @@ mod tests {
                                 );
                                 assert_eq!(
                                     arm.target.unwrap(),
-                                    if arm.profile.redirected.unwrap() {
-                                        0x8010
-                                    } else {
-                                        0x800c
-                                    }
+                                    if arm.taken.unwrap() { 0x8010 } else { 0x800c }
                                 );
                             }
                             12 => check(arm, gpr(5), bits64(0x8010, 32), &[]),
                             _ => unreachable!(),
                         }
-                        covered.insert((pc, arm.profile.redirected.unwrap()));
+                        let direction = &arm.frame_writes[&name(shared, "xdp_redirected")?];
+                        covered.insert((pc, *direction == Value::Bool(true)));
                     }
                 }
                 assert_eq!(

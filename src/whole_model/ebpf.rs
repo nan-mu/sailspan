@@ -79,7 +79,6 @@ pub use super::access::{
 
 use super::inference::SailInterface;
 pub(super) static INTERFACE: SailInterface = SailInterface {
-    step: "xdp_step",
     alignment: 8,
     architectural_pc: None,
     entities: &[

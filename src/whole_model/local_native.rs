@@ -70,7 +70,6 @@ pub struct Profile {
     pub required: BTreeMap<Name, Value>,
     pub initialized: BTreeSet<Name>,
     pub lazy: BTreeSet<Name>,
-    pub redirected: Option<bool>,
 }
 
 pub struct NativeCandidate {
@@ -380,10 +379,7 @@ impl NativeCase {
         conditional: bool,
     ) -> Result<Self, String> {
         let inference::SailInstruction {
-            pc: address,
-            word,
-            extra,
-            ..
+            pc: address, word, ..
         } = step;
         let ctx = smt::Context::new(smt::Config::new());
         let mut solver = Solver::new(&ctx);
@@ -391,7 +387,6 @@ impl NativeCase {
         let gprs = name(shared, "xdp_regs")?;
         let dirty = name(shared, "ebpf_dirty_gprs")?;
         let pc = name(shared, "xdp_pc")?;
-        let status = name(shared, "xdp_status")?;
         let observe_gprs = name(shared, "ebpf_observe_gprs")?;
         let architectural_gprs = (0..11)
             .map(|index| Ok((name(shared, &format!("r{index}"))?, index)))
@@ -495,13 +490,13 @@ impl NativeCase {
         let mut event_ids = HashMap::new();
         let mut retained = Vec::new();
 
-        let exits = collect_model(
+        let exits = step::invoke(
             shared,
             &frame,
             task,
             start.clone(),
-            "xdp_step",
-            &[bv(isa, 8), bv(word, 64), bv(extra, 64)],
+            step,
+            isa,
             |outcome, solver| -> Result<NativeExit, String> {
                 let end = smt::checkpoint(solver);
                 let trace = inference::suffix(&start, &end)?;
@@ -565,6 +560,9 @@ impl NativeCase {
                             }
                             value.collect_symbolic_variables(&mut used_inputs);
                         }
+                        Event::Fork(_, condition, ..) => {
+                            used_inputs.insert(*condition);
+                        }
                         Event::ReadMem { .. } | Event::WriteMem { .. } => {
                             event.collect_memory_symbolic_variables(&mut used_inputs);
                         }
@@ -591,18 +589,11 @@ impl NativeCase {
                 let mut target = None;
                 let mut disposition = None;
                 let fault = match outcome {
-                    Ok((Value::Unit, after)) => {
+                    Ok(after) => {
                         target = reg(&after, pc).and_then(as_u64);
-                        disposition = reg(&after, status)
-                            .and_then(as_u64)
-                            .and_then(|status| u8::try_from(status).ok());
+                        disposition = Some(step::status(shared, &after)?);
                         if conditional && disposition == Some(0) {
-                            let Some(Value::Bool(direction)) =
-                                reg(&after, name(shared, "xdp_redirected")?)
-                            else {
-                                return Err("conditional step lacks a concrete direction".into());
-                            };
-                            taken = Some(*direction);
+                            taken = Some(step::direction(shared, &after)?);
                         }
                         let saved = registers.remove(&gprs);
                         for register in registers {
@@ -664,7 +655,6 @@ impl NativeCase {
                             format!("model exception at {loc}: {}", value.to_string(shared))
                         })
                     }
-                    Ok(_) => Some("xdp_step did not return unit".into()),
                     Err(detail) => Some(detail),
                 };
                 let trace::Actions {

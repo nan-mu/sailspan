@@ -86,15 +86,15 @@ impl Capture {
         }
     }
 
-    pub(in crate::whole_model) fn completed(
+    pub(in crate::whole_model) fn check_markers(
         &mut self,
         engine: &Engine,
         after: &Frame,
         pc: u64,
-    ) -> Result<Retirement, String> {
+    ) -> Result<(), String> {
         let at = engine.image.instructions[&pc].file_offset;
-        let retirement = engine.completed(after, at, &self.kinds, self.key_source.as_deref())?;
-        if let Some(access) = &retirement.request {
+        let request = engine.check_markers(after, at, &self.kinds, self.key_source.as_deref())?;
+        if let Some(access) = &request {
             if access.completed && access.object == Object::Stack && access.write {
                 let value = field(engine.shared, after, "rv32_request_data")?;
                 self.accesses
@@ -103,7 +103,7 @@ impl Capture {
                 return Err("missing or mismatched native request marker".into());
             }
         }
-        Ok(retirement)
+        Ok(())
     }
 }
 
