@@ -45,17 +45,11 @@ impl<'ir, 'run> XdpSources<'ir, 'run> {
     /// Materialize every eligible step, including statically unreachable ones.
     /// The ordinary execution requests the same templates as needed.
     pub fn compile_all(&mut self) {
-        let decode = &self.nodes.decode;
-        for source in self.program.sources.values_mut() {
-            source.prepare(decode, &self.execution.evaluator, 0, usize::MAX);
-        }
-        for (&pc, step) in &mut self.program.migrations {
-            let conditional = self.nodes.migrations[&pc]
-                .edges
-                .iter()
-                .any(|e| e.arm == Arm::Taken);
-            step.prepare(decode, conditional, &self.execution.evaluator);
-        }
+        self.program.prepare_all(
+            &self.nodes.decode,
+            &self.nodes.migrations,
+            &self.execution.evaluator,
+        );
     }
 
     /// Keep the static artifacts without running forward inference.
@@ -195,7 +189,7 @@ pub fn analyze_xdp(
     Ok(forward.finish())
 }
 
-/// Decode the object and compile its native relations once.
+/// Decode the object. Use [XdpSources::compile_all] for all native relations.
 /// The callback can inspect each stage or return the owned [ForwardInference]
 /// to build trees after the Sail environment has gone out of scope.
 pub fn with_xdp_sources<T>(
@@ -250,7 +244,6 @@ impl<'ir, 'run> Execution<'ir, 'run> {
             &nodes.sources,
             &nodes.migrations,
             &self.evaluator,
-            &self.initial.frame,
         )?;
         Ok(XdpSources {
             nodes,
@@ -312,7 +305,7 @@ pub(super) fn analyze_linked(
     pins: Option<&BTreeMap<String, u64>>,
 ) -> Result<Forest, String> {
     with_linked(image, binding, limits, pins, |execution| {
-        let program = LocalProgram::compile(graph, &execution.evaluator, &execution.initial.frame)?;
+        let program = LocalProgram::compile(graph, &execution.evaluator)?;
         evaluate(graph, program, execution)
     })
 }

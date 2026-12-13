@@ -493,46 +493,59 @@ impl LocalStep {
             return;
         }
         let pc = self.instruction.pc;
-        let relation = if decode.roles.contains_key(&pc) {
-            Err("requires live observation cutoffs".into())
-        } else {
-            evaluator
-                .abi
-                .prepare_template(self.instruction, conditional)
-        };
-        match relation {
+        let rule = self.operands.selectors.get(&pc).copied();
+        let result = NativeRelation::compile(
+            evaluator,
+            self.instruction,
+            conditional,
+            rule,
+            decode.roles.contains_key(&pc),
+        );
+        match result {
             Ok(relation) => {
-                self.operands =
-                    OperandInterface::instruction(self.instruction, None, Some(&relation), false);
+                self.operands = OperandInterface::instruction(
+                    self.instruction,
+                    rule,
+                    Some(&relation),
+                    evaluator.abi.has_bindings(),
+                );
                 self.relation = Some(relation);
             }
+            Err(detail) if evaluator.abi.has_bindings() => self.unresolved = Some(detail),
             Err(detail) => self.deferred = Some(detail),
         }
     }
 }
 
 impl LocalProgram {
-    #[cfg(test)]
-    fn compile<'a>(
-        graph: &SourceGraph,
-        evaluator: &Evaluator<'a, '_>,
-        frame: &Frame<'a>,
-    ) -> Result<Self, String> {
-        Self::compile_parts(
-            &graph.decode,
-            &graph.sources,
-            &graph.migrations,
-            evaluator,
-            frame,
-        )
+    fn prepare_all(
+        &mut self,
+        decode: &Decode,
+        migrations: &BTreeMap<Address, Migration>,
+        evaluator: &Evaluator<'_, '_>,
+    ) {
+        for source in self.sources.values_mut() {
+            source.prepare(decode, evaluator, 0, usize::MAX);
+        }
+        for (&pc, step) in &mut self.migrations {
+            let conditional = migrations[&pc].edges.iter().any(|e| e.arm == Arm::Taken);
+            step.prepare(decode, conditional, evaluator);
+        }
     }
 
-    fn compile_parts<'a>(
+    #[cfg(test)]
+    fn compile(graph: &SourceGraph, evaluator: &Evaluator<'_, '_>) -> Result<Self, String> {
+        let mut program =
+            Self::compile_parts(&graph.decode, &graph.sources, &graph.migrations, evaluator)?;
+        program.prepare_all(&graph.decode, &graph.migrations, evaluator);
+        Ok(program)
+    }
+
+    fn compile_parts(
         decode: &Decode,
         sources: &BTreeMap<Address, Source>,
         migrations: &BTreeMap<Address, Migration>,
-        evaluator: &Evaluator<'a, '_>,
-        frame: &Frame<'a>,
+        evaluator: &Evaluator<'_, '_>,
     ) -> Result<Self, String> {
         let selectors: BTreeMap<_, _> = sources
             .values()
@@ -547,30 +560,17 @@ impl LocalProgram {
                 .as_ref()
                 .or_else(|| decode.unresolved.get(&pc))
                 .cloned();
-            let typed = evaluator.abi.has_bindings();
-            let relation = if unresolved.is_none() && typed {
-                Some(NativeRelation::compile(
-                    evaluator.shared,
-                    frame,
-                    &evaluator.task,
-                    instruction,
-                    selector,
-                    evaluator.isa,
-                    migrations
-                        .get(&pc)
-                        .is_some_and(|m| m.edges.iter().any(|edge| edge.arm == Arm::Taken)),
-                )?)
-            } else {
-                None
-            };
-            let operands =
-                OperandInterface::instruction(instruction, selector, relation.as_deref(), typed);
             Ok(LocalStep {
                 instruction,
                 unresolved,
                 deferred: None,
-                relation,
-                operands,
+                relation: None,
+                operands: OperandInterface::instruction(
+                    instruction,
+                    selector,
+                    None,
+                    evaluator.abi.has_bindings(),
+                ),
             })
         };
         let sources = sources

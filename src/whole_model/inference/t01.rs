@@ -41,7 +41,7 @@ fn compiled() -> (LocalProgram, Markers) {
         &binding,
         &limits,
         None,
-        |shared, _, isa, pc, state| {
+        |shared, inputs, isa, pc, mut state| {
             let graph = SourceNodes::decode(
                 &image,
                 &ebpf::INTERFACE,
@@ -52,7 +52,9 @@ fn compiled() -> (LocalProgram, Markers) {
             .into_graph();
             let entities = Entities::new(shared, graph.interface)?;
             let evaluator = Evaluator {
-                abi: super::super::abi::Abi::Typed,
+                abi: super::super::abi::Abi::link(
+                    &image, &binding, &limits, shared, inputs, &mut state,
+                )?,
                 shared,
                 image: &image,
                 isa,
@@ -68,10 +70,7 @@ fn compiled() -> (LocalProgram, Markers) {
                 ),
                 ("finish", crate::model::name(shared, "xdp_status")?),
             ]);
-            Ok((
-                LocalProgram::compile(&graph, &evaluator, &state.frame)?,
-                markers,
-            ))
+            Ok((LocalProgram::compile(&graph, &evaluator)?, markers))
         },
     )
     .unwrap()

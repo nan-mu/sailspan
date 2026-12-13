@@ -231,15 +231,25 @@ pub struct NativeCase {
 }
 
 impl NativeRelation {
-    pub(super) fn compile<'a>(
-        shared: &State<'a>,
-        template: &Frame<'a>,
-        task: &TaskState<B129>,
+    pub(super) fn compile(
+        evaluator: &Evaluator<'_, '_>,
         step: inference::SailInstruction,
-        selector: Option<ebpf::AccessRule>,
-        isa: u64,
         conditional: bool,
+        selector: Option<ebpf::AccessRule>,
+        observes: bool,
     ) -> Result<Arc<Self>, String> {
+        let template = match &evaluator.abi {
+            abi::Abi::Typed(frame) => frame,
+            abi::Abi::Registers(m) => {
+                if observes {
+                    return Err("requires live observation cutoffs".into());
+                }
+                return m.formals.compile(&m.engine, step, conditional);
+            }
+        };
+        let Evaluator {
+            shared, task, isa, ..
+        } = evaluator;
         use ebpf::{Direction, ObjectId::*};
         let objects: &[ebpf::ObjectId] = match selector {
             Some(rule) if rule.direction == Direction::LookupKey => {
@@ -264,7 +274,7 @@ impl NativeRelation {
                         step,
                         tag,
                         selector,
-                        isa,
+                        *isa,
                         conditional,
                     )?,
                 ))

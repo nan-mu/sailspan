@@ -59,7 +59,8 @@ fn compiled_relations_feed_forward_inference_and_all_input_trees() {
         packet_capacity: 32,
         ..Limits::default()
     };
-    let forward = with_xdp_sources(&elf(), &limits, None, |sources| {
+    let forward = with_xdp_sources(&elf(), &limits, None, |mut sources| {
+        sources.compile_all();
         let nodes = sources.nodes();
         assert_eq!(nodes.entry, pc(0));
         assert!(!nodes.sources.contains_key(&pc(9)));

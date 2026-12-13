@@ -2,7 +2,7 @@
 use super::*;
 use crate::relation::Inputs;
 use crate::whole_model::{Binding, Isa, Limits, ebpf, rv32};
-use inference::{NativeRelation, SailInstruction};
+use inference::NativeRelation;
 
 pub(super) struct Machine<'ir, 'run> {
     pub engine: rv32::Engine<'run, 'ir>,
@@ -11,7 +11,7 @@ pub(super) struct Machine<'ir, 'run> {
 }
 
 pub(super) enum Abi<'ir, 'run> {
-    Typed,
+    Typed(Box<Frame<'ir>>),
     Registers(Box<Machine<'ir, 'run>>),
 }
 
@@ -28,7 +28,7 @@ impl<'ir, 'run> Abi<'ir, 'run> {
             Isa::Ebpf => {
                 state.provenance =
                     Some(ebpf::Registers::entry(image, binding, limits.map.as_ref()));
-                Self::Typed
+                Self::Typed(Box::new(unfreeze_frame(&freeze_frame(&state.frame))))
             }
             Isa::Rv32 => {
                 state.checkpoint =
@@ -50,13 +50,13 @@ impl<'ir, 'run> Abi<'ir, 'run> {
 
     pub fn interface(&self) -> &'static inference::SailInterface {
         match self {
-            Self::Typed => &ebpf::INTERFACE,
+            Self::Typed(_) => &ebpf::INTERFACE,
             Self::Registers(_) => &rv32::INTERFACE,
         }
     }
 
     pub fn has_bindings(&self) -> bool {
-        matches!(self, Self::Typed)
+        matches!(self, Self::Typed(_))
     }
 
     /// Specialization and lazy native initialization are model properties.
@@ -82,19 +82,8 @@ impl<'ir, 'run> Abi<'ir, 'run> {
 
     pub fn select_site(&self, pc: u64, frame: &mut Frame<'ir>) -> Result<(), String> {
         match self {
-            Self::Typed => Ok(()),
+            Self::Typed(_) => Ok(()),
             Self::Registers(m) => m.engine.prepare_site(pc, frame),
-        }
-    }
-
-    pub fn prepare_template(
-        &self,
-        step: SailInstruction,
-        conditional: bool,
-    ) -> Result<Arc<NativeRelation>, String> {
-        match self {
-            Self::Registers(m) => m.formals.compile(&m.engine, step, conditional),
-            Self::Typed => Err("missing fixed Sail relation".into()),
         }
     }
 
