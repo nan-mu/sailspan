@@ -17,10 +17,18 @@ bound value base and an eight-byte stride. A slot is local to one
 layout. The observable identity uses the map and business key.
 
 The map contract supports one to 256 slots. Inactive slots may contain
-arbitrary old keys. Input validation uses a 33-bit tag per possible
-slot, with the high bit set for a live key and clear for a hole. The
-low bits encode the key or the original position, respectively. Only
-positions known to be empty can be left out of this constraint.
+arbitrary old keys. Input validation requires a private function from
+32-bit business keys to eight-bit slots to assign each live key to its
+position. Such a function exists exactly when live keys are distinct.
+No value is prescribed for any other key.
+
+The verifier enforces this domain on the shared logical inputs. It can
+then project the local witness out of each native prefix when the exact
+membership constraint over the original inputs is recognized. A reference
+to a projected witness in any other assertion, definition or observation
+invalidates the comparison. This separation is necessary when a target
+guard is negated. An arbitrary private function can violate its constraint
+even on a legal table.
 
 ## eBPF
 

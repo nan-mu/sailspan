@@ -1,6 +1,6 @@
 //! Import native SSA into a common input vocabulary. Assertions are local
 //! guards, never unconditional facts about a sibling or the opposite side.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use isla_lib::{
     bitvector::{BV, b129::B129},
@@ -14,7 +14,9 @@ use isla_lib::{
 use super::{InputContract, NativeScope};
 use crate::{
     relation::value_smt,
-    whole_model::{Limits, MAX_PACKET_LENGTH, Value, bv, inference::Expression as E, inputs},
+    whole_model::{
+        Limits, MAX_PACKET_LENGTH, MapContract, Value, bv, inference::Expression as E, inputs, maps,
+    },
 };
 
 pub(super) fn and(a: E, b: E) -> E {
@@ -30,22 +32,7 @@ pub(super) fn eq(a: E, b: E) -> E {
     E::Eq(a.into(), b.into())
 }
 
-// Bound recursion depth when a native checkpoint contains many assertions.
-pub(super) fn combine(mut terms: Vec<E>, conjunction: bool) -> E {
-    while terms.len() > 1 {
-        let mut next = Vec::with_capacity(terms.len().div_ceil(2));
-        let mut iter = terms.into_iter();
-        while let Some(a) = iter.next() {
-            next.push(match iter.next() {
-                None => a,
-                Some(b) if conjunction => and(a, b),
-                Some(b) => or(a, b),
-            });
-        }
-        terms = next;
-    }
-    terms.pop().unwrap_or(E::Bool(conjunction))
-}
+pub(super) use crate::relation::combine;
 
 pub(super) struct Engine<'ctx> {
     solver: Solver<'ctx, B129>,
@@ -54,6 +41,7 @@ pub(super) struct Engine<'ctx> {
     free: BTreeMap<String, (Sym, u32)>,
     pub fixed: BTreeMap<String, u64>,
     replay_domain: Option<E>,
+    map: Option<MapContract>,
 }
 
 impl<'ctx> Engine<'ctx> {
@@ -126,6 +114,7 @@ impl<'ctx> Engine<'ctx> {
             free,
             fixed: contract.fixed_inputs.clone(),
             replay_domain: None,
+            map: limits.map,
             packet_capacity: limits.packet_capacity as u64,
         };
         if !engine.sat(&E::Bool(true))? {
@@ -254,6 +243,7 @@ pub(super) struct Scope<'a, S: NativeScope> {
     entry: &'a S,
     definitions: HashMap<(S::Id, Sym), (Sym, Option<E>)>,
     sorts: HashMap<(S::Id, Sym), &'a Ty>,
+    projected: HashSet<(S::Id, Sym)>,
     pub private: bool,
 }
 
@@ -286,6 +276,7 @@ impl<'a, S: NativeScope> Scope<'a, S> {
             entry,
             definitions: HashMap::new(),
             sorts: HashMap::new(),
+            projected: HashSet::new(),
             private: false,
         }
     }
@@ -327,7 +318,9 @@ impl<'a, S: NativeScope> Scope<'a, S> {
             guard: E::Bool(true),
             names: HashMap::new(),
         };
-        for def in prefix.definitions() {
+        let mut defs = prefix.definitions().peekable();
+        let mut projected = None;
+        while let Some(def) = defs.next() {
             let (name, body) = match def {
                 Def::Assert(term) => {
                     guards.push(imported.rename(term)?);
@@ -357,6 +350,38 @@ impl<'a, S: NativeScope> Scope<'a, S> {
             {
                 return Err(format!("wrong native declaration of input {name}"));
             }
+            if projected == Some(name) || imported.names.contains_key(&name) {
+                return Err(format!("rebound native symbol {name}"));
+            }
+            // The common contract already requires distinct live keys. Project
+            // only an exact, isolated extension of those same original inputs.
+            // Never put the witness in names. Any other use in a definition,
+            // guard or event therefore fails the ordinary scope check.
+            if shared.is_none()
+                && projected.is_none()
+                && let Def::DeclareConst(_, ty) = def
+                && same_sort(ty, &maps::owner_sort())
+                && let Some(Def::Assert(assertion)) = defs.peek()
+                && let Some(map) = &engine.map
+                && map.is_ownership(name, prefix.inputs(), assertion)?
+                && assertion
+                    .variables()
+                    .iter()
+                    .all(|v| *v == name || imported.names.contains_key(v))
+            {
+                if self.definitions.contains_key(&symbol) {
+                    return Err(format!(
+                        "ownership witness was previously observable: {symbol:?}"
+                    ));
+                }
+                self.projected.insert(symbol);
+                projected = Some(name);
+                defs.next();
+                continue;
+            }
+            if self.projected.contains(&symbol) {
+                return Err(format!("ownership witness escaped its domain: {symbol:?}"));
+            }
             let fresh = if let Some((v, old)) = self.definitions.get(&symbol) {
                 if *old != body || shared.is_some_and(|(id, _)| id != *v) {
                     return Err(format!("inconsistent shared definition of {symbol:?}"));
@@ -379,9 +404,7 @@ impl<'a, S: NativeScope> Scope<'a, S> {
                 self.definitions.insert(symbol, (v, body));
                 v
             };
-            if imported.names.insert(name, fresh).is_some() {
-                return Err(format!("rebound native symbol {name}"));
-            }
+            imported.names.insert(name, fresh);
         }
         if !inputs.is_empty() {
             return Err("incomplete native scope".into());

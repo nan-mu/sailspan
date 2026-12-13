@@ -1119,3 +1119,131 @@ fn every_first_visit_case_is_checked_on_its_own_guard() {
     );
     assert_ne!(r.witnesses[0].input["packet_0"] & 4, 0);
 }
+
+// This certificate has exactly two possible live positions. Its private
+// function may be renamed but may never be used as a logical input.
+fn hash_example(owner: Sym, action_value: u64) -> Example {
+    let mut p = Example::new();
+    let mut claims = Vec::new();
+    for i in 0..2 {
+        let mut input = |role: &str, width: u32| {
+            let s = Sym::from_u32(100 + p.entry.inputs.len() as u32);
+            p.entry
+                .inputs
+                .insert(format!("map_{role}_{i}"), Value::Symbolic(s));
+            p.entry.defs.push(Def::DeclareConst(s, Ty::BitVec(width)));
+            E::Var(s)
+        };
+        input("value", 32);
+        let k = input("key", 32);
+        let present = input("present", 1);
+        let absent = E::Eq(present.into(), bits64(0, 1).into());
+        let claimed = E::Select(E::Var(owner).into(), k.into());
+        let at = E::Eq(claimed.into(), bits64(i, 8).into());
+        claims.push(E::Or(absent.into(), at.into()));
+    }
+    p.entry.defs.push(Def::DeclareConst(
+        owner,
+        Ty::Array(Ty::BitVec(32).into(), Ty::BitVec(8).into()),
+    ));
+    p.entry.defs.push(Def::Assert(E::And(
+        claims[0].clone().into(),
+        claims[1].clone().into(),
+    )));
+    p.append(site(800, "finish"), action(action_value));
+    p
+}
+fn hash_domain() -> InputContract {
+    let mut domain = InputContract::fixed_length(8);
+    domain.map = Some(MapContract {
+        id: 1,
+        kind: MapKind::Hash,
+        entries: 2,
+        value_bytes: 4,
+    });
+    domain
+}
+
+#[test]
+fn project_only_an_isolated_key_ownership_constraint() {
+    let a = Sym::from_u32(500);
+    let b = Sym::from_u32(600);
+    let d = hash_domain();
+    let left = hash_example(a, 1);
+    let right = hash_example(b, 1);
+    let result = verify(&left, &right, &d);
+    assert_eq!(result.verdict, Equivalent, "{result:?}");
+
+    // A private function need not assign any particular value at an
+    // absent key. Importing it as a shared constant could hide differences.
+    let mut leaked = hash_example(a, 1);
+    let read = E::Select(E::Var(a).into(), bits64(7, 32).into());
+    leaked.events[0].prefix.defs.push(Def::DefineConst(
+        local(),
+        E::ZeroExtend(56, read.clone().into()),
+    ));
+    leaked.events[0]
+        .fields
+        .insert("action".into(), Value::Symbolic(local()));
+    assert_eq!(verify(&leaked, &leaked, &d).verdict, Unknown);
+
+    // A second assertion cannot narrow the shared legal domain.
+    let mut restricted = hash_example(b, 1);
+    let Value::Symbolic(k) = restricted.entry.inputs["map_key_1"] else {
+        unreachable!()
+    };
+    restricted
+        .entry
+        .defs
+        .push(Def::Assert(E::Eq(E::Var(k).into(), bits64(7, 32).into())));
+    assert_eq!(verify(&left, &restricted, &d).verdict, Unknown);
+
+    // Even a similar array claim might not cover the entry. In this
+    // variant a single key must belong to two positions simultaneously.
+    let mut malformed = hash_example(a, 1);
+    let Def::Assert(term) = malformed.entry.defs.last_mut().unwrap() else {
+        unreachable!()
+    };
+    *term = E::And(
+        E::Eq(read.clone().into(), bits64(0, 8).into()).into(),
+        E::Eq(read.into(), bits64(1, 8).into()).into(),
+    );
+    assert_eq!(verify(&malformed, &left, &d).verdict, Unknown);
+
+    // The erased name must not be rebound within its original prefix.
+    let mut rebound = hash_example(b, 1);
+    rebound.events[0]
+        .prefix
+        .defs
+        .push(Def::DeclareConst(b, Ty::BitVec(64)));
+    assert_eq!(verify(&left, &rebound, &d).verdict, Unknown);
+}
+
+#[test]
+fn a_counterexample_contains_only_logical_inputs_and_rejects_conflicting_live_slots() {
+    use sailspan::whole_model::tree_verification::replay;
+    let left = hash_example(Sym::from_u32(500), 1);
+    let right = hash_example(Sym::from_u32(600), 2);
+    let d = hash_domain();
+    let difference = verify(&left, &right, &d);
+    assert_eq!(difference.verdict, Different, "{difference:?}");
+    let mut witnesses: Vec<_> = difference
+        .witnesses
+        .iter()
+        .map(|w| w.input.clone())
+        .collect();
+    assert!(!witnesses.is_empty());
+    for w in &mut witnesses {
+        assert!(w.keys().eq(left.entry.inputs.keys()));
+        w.insert("map_key_0".into(), 42);
+        w.insert("map_key_1".into(), 42);
+        w.insert("map_present_0".into(), 1);
+        w.insert("map_present_1".into(), 0);
+    }
+    assert_eq!(
+        replay(&left, &right, &d, &witnesses).unwrap().verdict,
+        Different
+    );
+    witnesses[0].insert("map_present_1".into(), 1);
+    assert!(replay(&left, &right, &d, &witnesses).is_err());
+}

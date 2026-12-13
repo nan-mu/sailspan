@@ -160,6 +160,52 @@ fn empty_slots_are_invisible_but_do_not_renumber_the_matching_value() {
     assert!(rv32::infer(&rv, None, &binding, &rv_limits, &pins).is_err());
 }
 
+// Reconstruct a small independent domain at entry. All eight live masks
+// are combined with all eight assignments of two distinct keys to slots.
+fn check_entry_domain<I: ObservationIndex>(index: &I) {
+    use isla_lib::smt::smtlib::Exp::{And, Bool, Eq};
+    let scope = index.entry().unwrap();
+    let loc = SourceLoc::unknown();
+    let ctx = smt::Context::new(smt::Config::new());
+    let mut solver = Solver::<B129>::new(&ctx);
+    for def in scope.definitions() {
+        solver.add(def.clone());
+    }
+    for mask in 0..8 {
+        for assignment in 0..8 {
+            let mut pin = Bool(true);
+            let mut keys = std::collections::BTreeSet::new();
+            let mut unique = true;
+            for i in 0..3 {
+                let bit = u64::from(mask & (1 << i) != 0);
+                let key = if assignment & (1 << i) == 0 {
+                    0
+                } else {
+                    u32::MAX as u64
+                };
+                if bit == 1 && !keys.insert(key) {
+                    unique = false;
+                }
+                for (role, width, v) in [("key", 32, key), ("present", 1, bit)] {
+                    let input =
+                        smt_value(&scope.inputs()[&format!("map_{role}_{i}")], loc).unwrap();
+                    let same = Eq(input.into(), bits64(v, width).into());
+                    pin = And(pin.into(), same.into());
+                }
+            }
+            assert_eq!(
+                solver.check_sat_with(&pin, loc),
+                if unique {
+                    SmtResult::Sat
+                } else {
+                    SmtResult::Unsat
+                },
+                "live mask {mask}, keys {assignment}"
+            );
+        }
+    }
+}
+
 // Independently check all keys, presence bits and values for a small
 // logical table. An absent slot is allowed to hold any stale key or data.
 fn check_symbolic_lookup<I: ObservationIndex>(index: &I) {
@@ -252,6 +298,8 @@ fn every_active_slot_supplies_its_own_value_for_the_candidate_key() {
     let (elf, rv, binding, limits, rv_limits) = machines(3);
     let left = analyze_xdp(&elf, &limits, None).unwrap();
     let right = rv32::infer(&rv, None, &binding, &rv_limits, &BTreeMap::new()).unwrap();
+    check_entry_domain(&left);
+    check_entry_domain(&right);
     check_symbolic_lookup(&left);
     check_symbolic_lookup(&right);
     let report = verify(&left, &right, &InputContract::from_limits(&rv_limits));

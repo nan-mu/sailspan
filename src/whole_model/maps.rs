@@ -2,10 +2,9 @@ use std::collections::BTreeMap;
 
 use isla_lib::{
     bitvector::b129::B129,
-    primop_util::smt_value,
     smt::{
         SmtResult, Solver, Sym,
-        smtlib::{Exp, bits64},
+        smtlib::{Exp, Ty, bits64},
     },
     source_loc::SourceLoc,
 };
@@ -76,28 +75,39 @@ impl MapContract {
         })
     }
 
-    /// All consumers use the same tagged address. A present entry has
-    /// tag 1 and its business key. A missing entry has tag 0 and its
-    /// original slot number, so a known hole cannot affect any lookup.
+    fn hash_slots(&self, input: impl Fn(&str, u32) -> Value) -> Vec<(usize, Value, Value)> {
+        if self.kind != MapKind::Hash {
+            return Vec::new();
+        }
+        (0..self.entries)
+            .filter_map(|i| {
+                let bit = input(&present(i), 1);
+                (as_u64(&bit) != Some(0)).then(|| (i, bit, input(&key(i), 32)))
+            })
+            .collect()
+    }
+
     pub(super) fn constrain_hash(
         &self,
         solver: &mut Solver<B129>,
         input: impl Fn(&str, u32) -> Value,
     ) -> Result<usize, String> {
-        let mut active = Vec::new();
-        if self.kind == MapKind::Hash {
-            for i in 0..self.entries {
-                let bit = input(&present(i), 1);
-                if as_u64(&bit) != Some(0) {
-                    active.push(hash_address(i, &input(&key(i), 32), &bit)?);
-                }
-            }
+        let slots = self.hash_slots(input);
+        if slots.len() > 1 {
+            let owner = solver.declare_const(owner_sort(), SourceLoc::unknown());
+            solver.assert(ownership(owner, &slots)?);
         }
-        let count = active.len();
-        if count > 1 {
-            solver.assert(Exp::Distinct(active));
-        }
-        Ok(count)
+        Ok(slots.len())
+    }
+
+    pub(super) fn is_ownership(
+        &self,
+        owner: Sym,
+        inputs: &BTreeMap<String, Value>,
+        assertion: &Exp<Sym>,
+    ) -> Result<bool, String> {
+        let slots = self.hash_slots(|name, _| inputs[name].clone());
+        Ok(slots.len() > 1 && ownership(owner, &slots)? == *assertion)
     }
 
     pub(super) fn validate_shape(&self) -> Result<(), String> {
@@ -219,15 +229,23 @@ pub(super) fn init<'a>(
     Ok(())
 }
 
-/// Present slots are indexed by their business key. An absent slot's unique
-/// index lies in the other half of the domain and ignores its unused key.
-fn hash_address(slot: usize, key: &Value, present: &Value) -> Result<Exp<Sym>, String> {
-    let loc = SourceLoc::unknown();
-    let key = smt_value(key, loc).map_err(|err| err.to_string())?;
-    let present = smt_value(present, loc).map_err(|err| err.to_string())?;
-    Ok(Exp::Ite(
-        Exp::Eq(present.into(), bits64(1, 1).into()).into(),
-        Exp::Concat(bits64(1, 1).into(), key.into()).into(),
-        bits64(slot as u64, 33).into(),
-    ))
+pub(super) fn owner_sort() -> Ty {
+    Ty::Array(Ty::BitVec(32).into(), Ty::BitVec(8).into())
+}
+
+/// A private function exists exactly when distinct live slots cannot
+/// claim the same business key. Holes place no constraints on it.
+fn ownership(owner: Sym, slots: &[(usize, Value, Value)]) -> Result<Exp<Sym>, String> {
+    use crate::relation::{combine, value_smt};
+    use Exp::{Eq, Or, Select, Var};
+    let mut terms = Vec::with_capacity(slots.len());
+    for (i, live, k) in slots {
+        let absent = Eq(value_smt(live)?.into(), bits64(0, 1).into());
+        let at = Select(Var(owner).into(), value_smt(k)?.into());
+        terms.push(Or(
+            absent.into(),
+            Eq(at.into(), bits64(*i as u64, 8).into()).into(),
+        ));
+    }
+    Ok(combine(terms, true))
 }
