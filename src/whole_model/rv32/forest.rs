@@ -2,7 +2,7 @@
 //! Arrival zero is the unique entry. Every other arrival borrows the output
 //! of exactly one native migration, even at joins and on loop back edges.
 use super::*;
-use crate::whole_model::{continuation::Continuations, forward, observation};
+use crate::whole_model::{continuation::Continuations, forward, fresh_domains, observation};
 pub use observation::ObservationKey;
 use std::collections::{BTreeSet, HashMap};
 
@@ -618,6 +618,11 @@ impl<'a> Recorder<'a> {
                 );
             }
         }
+        // Only feasible retired steps or checked dispatch arms enter the
+        // queue. Arrival zero has no such predecessor. Do not infer its
+        // satisfiability from the absence of new instruction constraints.
+        let checked =
+            (self.arrival != 0).then(|| fresh_domains::sat_prefix(self.incoming.checkpoint()));
         let results = collect_model(
             shared,
             frame,
@@ -626,7 +631,7 @@ impl<'a> Recorder<'a> {
             "xdp_step",
             &[bv(1, 8), bv(insn.word, 64), bv(insn.extra, 64)],
             |result, solver| {
-                let result = match solver.check_sat(SourceLoc::unknown()) {
+                let result = match fresh_domains::check_extension(checked.as_deref(), solver) {
                     SmtResult::Unsat => return Ok(None),
                     SmtResult::Unknown => Err("Isla solver returned unknown".into()),
                     SmtResult::Sat => result,

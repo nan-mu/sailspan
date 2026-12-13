@@ -329,11 +329,7 @@ impl<'a> Evaluator<'a, '_> {
             &native::PrefixCheckpoints,
         )|
          -> Result<Vec<LocalOutput<'a>>, String> {
-            let status = if fresh_domains::extends_sat(&prefix, solver.trace()) {
-                SmtResult::Sat
-            } else {
-                solver.check_sat(SourceLoc::unknown())
-            };
+            let status = fresh_domains::check_extension(Some(&prefix), solver);
             if status == SmtResult::Unsat {
                 return Ok(Vec::new());
             }
