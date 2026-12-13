@@ -25,6 +25,7 @@ use crate::{
 
 #[cfg(test)]
 mod binding_tests;
+pub mod control;
 pub mod ebpf;
 mod helper;
 pub(crate) mod image;

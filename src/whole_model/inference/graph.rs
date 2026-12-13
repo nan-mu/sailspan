@@ -1,11 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Serialize;
 
 use super::Image;
 use crate::whole_model::ebpf::AccessRule;
 
-pub type Address = u64;
+use crate::whole_model::control::{self, Flow};
+pub use crate::whole_model::control::{Address, Arm, BaseTask, Edge};
 
 /// One executable fragment of the linked Sail instruction stream.
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -73,23 +74,6 @@ pub(super) static XDP_INTERFACE: SailInterface = SailInterface {
     ],
 };
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Arm {
-    Sequential,
-    Jump,
-    Taken,
-    Fallthrough,
-    Unresolved,
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize)]
-pub struct Edge {
-    pub source: Address,
-    pub arm: Arm,
-    pub target: Option<Address>,
-}
-
 #[derive(Debug, Serialize)]
 pub struct Migration {
     pub instruction: SailInstruction,
@@ -123,24 +107,6 @@ pub struct SourceGraph {
     pub tasks: BTreeMap<Address, BaseTask>,
 }
 
-/// The source address resolves to its complete ordered native candidates
-/// and exits through BaseTask::available. Site addresses are only an index.
-#[derive(Debug, Serialize)]
-pub struct BaseTask {
-    pub source: Address,
-    pub candidates: Vec<Address>,
-    pub ancestors: BTreeSet<Address>,
-}
-
-#[derive(Clone, Copy)]
-enum Flow {
-    Sequential,
-    Jump(Option<Address>),
-    Compare(Option<Address>),
-    Unresolved,
-    Exit,
-}
-
 fn next(pc: Address, word: u64) -> Option<Address> {
     pc.checked_add(if word as u8 == 0x18 { 16 } else { 8 })
 }
@@ -158,35 +124,18 @@ fn flow(pc: Address, word: u64) -> Flow {
         0x85 if matches!((word >> 12) & 0xf, 0 | 2) => Flow::Sequential,
         0x95 => Flow::Exit,
         _ if matches!(opcode >> 4, 1..=7 | 10..=13) => Flow::Compare(relative(off)),
-        _ => Flow::Unresolved,
+        _ => Flow::Indirect { resume: None },
     }
 }
 
 impl SourceNodes {
     pub(super) fn decode(image: &Image) -> Self {
-        let mut leaders = BTreeSet::from([image.entry]);
-        let mut flows = BTreeMap::new();
-        let mut previous_next = None;
-        for (&pc, instruction) in &image.instructions {
-            let following = next(pc, instruction.word);
-            let flow = flow(pc, instruction.word);
-            if previous_next != Some(pc) || flow.is_migration() {
-                leaders.insert(pc);
-            }
-            if !matches!(flow, Flow::Sequential) {
-                leaders.extend(following);
-            }
-            if let Flow::Jump(target) | Flow::Compare(target) = flow {
-                leaders.extend(target);
-            }
-            flows.insert(pc, flow);
-            previous_next = following;
-        }
-
-        let mut sources = BTreeMap::new();
-        let mut migrations = BTreeMap::new();
-        let mut body = Vec::new();
-        let mut entry = image.entry;
+        let positions = image
+            .instructions
+            .iter()
+            .map(|(&pc, i)| (pc, (flow(pc, i.word), next(pc, i.word))))
+            .collect();
+        let partition = control::partition(image.entry, &positions);
         let linked = |pc| {
             let instruction = &image.instructions[&pc];
             SailInstruction {
@@ -196,79 +145,51 @@ impl SourceNodes {
                 file_offset: instruction.file_offset,
             }
         };
-        for (&pc, &flow) in &flows {
-            let following = next(pc, image.instructions[&pc].word);
-            let ir = linked(pc);
-            if flow.is_migration() {
-                debug_assert!(body.is_empty());
-                let edge = |arm, target| Edge {
-                    source: pc,
-                    arm,
-                    target,
-                };
-                let edges = match flow {
-                    Flow::Jump(target) => vec![edge(Arm::Jump, target)],
-                    Flow::Compare(target) => {
-                        vec![edge(Arm::Taken, target), edge(Arm::Fallthrough, following)]
-                    }
-                    Flow::Unresolved => vec![edge(Arm::Unresolved, None)],
-                    _ => unreachable!(),
-                };
-                migrations.insert(
+        let migrations = partition
+            .migrations
+            .into_iter()
+            .map(|(pc, edges)| {
+                (
                     pc,
                     Migration {
-                        instruction: ir,
+                        instruction: linked(pc),
                         edges,
                     },
-                );
-                continue;
-            }
-            if body.is_empty() {
-                entry = pc;
-            }
-            let edge = |arm, target| Edge {
-                source: entry,
-                arm,
-                target,
-            };
-            body.push(ir);
-            let edges = match flow {
-                Flow::Sequential => {
-                    if following.is_some_and(|pc| flows.contains_key(&pc) && !leaders.contains(&pc))
-                    {
-                        continue;
-                    }
-                    vec![edge(Arm::Sequential, following)]
-                }
-                Flow::Exit => Vec::new(),
-                _ => unreachable!(),
-            };
-            let candidates = body
-                .iter()
-                .filter_map(|instruction| {
-                    let SailInstruction { pc, word, .. } = *instruction;
-                    let access = AccessRule::decode(word);
-                    let helper = word as u8 == 0x85;
-                    let finish = matches!(flows[&pc], Flow::Exit);
-                    (access.is_some() || helper || finish).then_some(Candidate {
-                        pc,
-                        access,
-                        helper,
-                        finish,
+                )
+            })
+            .collect();
+        let sources = partition
+            .sources
+            .into_iter()
+            .map(|(entry, segment)| {
+                let body: Vec<_> = segment.instructions.into_iter().map(linked).collect();
+                let candidates = body
+                    .iter()
+                    .filter_map(|instruction| {
+                        let SailInstruction { pc, word, .. } = *instruction;
+                        let access = AccessRule::decode(word);
+                        let helper = word as u8 == 0x85;
+                        let finish = matches!(positions[&pc].0, Flow::Exit);
+                        (access.is_some() || helper || finish).then_some(Candidate {
+                            pc,
+                            access,
+                            helper,
+                            finish,
+                        })
                     })
-                })
-                .collect();
-            sources.insert(
-                entry,
-                Source {
+                    .collect();
+                (
                     entry,
-                    ir: std::mem::take(&mut body),
-                    interface: &XDP_INTERFACE,
-                    exits: edges,
-                    candidates,
-                },
-            );
-        }
+                    Source {
+                        entry,
+                        ir: body,
+                        interface: &XDP_INTERFACE,
+                        exits: segment.exits,
+                        candidates,
+                    },
+                )
+            })
+            .collect();
         Self {
             entry: image.entry,
             sources,
@@ -292,46 +213,18 @@ impl SourceGraph {
         sources: BTreeMap<Address, Source>,
         migrations: BTreeMap<Address, Migration>,
     ) -> Self {
-        let mut predecessors = BTreeMap::<_, Vec<_>>::new();
-        for &edge in sources
-            .values()
-            .flat_map(|source| &source.exits)
-            .chain(migrations.values().flat_map(|migration| &migration.edges))
-        {
-            if let Some(target) = edge.target {
-                predecessors.entry(target).or_default().push(edge);
-            }
-        }
-        let tasks = sources
-            .values()
-            .map(|source| {
-                let mut ancestors = BTreeSet::new();
-                let mut frontier = vec![source.entry];
-                while let Some(pc) = frontier.pop() {
-                    if ancestors.insert(pc) {
-                        frontier.extend(
-                            predecessors
-                                .get(&pc)
-                                .into_iter()
-                                .flatten()
-                                .map(|e| e.source),
-                        );
-                    }
-                }
-                (
-                    source.entry,
-                    BaseTask {
-                        source: source.entry,
-                        candidates: source
-                            .candidates
-                            .iter()
-                            .map(|candidate| candidate.pc)
-                            .collect(),
-                        ancestors,
-                    },
-                )
-            })
-            .collect();
+        let predecessors = control::predecessors(
+            sources
+                .values()
+                .flat_map(|s| &s.exits)
+                .chain(migrations.values().flat_map(|m| &m.edges)),
+        );
+        let tasks = control::base_tasks(
+            &predecessors,
+            sources
+                .values()
+                .map(|s| (s.entry, s.candidates.iter().map(|c| c.pc).collect())),
+        );
         Self {
             entry,
             interface: &XDP_INTERFACE,
@@ -340,11 +233,5 @@ impl SourceGraph {
             predecessors,
             tasks,
         }
-    }
-}
-
-impl Flow {
-    fn is_migration(self) -> bool {
-        matches!(self, Self::Jump(_) | Self::Compare(_) | Self::Unresolved)
     }
 }
