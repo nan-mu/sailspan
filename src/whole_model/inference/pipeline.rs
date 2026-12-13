@@ -2,6 +2,10 @@
 //! the owned graph, relations and forest cross the boundary to observation queries.
 use super::*;
 
+#[cfg(test)]
+#[path = "reuse_tests.rs"]
+mod reuse_tests;
+
 /// Compiled segments and control steps before graph construction.
 pub struct XdpSources<'ir, 'run> {
     nodes: SourceNodes,

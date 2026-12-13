@@ -146,3 +146,92 @@ fn same_control_location_does_not_erase_changing_machine_state() {
         Verdict::Unknown
     );
 }
+
+#[test]
+fn constant_overwrites_recur_but_each_read_uses_its_own_latest_writer() {
+    use isla_lib::{
+        primop_util::smt_value,
+        smt::{SmtResult, smtlib::bits64},
+        source_loc::SourceLoc,
+    };
+    use sailspan::whole_model::inference::{ByteSource, Expression as E};
+
+    let code = "r2=*(u32*)(r1+0)\nr0=7\nloop:\nr3=*(u8*)(r2+0)\n*(u8*)(r2+0)=r0\nr4=*(u8*)(r2+0)\ngoto loop";
+    // Stop immediately after a read in the next iteration. Reaching the
+    // same input cannot grant the rest of that iteration for free.
+    let rounds = 8;
+    let inference = infer(code, 2 + 4 * rounds + 1);
+    let f = &inference.forest;
+    let [cut] = f.pending.as_slice() else {
+        panic!("one live loop")
+    };
+    let last = &f.instances[cut.instance.unwrap()];
+    let [last_read] = last.observations.as_slice() else {
+        panic!("a single partial read")
+    };
+    let history = f.history(last_read.reference).unwrap();
+    let ids = origins(&inference);
+    assert_eq!(history.len(), 1 + 3 * rounds + 1);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut latest = None;
+    let mut reused = false;
+    for (index, r) in history.into_iter().enumerate() {
+        assert!(seen.insert(r));
+        let event = f.occurrence(r).unwrap();
+        let here = r.instance;
+        if index == 0 {
+            assert_eq!(event.event.kind, "context_read");
+            continue;
+        }
+        let prefix = &event.relation.global;
+        let actual = smt_value(&event.event.fields["value"], SourceLoc::unknown()).unwrap();
+        let expected = if index == 1 {
+            smt_value(&prefix.original["packet_0"], SourceLoc::unknown()).unwrap()
+        } else {
+            bits64(7, 8)
+        };
+        let equal = E::Eq(Box::new(actual), Box::new(expected));
+        assert_eq!(prefix.check(&equal).unwrap(), SmtResult::Sat);
+        assert_eq!(
+            prefix.check(&E::Not(Box::new(equal))).unwrap(),
+            SmtResult::Unsat
+        );
+        if (index - 1) % 3 == 1 {
+            assert_eq!(event.event.kind, "packet_write");
+            latest = Some(here);
+            reused |= ids[here] != here;
+            continue;
+        }
+        assert_eq!(event.event.kind, "packet_read");
+        let reads = f.read_history(r).unwrap();
+        let sources = reads[0].byte_sources(0).unwrap();
+        match (latest, &sources[0]) {
+            (None, ByteSource::Entry) => (),
+            (
+                Some(writer),
+                ByteSource::Write {
+                    instance, matches, ..
+                },
+            ) => {
+                assert_eq!(writer, *instance);
+                assert_eq!(
+                    prefix.check(&E::Not(Box::new(matches.clone()))).unwrap(),
+                    SmtResult::Unsat
+                );
+            }
+            _ => panic!("stale byte at observation {index}"),
+        }
+    }
+    assert!(reused, "stable iterations never shared their effects");
+    let tree = |pc, kind| {
+        inference
+            .trees
+            .iter()
+            .find(|(site, _)| site.pc == pc && site.kind == kind)
+            .unwrap()
+            .1
+    };
+    assert_eq!(tree(16, "packet_read").leaves.len(), rounds + 1);
+    assert_eq!(tree(24, "packet_write").leaves.len(), rounds);
+    assert_eq!(tree(32, "packet_read").leaves.len(), rounds);
+}

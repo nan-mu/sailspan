@@ -3,7 +3,7 @@
 use super::*;
 use crate::whole_model::{
     as_u64,
-    continuation::{Hit, same_conditions},
+    continuation::{Hit, same_block, same_conditions},
 };
 
 impl SourceRelation {
@@ -14,10 +14,11 @@ impl SourceRelation {
             Transfer::Continue {
                 target: Some(_),
                 ..
-            }
-        ) && exit.records.is_empty()
-            && exit.accesses.is_empty()
-            && exit.factors.len() == self.factors.len()
+            } | Transfer::Terminate { fault: None, .. }
+        ) && exit.records.iter().all(|record| {
+            matches!(record, LocalRecord::Observation(o)
+                if (o.key.is_some() || o.event.kind == "finish") && o.helper_key.is_none())
+        }) && exit.factors.len() == self.factors.len()
             && exit.consumed_steps == exit.factors.len()
             && exit.attempted_factor.is_none()
     }
@@ -37,11 +38,21 @@ impl Forest {
             && a.factors == b.factors
             && a.output.o == b.output.o
             && a.output.p == b.output.p
-            && a.output.mapping == b.output.mapping
-            && a.output.guards == b.output.guards
+            && a.output.global.symbols == a.output.mapping
+            && b.output.global.symbols == b.output.mapping
+            && same_block(&b.output.definitions, &a.output.definitions)
+            && [&a.output, &b.output].into_iter().all(|out| {
+                out.definitions
+                    .iter()
+                    .filter_map(|d| match d {
+                        isla_lib::smt::smtlib::Def::Assert(guard) => Some(guard),
+                        _ => None,
+                    })
+                    .eq(&out.guards)
+            })
             && a.output.updates == b.output.updates
-            && a.output.global.same_state(&b.output.global)
-            && a.input.global.same_state(&b.input.global)
+            && a.output.global.retains_state(&b.output.global)
+            && a.input.global.retains_state(&b.input.global)
             && same_conditions(a.input.global.checkpoint(), b.input.global.checkpoint())
             && same_conditions(a.output.global.checkpoint(), b.output.global.checkpoint())
     }
@@ -59,9 +70,12 @@ impl Forest {
             &mut local.state.frame,
             &local.state.checkpoint,
             local.remaining_steps,
-            |id| {
+            |id, shifted| {
                 let earlier = &self.instances[id];
-                input.global.same_state(&earlier.input.global)
+                (!shifted
+                    || (earlier.output.o.is_empty()
+                        && earlier.observations.iter().all(|o| o.relation.o.is_empty())))
+                    && input.global.retains_state(&earlier.input.global)
                     && self.same_previous(
                         predecessor,
                         earlier.predecessor.as_ref().map(|p| p.predecessor),
@@ -84,16 +98,52 @@ impl Forest {
             .ok_or("empty source on continuation")?
             .instruction
             .file_offset;
-        let mut state = MachineState::reachable(local.state.frame, hit.output);
-        state.provenance = previous.output.global.bindings().cloned();
-        let target = reg(&state.frame, evaluator.pc).and_then(as_u64);
-        Ok(LocalOutput {
-            transfer: Transfer::Continue {
+        if previous.observations.len() != hit.prefixes.len() {
+            return Err("missing replayed eBPF observation prefix".into());
+        }
+        let records = previous
+            .observations
+            .iter()
+            .zip(hit.prefixes)
+            .map(|(old, checkpoint)| {
+                let at = &old.relation.global;
+                LocalRecord::Observation(Arc::new(LocalObservation {
+                    pc: old.pc,
+                    ordinal: old.ordinal,
+                    event: old.event.clone(),
+                    key: old.key.clone(),
+                    helper_key: None,
+                    snapshot: Arc::new(ObservationState {
+                        checkpoint,
+                        state: super::super::RelationState {
+                            entities: at.state.clone(),
+                            provenance: at.bindings().cloned(),
+                        },
+                    }),
+                }))
+            })
+            .collect();
+        let provenance = previous.output.global.bindings().cloned();
+        let transfer = if previous.terminated {
+            Transfer::Terminate {
+                frame: Box::new(local.state.frame),
+                checkpoint: hit.output,
+                provenance: provenance.map(Box::new),
+                fault: None,
+            }
+        } else {
+            let mut state = MachineState::reachable(local.state.frame, hit.output);
+            state.provenance = provenance;
+            let target = reg(&state.frame, evaluator.pc).and_then(as_u64);
+            Transfer::Continue {
                 state: Box::new(state),
                 target,
-            },
-            records: vec![],
-            accesses: vec![],
+            }
+        };
+        Ok(LocalOutput {
+            transfer,
+            records,
+            accesses: previous.accesses.clone(),
             factors: previous.factors.clone(),
             attempted_factor: None,
             consumed_steps: previous.factors.len(),

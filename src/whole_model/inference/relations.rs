@@ -55,9 +55,12 @@ pub struct GlobalRelation {
 }
 
 impl GlobalRelation {
-    pub(super) fn same_state(&self, other: &Self) -> bool {
+    pub(super) fn retains_state(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.original, &other.original)
-            && self.symbols == other.symbols
+            && other
+                .symbols
+                .iter()
+                .all(|(k, v)| self.symbols.get(k) == Some(v))
             && self.state == other.state
             && match (&self.provenance, &other.provenance) {
                 (None, None) => true,

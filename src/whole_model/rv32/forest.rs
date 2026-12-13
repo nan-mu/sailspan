@@ -134,6 +134,27 @@ impl Occurrence {
     }
 }
 
+impl Transition {
+    // Markers and retirement have separately compacted projections. Only
+    // borrow access payloads that already live in the common entry. The
+    // shared trace checker also verifies each cutoff before admission.
+    fn can_replay(
+        &self,
+        occurrences: &[Occurrence],
+        output: &NativeScope,
+        events: &[ObservationRef],
+    ) -> bool {
+        (self.access.is_none() && events.is_empty())
+            || (!output.local_events().any(|e| e.defines().is_some())
+                && events.iter().all(|id| {
+                    let o = &occurrences[id.index];
+                    o.access.is_some()
+                        && o.helper_keys.is_empty()
+                        && !o.prefix.local_events().any(|e| e.defines().is_some())
+                }))
+    }
+}
+
 impl Forest {
     /// Forest-local identifier of the evaluation used for this result.
     /// The result itself still belongs to its actual incoming history.
@@ -340,11 +361,10 @@ fn expand<'ir>(
                 Ok(insn) => {
                     // A jump can update link registers or invoke a helper.
                     // Replay only ordinary instructions inside a source.
-                    let linear = !graph.migrations.contains_key(&pc)
-                        && graph.candidates.get(&pc).is_none_or(Vec::is_empty);
+                    let linear = !graph.migrations.contains_key(&pc);
                     let hit = linear
                         .then(|| {
-                            reuse.find(pc, &mut frame, incoming.checkpoint(), remaining, |id| {
+                            reuse.find(pc, &mut frame, incoming.checkpoint(), remaining, |id, _| {
                                 let prior = &forest.migrations[id];
                                 forest.prior_output(&graph, from)
                                     == forest.prior_output(&graph, prior.from)
@@ -356,12 +376,20 @@ fn expand<'ir>(
                             .step
                             .clone()
                             .ok_or("missing cached instruction")?;
+                        let events = Recorder::new(
+                            &mut forest.occurrences,
+                            from,
+                            previous,
+                            insn.file_offset,
+                            &incoming,
+                        )
+                        .replay(&forest.migrations[hit.result].observations, hit.prefixes)?;
                         let output = incoming.replayed(hit.output)?;
                         forest.reused.insert(forest.migrations.len(), hit.result);
                         results.push(NativeStep {
                             result: Ok((frame, step, None)),
                             output,
-                            events: vec![],
+                            events,
                         });
                     } else {
                         // With no queued alternative, retirement normally
@@ -438,9 +466,8 @@ fn expand<'ir>(
                                 })
                             } else {
                                 if let Some(prior) = start.take()
-                                    && events.is_empty()
-                                    && step.access.is_none()
                                     && !step.redirected
+                                    && step.can_replay(&forest.occurrences, &output, &events)
                                 {
                                     reuse.remember(
                                         prior,
@@ -448,6 +475,9 @@ fn expand<'ir>(
                                         1,
                                         &next,
                                         output.checkpoint(),
+                                        events.iter().map(|r| {
+                                            forest.occurrences[r.index].prefix.checkpoint()
+                                        }),
                                     );
                                 }
                                 let arrival = forest.arrivals.len();
@@ -596,6 +626,37 @@ impl<'a> Recorder<'a> {
         let id = ScopeId::fresh()?;
         self.scopes.insert(choices.clone(), id);
         Ok(id)
+    }
+
+    fn replay(
+        &mut self,
+        events: &[ObservationRef],
+        prefixes: Vec<Checkpoint<B129>>,
+    ) -> Result<Vec<ObservationRef>, String> {
+        if events.len() != prefixes.len() {
+            return Err("missing replayed RV32 observation prefix".into());
+        }
+        let mut result = Vec::with_capacity(events.len());
+        for (old, checkpoint) in events.iter().zip(prefixes) {
+            let old = &self.occurrences[old.index];
+            let reference = ObservationRef {
+                forest: self.incoming.forest,
+                index: self.occurrences.len(),
+            };
+            let occurrence = Occurrence {
+                reference,
+                arrival: self.arrival,
+                ordinal: old.ordinal,
+                event: old.event.clone(),
+                prefix: self.incoming.replayed(checkpoint)?,
+                access: old.access.clone(),
+                helper_keys: vec![],
+                previous: result.last().copied().or(self.previous),
+            };
+            self.occurrences.push(occurrence);
+            result.push(reference);
+        }
+        Ok(result)
     }
 
     fn step<'ir>(

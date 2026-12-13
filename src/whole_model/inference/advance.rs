@@ -232,8 +232,7 @@ impl<'ir> WorkItem<'ir> {
                 results: Vec::new(),
             },
         );
-        // Only straight, silent expansions are replayed at present.
-        let eligible = program.candidates.is_empty() && queue.budget.capacity() != 0;
+        let eligible = queue.budget.capacity() != 0;
         let cached = if eligible {
             forest.replay_source(reuse, &mut local, predecessor, &input, pc)
         } else {
@@ -322,6 +321,31 @@ impl<'ir> WorkItem<'ir> {
                     _ => None,
                 },
             });
+            if let Some(prior) = start.take() {
+                let completed = match &transfer {
+                    Transfer::Continue { state, .. } => Some((&state.frame, state.checkpoint())),
+                    Transfer::Terminate {
+                        frame,
+                        checkpoint,
+                        fault: None,
+                        ..
+                    } => Some((frame.as_ref(), checkpoint)),
+                    _ => None,
+                };
+                if let Some((frame, output)) = completed {
+                    reuse.remember(
+                        prior,
+                        id,
+                        program.factors.len(),
+                        frame,
+                        output,
+                        forest.instances[id]
+                            .observations
+                            .iter()
+                            .map(|o| o.relation.global.checkpoint()),
+                    );
+                }
+            }
             let Transfer::Continue { state, target } = transfer else {
                 continue;
             };
@@ -345,15 +369,6 @@ impl<'ir> WorkItem<'ir> {
                 continue;
             };
             let edge = edge.ok_or("sequential transfer lacks an edge")?;
-            if let Some(prior) = start.take() {
-                reuse.remember(
-                    prior,
-                    id,
-                    program.factors.len(),
-                    &state.frame,
-                    state.checkpoint(),
-                );
-            }
             let connector_input = InputRelation::bind(Arc::clone(&relation.global));
             let connector_output = Arc::new(OutputRelation::identity(&connector_input));
             let (history, migrations) = if graph.sources.contains_key(&target) {

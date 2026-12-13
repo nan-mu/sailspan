@@ -2,22 +2,22 @@
 //! The memo is local to one initialized model. A hit reattaches the original
 //! native events to the current checkpoint. It never shares a history ID,
 //! authorizes a fork, or proves that a loop terminates.
-use super::{
-    Frame,
-    control::Address,
-    fresh_domains::{sat_prefix, suffix},
-};
+use super::{Frame, control::Address, fresh_domains::suffix};
 use isla_lib::{
     bitvector::b129::B129,
     executor::{self, freeze_frame, unfreeze_frame},
     ir::UVal,
-    smt::{self, Checkpoint, Event, Solver, smtlib::Def},
+    smt::{Checkpoint, Event, smtlib::Def},
 };
 use std::collections::{BTreeSet, VecDeque};
 
 // Cached frames are short-lived Isla values, never part of the forest or
 // an observation. Eviction can only cause ordinary evaluation.
 const RETAINED: usize = 16;
+
+mod conditions;
+mod replay;
+pub(super) use conditions::{same_block, same_conditions};
 
 pub(super) struct Start<'ir> {
     pc: Address,
@@ -32,6 +32,7 @@ struct Ready<'ir> {
     frame: executor::Frame<'ir, B129>,
     output: Checkpoint<B129>,
     events: usize,
+    cuts: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -43,28 +44,7 @@ pub(super) struct Continuations<'ir> {
 pub(super) struct Hit {
     pub result: usize,
     pub output: Checkpoint<B129>,
-}
-
-/// A common declaration is identified by its actual persistent trace
-/// event, never by a raw Sym. An equal assertion over a common namespace
-/// can be independently allocated. Non-SMT events remain history-local.
-pub(super) fn same_conditions(a: &Checkpoint<B129>, b: &Checkpoint<B129>) -> bool {
-    if std::ptr::eq(a.trace(), b.trace()) {
-        return true;
-    }
-    let left = sat_prefix(a);
-    let right = sat_prefix(b);
-    let mut l = left.into_iter().filter(|e| matches!(e, Event::Smt(..)));
-    let mut r = right.into_iter().filter(|e| matches!(e, Event::Smt(..)));
-    loop {
-        match (l.next(), r.next()) {
-            (None, None) => return true,
-            (Some(x), Some(y)) if std::ptr::eq(x, y) => (),
-            (Some(Event::Smt(Def::Assert(x), ..)), Some(Event::Smt(Def::Assert(y), ..)))
-                if x == y => {}
-            _ => return false,
-        }
-    }
+    pub prefixes: Vec<Checkpoint<B129>>,
 }
 
 /// These are the persistent components of LocalFrame::new_call. Both
@@ -108,30 +88,54 @@ impl<'ir> Continuations<'ir> {
         })
     }
 
-    /// Only a completed, single path with no local binders, memory
-    /// callbacks or choices may use this replay. The adapter separately
-    /// checks the materialized local outputs and any non-frame bindings.
-    pub fn remember(
+    /// Only completed single paths with deterministic intermediates
+    /// are eligible. The producer also checks values outside the frame.
+    pub fn remember<'c>(
         &mut self,
         start: Start<'ir>,
         result: usize,
         steps: usize,
         frame: &Frame<'ir>,
         output: &Checkpoint<B129>,
+        prefixes: impl IntoIterator<Item = &'c Checkpoint<B129>>,
     ) {
         let Ok(trace) = suffix(&start.checkpoint, output) else {
             return;
         };
         let events = trace.len();
         if steps == 0
-            || !trace.iter().all(|e| {
-                matches!(
+            || trace.iter().any(|e| {
+                !matches!(
                     e,
-                    Event::Function { .. } | Event::ReadReg(..) | Event::WriteReg(..)
+                    Event::Smt(
+                        Def::DefineConst(..) | Def::DefineEnum(..) | Def::Assert(..),
+                        ..
+                    ) | Event::Function { .. }
+                        | Event::ReadReg(..)
+                        | Event::WriteReg(..)
+                        | Event::ReadMem { .. }
+                        | Event::WriteMem { .. }
                 )
             })
         {
             return;
+        }
+        let mut cuts = vec![];
+        for prefix in prefixes {
+            let Ok(cut) = suffix(&start.checkpoint, prefix) else {
+                return;
+            };
+            if cut.is_empty()
+                || cut.len() > events
+                || cuts.last().is_some_and(|&n| n > cut.len())
+                || !cut
+                    .iter()
+                    .zip(&trace[events - cut.len()..])
+                    .all(|(&a, &b)| replay::same_event(a, b))
+            {
+                return;
+            }
+            cuts.push(cut.len());
         }
         self.ready.retain(|old| old.start.pc != start.pc);
         if self.ready.len() == RETAINED {
@@ -144,6 +148,7 @@ impl<'ir> Continuations<'ir> {
             frame: freeze_frame(frame),
             output: output.clone(),
             events,
+            cuts,
         });
     }
 
@@ -153,38 +158,39 @@ impl<'ir> Continuations<'ir> {
         frame: &mut Frame<'ir>,
         checkpoint: &Checkpoint<B129>,
         remaining: usize,
-        compatible: impl FnOnce(usize) -> bool,
+        compatible: impl FnOnce(usize, bool) -> bool,
     ) -> Option<Hit> {
         let ready = self.ready.iter().find(|e| e.start.pc == pc)?;
         // Cost affects admission only. Falling back lets a shorter
         // traversal stop in the middle of an otherwise identical source.
         if ready.steps > remaining
-            || !compatible(ready.result)
             || !same_frame(frame, &unfreeze_frame(&ready.start.frame))
             || !same_conditions(checkpoint, &ready.start.checkpoint)
         {
             return None;
         }
-        let output = if ready.events == 0 {
-            checkpoint.clone()
-        } else {
-            let ctx = smt::Context::new(smt::Config::new());
-            let mut solver = Solver::from_checkpoint(&ctx, checkpoint.clone());
-            let trace = ready.output.trace().as_ref()?.to_vec();
-            for event in trace[..ready.events].iter().rev() {
-                solver.add_event((*event).clone());
-            }
-            smt::checkpoint(&mut solver)
-        };
+        let trace = ready
+            .output
+            .trace()
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.to_vec());
+        let (hit, shifted) = replay::reattach(
+            ready.result,
+            checkpoint,
+            &trace[..ready.events],
+            &ready.cuts,
+        )?;
+        let result = unfreeze_frame(&ready.frame);
+        if (shifted && !replay::can_shift(&result, &trace[..ready.events]))
+            || !compatible(ready.result, shifted)
+        {
+            return None;
+        }
         // A fresh call inherits register and let bindings. Preserve this
         // arrival's own executor metadata, memory and fork identity.
-        let result = unfreeze_frame(&ready.frame);
         frame.regs_mut().clone_from(result.regs());
         frame.lets_mut().clone_from(result.lets());
-        Some(Hit {
-            result: ready.result,
-            output,
-        })
+        Some(hit)
     }
 }
 
@@ -192,7 +198,10 @@ impl<'ir> Continuations<'ir> {
 mod tests {
     use super::*;
     use isla_lib::{
-        smt::smtlib::{Exp, Ty},
+        smt::{
+            self, Solver,
+            smtlib::{Exp, Ty},
+        },
         source_loc::SourceLoc,
     };
 
@@ -222,5 +231,42 @@ mod tests {
         ));
         assert!(!same_conditions(&branch(true, true), &branch(true, true)));
         assert!(!same_conditions(&start, &branch(true, false)));
+    }
+
+    #[test]
+    fn repeating_a_deterministic_guard_cannot_discard_a_fresh_choice_or_new_condition() {
+        let ctx = smt::Context::new(smt::Config::new());
+        let loc = SourceLoc::unknown();
+        let mut solver = Solver::<B129>::new(&ctx);
+        let x = solver.declare_const(Ty::Bool, loc);
+        let y = solver.declare_const(Ty::Bool, loc);
+        let add = |solver: &mut Solver<B129>, input, reverse| {
+            let t = solver.define_const(Exp::Not(Box::new(Exp::Var(input))), loc);
+            let v = solver.define_const(Exp::Not(Box::new(Exp::Var(t))), loc);
+            solver.assert(if reverse {
+                Exp::Not(Box::new(Exp::Var(v)))
+            } else {
+                Exp::Var(v)
+            });
+        };
+        add(&mut solver, x, false);
+        let old = smt::checkpoint(&mut solver);
+        let later = |input, reverse, fresh| {
+            let mut solver = Solver::from_checkpoint(&ctx, old.clone());
+            solver.fresh();
+            add(&mut solver, input, reverse);
+            if fresh {
+                solver.declare_const(Ty::Bool, loc);
+            }
+            smt::checkpoint(&mut solver)
+        };
+        assert!(same_conditions(&later(x, false, false), &old));
+        assert!(!same_conditions(&later(y, false, false), &old));
+        assert!(!same_conditions(&later(x, true, false), &old));
+        assert!(!same_conditions(&later(x, false, true), &old));
+        add(&mut solver, x, false);
+        add(&mut solver, x, false);
+        add(&mut solver, y, false);
+        assert!(!same_conditions(&smt::checkpoint(&mut solver), &old));
     }
 }
