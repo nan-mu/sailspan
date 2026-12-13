@@ -627,7 +627,7 @@ fn lookup_reads_the_updated_value_through_an_alias() {
         f.pending.iter().map(|p| &p.detail).collect::<Vec<_>>()
     );
     let calls = f.query_where(|_, o| o.pc == pc(34) && o.event.kind == "helper_call");
-    let [call] = calls.leaves[..] else {
+    let [call] = calls.references().collect::<Vec<_>>()[..] else {
         panic!("second lookup requires a hit")
     };
     let [projection] = f.helper_key_projections(call).unwrap() else {
@@ -661,7 +661,7 @@ fn lookup_reads_the_updated_value_through_an_alias() {
     // when the updated contents of the buffer equal that key.
     let results = f.query_where(|_, o| o.pc == pc(34) && o.event.kind == "map_lookup");
     let mut outcomes = BTreeSet::new();
-    for result in results.cases.into_iter().flatten() {
+    for result in results.references() {
         let lookup = f.occurrence(result).unwrap();
         let hit = lookup.event.fields["hit"] == bv(1, 8);
         assert!(outcomes.insert(hit));

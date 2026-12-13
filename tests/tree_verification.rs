@@ -466,13 +466,13 @@ fn existing_inference_is_consumed_without_new_isla_tasks() {
     // semantic weight. Preserve the predecessor links and each guarded case.
     for tree in right.trees.values_mut() {
         tree.leaves.reverse();
-        tree.cases.reverse();
-        for (leaf, cases) in tree.leaves.iter_mut().zip(&mut tree.cases) {
-            cases.reverse();
-            *leaf = cases[cases.len() / 2];
+        for leaf in &mut tree.leaves {
+            leaf.cases.reverse();
         }
-        for &leaf in &tree.leaves {
-            assert!(tree.matching_cases(leaf).is_some());
+        for leaf in &tree.leaves {
+            for &case in &leaf.cases {
+                assert_eq!(tree.matching_cases(case), Some(leaf.cases.as_slice()));
+            }
         }
     }
     let before = TaskId::fresh().as_usize();

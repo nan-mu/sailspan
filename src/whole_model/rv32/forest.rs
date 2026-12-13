@@ -2,6 +2,8 @@
 //! Arrival zero is the unique entry. Every other arrival borrows the output
 //! of exactly one native migration, even at joins and on loop back edges.
 use super::*;
+use crate::whole_model::observation;
+pub use observation::ObservationKey;
 use std::collections::{BTreeSet, HashMap};
 
 mod index;
@@ -79,7 +81,7 @@ pub struct Inference {
     pub graph: SourceGraph,
     pub forest: Forest,
     /// One tree for each observed (file offset, static ordinal, kind).
-    pub trees: Vec<ObservationTree>,
+    pub trees: BTreeMap<ObservationKey, ObservationTree>,
 }
 
 #[derive(Debug)]
@@ -156,24 +158,23 @@ pub struct HelperKey {
     pub prefix: NativeScope,
 }
 
-/// A tree owns only references. Follow arrival predecessors up to the root
-/// and stop at the indicated event, before any later instruction effects.
-#[derive(Debug, PartialEq, Eq)]
-pub struct ObservationTree {
-    pub file_offset: u64,
-    pub ordinal: usize,
-    pub kind: &'static str,
-    pub arrivals: BTreeSet<ArrivalId>,
-    pub leaves: Vec<Leaf>,
-    /// Conservative scope, including every unresolved result in the forest.
-    pub pending: Vec<MigrationId>,
+pub type ObservationTree = observation::ObservationTree<ObservationRef>;
+
+impl observation::Reference for ObservationRef {
+    type Forest = ScopeId;
+    fn forest(self) -> ScopeId {
+        self.forest
+    }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Leaf {
-    pub history: ArrivalId,
-    /// Alternatives for this logical occurrence, each in its own SMT scope.
-    pub cases: Vec<ObservationRef>,
+impl Occurrence {
+    pub fn observation_key(&self) -> ObservationKey {
+        ObservationKey {
+            pc: self.event.file_offset,
+            ordinal: self.ordinal,
+            kind: self.event.kind,
+        }
+    }
 }
 
 impl Forest {
@@ -235,61 +236,41 @@ impl Forest {
     }
 
     pub fn query(&self, file_offset: u64, ordinal: usize, kind: &'static str) -> ObservationTree {
-        let ids = self.occurrences.iter().filter_map(|o| {
-            (o.event.file_offset == file_offset && o.ordinal == ordinal && o.event.kind == kind)
-                .then_some(o.reference)
-        });
-        self.tree(file_offset, ordinal, kind, ids)
-    }
-
-    pub fn trees(&self) -> Vec<ObservationTree> {
-        let mut groups = BTreeMap::<_, Vec<_>>::new();
-        for o in &self.occurrences {
-            groups
-                .entry((o.event.file_offset, o.ordinal, o.event.kind))
-                .or_default()
-                .push(o.reference);
-        }
-        groups
-            .into_iter()
-            .map(|((pc, ordinal, kind), ids)| self.tree(pc, ordinal, kind, ids))
-            .collect()
-    }
-
-    fn tree(
-        &self,
-        file_offset: u64,
-        ordinal: usize,
-        kind: &'static str,
-        ids: impl IntoIterator<Item = ObservationRef>,
-    ) -> ObservationTree {
-        let mut arrivals = BTreeSet::new();
-        let mut leaves = BTreeMap::<_, Vec<_>>::new();
-        for id in ids {
-            let occurrence = &self.occurrences[id.index];
-            let mut at = occurrence.arrival;
-            leaves
-                .entry(self.arrivals[at].history)
-                .or_default()
-                .push(id);
-            while arrivals.insert(at) {
-                let Some(previous) = self.arrivals[at].predecessor else {
-                    break;
-                };
-                at = self.migrations[previous].from;
-            }
-        }
-        ObservationTree {
-            file_offset,
+        let site = ObservationKey {
+            pc: file_offset,
             ordinal,
             kind,
-            arrivals,
-            leaves: leaves
-                .into_iter()
-                .map(|(history, cases)| Leaf { history, cases })
-                .collect(),
-            pending: self.pending.clone(),
-        }
+        };
+        self.collect_trees(|key| key == site)
+            .remove(&site)
+            .unwrap_or_else(|| ObservationTree::empty(Some(self.entry.forest), &self.pending))
+    }
+
+    pub fn trees(&self) -> BTreeMap<ObservationKey, ObservationTree> {
+        self.collect_trees(|_| true)
+    }
+
+    fn tree_predecessor(&self, id: ArrivalId) -> (ArrivalId, Option<ArrivalId>) {
+        let at = &self.arrivals[id];
+        (
+            at.history,
+            at.predecessor.map(|prev| self.migrations[prev].from),
+        )
+    }
+
+    fn collect_trees(
+        &self,
+        select: impl Fn(ObservationKey) -> bool,
+    ) -> BTreeMap<ObservationKey, ObservationTree> {
+        observation::index(
+            Some(self.entry.forest),
+            &self.pending,
+            self.occurrences.iter().filter_map(|o| {
+                let site = o.observation_key();
+                select(site).then_some((site, site, o.arrival, o.reference))
+            }),
+            |id| self.tree_predecessor(id),
+        )
     }
 }
 

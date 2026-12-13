@@ -120,20 +120,21 @@ fn check_trees(result: &Inference) {
         (36, 0, "finish", 17),
     ];
     assert_eq!(result.trees.len(), expected.len());
-    let root = result.trees[&key(0, 0, "context_read")].leaves[0];
+    let root = result.trees[&key(0, 0, "context_read")].leaves[0].cases[0];
     assert!(!forest.instances[root.instance].successors.is_empty());
     let mut seen = BTreeSet::new();
     for (slot, ordinal, kind, count) in expected {
         let site = key(slot, ordinal, kind);
         let tree = &result.trees[&site];
         assert_eq!(tree.leaves.len(), count, "{site:?}");
-        assert_eq!(tree.cases.len(), count);
         assert!(tree.instances.contains(&root.instance));
         assert_eq!(
             *tree,
             forest.query_where(|_, event| event.observation_key() == site)
         );
-        for &leaf in &tree.leaves {
+        for group in &tree.leaves {
+            let leaf = group.cases[0];
+            assert_eq!(group.history, forest.instances[leaf.instance].arrival);
             let cases = tree.matching_cases(leaf).unwrap();
             assert_eq!(cases.len(), if kind == "map_lookup" { 2 } else { 1 });
             for &reference in cases {
@@ -180,15 +181,16 @@ fn check_trees(result: &Inference) {
     }
     // A loop write is both a cutoff and part of a later write's history.
     let writes = &result.trees[&key(18, 0, "packet_write")];
-    assert!(writes.leaves.iter().any(|&leaf| {
+    assert!(writes.references().any(|leaf| {
         let history = forest.history(leaf).unwrap();
         history[..history.len() - 1]
             .iter()
-            .any(|r| writes.leaves.contains(r))
+            .any(|r| writes.matching_cases(*r).is_some())
     }));
 
     // Both lookup results share the exact request and key-read prefix.
-    for cases in &result.trees[&key(26, 2, "map_lookup")].cases {
+    for leaf in &result.trees[&key(26, 2, "map_lookup")].leaves {
+        let cases = &leaf.cases;
         let [a, b] = cases[..] else { unreachable!() };
         let a = forest.observation_case(a).unwrap();
         let b = forest.observation_case(b).unwrap();
@@ -201,8 +203,8 @@ fn check_trees(result: &Inference) {
         let request = prefix[prefix.len() - 2];
         assert!(
             result.trees[&key(26, 0, "helper_call")]
-                .leaves
-                .contains(&request)
+                .matching_cases(request)
+                .is_some()
         );
         assert_eq!(forest.history(request).unwrap(), prefix[..prefix.len() - 1]);
     }
@@ -246,7 +248,7 @@ fn check_stops() {
                 .all(|tree| tree.pending == result.pending)
         );
         assert_eq!(result.trees[&key(0, 0, "context_read")].leaves.len(), 1);
-        let read = result.trees[&key(1, 0, "packet_read")].leaves[0];
+        let read = result.trees[&key(1, 0, "packet_read")].leaves[0].cases[0];
         assert_eq!(Some(read.instance), pending.instance);
         let [id] = result.faults[..] else {
             panic!("expected one bounds fault")

@@ -94,7 +94,7 @@ fn helper_key_projections_follow_the_shared_request() {
         assert_eq!(calls.leaves.len(), 2);
         assert!(f.query("map_lookup").leaves.is_empty());
         assert!(f.query("finish").leaves.is_empty());
-        for call in calls.leaves {
+        for call in calls.references() {
             let node = &f.instances[call.instance];
             assert!(f.helper_key_projections(call).unwrap().is_empty());
             assert!(f.read_history(call).unwrap().is_empty());
@@ -121,9 +121,10 @@ fn check_success(f: &Forest, buffer: i16) {
     let requests = f.query("helper_call");
     assert_eq!(requests.leaves.len(), 2);
     let lookups = f.query("map_lookup");
-    assert_eq!(lookups.cases.len(), 2);
+    assert_eq!(lookups.leaves.len(), 2);
     let mut keys = Vec::new();
-    for cases in lookups.cases {
+    for leaf in lookups.leaves {
+        let cases = leaf.cases;
         let [a, b] = cases[..] else {
             panic!("expected a hit and a miss")
         };
@@ -147,7 +148,7 @@ fn check_success(f: &Forest, buffer: i16) {
         });
         let call = f.occurrence(first).unwrap();
         assert_eq!(call.reference, f.occurrence(second).unwrap().reference);
-        assert!(requests.leaves.contains(&call.reference));
+        assert!(requests.matching_cases(call.reference).is_some());
         let request = &call.relation.global;
         assert!(matches!(
             request.register_binding(1),
@@ -244,7 +245,7 @@ fn check_success(f: &Forest, buffer: i16) {
     }
     keys.sort_unstable();
     assert_eq!(keys, [0x1122_aa44, 0x5566_aa88]);
-    let mut invalid = requests.leaves[0];
+    let mut invalid = requests.leaves[0].cases[0];
     invalid.instance = f.instances.len();
     assert!(f.helper_key_projections(invalid).is_none());
 }

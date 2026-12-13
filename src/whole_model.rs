@@ -31,6 +31,7 @@ pub(crate) mod image;
 mod local;
 pub use local::inference;
 mod maps;
+pub mod observation;
 mod pmp;
 mod portable;
 pub mod rv32;

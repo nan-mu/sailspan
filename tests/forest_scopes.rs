@@ -120,8 +120,8 @@ fn repeated_analyses_cannot_reuse_observation_references() {
     let forest = run(None);
     let tree = forest.query("finish");
     let previous = other.join().unwrap();
-    let local = tree.leaves[0];
-    let foreign = previous.leaves[0];
+    let local = tree.leaves[0].cases[0];
+    let foreign = previous.leaves[0].cases[0];
     assert_eq!(
         (local.instance, local.event),
         (foreign.instance, foreign.event)

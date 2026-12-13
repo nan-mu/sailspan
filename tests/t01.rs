@@ -359,13 +359,11 @@ fn t01_end_to_end() {
         let tree = f.query(kind);
         assert!(tree.pending.is_empty());
         let mut wanted = expected.remove(kind).unwrap();
-        assert_eq!(
-            (tree.leaves.len(), tree.cases.len()),
-            (count, count),
-            "{kind}"
-        );
+        assert_eq!(tree.leaves.len(), count, "{kind}");
         let mut total = 0;
-        for &leaf in &tree.leaves {
+        for group in &tree.leaves {
+            let leaf = group.cases[0];
+            assert_eq!(group.history, f.instances[leaf.instance].arrival);
             let matches = tree.matching_cases(leaf).unwrap();
             assert!(matches.contains(&leaf));
             let mut outcomes = BTreeSet::new();

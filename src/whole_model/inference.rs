@@ -1,14 +1,15 @@
 //! Source graph, feasible instance forest and observation history for linked eBPF.
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque, hash_map::Entry},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
+use crate::whole_model::observation;
 use isla_lib::{executor::TaskState, smt::SmtResult};
-use serde::Serialize;
+pub use observation::ObservationKey;
 
 use super::{
     Frame, LocalHelperKey, LocalInput, LocalObservation, LocalOutput, LocalRecord, MachineState,
@@ -537,31 +538,12 @@ impl HelperKeyProjection {
     }
 }
 
-/// An acyclic reference view into the existing forest. Every event is at
-/// its original instance and index, including occurrences before a leaf.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ObservationTree {
-    scope: Option<usize>,
-    /// Logical segment references shared across queries, including all ancestors.
-    pub arrivals: BTreeSet<ArrivalId>,
-    pub instances: BTreeSet<InstanceId>,
-    pub leaves: Vec<ObservationRef>,
-    /// Matching cases for each corresponding leaf, in the same order.
-    pub cases: Vec<Vec<ObservationRef>>,
-    /// Conservative scope: every unresolved prefix in the source forest.
-    pub pending: Vec<usize>,
-}
+pub type ObservationTree = observation::ObservationTree<ObservationRef>;
 
-impl ObservationTree {
-    /// Only leaves of this tree and cases from its source forest are valid.
-    pub fn matching_cases(&self, leaf: ObservationRef) -> Option<&[ObservationRef]> {
-        if self.scope? != leaf.scope {
-            return None;
-        }
-        let index = self.leaves.iter().position(|&r| r == leaf)?;
-        let cases = self.cases.get(index)?;
-        (cases.contains(&leaf) && cases.iter().all(|case| case.scope == leaf.scope))
-            .then_some(cases)
+impl observation::Reference for ObservationRef {
+    type Forest = usize;
+    fn forest(self) -> usize {
+        self.scope
     }
 }
 
@@ -570,15 +552,6 @@ pub struct ObservationCase<'a> {
     pub history: Vec<ObservationRef>,
     pub migrations: Vec<&'a MigrationStep>,
     pub helper_keys: &'a [Arc<HelperKeyProjection>],
-}
-
-/// A static observation in the linked program. Distinct arrivals at the
-/// same site become leaves of one tree, with symbolic cases below each leaf.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-pub struct ObservationKey {
-    pub pc: Address,
-    pub ordinal: usize,
-    pub kind: &'static str,
 }
 
 impl Occurrence {
@@ -676,55 +649,43 @@ impl Forest {
     }
 
     fn empty_tree(&self) -> ObservationTree {
-        ObservationTree {
-            scope: self.scope,
-            arrivals: BTreeSet::new(),
-            instances: BTreeSet::new(),
-            leaves: Vec::new(),
-            cases: Vec::new(),
-            pending: (0..self.pending.len()).collect(),
-        }
+        ObservationTree::empty(self.scope, &(0..self.pending.len()).collect::<Vec<_>>())
     }
 
-    fn collect_trees<K: Ord>(
+    pub(crate) fn tree_predecessor(&self, id: InstanceId) -> (ArrivalId, Option<InstanceId>) {
+        let node = &self.instances[id];
+        (
+            node.arrival,
+            node.predecessor.as_ref().map(|p| p.predecessor),
+        )
+    }
+
+    fn collect_trees<K: Ord + Copy>(
         &self,
         mut select: impl FnMut(&Instance, &Occurrence) -> Option<K>,
     ) -> BTreeMap<K, ObservationTree> {
-        let mut trees = BTreeMap::new();
-        let mut selected = HashMap::<_, usize>::new();
-        for (id, instance) in self.instances.iter().enumerate() {
-            for native in &instance.observations {
-                if id != native.reference.instance {
-                    continue;
-                }
-                let Some(key) = select(instance, native) else {
-                    continue;
-                };
-                let tree = trees.entry(key).or_insert_with(|| self.empty_tree());
-                match selected.entry((instance.arrival, native.observation_key())) {
-                    Entry::Occupied(existing) => {
-                        tree.cases[*existing.get()].push(native.reference);
-                    }
-                    Entry::Vacant(new) => {
-                        new.insert(tree.leaves.len());
-                        tree.leaves.push(native.reference);
-                        tree.cases.push(vec![native.reference]);
-                    }
-                }
-                let mut current = Some(id);
-                while let Some(id) = current {
-                    if !tree.instances.insert(id) {
-                        break;
-                    }
-                    tree.arrivals.insert(self.instances[id].arrival);
-                    current = self.instances[id]
-                        .predecessor
-                        .as_ref()
-                        .map(|inlet| inlet.predecessor);
-                }
-            }
-        }
-        trees
+        let canonical = self
+            .instances
+            .iter()
+            .enumerate()
+            .flat_map(|(id, instance)| {
+                instance.observations.iter().filter_map(move |o| {
+                    (o.reference.instance == id).then_some((instance, o.as_ref()))
+                })
+            });
+        observation::index(
+            self.scope,
+            &(0..self.pending.len()).collect::<Vec<_>>(),
+            canonical.filter_map(|(instance, o)| {
+                Some((
+                    select(instance, o)?,
+                    o.observation_key(),
+                    o.reference.instance,
+                    o.reference,
+                ))
+            }),
+            |id| self.tree_predecessor(id),
+        )
     }
 
     pub fn history(&self, leaf: ObservationRef) -> Option<Vec<ObservationRef>> {

@@ -23,7 +23,7 @@ fn stage4_query_existing_forest() {
     let (forest, mut independent) = fixture(&ctx);
     let query = |slot, kind| {
         let selected = forest.query_where(|_, o| o.pc == pc(slot) && o.event.kind == kind);
-        for &r in &selected.leaves {
+        for r in selected.references() {
             let o = forest.occurrence(r).unwrap();
             assert_eq!((o.pc, o.event.kind), (pc(slot), kind), "#68 {r:?}");
         }
@@ -34,13 +34,15 @@ fn stage4_query_existing_forest() {
     // Query order and the choice of a representative within a leaf do
     // not change the set of actual occurrences belonging to that leaf.
     let groups = |tree: &ObservationTree| {
-        assert_eq!(tree.leaves.len(), tree.cases.len());
         let mut groups = tree
             .leaves
             .iter()
-            .map(|&leaf| {
-                let mut cases = tree.matching_cases(leaf).unwrap().to_vec();
-                assert!(cases.contains(&leaf));
+            .map(|leaf| {
+                assert!(!leaf.cases.is_empty());
+                for &case in &leaf.cases {
+                    assert_eq!(tree.matching_cases(case), Some(leaf.cases.as_slice()));
+                }
+                let mut cases = leaf.cases.clone();
                 cases.sort();
                 cases
             })
@@ -150,8 +152,9 @@ fn check_tree(f: &Forest, solver: &mut Solver<B129>, slot: usize, tree: &Observa
     let mut instances = BTreeSet::new();
     let mut arrivals = BTreeSet::new();
     assert!(tree.pending.is_empty());
-    assert_eq!(tree.cases.len(), tree.leaves.len());
-    for &leaf in &tree.leaves {
+    for group in &tree.leaves {
+        let leaf = group.cases[0];
+        assert_eq!(group.history, f.instances[leaf.instance].arrival);
         let kind = f.occurrence(leaf).unwrap().event.kind;
         let mut path = vec![0];
         path.extend(

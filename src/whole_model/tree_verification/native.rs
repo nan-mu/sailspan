@@ -13,6 +13,7 @@ use super::super::{
     inference::{
         GlobalRelation, Inference, ObservationKey, ObservationRef, ObservationTree, Occurrence,
     },
+    observation::{self, covers},
 };
 
 /// Native symbols are local to a producer and a declaration scope.
@@ -77,12 +78,6 @@ impl NativeScope for GlobalRelation {
             .filter(|s| s.native == sym)
             .map(|s| s.scope)
     }
-}
-
-/// A supplied list must represent a set exactly once. Its traversal order
-/// has no bearing on the event order in an individual history.
-pub(crate) fn covers<T: Ord + Copy>(ids: &[T], expected: &BTreeSet<T>) -> bool {
-    ids.len() == expected.len() && ids.iter().copied().collect::<BTreeSet<_>>() == *expected
 }
 
 fn validate_predecessors(forest: &super::super::inference::Forest) -> Result<(), String> {
@@ -158,47 +153,15 @@ impl ObservationIndex for Inference {
         if !covers(&self.faults, &faults) {
             return Err("incomplete fault index".into());
         }
-        for (&site, tree) in &self.trees {
-            if tree.leaves.len() != tree.cases.len() || !covers(&tree.pending, &pending) {
-                return Err(format!("incomplete index for {site:?}"));
-            }
-            let mut arrivals = BTreeSet::new();
-            let mut instances = BTreeSet::new();
-            let mut ancestors = BTreeSet::new();
-            for (leaf, alternatives) in tree.leaves.iter().zip(&tree.cases) {
-                if !alternatives.contains(leaf) {
-                    return Err(format!("invalid leaf for {site:?}"));
-                }
-                let mut arrival = None;
-                for &r in alternatives {
-                    let owner = forest.occurrence(r).ok_or("invalid tree reference")?;
-                    let instance = &forest.instances[r.instance];
-                    let mut at = Some(r.instance);
-                    while let Some(id) = at {
-                        if !instances.insert(id) {
-                            break;
-                        }
-                        let node = &forest.instances[id];
-                        ancestors.insert(node.arrival);
-                        at = node.predecessor.as_ref().map(|p| p.predecessor);
-                    }
-                    if owner.reference != r
-                        || arrival
-                            .replace(instance.arrival)
-                            .is_some_and(|a| a != instance.arrival)
-                    {
-                        return Err(format!("inconsistent arrival for {site:?}"));
-                    }
-                }
-                if !arrivals.insert(arrival) {
-                    return Err(format!("duplicate leaf for {site:?}"));
-                }
-            }
-            if instances != tree.instances || ancestors != tree.arrivals {
-                return Err(format!("inconsistent prefix index for {site:?}"));
-            }
-        }
-        Ok(())
+        observation::validate(
+            &self.trees,
+            &pending,
+            |r| {
+                let o = forest.occurrence(r)?;
+                (o.reference == r).then_some((o.observation_key(), r.instance))
+            },
+            |id| forest.tree_predecessor(id),
+        )
     }
 
     fn entry(&self) -> Option<&GlobalRelation> {
@@ -243,7 +206,7 @@ impl ObservationIndex for Inference {
         &'a self,
         tree: &'a ObservationTree,
     ) -> impl Iterator<Item = &'a [ObservationRef]> {
-        tree.cases.iter().map(Vec::as_slice)
+        tree.leaves.iter().map(|l| l.cases.as_slice())
     }
 
     fn references(&self) -> impl Iterator<Item = ObservationRef> {

@@ -126,7 +126,7 @@ fn inherited_pointer_terms_still_explain_a_read_after_the_source_gpr_is_reused()
         let read = run.forest.query("packet_read");
         assert!(!read.leaves.is_empty());
         let term = |v: &_| smt_value(v, SourceLoc::unknown()).unwrap();
-        for r in read.cases.into_iter().flatten() {
+        for r in read.references() {
             let event = run.forest.occurrence(r).unwrap();
             let g = &event.relation.global;
             let index = E::Extract(0, 0, term(&g.original["ctx_8"]).into());

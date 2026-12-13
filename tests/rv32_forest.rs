@@ -184,11 +184,8 @@ fn branch_prefixes_and_rejoining_reads() {
     let fault = forest.occurrence(fault.leaves[0].cases[0]).unwrap();
     prove(&fault.prefix, Exp::Not(Box::new(one)));
     assert_eq!(result.trees, forest.trees());
-    for tree in &result.trees {
-        assert_eq!(
-            tree,
-            &forest.query(tree.file_offset, tree.ordinal, tree.kind)
-        );
+    for (site, tree) in &result.trees {
+        assert_eq!(tree, &forest.query(site.pc, site.ordinal, site.kind));
     }
 }
 

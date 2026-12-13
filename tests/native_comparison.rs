@@ -7,6 +7,7 @@ use isla_lib::executor::TaskId;
 use sailspan::whole_model::{
     Binding, Isa, Limits,
     inference::{Inference, analyze_xdp},
+    observation::{ObservationKey, ObservationTree, Reference},
     rv32,
     tree_verification::{InputContract, ObservationIndex, Report, Verdict::*, replay, verify},
 };
@@ -78,9 +79,45 @@ fn compare(a: &impl ObservationIndex, b: &impl ObservationIndex) -> Report {
     report
 }
 
+fn reject_inconsistent_membership<R: Reference, P: ObservationIndex<Ref = R>>(
+    producer: &mut P,
+    directory: impl Fn(&mut P) -> &mut BTreeMap<ObservationKey, ObservationTree<R>>,
+) {
+    let (&site, tree) = directory(producer).first_key_value().unwrap();
+    let original = tree.clone();
+    let mut invalid = original.clone();
+    invalid.leaves[0].history = usize::MAX;
+    directory(producer).insert(site, invalid);
+    assert!(producer.validate().is_err(), "borrowed a different arrival");
+
+    let mut invalid = original.clone();
+    invalid.leaves.push(invalid.leaves[0].clone());
+    directory(producer).insert(site, invalid);
+    assert!(producer.validate().is_err(), "counted a history twice");
+
+    let mut invalid = original.clone();
+    invalid.leaves[0].cases.clear();
+    directory(producer).insert(site, invalid);
+    assert!(
+        producer.validate().is_err(),
+        "accepted a leaf with no evidence"
+    );
+
+    let mut invalid = original.clone();
+    invalid.pending.push(usize::MAX);
+    directory(producer).insert(site, invalid);
+    assert!(
+        producer.validate().is_err(),
+        "invented an unresolved prefix"
+    );
+
+    directory(producer).insert(site, original);
+    producer.validate().unwrap();
+}
+
 #[test]
 fn original_trees_survive_different_bindings_control_flow_and_intermediate_storage() {
-    let left = infer_left(
+    let mut left = infer_left(
         "
         r1 = *(u8 *)(r1 + 0)
         r0 = 1
@@ -88,7 +125,7 @@ fn original_trees_survive_different_bindings_control_flow_and_intermediate_stora
         r0 = 2",
     );
     // The RV version materializes a Boolean instead of jumping to a return.
-    let same = infer_right(
+    let mut same = infer_right(
         "
         lbu a0, 0(a1)
         addi sp, sp, -16
@@ -99,6 +136,8 @@ fn original_trees_survive_different_bindings_control_flow_and_intermediate_stora
         addi a0, a0, 1",
         32,
     );
+    reject_inconsistent_membership(&mut left, |p| &mut p.trees);
+    reject_inconsistent_membership(&mut same, |p| &mut p.trees);
     for report in [compare(&left, &same), compare(&same, &left)] {
         assert_eq!(report.verdict, Equivalent, "{report:?}");
         assert_eq!(report.exchanges.len(), 1);

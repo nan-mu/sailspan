@@ -12,7 +12,6 @@
 
 mod compare;
 mod native;
-pub(crate) use native::covers;
 mod proof;
 mod solver;
 
@@ -21,7 +20,7 @@ use std::collections::BTreeMap;
 use isla_lib::smt;
 use serde::Serialize;
 
-use super::{Limits, MapContract, inference::ObservationKey};
+use super::{Limits, MapContract, observation::ObservationKey};
 pub use native::{NativeScope, ObservationIndex};
 
 /// Logical XDP inputs. Unpinned bytes, context fields, parameters and map

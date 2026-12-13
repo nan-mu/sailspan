@@ -1,8 +1,8 @@
 //! Direct access to the RV32 producer's native prefixes and references.
 use super::*;
 use crate::whole_model::{
-    inference::ObservationKey,
-    tree_verification::{NativeScope as Scope, ObservationIndex, covers},
+    observation::covers,
+    tree_verification::{NativeScope as Scope, ObservationIndex},
 };
 
 impl Scope for NativeScope {
@@ -134,31 +134,12 @@ impl ObservationIndex for Inference {
         self.validate_histories()?;
         let f = &self.forest;
         let pending = f.pending.iter().copied().collect();
-        for tree in &self.trees {
-            let mut histories = BTreeSet::new();
-            let mut ancestors = BTreeSet::new();
-            for leaf in &tree.leaves {
-                if !histories.insert(leaf.history) {
-                    return Err("duplicate RV32 leaf".into());
-                }
-                for &r in &leaf.cases {
-                    let mut at = f.occurrence(r).ok_or("foreign RV32 reference")?.arrival;
-                    if f.arrivals[at].history != leaf.history {
-                        return Err("inconsistent RV32 leaf history".into());
-                    }
-                    while ancestors.insert(at) {
-                        let Some(id) = f.arrivals[at].predecessor else {
-                            break;
-                        };
-                        at = f.migrations[id].from;
-                    }
-                }
-            }
-            if ancestors != tree.arrivals || !covers(&tree.pending, &pending) {
-                return Err("incomplete RV32 tree ancestry or frontier".into());
-            }
-        }
-        Ok(())
+        observation::validate(
+            &self.trees,
+            &pending,
+            |r| f.occurrence(r).map(|o| (o.observation_key(), o.arrival)),
+            |id| f.tree_predecessor(id),
+        )
     }
     fn entry(&self) -> Option<&NativeScope> {
         Some(&self.forest.entry)
@@ -184,16 +165,7 @@ impl ObservationIndex for Inference {
         })
     }
     fn trees(&self) -> impl Iterator<Item = (ObservationKey, &ObservationTree)> {
-        self.trees.iter().map(|t| {
-            (
-                ObservationKey {
-                    pc: t.file_offset,
-                    ordinal: t.ordinal,
-                    kind: t.kind,
-                },
-                t,
-            )
-        })
+        self.trees.iter().map(|(&site, t)| (site, t))
     }
     fn leaves<'a>(
         &'a self,
@@ -208,11 +180,7 @@ impl ObservationIndex for Inference {
         self.forest.occurrence(r)
     }
     fn site(o: &Occurrence) -> ObservationKey {
-        ObservationKey {
-            pc: o.event.file_offset,
-            ordinal: o.ordinal,
-            kind: o.event.kind,
-        }
+        o.observation_key()
     }
     fn prefix(o: &Occurrence) -> &NativeScope {
         &o.prefix
