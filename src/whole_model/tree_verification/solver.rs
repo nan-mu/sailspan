@@ -289,13 +289,7 @@ pub(super) struct Imported {
 
 impl Imported {
     fn rename(&self, term: &E) -> Result<E, String> {
-        term.map_var(&mut |v| {
-            self.names
-                .get(v)
-                .copied()
-                .map(E::Var)
-                .ok_or_else(|| format!("symbol {v} outside the selected prefix"))
-        })
+        crate::whole_model::local_relation::rename(term, &self.names)
     }
 
     pub fn value(&self, engine: &mut Engine<'_>, value: &Value) -> Result<E, String> {

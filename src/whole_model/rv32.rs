@@ -1,6 +1,8 @@
 //! Per-history execution of the upstream RV32IMC Sail model.
 //!
-//! Each call to xdp_step fetches, decodes, executes and retires in Sail.
+//! [local_graph] applies Sail's xdp_step to independent operands for
+//! eligible instructions. [infer] instantiates these directions or runs
+//! the live step when a machine precondition or observation requires it.
 //! The host supplies the linked bytes at the current PC and retains the
 //! resulting Isla frame and SMT checkpoint together across instructions.
 use std::{collections::BTreeMap, sync::Arc};
@@ -29,10 +31,12 @@ use crate::{
 mod checkpoint;
 mod forest;
 mod graph;
-pub use graph::{SourceGraph, source_graph};
+pub use graph::{SourceGraph, local_graph, source_graph};
 mod memory;
+mod relations;
 pub use forest::*;
 pub use memory::{Access, Object};
+pub use relations::LocalExit;
 
 pub(super) const IR: &str = include_str!("../../model/rv32-xdp.ir");
 
@@ -87,6 +91,23 @@ pub(super) fn dirty_gprs(shared: &State, frame: &Frame) -> Result<u32, String> {
 }
 
 impl<'ir> Engine<'_, 'ir> {
+    fn prepare_site(&self, pc: u64, frame: &mut Frame<'ir>) -> Result<(), String> {
+        let shared = self.shared;
+        if !self.image.zero_helper_calls.is_empty() {
+            for (id, at) in [
+                ("rv32_zero_helper_site", pc),
+                ("rv32_zero_helper_upper", pc + 4),
+            ] {
+                frame.regs_mut().assign(
+                    name(shared, id)?,
+                    Value::Bool(self.image.zero_helper_calls.contains(&at)),
+                    shared,
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn fetch(&self, pc: u64) -> Result<&super::image::Instruction, &str> {
         let insn = self
             .image
@@ -172,6 +193,7 @@ impl<'ir> Engine<'_, 'ir> {
             return Err("symbolic RV32 redirect".into());
         };
         let step = Transition {
+            local_exit: None,
             redirected,
             access,
             dirty_gprs: dirty_gprs(shared, next)?,

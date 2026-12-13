@@ -31,6 +31,7 @@ fn check_replay(instruction: &str, read: bool) {
         &binding,
         &limits,
         Some(&pins),
+        false,
         |graph, engine, frame, checkpoint| {
             let entry = NativeScope::entry(engine, &pins, checkpoint)?;
             // The first fetch initializes extra architectural registers.
@@ -39,7 +40,8 @@ fn check_replay(instruction: &str, read: bool) {
             let mut occurrences = vec![];
             let mut recorder = Recorder::new(&mut occurrences, 0, None, first.file_offset, &entry);
             let mut frame = frame;
-            let mut init = recorder.step(engine, graph.entry, first, &mut frame)?;
+            engine.prepare_site(graph.entry, &mut frame)?;
+            let mut init = recorder.execute(engine, graph.entry, first, &frame)?;
             assert_eq!(init.len(), 1);
             let step = init.pop().unwrap();
             let (frame, _, None) = step.result? else {
@@ -71,7 +73,8 @@ fn check_replay(instruction: &str, read: bool) {
              -> Result<NativeStep<'_>, String> {
                 let mut before = unfreeze_frame(&freeze_frame(&frame));
                 let mut recorder = Recorder::new(dst, arrival, last, insn.file_offset, prefix);
-                let mut results = recorder.step(engine, pc, insn, &mut before)?;
+                engine.prepare_site(pc, &mut before)?;
+                let mut results = recorder.execute(engine, pc, insn, &before)?;
                 assert_eq!(results.len(), 1);
                 let step = results.pop().unwrap();
                 assert_eq!(step.events.len(), usize::from(read));

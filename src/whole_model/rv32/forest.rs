@@ -80,6 +80,9 @@ pub struct Migration {
 
 #[derive(Clone, Debug)]
 pub struct Transition {
+    /// Index in the source PC's native relations if one was applied.
+    /// A live step has no such index.
+    pub local_exit: Option<usize>,
     /// Sail distinguishes a taken branch even when its target equals the
     /// sequential PC.
     pub redirected: bool,
@@ -319,6 +322,7 @@ pub fn analyze(
         binding,
         limits,
         Some(pins),
+        true,
         |graph, engine, frame, checkpoint| expand(graph, engine, frame, checkpoint, pins),
     )
 }
@@ -349,7 +353,14 @@ fn expand<'ir>(
         reused: BTreeMap::new(),
     };
     let mut reuse = Continuations::default();
-    let root = (0, frame, engine.limits.max_steps, None);
+    let initial = &frame;
+    let tlb = engine.shared.symtab.get(&isla_lib::zencode::encode("_TLB"));
+    let root = (
+        0,
+        isla_lib::executor::unfreeze_frame(&isla_lib::executor::freeze_frame(initial)),
+        engine.limits.max_steps,
+        None,
+    );
     forward::explore(
         root,
         engine.limits.max_paths,
@@ -408,7 +419,18 @@ fn expand<'ir>(
                             insn.file_offset,
                             &incoming,
                         );
-                        results = recorder.step(engine, pc, insn, &mut frame)?;
+                        engine.prepare_site(pc, &mut frame)?;
+                        let prepared = graph.relations.get(&pc).filter(|arms| {
+                            frame.memory().regions().is_empty()
+                                && crate::whole_model::continuation::same_lets(initial, &frame)
+                                // The pinned executor omits TLB reads from traces.
+                                && tlb.is_none_or(|key| reg(initial, key) == reg(&frame, key))
+                                && arms.iter().all(|exit| exit.accepts(initial, &frame))
+                        });
+                        results = match prepared {
+                            Some(arms) => recorder.apply(engine, pc, arms, &frame)?,
+                            None => recorder.execute(engine, pc, insn, &frame)?,
+                        };
                     }
                     for id in results.iter().flat_map(|r| &r.events) {
                         let site = forest.occurrences[id.index].observation_key();
@@ -663,26 +685,65 @@ impl<'a> Recorder<'a> {
         Ok((self.incoming.replayed(hit.output)?, result))
     }
 
-    fn step<'ir>(
+    fn apply<'ir>(
+        &mut self,
+        engine: &Engine<'_, 'ir>,
+        pc: u64,
+        exits: &[LocalExit],
+        frame: &Frame<'ir>,
+    ) -> Result<Vec<NativeStep<'ir>>, String> {
+        let prefix = self.incoming.checkpoint();
+        let checked = (self.arrival != 0).then(|| fresh_domains::sat_prefix(prefix));
+        let mut steps = Vec::new();
+        for (index, arm) in exits.iter().enumerate() {
+            let ctx = smt::Context::new(smt::Config::new());
+            let mut solver = Solver::from_checkpoint(&ctx, prefix.clone());
+            let Some(next) = arm.instantiate(engine.shared, frame, &mut solver)? else {
+                continue;
+            };
+            let result = match fresh_domains::check_extension(checked.as_deref(), &mut solver) {
+                SmtResult::Unsat => continue,
+                SmtResult::Unknown => Err("Isla solver returned unknown on local step".into()),
+                SmtResult::Sat => {
+                    let (mut step, stop) = engine.completed(&next, &mut solver, pc, &[], &[])?;
+                    if stop.is_some()
+                        || step.access.is_some()
+                        || step.redirected != arm.redirected
+                        || as_u64(field(engine.shared, &next, "xdp_pc")?) != Some(arm.target)
+                    {
+                        return Err("local step disposition changed after binding".into());
+                    }
+                    step.local_exit = Some(index);
+                    Ok((next, step, None))
+                }
+            };
+            // Use the same declaration scopes as live retirement. In
+            // particular, two arms share the lazy fetch state before
+            // their fork while retaining separate later definitions.
+            let cut = smt::checkpoint(&mut solver);
+            let trace = fresh_domains::suffix(prefix, &cut)?;
+            let mut captured = Captured::default();
+            self.capture(engine, frame, &trace, solver.fresh(), &mut captured)?;
+            if !captured.ids.is_empty() {
+                return Err("unexpected local observation".into());
+            }
+            steps.push(NativeStep {
+                result,
+                output: self.incoming.extend(&mut solver, &captured.declarations)?,
+                events: vec![],
+            });
+        }
+        Ok(steps)
+    }
+
+    fn execute<'ir>(
         &mut self,
         engine: &Engine<'_, 'ir>,
         pc: u64,
         insn: &crate::whole_model::image::Instruction,
-        frame: &mut Frame<'ir>,
+        frame: &Frame<'ir>,
     ) -> Result<Vec<NativeStep<'ir>>, String> {
         let shared = engine.shared;
-        if !engine.image.zero_helper_calls.is_empty() {
-            for (id, at) in [
-                ("rv32_zero_helper_site", pc),
-                ("rv32_zero_helper_upper", pc + 4),
-            ] {
-                frame.regs_mut().assign(
-                    name(shared, id)?,
-                    Value::Bool(engine.image.zero_helper_calls.contains(&at)),
-                    shared,
-                );
-            }
-        }
         // Only feasible retired steps or checked dispatch arms enter the
         // queue. Arrival zero has no such predecessor. Do not infer its
         // satisfiability from the absence of new instruction constraints.

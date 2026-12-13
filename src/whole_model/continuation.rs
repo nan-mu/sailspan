@@ -59,7 +59,11 @@ pub(super) fn same_frame(a: &Frame, b: &Frame) -> bool {
             b.regs().contains_key(key)
                 && reg.read_last_if_initialized() == b.regs().get_last_if_initialized(key)
         })
-        && a.lets().len() == b.lets().len()
+        && same_lets(a, b)
+}
+
+pub(super) fn same_lets(a: &Frame, b: &Frame) -> bool {
+    a.lets().len() == b.lets().len()
         && a.lets()
             .iter()
             .all(|(key, value)| match (value, b.lets().get(key)) {

@@ -639,6 +639,8 @@ impl NativeCase {
         )?
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
+        local_relation::check_partition(&exits)
+            .map_err(|e| format!("eBPF step {address:#x} object {tag}: {e}"))?;
         inputs.retain(|slot, _| exits.iter().any(|exit| exit.reads.contains_key(slot)));
         let register_names = inputs
             .keys()
@@ -786,18 +788,8 @@ impl NativeCase {
                         .assign(register, substitute_value(value, &values)?, shared);
                 }
                 for (&slot, value) in &exit.writes {
-                    if let Some(index) = slot.index {
-                        let Some(Value::Vector(mut vector)) = reg(&frame, slot.register).cloned()
-                        else {
-                            return Err("missing vector for Sail output".into());
-                        };
-                        let target = vector
-                            .get_mut(index)
-                            .ok_or("short vector for Sail output")?;
-                        *target = substitute_value(value, &values)?;
-                        frame
-                            .regs_mut()
-                            .assign(slot.register, Value::Vector(vector), shared);
+                    if slot.index.is_some() {
+                        slot.commit(&mut frame, shared, substitute_value(value, &values)?)?;
                     }
                 }
                 Ok(Some(ReplayedExit::Finished(Ok(Box::new(frame)))))

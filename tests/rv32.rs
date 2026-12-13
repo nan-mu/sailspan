@@ -56,6 +56,21 @@ fn mixed_width_instructions_and_native_gpr_events() {
             dependencies,
             std::collections::BTreeSet::from([(10, false), (11, false), (10, true)])
         );
+        for &id in &history[..history.len() - 1] {
+            let m = &forest.migrations[id];
+            let pc = forest.arrivals[m.from].pc;
+            let index = m
+                .step
+                .as_ref()
+                .unwrap()
+                .local_exit
+                .unwrap_or_else(|| panic!("missed {pc:#x} {:?}", result.graph.deferred));
+            let arm = &result.graph.relations[&pc][index];
+            let Exit::Next(next) = m.exit else {
+                panic!("missing continuation")
+            };
+            assert_eq!(arm.target, forest.arrivals[next].pc);
+        }
         let branch = &forest.migrations[history[2]];
         let taken = branch.step.as_ref().unwrap().redirected;
         let terminal = &forest.migrations[end];
@@ -226,4 +241,84 @@ fn overlapping_fetch_and_unfinished_histories() {
         assert_eq!(retired_pcs(&forest, stop), prior);
         prove(&pending.output, Exp::Bool(true));
     }
+}
+
+#[test]
+fn a_loop_rebinds_each_visit_and_preserves_an_untouched_input() {
+    use isla_lib::smt::Event;
+    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    binding.code_base = 0x8000;
+    binding.parameter_registers.insert("value".into(), 11);
+    let limits = Limits {
+        packet_capacity: 1,
+        parameters: BTreeMap::from([("value".into(), 32)]),
+        ..Limits::default()
+    };
+    let machine = assemble(
+        "
+        .option norvc
+        li t0, 3
+        li a0, 0
+    loop:
+        addi a0, a0, 1
+        bltu a0, t0, loop
+        add a0, a0, a1
+        ret
+    ",
+    );
+    let plan = rv32::local_graph(&machine, None, &binding, &limits).unwrap();
+    assert!(plan.relations.contains_key(&0x8008), "{:?}", plan.deferred);
+    let program = rv32::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    let f = &program.forest;
+    assert!(f.pending.is_empty());
+    assert_eq!(f.ends.len(), 1);
+    let mut visits = 0;
+    let mut directions = vec![];
+    for i in f.result_history(f.ends[0]).unwrap() {
+        let m = &f.migrations[i];
+        let pc = f.arrivals[m.from].pc;
+        let step = m.step.as_ref().unwrap();
+        if pc == 0x8014 {
+            continue;
+        }
+        let index = step.local_exit.unwrap_or_else(|| {
+            panic!(
+                "unbound local step at {pc:#x}: {:?}",
+                program.graph.deferred
+            )
+        });
+        let arm = &program.graph.relations[&pc][index];
+        assert_eq!(arm.redirected, step.redirected);
+        let Exit::Next(arrival) = m.exit else {
+            panic!("lost successor")
+        };
+        assert_eq!(f.arrivals[arrival].pc, arm.target);
+        if pc == 0x8008 {
+            visits += 1;
+            let write = m
+                .output
+                .local_events()
+                .find_map(|e| match e {
+                    Event::WriteReg(id, _, v) if f.gprs.get(id) == Some(&10) => Some(term(v)),
+                    _ => None,
+                })
+                .unwrap();
+            prove(&m.output, eq(write, bits64(visits, 32)));
+        }
+        if pc == 0x800c {
+            directions.push(arm.redirected);
+        }
+    }
+    assert_eq!(visits, 3);
+    assert_eq!(directions, [true, true, false]);
+    let result = f.occurrence(*finished_history(f).last().unwrap()).unwrap();
+    let x = term(&f.entry.inputs()["arg_value"]);
+    let sum = Exp::Bvadd(x.into(), bits64(3, 32).into());
+    prove(
+        &result.prefix,
+        eq(
+            term(&result.event.fields["action"]),
+            Exp::ZeroExtend(32, sum.into()),
+        ),
+    );
 }

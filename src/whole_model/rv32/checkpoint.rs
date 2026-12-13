@@ -30,11 +30,27 @@ pub(super) fn entry(
 pub(super) fn append(
     shared: &State,
     solver: &mut Solver<B129>,
-    mut events: Vec<&Event<B129>>,
+    events: Vec<&Event<B129>>,
     frame: Option<&Frame>,
     inputs: &Inputs,
     next: Sym,
 ) {
+    for event in live_events(shared, events, frame, inputs) {
+        solver.add_event(event.clone());
+    }
+    // Replaying enum declarations consumes a subset of the original IDs.
+    // Preserve the allocator frontier, including gaps left by compaction.
+    while solver.fresh() != next {}
+}
+
+/// In chronological order. Local compilation and live instruction
+/// recording use the same root set and the same guard retention rule.
+pub(super) fn live_events<'a>(
+    shared: &State,
+    mut events: Vec<&'a Event<B129>>,
+    frame: Option<&Frame>,
+    inputs: &Inputs,
+) -> Vec<&'a Event<B129>> {
     let mut live = Default::default();
     if let Some(frame) = frame {
         frame.collect_symbolic_variables(&mut live);
@@ -117,20 +133,14 @@ pub(super) fn append(
             exp.collect_variables(&mut live);
         }
     }
-    for event in events {
-        let keep = match event {
-            Event::Smt(Def::DeclareConst(id, _) | Def::DefineConst(id, _), ..) => live.contains(id),
-            Event::Smt(Def::Assert(exp), ..) => constructor_domain(exp)
-                .is_none_or(|tag| !domains.contains(&tag) || live.contains(&tag)),
-            _ => true,
-        };
-        if keep {
-            solver.add_event(event.clone());
+    events.retain(|&event| match event {
+        Event::Smt(Def::DeclareConst(id, _) | Def::DefineConst(id, _), ..) => live.contains(id),
+        Event::Smt(Def::Assert(exp), ..) => {
+            constructor_domain(exp).is_none_or(|tag| !domains.contains(&tag) || live.contains(&tag))
         }
-    }
-    // Replaying enum declarations consumes a subset of the original IDs.
-    // Preserve the allocator frontier, including gaps left by compaction.
-    while solver.fresh() != next {}
+        _ => true,
+    });
+    events
 }
 
 #[cfg(test)]

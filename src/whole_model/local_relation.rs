@@ -33,7 +33,7 @@ pub trait LocalRelation {
     fn outputs(&self) -> &BTreeMap<Slot, Value>;
     fn definitions(&self) -> impl DoubleEndedIterator<Item = &Def>;
 
-    /// P_o is interpreted in this exit's ordered Isla definitions.
+    /// Interpret an output in the ordered Isla definitions of this exit.
     fn output_expression(&self, output: Slot) -> Option<Exp<Sym>> {
         relation::value_smt(self.outputs().get(&output)?).ok()
     }
@@ -55,6 +55,101 @@ pub trait LocalRelation {
             .filter_map(|(&slot, symbol)| remaining.remove(symbol).then_some(slot))
             .collect();
         remaining.is_empty().then_some(inputs)
+    }
+}
+
+/// Rename native terms by declaration identity without simplification.
+pub(super) fn rename(term: &Exp<Sym>, names: &HashMap<Sym, Sym>) -> Result<Exp<Sym>, String> {
+    term.map_var(&mut |v| {
+        names
+            .get(v)
+            .copied()
+            .map(Exp::Var)
+            .ok_or_else(|| format!("symbol {v} outside the selected prefix"))
+    })
+}
+
+/// Check a deterministic family of directions under unrestricted local
+/// operands. A shared slot has one value even when different arms
+/// use different local names for it. The caller supplies well-typed
+/// native definitions in binding order for one instruction under the
+/// same machine profile and location namespace. This checks guards
+/// only. It says nothing about the correctness of the state updates.
+/// Definitions and any remaining private declarations are fresh per arm.
+/// Thus a successful check holds for *every* independent assignment of
+/// those declarations. Failure need not mean the machine is ambiguous.
+pub fn check_partition(exits: &[impl LocalRelation]) -> Result<(), String> {
+    use isla_lib::smt::{self, SmtResult, smtlib::Ty};
+    if exits.is_empty() {
+        return Err("local relation has no exit".into());
+    }
+    // Exactly one unconditional arm already partitions its type domain.
+    if exits.len() == 1 && !exits[0].definitions().any(|d| matches!(d, Def::Assert(_))) {
+        return Ok(());
+    }
+    let loc = SourceLoc::unknown();
+    let ctx = smt::Context::new(smt::Config::new());
+    let mut solver = Solver::<B129>::new(&ctx);
+    let mut inputs = BTreeMap::new();
+    let mut covered = Exp::Bool(false);
+    let mut duplicate = Exp::Bool(false);
+    for exit in exits {
+        let mut values = HashMap::new();
+        for (&slot, &sym) in exit.inputs() {
+            let (profile, id) = inputs
+                .entry((slot.register, slot.index))
+                .or_insert_with(|| {
+                    let element = Ty::BitVec(slot.width);
+                    let ty = if slot.array {
+                        Ty::Array(Ty::BitVec(128).into(), element.into())
+                    } else {
+                        element
+                    };
+                    (slot, solver.declare_const(ty, loc))
+                });
+            if *profile != slot {
+                return Err("inconsistent local slot type".into());
+            }
+            bind(&mut values, sym, *id)?;
+        }
+        let mut enabled = Exp::Bool(true);
+        for def in exit.definitions() {
+            match def {
+                Def::DefineConst(x, expr) => {
+                    let value = solver.define_const(rename(expr, &values)?, loc);
+                    bind(&mut values, *x, value)?;
+                }
+                Def::Assert(expr) => {
+                    let clause = rename(expr, &values)?;
+                    enabled = Exp::And(enabled.into(), clause.into());
+                }
+                Def::DeclareConst(x, ty) => {
+                    let value = solver.declare_const(ty.clone(), loc);
+                    bind(&mut values, *x, value)?;
+                }
+                Def::DefineEnum(id, size) => {
+                    solver.get_enum(*id, *size);
+                }
+                Def::DeclareFun(..) => {
+                    return Err("uninterpreted function in local partition".into());
+                }
+            }
+        }
+        let both = Exp::And(covered.clone().into(), enabled.clone().into());
+        duplicate = Exp::Or(duplicate.into(), both.into());
+        covered = Exp::Or(covered.into(), enabled.into());
+    }
+    let missing = Exp::Not(covered.into());
+    let bad = Exp::Or(duplicate.into(), missing.clone().into());
+    match solver.check_sat_with(&bad, loc) {
+        SmtResult::Unsat => Ok(()),
+        SmtResult::Unknown => Err("solver undecided on local partition".into()),
+        SmtResult::Sat => Err(match solver.check_sat_with(&missing, loc) {
+            SmtResult::Sat => "uncovered local operands",
+            SmtResult::Unsat => "overlapping local directions",
+            SmtResult::Unknown => "uncovered or overlapping local directions",
+        }
+        .into()),
     }
 }
 
@@ -112,7 +207,7 @@ pub(super) fn replay_event(
     Ok(true)
 }
 
-fn bind(values: &mut HashMap<Sym, Value>, symbol: Sym, value: Value) -> Result<(), String> {
+fn bind<T>(values: &mut HashMap<Sym, T>, symbol: Sym, value: T) -> Result<(), String> {
     if values.insert(symbol, value).is_some() {
         return Err("duplicate local Isla binding".into());
     }
@@ -222,6 +317,27 @@ fn scalar(expr: Exp<Sym>, solver: &mut Solver<B129>, loc: SourceLoc) -> Result<V
 }
 
 impl Slot {
+    pub(super) fn commit<'ir>(
+        self,
+        frame: &mut Frame<'ir>,
+        shared: &super::State<'ir>,
+        value: Value,
+    ) -> Result<(), String> {
+        let new = if let Some(index) = self.index {
+            let Some(Value::Vector(mut vector)) = reg(frame, self.register).cloned() else {
+                return Err("missing vector for Sail output".into());
+            };
+            *vector
+                .get_mut(index)
+                .ok_or("short vector for Sail output")? = value;
+            Value::Vector(vector)
+        } else {
+            value
+        };
+        frame.regs_mut().assign(self.register, new, shared);
+        Ok(())
+    }
+
     pub(super) fn read<'f>(self, frame: &'f Frame<'_>) -> Result<&'f Value, String> {
         let value = reg(frame, self.register).ok_or("missing Sail relation input")?;
         self.select(value)

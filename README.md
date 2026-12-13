@@ -93,6 +93,29 @@ preserves parallel taken and fallthrough edges even when the target is equal.
 Register jumps have open edges. A reverse task lists ancestors along known
 links and cannot justify pruning those jumps.
 
+Use `rv32::local_graph` to also run Sail's `xdp_step` on fresh formal
+operands before forward exploration. `graph.relations[&pc]` lists the
+directions of an eligible instruction. `graph.deferred` records why an
+instruction needs a live step, for example to capture an observation or
+resolve an indirect transfer. `rv32::infer` returns the same two directories.
+
+Both eBPF and RV32 implement `whole_model::local_relation::LocalRelation`.
+Each direction has its own operand names, native Isla definitions in binding
+order and typed outputs. To check a family of guards, `check_partition`
+binds a single value to each input location across directions. It checks
+that no assignment enables zero or multiple directions. This is a guard
+check under a common machine profile. The machine's register accesses and
+updates still require a faithful Sail model and a correct binding.
+
+An RV32 transition with `local_exit = Some(i)` used direction `i` of
+its source PC. Every visit substitutes the current operands, rechecks
+the guard in the incoming checkpoint and commits the native updates.
+Untouched registers and the environment pass through. Specialized reads
+such as the PC and validity flags must agree with the prepared profile.
+If they change, the engine runs the live Sail step. A live step may still
+produce an unresolved prefix. Precomputation alone never makes a path
+reachable.
+
 When a native step yields a symbolic target, inference checks for a feasible
 fetch address in the step's Isla checkpoint. Each selected successor inherits
 the constraint that its destination equals that address. Before specializing

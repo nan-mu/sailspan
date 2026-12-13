@@ -1,6 +1,6 @@
 //! Inspect the same Sail decode entry points that try_step uses. Only
-//! structural successors and possible observation roles are predicted here.
-//! Path conditions and all state changes belong to the actual Sail step.
+//! structural successors and possible observation roles come from the
+//! decoder. Local step predicates and updates come from xdp_step.
 use super::*;
 use crate::whole_model::control::{self, Address, Arm, BaseTask, Edge, Flow, Segment};
 use isla_lib::bitvector::BV;
@@ -11,6 +11,12 @@ pub struct SourceGraph {
     pub entry: Address,
     /// Linked fetches indexed by runtime PC, including overlapping decodings.
     pub instructions: BTreeMap<Address, Instruction>,
+    /// Precomputed directions keyed by linked PC. These never replace
+    /// an instruction outside the proved operand and machine profile.
+    pub relations: BTreeMap<Address, Vec<LocalExit>>,
+    /// Why a decoded instruction needs a live step. A structural-only
+    /// request leaves both local directories empty.
+    pub deferred: BTreeMap<Address, String>,
     /// Truncated fetches and positions without a static rule.
     pub unresolved: BTreeMap<Address, String>,
     /// Validated zero-based dispatcher sites in a portable image.
@@ -33,9 +39,34 @@ pub fn source_graph(
     binding: &Binding,
     limits: &Limits,
 ) -> Result<SourceGraph, String> {
-    with_graph(machine, layout, binding, limits, None, |graph, _, _, _| {
-        Ok(graph)
-    })
+    with_graph(
+        machine,
+        layout,
+        binding,
+        limits,
+        None,
+        false,
+        |graph, _, _, _| Ok(graph),
+    )
+}
+
+/// Compile native local steps and connect them without exploring from
+/// the entry point. The same directories are available after inference.
+pub fn local_graph(
+    machine: &[u8],
+    layout: Option<&str>,
+    binding: &Binding,
+    limits: &Limits,
+) -> Result<SourceGraph, String> {
+    with_graph(
+        machine,
+        layout,
+        binding,
+        limits,
+        None,
+        true,
+        |graph, _, _, _| Ok(graph),
+    )
 }
 
 pub(super) fn with_graph<T>(
@@ -44,6 +75,7 @@ pub(super) fn with_graph<T>(
     binding: &Binding,
     limits: &Limits,
     pins: Option<&BTreeMap<String, u64>>,
+    compile: bool,
     run: impl for<'ir> FnOnce(
         SourceGraph,
         &Engine<'_, 'ir>,
@@ -67,7 +99,8 @@ pub(super) fn with_graph<T>(
                     image: &image,
                     limits,
                 };
-                let graph = SourceGraph::build(&engine, &state.frame, &checkpoint, binding)?;
+                let graph =
+                    SourceGraph::build(&engine, &state.frame, &checkpoint, binding, compile)?;
                 run(graph, &engine, state.frame, checkpoint)
             },
         )
@@ -81,9 +114,15 @@ impl SourceGraph {
         frame: &Frame<'ir>,
         checkpoint: &Checkpoint<B129>,
         binding: &Binding,
+        compile: bool,
     ) -> Result<Self, String> {
         let image = engine.image;
         let mut instructions = BTreeMap::new();
+        let formals = compile
+            .then(|| relations::Formals::new(engine, frame, checkpoint))
+            .transpose()?;
+        let mut relations = BTreeMap::new();
+        let mut deferred = BTreeMap::new();
         let mut unresolved = BTreeMap::new();
         let mut positions = BTreeMap::new();
         let mut candidates = BTreeMap::new();
@@ -137,6 +176,23 @@ impl SourceGraph {
                     "Sail decoded an illegal or unclassified operation".into(),
                 );
             }
+            if let Some(formals) = &formals {
+                let compiled = if !roles.is_empty() {
+                    Err("requires live observation cutoffs".to_owned())
+                } else if matches!(flow, Flow::Indirect { .. } | Flow::Unsupported) {
+                    Err("requires live control resolution".to_owned())
+                } else {
+                    formals.compile(engine, pc, &instruction)
+                };
+                match compiled {
+                    Ok(arms) => {
+                        relations.insert(pc, arms);
+                    }
+                    Err(reason) => {
+                        deferred.insert(pc, reason);
+                    }
+                }
+            }
             if !roles.is_empty() {
                 candidates.insert(pc, roles);
             }
@@ -169,6 +225,8 @@ impl SourceGraph {
         Ok(Self {
             entry: image.entry,
             instructions,
+            relations,
+            deferred,
             unresolved,
             zero_helper_calls: image.zero_helper_calls.clone(),
             sources,
