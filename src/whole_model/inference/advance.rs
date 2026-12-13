@@ -175,6 +175,7 @@ impl<'ir> WorkItem<'ir> {
         forest: &mut Forest,
         histories: &mut Histories,
         evaluator: &mut Evaluator<'ir, '_>,
+        reuse: &mut Continuations<'ir>,
     ) -> Result<(), String> {
         let entities = evaluator.inference_interface;
         let Self {
@@ -186,7 +187,7 @@ impl<'ir> WorkItem<'ir> {
             incoming,
             migrations,
         } = self;
-        let local = LocalInput {
+        let mut local = LocalInput {
             state,
             remaining_steps: remaining,
         };
@@ -231,7 +232,31 @@ impl<'ir> WorkItem<'ir> {
                 results: Vec::new(),
             },
         );
-        let exits = program.apply(evaluator, &mut queue.budget, local, &input)?;
+        // Only straight, silent expansions are replayed at present.
+        let eligible = program.candidates.is_empty() && queue.budget.capacity() != 0;
+        let cached = if eligible {
+            forest.replay_source(reuse, &mut local, predecessor, &input, pc)
+        } else {
+            None
+        };
+        let mut start = None;
+        let exits = if let Some(hit) = cached {
+            forest.reused.insert(forest.instances.len(), hit.result);
+            vec![forest.apply_hit(hit, local, program, evaluator)?]
+        } else {
+            if eligible {
+                let join = graph
+                    .predecessors
+                    .get(&pc)
+                    .is_some_and(|edges| edges.len() > 1);
+                start = reuse.begin(pc, join, &local.state.frame, local.state.checkpoint());
+            }
+            let exits = program.apply(evaluator, &mut queue.budget, local, &input)?;
+            if !program.can_share(&exits) {
+                start = None;
+            }
+            exits
+        };
         if exits.is_empty() {
             forest.pending.push(Pending {
                 arrival: Some(arrival),
@@ -320,6 +345,15 @@ impl<'ir> WorkItem<'ir> {
                 continue;
             };
             let edge = edge.ok_or("sequential transfer lacks an edge")?;
+            if let Some(prior) = start.take() {
+                reuse.remember(
+                    prior,
+                    id,
+                    program.factors.len(),
+                    &state.frame,
+                    state.checkpoint(),
+                );
+            }
             let connector_input = InputRelation::bind(Arc::clone(&relation.global));
             let connector_output = Arc::new(OutputRelation::identity(&connector_input));
             let (history, migrations) = if graph.sources.contains_key(&target) {

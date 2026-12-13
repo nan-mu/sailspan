@@ -17,6 +17,29 @@ pub(super) fn sat_prefix(checkpoint: &Checkpoint<B129>) -> Vec<&Event<B129>> {
         .map_or_else(Vec::new, Trace::to_vec)
 }
 
+/// Recent events in reverse order, only when both cuts share the
+/// actual native prefix. This also protects local symbol identities.
+pub(super) fn suffix<'a>(
+    input: &Checkpoint<B129>,
+    output: &'a Checkpoint<B129>,
+) -> Result<Vec<&'a Event<B129>>, String> {
+    let prefix = sat_prefix(input);
+    let mut trace = sat_prefix(output);
+    let count = trace
+        .len()
+        .checked_sub(prefix.len())
+        .ok_or("short Isla exit trace")?;
+    if !trace[count..]
+        .iter()
+        .zip(prefix)
+        .all(|(&out, input)| std::ptr::eq(out, input))
+    {
+        return Err("Isla exit trace is not an extension of its bound input".into());
+    }
+    trace.truncate(count);
+    Ok(trace)
+}
+
 fn binding(def: &Def) -> Option<Sym> {
     match def {
         Def::DeclareConst(name, _) | Def::DeclareFun(name, _, _) | Def::DefineConst(name, _) => {

@@ -52,6 +52,10 @@ pub(super) struct Frontier<T> {
 }
 
 impl<T> Frontier<T> {
+    pub(super) fn has_sibling(&self) -> bool {
+        !self.ready.is_empty()
+    }
+
     pub(super) fn schedule(&mut self, item: T) {
         self.ready.push_back(item);
     }

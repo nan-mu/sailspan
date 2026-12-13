@@ -41,6 +41,18 @@ impl ObservationRef {
 }
 
 impl Forest {
+    /// The evaluation that supplied this result. Different incoming
+    /// histories still own their individual states and prefixes.
+    pub fn continuation_origin(&self, reference: InstanceRef) -> Option<InstanceRef> {
+        self.resolve_instance(reference)?;
+        self.instance_ref(
+            self.reused
+                .get(&reference.index)
+                .copied()
+                .unwrap_or(reference.index),
+        )
+    }
+
     /// Bind a local index to this forest, including results without observations.
     pub fn instance_ref(&self, instance: InstanceId) -> Option<InstanceRef> {
         self.instances.get(instance)?;

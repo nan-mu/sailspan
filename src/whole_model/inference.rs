@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use crate::whole_model::{forward, observation};
+use crate::whole_model::{continuation::Continuations, forward, observation};
 use isla_lib::{executor::TaskState, smt::SmtResult};
 pub use observation::ObservationKey;
 
@@ -27,6 +27,8 @@ use crate::{
 
 #[path = "inference/advance.rs"]
 mod advance;
+#[path = "inference/continuations.rs"]
+mod continuations;
 #[path = "inference/graph.rs"]
 mod graph;
 #[path = "inference/history.rs"]
@@ -87,6 +89,7 @@ pub struct Forest {
     pub first_arrivals: BTreeSet<ArrivalId>,
     pub arrivals: Vec<Arrival>,
     pub instances: Vec<Instance>,
+    reused: BTreeMap<InstanceId, InstanceId>,
     pub pending: Vec<Pending>,
     pub(in crate::whole_model) targets: observation::Targets,
     /// Indexed by the shared request's [`Occurrence::reference`].
@@ -1115,6 +1118,7 @@ fn evaluate(
         SmtResult::Sat => {}
     }
     let mut histories = Histories::default();
+    let mut reuse = Continuations::default();
     let root = WorkItem {
         pc: graph.entry,
         history: 0,
@@ -1129,7 +1133,14 @@ fn evaluate(
         if let Some(migration) = graph.migrations.get(&item.pc) {
             item.migrate(queue, graph, migration, &mut forest, &mut evaluator)
         } else {
-            item.apply_source(queue, graph, &mut forest, &mut histories, &mut evaluator)
+            item.apply_source(
+                queue,
+                graph,
+                &mut forest,
+                &mut histories,
+                &mut evaluator,
+                &mut reuse,
+            )
         }
     })?;
     Ok(forest.with_targets(graph))

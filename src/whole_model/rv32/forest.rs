@@ -2,10 +2,12 @@
 //! Arrival zero is the unique entry. Every other arrival borrows the output
 //! of exactly one native migration, even at joins and on loop back edges.
 use super::*;
-use crate::whole_model::{forward, observation};
+use crate::whole_model::{continuation::Continuations, forward, observation};
 pub use observation::ObservationKey;
 use std::collections::{BTreeSet, HashMap};
 
+#[cfg(test)]
+mod continuation_tests;
 mod dispatch;
 mod index;
 mod native;
@@ -49,6 +51,7 @@ pub struct Forest {
     pub ends: Vec<MigrationId>,
     pub pending: Vec<MigrationId>,
     targets: observation::Targets,
+    reused: BTreeMap<MigrationId, MigrationId>,
 }
 
 #[derive(Debug)]
@@ -132,6 +135,29 @@ impl Occurrence {
 }
 
 impl Forest {
+    /// Forest-local identifier of the evaluation used for this result.
+    /// The result itself still belongs to its actual incoming history.
+    pub fn continuation_origin(&self, result: MigrationId) -> Option<MigrationId> {
+        self.migrations.get(result)?;
+        Some(self.reused.get(&result).copied().unwrap_or(result))
+    }
+
+    // Use identity of the previous source output as a sufficient certificate.
+    // Cross only pure control steps. A helper on a jump is a real effect.
+    fn prior_output(&self, graph: &SourceGraph, mut from: ArrivalId) -> Option<MigrationId> {
+        while let Some(id) = self.arrivals[from].predecessor {
+            let m = &self.migrations[id];
+            from = m.from;
+            if !graph.migrations.contains_key(&self.arrivals[from].pc)
+                || !m.observations.is_empty()
+                || m.step.as_ref().is_none_or(|s| s.access.is_some())
+            {
+                return self.continuation_origin(id);
+            }
+        }
+        None
+    }
+
     pub fn occurrence(&self, r: ObservationRef) -> Option<&Occurrence> {
         if r.forest != self.entry.forest {
             return None;
@@ -296,7 +322,9 @@ fn expand<'ir>(
         ends: vec![],
         pending: vec![],
         targets: observation::Targets::default(),
+        reused: BTreeMap::new(),
     };
+    let mut reuse = Continuations::default();
     let root = (0, frame, engine.limits.max_steps, None);
     forward::explore(
         root,
@@ -306,17 +334,51 @@ fn expand<'ir>(
             let incoming = forest.input(from).ok_or("missing RV32 arrival")?.clone();
             let stop = |reason: String| Exit::Stop(Outcome::Unresolved { pc, reason });
             let mut results = Vec::new();
+            let mut start = None;
             let issue = match queue.budget.begin(remaining, engine.fetch(pc)) {
                 Err(detail) => Some(detail),
                 Ok(insn) => {
-                    let mut recorder = Recorder::new(
-                        &mut forest.occurrences,
-                        from,
-                        previous,
-                        insn.file_offset,
-                        &incoming,
-                    );
-                    results = recorder.step(engine, pc, insn, &mut frame)?;
+                    // A jump can update link registers or invoke a helper.
+                    // Replay only ordinary instructions inside a source.
+                    let linear = !graph.migrations.contains_key(&pc)
+                        && graph.candidates.get(&pc).is_none_or(Vec::is_empty);
+                    let hit = linear
+                        .then(|| {
+                            reuse.find(pc, &mut frame, incoming.checkpoint(), remaining, |id| {
+                                let prior = &forest.migrations[id];
+                                forest.prior_output(&graph, from)
+                                    == forest.prior_output(&graph, prior.from)
+                            })
+                        })
+                        .flatten();
+                    if let Some(hit) = hit {
+                        let step = forest.migrations[hit.result]
+                            .step
+                            .clone()
+                            .ok_or("missing cached instruction")?;
+                        let output = incoming.replayed(hit.output)?;
+                        forest.reused.insert(forest.migrations.len(), hit.result);
+                        results.push(NativeStep {
+                            result: Ok((frame, step, None)),
+                            output,
+                            events: vec![],
+                        });
+                    } else {
+                        // With no queued alternative, retirement normally
+                        // changes the architectural instruction counter.
+                        if linear && queue.has_sibling() {
+                            let join = graph.predecessors.get(&pc).is_some_and(|v| v.len() > 1);
+                            start = reuse.begin(pc, join, &frame, incoming.checkpoint());
+                        }
+                        let mut recorder = Recorder::new(
+                            &mut forest.occurrences,
+                            from,
+                            previous,
+                            insn.file_offset,
+                            &incoming,
+                        );
+                        results = recorder.step(engine, pc, insn, &mut frame)?;
+                    }
                     for id in results.iter().flat_map(|r| &r.events) {
                         let site = forest.occurrences[id.index].observation_key();
                         if !graph
@@ -345,6 +407,10 @@ fn expand<'ir>(
             // the frontier budget. Stop before expanding its successors.
             let results = dispatch::resolve(engine, pc, results, queue.budget.capacity())?;
             let exhausted = !queue.budget.admit(results.len());
+            if results.len() != 1 {
+                start = None;
+            }
+
             for NativeStep {
                 result,
                 output,
@@ -371,6 +437,19 @@ fn expand<'ir>(
                                     reason: forward::PATH_LIMIT.into(),
                                 })
                             } else {
+                                if let Some(prior) = start.take()
+                                    && events.is_empty()
+                                    && step.access.is_none()
+                                    && !step.redirected
+                                {
+                                    reuse.remember(
+                                        prior,
+                                        forest.migrations.len(),
+                                        1,
+                                        &next,
+                                        output.checkpoint(),
+                                    );
+                                }
                                 let arrival = forest.arrivals.len();
                                 let history =
                                     queue.words.extend(forest.arrivals[from].history, direction);

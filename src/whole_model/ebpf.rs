@@ -144,7 +144,7 @@ impl AccessRule {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PointerOrigin {
     EntryRegister(usize),
     ContextField {
@@ -161,7 +161,7 @@ pub enum PointerOrigin {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OffsetTerm {
     pub instruction: u64,
     pub register: usize,
@@ -231,7 +231,7 @@ impl BoundAccess {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pointer {
     pub object: ObjectId,
     pub origin: Arc<PointerOrigin>,
@@ -265,7 +265,7 @@ impl Pointer {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Register {
     Scalar(Option<i64>),
     Map(u64),
@@ -362,6 +362,20 @@ fn gprs<'a>(shared: &State<'_>, frame: &'a Frame<'_>) -> Result<&'a [Value], Str
 }
 
 impl Registers {
+    /// A common stack lineage is a sufficient witness for byte provenance.
+    /// A separate but equivalent write history can always be re-evaluated.
+    pub(super) fn same_bindings(&self, other: &Self) -> bool {
+        let same_writes = match (&self.stack_writes, &other.stack_writes) {
+            (None, None) => true,
+            (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+            _ => false,
+        };
+        same_writes
+            && self.gpr == other.gpr
+            && self.map == other.map
+            && self.read_only_loads == other.read_only_loads
+    }
+
     pub fn binding(&self, register: usize) -> Option<&Register> {
         self.gpr.get(register)
     }

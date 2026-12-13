@@ -1,7 +1,7 @@
 //! Extend an Isla checkpoint with just the live events of one instruction.
 //! Its inherited trace stays shared with the incoming checkpoint.
 use super::*;
-use crate::whole_model::local::fresh_domains::constructor_domain;
+use crate::whole_model::fresh_domains::constructor_domain;
 use isla_lib::smt::{Sym, smtlib::Ty};
 use std::collections::HashSet;
 

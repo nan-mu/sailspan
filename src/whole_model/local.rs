@@ -19,8 +19,7 @@ use super::{
 };
 use crate::{model::collect_model, relation};
 
-#[path = "fresh_domains.rs"]
-pub(super) mod fresh_domains;
+use super::fresh_domains;
 #[path = "inference.rs"]
 pub mod inference;
 #[path = "local_native.rs"]

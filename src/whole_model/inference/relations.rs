@@ -55,6 +55,21 @@ pub struct GlobalRelation {
 }
 
 impl GlobalRelation {
+    pub(super) fn same_state(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.original, &other.original)
+            && self.symbols == other.symbols
+            && self.state == other.state
+            && match (&self.provenance, &other.provenance) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.same_bindings(b),
+                _ => false,
+            }
+    }
+
+    pub(super) fn bindings(&self) -> Option<&Registers> {
+        self.provenance.as_deref()
+    }
+
     /// Check a well-typed Boolean expression in this checkpoint's native IDs.
     /// Callers must establish their origin. Use `check_scoped` to verify identity.
     pub fn check(&self, condition: &Expression) -> Result<SmtResult, String> {
@@ -454,26 +469,7 @@ fn symbol(event: &Event<B129>) -> Option<Sym> {
     }
 }
 
-pub(in crate::whole_model::local) fn suffix<'a>(
-    input: &Checkpoint<B129>,
-    output: &'a Checkpoint<B129>,
-) -> Result<Vec<&'a Event<B129>>, String> {
-    let prefix = fresh_domains::sat_prefix(input);
-    let mut trace = fresh_domains::sat_prefix(output);
-    let count = trace
-        .len()
-        .checked_sub(prefix.len())
-        .ok_or("short Isla exit trace")?;
-    if !trace[count..]
-        .iter()
-        .zip(prefix)
-        .all(|(&out, input)| std::ptr::eq(out, input))
-    {
-        return Err("Isla exit trace is not an extension of its bound input".into());
-    }
-    trace.truncate(count);
-    Ok(trace)
-}
+pub(in crate::whole_model::local) use crate::whole_model::fresh_domains::suffix;
 
 pub(in crate::whole_model::local) struct Entities {
     registers: Vec<(&'static str, Name)>,

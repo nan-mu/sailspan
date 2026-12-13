@@ -24,10 +24,15 @@ use crate::{
 };
 
 #[cfg(test)]
+#[path = "../tests/common/assembly.rs"]
+mod assembly;
+#[cfg(test)]
 mod binding_tests;
+mod continuation;
 pub mod control;
 pub mod ebpf;
 mod forward;
+mod fresh_domains;
 mod helper;
 pub(crate) mod image;
 mod local;
