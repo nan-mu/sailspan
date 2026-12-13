@@ -16,11 +16,11 @@ const REPEAT: [&str; 18] = [
     "sw a1, 12(sp)",
     "addi a2, sp, 12",
     "li a1, 1024",
-    "li a0, 1",
+    "sltiu a0, zero, 16",
     "jal ra, 232",
     "addi a2, sp, 12",
     "li a1, 1024",
-    "li a0, 1",
+    "sltiu a0, zero, 16",
     "li a3, 3",
     "li a4, 4",
     "mv a5, sp",
@@ -28,7 +28,7 @@ const REPEAT: [&str; 18] = [
     "li a0, 2",
     "lw ra, 0(sp)",
     "addi sp, sp, 16",
-    "ret",
+    ".option rvc\nc.jr ra",
 ];
 
 fn fixture() -> (Binding, Limits, BTreeMap<String, u64>) {
@@ -36,7 +36,7 @@ fn fixture() -> (Binding, Limits, BTreeMap<String, u64>) {
     binding.code_base = 0x8000;
     binding.lookup_target = Some(0x8100);
     binding.parameter_registers.insert("key".into(), 11);
-    binding.parameter_registers.insert("unused".into(), 15);
+    binding.parameter_registers.insert("unused".into(), 13);
     binding.map = Some(MapBinding {
         symbol: None,
         handle: 1024,
@@ -62,12 +62,30 @@ fn fixture() -> (Binding, Limits, BTreeMap<String, u64>) {
     (binding, limits, pins)
 }
 
+fn saved_link(binding: &Binding, limits: &Limits, code: &[u8]) -> Binding {
+    returns::bind(
+        binding,
+        limits,
+        code,
+        &[68],
+        "save ra at sp+0; key at sp+12, map values outside stack; both dispatches preserve stack; restore saved link after last dispatch",
+    )
+}
+
 fn history(source: [&str; REPEAT.len()], max_steps: usize) -> Forest {
     let (binding, mut limits, mut pins) = fixture();
     pins.remove("arg_unused");
     pins.insert("map_value_0".into(), 1);
     limits.max_steps = max_steps;
-    let code = assemble(&source.join("\n"));
+    // A test of an invalid link or stack use requires no subsequent
+    // return premise: stop its image immediately after that consumption.
+    let fragment = matches!(source[12], "mv ra, a3" | "mv sp, a3");
+    let code = assemble(&source[..if fragment { 13 } else { source.len() }].join("\n"));
+    let binding = if fragment {
+        binding
+    } else {
+        saved_link(&binding, &limits, &code)
+    };
     let forest = inference::infer(&code, None, &binding, &limits, &pins)
         .unwrap()
         .forest;
@@ -146,8 +164,8 @@ fn lookup_does_not_consume_unused_slots() {
     for (instructions, invalid) in [
         (["li a3, 3", "li a4, 4", "mv a5, sp"], 0),
         (["li a3, 3", "li a4, 4", "addi a5, sp, -1"], 0),
-        (["nop"; 3], 0b111),
-        (["mv t1, a5", "mv t1, t1", "mv a3, t1"], 0b111),
+        (["addi zero, zero, 42"; 3], 0b111),
+        (["mv t0, a3", "mv t0, t0", "mv a3, t0"], 0b111),
     ] {
         let mut source = REPEAT;
         source[10..13].copy_from_slice(&instructions);
@@ -162,7 +180,7 @@ fn lookup_does_not_consume_unused_slots() {
 #[test]
 fn scratch_copies_preserve_invalidity_until_redefined() {
     let mut source = REPEAT;
-    source[10..13].copy_from_slice(&["mv t4, a5", "mv a3, t4", "mv t4, a0"]);
+    source[10..13].copy_from_slice(&["mv t4, a3", "mv a3, t4", "mv t4, a0"]);
     let prefix = history(source, 12);
     stopped(&prefix, 12);
     let mask = dirty(stopped(&prefix, 12));
@@ -171,7 +189,7 @@ fn scratch_copies_preserve_invalidity_until_redefined() {
 
     let forest = history(source, REPEAT.len());
     successful_lookups(&forest);
-    for (i, src, dest) in [(10, 15, 29), (11, 29, 13), (12, 10, 29)] {
+    for (i, src, dest) in [(10, 13, 29), (11, 29, 13), (12, 10, 29)] {
         let before = history(source, i);
         let after = history(source, i + 1);
         let src = format!("x{src}");
@@ -200,7 +218,7 @@ fn scratch_copies_preserve_invalidity_until_redefined() {
     }
 
     // A stale copy also invalidates a previously clean destination.
-    source[10..13].copy_from_slice(&["mv a3, a0", "mv a3, a5", "mv a5, a0"]);
+    source[10..13].copy_from_slice(&["mv a3, a0", "mv a3, t0", "mv a5, a0"]);
     let forest = history(source, REPEAT.len());
     successful_lookups(&forest);
     for (i, mask) in [(10, 0b110), (11, 0b111), (12, 0b011)] {
@@ -228,9 +246,8 @@ fn forwarded_bits_cannot_be_consumed() {
         "mv a1, a3",
         "mv a2, a3",
         "lw t1, 0(a3)",
-        "sw a3, 0(sp)",
+        "sw a3, 4(sp)",
         "beq a3, zero, 8",
-        "jr a3",
     ] {
         source[12] = consumer;
         let forest = history(source, REPEAT.len());
@@ -249,7 +266,7 @@ fn forwarded_bits_cannot_be_consumed() {
 #[test]
 fn invalid_data_cannot_commit_a_map_write() {
     let mut source = REPEAT;
-    source[7] = "mv t2, a5";
+    source[7] = "mv t2, a3";
     source[8] = "sw t2, 0(a0)";
     let invalid = history(source, 9);
     stopped(&invalid, 8);
@@ -261,7 +278,7 @@ fn invalid_data_cannot_commit_a_map_write() {
             .all(|n| n.observations.iter().all(|o| o.event.file_offset != 32)
                 && n.accesses.iter().all(|a| a.file_offset != 32))
     );
-    source[7] = "mv t2, zero";
+    source[7] = "andi t2, sp, 0";
     let clean = history(source, 9);
     stopped(&clean, 9);
     let [id] = at(&clean, 0x8020, 0, "map_write").leaves[0].cases[..] else {
@@ -278,13 +295,13 @@ fn invalid_data_cannot_commit_a_map_write() {
 #[test]
 fn lookup_requires_live_inputs_and_respects_the_private_stack() {
     for (index, instruction, failure) in [
-        (7, "nop", 13),
-        (8, "nop", 13),
+        (7, "addi zero, zero, 42", 13),
+        (8, "addi zero, zero, 42", 13),
         (9, "li a0, 2", 13),
         (8, "li a1, 1025", 13),
         (7, "addi a2, sp, -1", 13),
         (7, "addi a2, sp, 13", 13),
-        (14, "mv a0, a5", 14),
+        (14, "mv a0, a3", 14),
         (14, "lw a0, -4(sp)", 14),
     ] {
         let mut source = REPEAT;
@@ -316,6 +333,7 @@ fn empty_hash_slot_does_not_restrict_its_backing_key() {
     pins.insert("map_present_1".into(), 0);
     pins.insert("map_key_1".into(), 42);
     let code = assemble(&REPEAT.join("\n"));
+    let binding = saved_link(&binding, &limits, &code);
     let forest = inference::infer(&code, None, &binding, &limits, &pins)
         .unwrap()
         .forest;
@@ -332,6 +350,7 @@ fn second_key_uses_one_actual_map_read_at_its_own_cut() {
     let mut code = REPEAT;
     code[7] = "mv a2, a0";
     let bytes = assemble(&code.join("\n"));
+    let binding = saved_link(&binding, &limits, &bytes);
     let result = inference::infer(&bytes, None, &binding, &limits, &pins).unwrap();
     result.validate().unwrap();
     let f = &result.forest;

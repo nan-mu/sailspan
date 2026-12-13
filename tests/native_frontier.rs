@@ -1,6 +1,8 @@
 //! Both instruction sets are held to the same prefix and coverage obligations.
 #[path = "common/assembly.rs"]
 mod assembly;
+#[path = "common/returns.rs"]
+mod returns;
 use assembly::{assemble, xdp};
 use isla_lib::{
     bitvector::b129::B129,
@@ -11,6 +13,7 @@ use isla_lib::{
     },
     source_loc::SourceLoc,
 };
+use sailspan::whole_model;
 use sailspan::whole_model::{
     Binding, Isa, Limits, inference,
     inference::analyze_xdp,
@@ -29,7 +32,7 @@ fn rv() -> Binding {
 #[test]
 fn one_straight_path_can_retire_multiple_native_instructions() {
     let program = xdp("r0 = 2\nexit");
-    let machine = assemble("li a0, 2\nret");
+    let machine = assemble("li a0, 2\n.option rvc\nc.jr ra");
     let pins = BTreeMap::from([("packet_length".into(), 1)]);
     let binding = rv();
     for (steps, paths) in [(8, 1), (1, 1), (8, 0)] {
@@ -40,6 +43,7 @@ fn one_straight_path_can_retire_multiple_native_instructions() {
             ..Limits::default()
         };
         let left = analyze_xdp(&program, &limits, Some(&pins)).unwrap();
+        let binding = returns::leaf(&binding, &limits, &machine, &[4]);
         let right = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
         let blocked = steps < 2 || paths == 0;
         assert_eq!(
@@ -153,9 +157,10 @@ fn fork_keeps_committed_writes_and_all_input_guards() {
         andi t0, t0, 1
         li a0, 2
         beqz t0, done
-        li a0, 1
+        .option rvc
+        c.li a0, 1
     done:
-        ret",
+        c.jr ra",
     );
     let pins = BTreeMap::from([("packet_length".into(), 1)]);
     for max_paths in [1, 2] {
@@ -165,7 +170,8 @@ fn fork_keeps_committed_writes_and_all_input_guards() {
             ..Limits::default()
         };
         let left = analyze_xdp(&program, &limits, Some(&pins)).unwrap();
-        let right = inference::infer(&machine, None, &rv(), &limits, &pins).unwrap();
+        let binding = returns::leaf(&rv(), &limits, &machine, &[34]);
+        let right = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
         inspect_fork(&left, max_paths == 1);
         inspect_fork(&right, max_paths == 1);
         let report = verify(&left, &right, &InputContract::fixed_length(1));
@@ -219,17 +225,18 @@ fn a_refused_fork_does_not_revoke_an_admitted_sibling() {
         lw a1, 0(a0)
         lw a2, 4(a0)
         lbu t0, 0(a1)
-        li a0, 0
+        andi a0, sp, 0
         andi t1, t0, 1
         bnez t1, odd
         andi t1, t0, 2
         beqz t1, done
         li a0, 2
     done:
-        ret
+        .option rvc
+        c.jr ra
     odd:
-        li a0, 1
-        ret",
+        c.li a0, 1
+        c.jr ra",
     );
     let pins = BTreeMap::from([("packet_length".into(), 1)]);
     for max_paths in [2, 3] {
@@ -239,7 +246,8 @@ fn a_refused_fork_does_not_revoke_an_admitted_sibling() {
             ..Limits::default()
         };
         let left = analyze_xdp(&program, &limits, Some(&pins)).unwrap();
-        let right = inference::infer(&machine, None, &rv(), &limits, &pins).unwrap();
+        let binding = returns::leaf(&rv(), &limits, &machine, &[36, 40]);
+        let right = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
         if max_paths == 2 {
             sibling_coverage(&left);
             sibling_coverage(&right);
@@ -316,15 +324,16 @@ fn closed_directions_filter_targets_without_manufacturing_occurrences() {
 }
 
 #[test]
-fn an_open_transfer_retains_possible_targets_and_its_unclassified_remainder() {
-    let machine = assemble(".option rvc\njr t1\nli a0, 2\nret");
+fn an_out_of_image_direct_target_keeps_the_unclassified_remainder() {
+    let machine = assemble(".option rvc\nc.beqz a0, 12\nli a0, 2\nc.jr ra");
     let pins = BTreeMap::from([("packet_length".into(), 1)]);
     let limits = Limits {
         packet_capacity: 1,
         max_steps: 0,
         ..Limits::default()
     };
-    let mut f = inference::infer(&machine, None, &rv(), &limits, &pins).unwrap();
+    let binding = returns::leaf(&rv(), &limits, &machine, &[4]);
+    let mut f = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
     f.validate().unwrap();
     assert_eq!(f.unclassified(), f.pending);
     let site = *f
@@ -337,7 +346,7 @@ fn an_open_transfer_retains_possible_targets_and_its_unclassified_remainder() {
     assert_eq!(tree.pending, f.pending);
     assert!(tree.leaves.is_empty());
     assert_eq!(f.references().count(), 0);
-    let mut other = inference::infer(&machine, None, &rv(), &limits, &pins).unwrap();
+    let mut other = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
     f.trees.insert(site, other.trees.remove(&site).unwrap());
     assert!(
         f.validate().is_err(),

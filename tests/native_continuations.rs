@@ -121,7 +121,7 @@ fn same_control_location_does_not_erase_changing_machine_state() {
         ..Limits::default()
     };
     let rv = inference::infer(
-        &assemble("li a0,0\nloop:\naddi a0,a0,1\nj loop"),
+        &assemble(".option rvc\nli a0,0\nloop:\naddi a0,a0,1\nj loop"),
         None,
         &binding,
         &limits,

@@ -1,6 +1,8 @@
 //! Check the common hash semantics at both native calling conventions.
 #[path = "common/assembly.rs"]
 mod assembly;
+#[path = "common/returns.rs"]
+mod returns;
 use assembly::{assemble, xdp};
 use isla_lib::{
     bitvector::b129::B129,
@@ -11,6 +13,7 @@ use isla_lib::{
     },
     source_loc::SourceLoc,
 };
+use sailspan::whole_model;
 use sailspan::whole_model::tree_verification::{NativeScope, ObservationIndex};
 use sailspan::whole_model::{
     Binding, Isa, Limits, MapBinding,
@@ -101,13 +104,14 @@ fn machines(entries: usize) -> (Vec<u8>, Vec<u8>, Binding, Limits, Limits) {
         sw t0, 12(sp)
         addi a2, sp, 12
         li a1, 1024
-        li a0, 1
+        sltiu a0, zero, 16
         jal ra, 228
         beqz a0, 8
         lw a0, 0(a0)
         lw ra, 0(sp)
         addi sp, sp, 16
-        ret
+        .option rvc
+        c.jr ra
     ",
     );
     let mut binding = Binding::new(Isa::Rv32, "0".into());
@@ -126,6 +130,13 @@ fn machines(entries: usize) -> (Vec<u8>, Vec<u8>, Binding, Limits, Limits) {
         map: xdp_binding(&elf).unwrap().1,
         ..limits.clone()
     };
+    let binding = returns::bind(
+        &binding,
+        &rv_limits,
+        &rv,
+        &[48],
+        "save ra at sp+0; key at sp+12; both arms restore the saved link",
+    );
     (elf, rv, binding, limits, rv_limits)
 }
 

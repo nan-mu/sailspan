@@ -242,12 +242,8 @@ impl<'ir, 'run> Execution<'ir, 'run> {
     }
     pub(super) fn compile(self) -> Result<XdpSources<'ir, 'run>, String> {
         let nodes = self.decode()?;
-        let program = LocalProgram::compile_parts(
-            &nodes.decode,
-            &nodes.sources,
-            &nodes.migrations,
-            &self.evaluator,
-        )?;
+        let program =
+            LocalProgram::compile_parts(&nodes.sources, &nodes.migrations, &self.evaluator)?;
         Ok(XdpSources {
             nodes,
             program,
@@ -370,10 +366,7 @@ impl Forest {
                         .map(|&role| (role.pc, role)),
                 ),
             steps
-                .filter(|s| {
-                    s.unresolved.is_some()
-                        || graph.decode.unresolved.contains_key(&s.instruction.pc)
-                })
+                .filter(|s| s.unresolved.is_some())
                 .map(|s| s.instruction.pc),
         );
         self

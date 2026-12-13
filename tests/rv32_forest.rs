@@ -105,7 +105,7 @@ fn program() -> Vec<u8> {
     unchanged:
         lbu a0, 0(t0)
         .option rvc
-        ret
+        c.jr ra
     ",
     )
 }
@@ -120,6 +120,7 @@ fn branch_prefixes_and_rejoining_reads() {
     };
     let pins = BTreeMap::from([("ctx_8".into(), 17)]);
     let machine = program();
+    let binding = returns::leaf(&binding, &limits, &machine, &[28]);
     let graph = graph_for(&machine, &binding, &limits);
     let result = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
     assert!(graph.decode.constructors == result.graph.decode.constructors);
@@ -130,15 +131,15 @@ fn branch_prefixes_and_rejoining_reads() {
     let one = eq(term(&inputs["packet_length"]), bits64(1, 64));
     assert_eq!(result.graph.entry, binding.code_base);
     assert_eq!(step(&forest.program, 0x801c).instruction.extra, 2);
-    assert_eq!(ends(&forest).len(), 3);
+    assert_eq!(ends(forest).len(), 3);
     assert!(forest.pending.is_empty());
     assert_eq!(result.trees.len(), 5);
     assert_eq!(result.faults.len(), 1);
-    let ctx = at(&forest, binding.code_base + 0, 0, "context_read");
-    let first = at(&forest, binding.code_base + 4, 0, "packet_read");
-    let write = at(&forest, binding.code_base + 20, 0, "packet_write");
-    let last = at(&forest, binding.code_base + 24, 0, "packet_read");
-    let finish = at(&forest, binding.code_base + 28, 0, "finish");
+    let ctx = at(forest, binding.code_base, 0, "context_read");
+    let first = at(forest, binding.code_base + 4, 0, "packet_read");
+    let write = at(forest, binding.code_base + 20, 0, "packet_write");
+    let last = at(forest, binding.code_base + 24, 0, "packet_read");
+    let finish = at(forest, binding.code_base + 28, 0, "finish");
     let fault = &forest.instances[result.faults[0]];
     assert_eq!(ctx.leaves.len(), 1);
     assert_eq!(first.leaves.len(), 1);
@@ -276,7 +277,9 @@ fn incomplete_arms_keep_their_inputs_and_prior_observations() {
         max_steps: 6,
         ..Limits::default()
     };
-    let inference = inference::infer(&program(), None, &binding, &limits, &pins).unwrap();
+    let machine = program();
+    let binding = returns::leaf(&binding, &limits, &machine, &[28]);
+    let inference = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
     let forest = inference.forest;
     assert_eq!(forest.pending.len(), 1);
     assert_eq!(ends(&forest).len(), 1);
@@ -314,11 +317,12 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
         sw ra, 12(sp)
         lw a2, 0(a0)
         li a1, 1024
-        li a0, 1
+        sltiu a0, zero, 16
         jal ra, 236
         lw ra, 12(sp)
         addi sp, sp, 16
-        ret
+        .option rvc
+        c.jr ra
     ",
     );
     let mut binding = Binding::new(Isa::Rv32, "0".into());
@@ -339,13 +343,20 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
         }),
         ..Limits::default()
     };
+    let binding = returns::bind(
+        &binding,
+        &limits,
+        &machine,
+        &[32],
+        "save ra at sp+12, dispatch reads the packet, restore ra at sp+12",
+    );
     let mut result = inference::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
     let forest = &result.forest;
-    let requests = at(&forest, binding.code_base + 20, 0, "helper_call");
-    let reads = at(&forest, binding.code_base + 20, 1, "packet_read");
-    let lookups = at(&forest, binding.code_base + 20, 2, "map_lookup");
+    let requests = at(forest, binding.code_base + 20, 0, "helper_call");
+    let reads = at(forest, binding.code_base + 20, 1, "packet_read");
+    let lookups = at(forest, binding.code_base + 20, 2, "map_lookup");
     assert_eq!(forest.pending.len(), 1);
-    assert_eq!(ends(&forest).len(), 2);
+    assert_eq!(ends(forest).len(), 2);
     assert_eq!(requests.leaves.len(), 1);
     assert_eq!(requests.leaves[0].cases.len(), 1);
     assert_eq!(reads.leaves.len(), 1);
@@ -431,7 +442,7 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
         );
     }
     assert!(hits.contains(&bits64(0, 8)) && hits.contains(&bits64(1, 8)));
-    let finish = at(&forest, binding.code_base + 32, 0, "finish");
+    let finish = at(forest, binding.code_base + 32, 0, "finish");
     assert_eq!(finish.leaves.len(), 1);
     assert_eq!(finish.leaves[0].cases.len(), 2);
     for &id in &finish.leaves[0].cases {
@@ -492,6 +503,13 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
         max_paths: 1,
         ..limits
     };
+    let binding = returns::bind(
+        &binding,
+        &limited,
+        &machine,
+        &[32],
+        "only packet is read by helper; save/restore ra at sp+12",
+    );
     let stopped = inference::infer(&machine, None, &binding, &limited, &BTreeMap::new())
         .unwrap()
         .forest;
@@ -530,14 +548,16 @@ fn loop_iterations_have_separate_cutoffs_and_writers() {
     let machine = assemble(
         "
         lw t0, 0(a0)
-        li t1, 2
+        li a3, 2
     repeat:
         lbu a0, 0(t0)
         addi a0, a0, 1
         sb a0, 0(t0)
-        addi t1, t1, -1
-        bnez t1, repeat
-        ret
+        .option rvc
+        c.addi a3, -1
+        c.bnez a3, repeat
+        .option rvc
+        c.jr ra
     ",
     );
     let binding = Binding::new(Isa::Rv32, "0".into());
@@ -546,6 +566,7 @@ fn loop_iterations_have_separate_cutoffs_and_writers() {
         ..Limits::default()
     };
     let pins = BTreeMap::from([("packet_length".into(), 1)]);
+    let binding = returns::leaf(&binding, &limits, &machine, &[24]);
     let forest = inference::infer(&machine, None, &binding, &limits, &pins)
         .unwrap()
         .forest;
@@ -594,7 +615,9 @@ fn exhausted_fork_keeps_both_actual_directions() {
         ..Limits::default()
     };
     let pins = BTreeMap::from([("packet_length".into(), 1)]);
-    let forest = inference::infer(&program(), None, &binding, &limits, &pins)
+    let machine = program();
+    let binding = returns::leaf(&binding, &limits, &machine, &[28]);
+    let forest = inference::infer(&machine, None, &binding, &limits, &pins)
         .unwrap()
         .forest;
     assert_eq!(forest.pending.len(), 2);
@@ -628,7 +651,8 @@ fn equal_target_pcs_do_not_erase_the_taken_direction() {
         "
         beqz a1, join
     join:
-        ret
+        .option rvc
+        c.jr ra
     ",
     );
     let mut binding = Binding::new(Isa::Rv32, "0".into());
@@ -638,6 +662,7 @@ fn equal_target_pcs_do_not_erase_the_taken_direction() {
         parameters: BTreeMap::from([("flag".into(), 8)]),
         ..Limits::default()
     };
+    let binding = returns::leaf(&binding, &limits, &machine, &[4]);
     let inference::Inference { graph, forest, .. } =
         inference::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
     let arms = graph.predecessors[&4]
@@ -675,7 +700,7 @@ fn stack_keys_are_private_and_each_map_load_occurs_once() {
         sw a1, 12(sp)
         addi a2, sp, 12
         li a1, 1024
-        li a0, 1
+        sltiu a0, zero, 16
         jal ra, 232
         lbu a1, 0(a0)
         addi a1, a1, 1
@@ -683,7 +708,8 @@ fn stack_keys_are_private_and_each_map_load_occurs_once() {
         lbu a0, 0(a0)
         lw ra, 0(sp)
         addi sp, sp, 16
-        ret
+        .option rvc
+        c.jr ra
     ",
     );
     let mut binding = Binding::new(Isa::Rv32, "0".into());
@@ -711,6 +737,13 @@ fn stack_keys_are_private_and_each_map_load_occurs_once() {
         ("map_present_0".into(), 1),
         ("map_key_0".into(), 37),
     ]);
+    let binding = returns::bind(
+        &binding,
+        &limits,
+        &machine,
+        &[52],
+        "save ra at sp+0, key at sp+12 or a separate object, restore ra at sp+0",
+    );
     let forest = inference::infer(&machine, None, &binding, &limits, &pins)
         .unwrap()
         .forest;
@@ -786,12 +819,13 @@ fn symbolic_alias_guard_explains_the_selected_byte() {
         lw t0, 0(a0)
         lbu t1, 0(t0)
         andi t1, t1, 1
-        add t1, t0, t1
-        li t2, 7
-        sb t2, 0(t1)
-        lbu t3, 0(t1)
+        add a2, t0, t1
+        li a3, 7
+        sb a3, 0(a2)
+        lbu t3, 0(a2)
         lbu a0, 0(t0)
-        ret
+        .option rvc
+        c.jr ra
     ",
     );
     let binding = Binding::new(Isa::Rv32, "0".into());
@@ -800,6 +834,7 @@ fn symbolic_alias_guard_explains_the_selected_byte() {
         ..Limits::default()
     };
     let pins = BTreeMap::from([("packet_length".into(), 2)]);
+    let binding = returns::leaf(&binding, &limits, &machine, &[32]);
     let forest = inference::infer(&machine, None, &binding, &limits, &pins)
         .unwrap()
         .forest;
@@ -855,7 +890,8 @@ fn branch_private_declarations_are_distinct_and_input_bindings_are_shared() {
             beqz a1, join
         join:
             addi a0, a1, 1
-            ret
+            .option rvc
+            c.jr ra
         ",
     );
     let mut binding = Binding::new(Isa::Rv32, "0".into());
@@ -866,6 +902,7 @@ fn branch_private_declarations_are_distinct_and_input_bindings_are_shared() {
         ..Limits::default()
     };
     let pins = BTreeMap::from([("ctx_8".into(), 17)]);
+    let binding = returns::leaf(&binding, &limits, &machine, &[8]);
     let forest = inference::infer(&machine, None, &binding, &limits, &pins)
         .unwrap()
         .forest;
@@ -929,17 +966,18 @@ fn one_lookup_site_keeps_its_slot_across_public_and_private_keys() {
         sw ra, 0(sp)
         sw zero, 12(sp)
         lw t0, 0(a0)
-        addi t1, sp, 12
-        xor t1, t1, t0
+        addi a3, sp, 12
+        xor a3, a3, t0
         neg a2, a1
-        and a2, a2, t1
+        and a2, a2, a3
         xor a2, a2, t0
         li a1, 1024
-        li a0, 1
+        sltiu a0, zero, 16
         jal ra, 212
         lw ra, 0(sp)
         addi sp, sp, 16
-        ret
+        .option rvc
+        c.jr ra
     ",
     );
     let mut binding = Binding::new(Isa::Rv32, "0".into());
@@ -963,6 +1001,13 @@ fn one_lookup_site_keeps_its_slot_across_public_and_private_keys() {
         ..Limits::default()
     };
     let pins = BTreeMap::from([("packet_length".into(), 4), ("map_present_0".into(), 0)]);
+    let binding = returns::bind(
+        &binding,
+        &limits,
+        &machine,
+        &[56],
+        "save ra at sp+0, key at sp+12 or a separate object, restore ra at sp+0",
+    );
     let result = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
     let forest = &result.forest;
     assert!(
@@ -970,9 +1015,9 @@ fn one_lookup_site_keeps_its_slot_across_public_and_private_keys() {
         "{:?}",
         forest.pending.iter().map(|p| &p.detail).collect::<Vec<_>>()
     );
-    let requests = at(&forest, binding.code_base + 44, 0, "helper_call");
-    let reads = at(&forest, binding.code_base + 44, 1, "packet_read");
-    let lookups = at(&forest, binding.code_base + 44, 2, "map_lookup");
+    let requests = at(forest, binding.code_base + 44, 0, "helper_call");
+    let reads = at(forest, binding.code_base + 44, 1, "packet_read");
+    let lookups = at(forest, binding.code_base + 44, 2, "map_lookup");
     assert_eq!(requests.leaves.len(), 1);
     let [call] = requests.leaves[0].cases[..] else {
         panic!("one shared call")
@@ -986,7 +1031,7 @@ fn one_lookup_site_keeps_its_slot_across_public_and_private_keys() {
     assert_eq!(forest.helper_key_projections(call).unwrap().len(), 2);
     assert_eq!(reads.leaves.len(), 1);
     assert!(
-        at(&forest, binding.code_base + 44, 1, "map_lookup")
+        at(forest, binding.code_base + 44, 1, "map_lookup")
             .leaves
             .is_empty()
     );
@@ -1019,10 +1064,11 @@ fn a_target_inside_another_encoding_has_its_own_source_and_guard() {
     // The two paths share the return, with disjoint input predicates.
     let machine = assemble(
         "
-        li s2,0
+        andi s2,sp,0
         beq a1,zero,6
         addi a0,s2,1104
-        ret
+        .option rvc
+        c.jr ra
     ",
     );
     let mut binding = Binding::new(Isa::Rv32, "0".into());
@@ -1033,6 +1079,7 @@ fn a_target_inside_another_encoding_has_its_own_source_and_guard() {
         parameters: BTreeMap::from([("choice".into(), 8)]),
         ..Limits::default()
     };
+    let binding = returns::leaf(&binding, &limits, &machine, &[12]);
     let graph = graph_for(&machine, &binding, &limits);
     for (pc, bytes, arm) in [(0x8008, 4, Arm::Fallthrough), (0x800a, 2, Arm::Taken)] {
         assert_eq!(graph.sources[&pc].ir[0].extra, bytes);
@@ -1109,14 +1156,12 @@ fn compressed_back_edge_and_jump_chain_have_no_empty_source() {
     ",
     );
     let binding = Binding::new(Isa::Rv32, "0".into());
-    let graph = graph_for(
-        &code,
-        &binding,
-        &Limits {
-            packet_capacity: 0,
-            ..Limits::default()
-        },
-    );
+    let limits = Limits {
+        packet_capacity: 0,
+        ..Limits::default()
+    };
+    let binding = returns::leaf(&binding, &limits, &code, &[12]);
+    let graph = graph_for(&code, &binding, &limits);
     for (pc, to, arm) in [
         (0, 6, Arm::Jump),
         (2, 6, Arm::Taken),
@@ -1149,176 +1194,4 @@ fn compressed_back_edge_and_jump_chain_have_no_empty_source() {
             .iter()
             .any(|site| site.kind == "finish")
     );
-}
-
-#[test]
-fn an_open_indirect_target_keeps_the_live_input_and_earlier_read() {
-    let code = assemble(
-        "
-        lw t0,0(a0)
-        jalr zero,a1,0
-        ret
-    ",
-    );
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
-    binding.parameter_registers.insert("target".into(), 11);
-    let limits = Limits {
-        packet_capacity: 1,
-        parameters: BTreeMap::from([("target".into(), 8)]),
-        max_steps: 4,
-        max_paths: 2,
-        ..Limits::default()
-    };
-    let inference::Inference {
-        graph: g,
-        forest: f,
-        ..
-    } = inference::infer(&code, None, &binding, &limits, &BTreeMap::new()).unwrap();
-    assert!(
-        g.sources[&4]
-            .exits
-            .iter()
-            .any(|e| e.arm == Arm::Unresolved && e.target.is_none())
-    );
-    assert_eq!(g.tasks[&0].candidates, [0]);
-    let reads = at(&f, binding.code_base + 0, 0, "context_read");
-    assert_eq!(reads.leaves.len(), 1);
-    assert!(!f.pending.is_empty());
-    assert!(ends(&f).is_empty());
-    // Check the disjoint union. Sail can fork while checking the jump,
-    // so no individual unresolved prefix has to retain every assignment.
-    let mut coverage = [0usize; 256];
-
-    for stop in &f.pending {
-        let g = &stop.condition.global;
-        assert_eq!(stop.location, 4);
-        let target = term(&g.inputs()["arg_target"]);
-        let ctx = smt::Context::new(smt::Config::new());
-        let mut solver = load(&ctx, g);
-        assert_eq!(solver.check_sat(SourceLoc::unknown()), SmtResult::Sat);
-        for (n, count) in coverage.iter_mut().enumerate() {
-            match solver.check_sat_with(
-                &eq(target.clone(), bits64(n as u64, 8)),
-                SourceLoc::unknown(),
-            ) {
-                SmtResult::Sat => *count += 1,
-                SmtResult::Unsat => (),
-                SmtResult::Unknown => panic!("undecided residual for {n}"),
-            }
-        }
-    }
-    assert_eq!(coverage, [1; 256]);
-    assert_eq!(reads.pending, (0..f.pending.len()).collect::<Vec<_>>());
-}
-
-#[test]
-fn symbolic_dispatch_partitions_concrete_targets_and_the_exact_remainder() {
-    let mut binding = Binding::new(Isa::Rv32, "0".into());
-    binding.parameter_registers.insert("route".into(), 11);
-    for (mask, budget, complete, unresolved) in
-        [(8, 2, 2, 0), (8, 1, 0, 1), (24, 3, 2, 1), (24, 2, 1, 1)]
-    {
-        let machine = assemble(&format!(
-            "
-            andi a1,a1,{mask}
-            addi a1,a1,16
-            jalr zero,a1,0
-            nop
-            li a0,1
-            ret
-            li a0,2
-            ret
-        "
-        ));
-        let limits = Limits {
-            packet_capacity: 0,
-            parameters: BTreeMap::from([("route".into(), 8)]),
-            max_paths: budget,
-            ..Limits::default()
-        };
-        let result = inference::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
-        let f = &result.forest;
-        let stops = f.pending.iter().map(|p| &p.detail).collect::<Vec<_>>();
-        assert_eq!(
-            (ends(f).len(), f.pending.len()),
-            (complete, unresolved),
-            "{mask} {budget}: {stops:?}"
-        );
-        let mut claimed = BTreeSet::new();
-        for id in ends(f) {
-            let event = f.instances[id].observations.last().unwrap();
-            let choice = term(&event.relation.global.inputs()["arg_route"]);
-            let addend = Exp::Bvand(choice.into(), bits64(mask, 8).into());
-            let start = event.event.file_offset - 4;
-            assert!(matches!(start, 16 | 24) && claimed.insert(start));
-            prove(&event.relation.global, eq(addend, bits64(start - 16, 8)));
-            prove(
-                &event.relation.global,
-                eq(
-                    term(&event.event.fields["action"]),
-                    bits64(if start == 16 { 1 } else { 2 }, 64),
-                ),
-            );
-            let history = f.migration_history(event.reference).unwrap();
-
-            let transfer = history.iter().find(|m| m.edge.source == 8).unwrap();
-            assert_eq!(transfer.edge.arm, Arm::Jump);
-            assert_eq!(transfer.edge.target, Some(start));
-            let dispatch = ancestry(f, id).into_iter().find(|n| n.source == 8).unwrap();
-            let frame = &dispatch.input.global;
-            prove(
-                frame,
-                eq(
-                    term(&frame.state["x11"]),
-                    Exp::Bvadd(
-                        bits64(16, 32).into(),
-                        Exp::ZeroExtend(
-                            24,
-                            Exp::Bvand(
-                                term(&frame.inputs()["arg_route"]).into(),
-                                bits64(mask, 8).into(),
-                            )
-                            .into(),
-                        )
-                        .into(),
-                    ),
-                ),
-            );
-        }
-        // Independent finite check of *both* inclusion directions. No
-        // preferred model or solver choice determines the expected answer.
-        let mut covered = [0usize; 256];
-
-        for (id, (scope, finish)) in ends(f)
-            .into_iter()
-            .map(|id| {
-                let n = &f.instances[id];
-                (&n.output.global, Some(n.observations.last().unwrap().pc))
-            })
-            .chain(f.pending.iter().map(|p| (&p.condition.global, None)))
-            .enumerate()
-        {
-            let ctx = smt::Context::new(smt::Config::new());
-            let mut solver = load(&ctx, scope);
-            let x = term(&scope.inputs()["arg_route"]);
-            for (v, count) in covered.iter_mut().enumerate() {
-                let start = 16 + ((v as u64) & mask);
-                let expected =
-                    finish.map_or_else(|| !claimed.contains(&start), |pc| pc == start + 4);
-                let actual = solver
-                    .check_sat_with(&eq(x.clone(), bits64(v as u64, 8)), SourceLoc::unknown());
-                assert_eq!(
-                    actual,
-                    if expected {
-                        SmtResult::Sat
-                    } else {
-                        SmtResult::Unsat
-                    },
-                    "{mask} {budget} input {v} at {id}"
-                );
-                *count += usize::from(expected);
-            }
-        }
-        assert_eq!(covered, [1; 256]);
-    }
 }

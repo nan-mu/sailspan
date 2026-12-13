@@ -8,6 +8,7 @@ use crate::program;
 #[cfg(test)]
 mod tests;
 
+#[derive(serde::Serialize)]
 pub(crate) struct Instruction {
     pub word: u64,
     pub extra: u64,
@@ -16,7 +17,10 @@ pub(crate) struct Instruction {
     pub read_only_offset: Option<u64>,
 }
 
+#[derive(serde::Serialize)]
 pub(crate) struct Image {
+    #[serde(skip)]
+    pub(super) outer_exits: BTreeMap<u64, String>,
     pub entry: u64,
     pub instructions: BTreeMap<u64, Instruction>,
     pub rodata: Option<(u64, Vec<u8>)>,
@@ -323,6 +327,7 @@ impl Image {
             instructions,
             rodata: read_only.map(|(_, base, data)| (base, data)),
             jit_frame: false,
+            outer_exits: Default::default(),
             zero_helper_calls: BTreeSet::new(),
         })
     }
@@ -346,10 +351,7 @@ impl Image {
             .code_base
             .checked_add(machine.len() as u64)
             .ok_or("RV32 image end overflows")?;
-        if !machine.len().is_multiple_of(2)
-            || !binding.code_base.is_multiple_of(2)
-            || end > 0xfffffffe
-        {
+        if !binding.code_base.is_multiple_of(2) || end > 0xfffffffe {
             return Err(
                 "RV32 image must be halfword aligned and fit below the return sentinel".into(),
             );
@@ -407,6 +409,18 @@ impl Image {
             .flat_map(|range| {
                 range.clone().step_by(2).map(move |offset| {
                     let file_offset = offset as u64;
+                    if offset + 2 > range.end {
+                        return (
+                            binding.code_base + file_offset,
+                            Instruction {
+                                word: u64::from(machine[offset]),
+                                extra: 1,
+                                file_offset,
+                                unresolved: Some("truncated RV32 instruction halfword".into()),
+                                read_only_offset: None,
+                            },
+                        );
+                    }
                     let low = u16::from_le_bytes(machine[offset..offset + 2].try_into().unwrap());
                     let (word, unresolved) = if low & 3 != 3 {
                         (u64::from(low), None)
@@ -440,6 +454,7 @@ impl Image {
             entry: binding.code_base + entry,
             instructions,
             rodata,
+            outer_exits: Default::default(),
             jit_frame: parsed.as_ref().is_some_and(|bound| bound.jit_frame),
             zero_helper_calls,
         })

@@ -66,14 +66,14 @@ pub struct Decode {
     #[serde(skip)]
     pub constructors: BTreeMap<Address, Value>,
     pub roles: BTreeMap<Address, Vec<ObservationKey>>,
-    pub unresolved: BTreeMap<Address, String>,
+    /// Trusted external premises, keyed by offset relative to the code base.
+    pub outer_exits: BTreeMap<Address, String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct SourceGraph {
     pub decode: Decode,
-    // A dynamic transfer may select the interior of a straight segment.
-    // No instruction, template or original source is duplicated.
+    // Each instruction in a straight-line program has one static owner.
     pub(super) owners: BTreeMap<Address, (Address, usize)>,
     pub entry: Address,
     pub interface: &'static SailInterface,

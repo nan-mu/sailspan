@@ -2,6 +2,9 @@
 //! The common input is a symbolic packet of length 0..=2.
 #[path = "common/assembly.rs"]
 mod assembly;
+#[path = "common/returns.rs"]
+mod returns;
+use sailspan::whole_model;
 
 use assembly::{assemble, xdp};
 use isla_lib::{
@@ -32,7 +35,7 @@ fn run(bytes: &[u8], binding: &Binding, limits: &Limits) -> Inference {
         src.compile_all();
         assert!(src.nodes().decode.constructors == graph.decode.constructors);
         assert_eq!(src.nodes().decode.roles, graph.decode.roles);
-        assert_eq!(src.nodes().decode.unresolved, graph.decode.unresolved);
+        assert_eq!(src.nodes().decode.outer_exits, graph.decode.outer_exits);
         let plan = src.build_graph();
         assert_eq!(plan.graph().predecessors, graph.predecessors);
         plan.infer()
@@ -122,7 +125,7 @@ fn both_bindings_share_the_static_forward_and_read_only_interfaces() {
     );
     let (left, _) = xdp_binding(&ebpf).unwrap();
     let rv = assemble(
-        "lw a1,4(a0)\nlw a2,0(a0)\nli a0,1\nbeq a1,a2,done\n.option rvc\nli a0,2\ndone:\nret",
+        ".option rvc\nlw a1,4(a0)\nlw a2,0(a0)\nli a0,1\nbeq a1,a2,done\n.option rvc\nli a0,2\ndone:\nret",
     );
     let mut right = Binding::new(Isa::Rv32, "0".into());
     right.code_base = 0x8000;
@@ -132,6 +135,7 @@ fn both_bindings_share_the_static_forward_and_read_only_interfaces() {
             max_steps,
             ..Default::default()
         };
+        let right = returns::leaf(&right, &limits, &rv, &[rv.len() as u64 - 2]);
         let [a, b] =
             [(&ebpf, &left), (&rv, &right)].map(|(bytes, binding)| run(bytes, binding, &limits));
         let c = InputContract::from_limits(&limits);

@@ -41,12 +41,12 @@ reported. A rejected read cannot supply a key.
 - The RV32IMC loader checks the executable span and aligned entry. It
   calls the upstream Sail decoders at each available halfword start, including
   valid overlaps. Both ISAs use the same partition, predecessor and base task
-  algorithms. Direct transfers carry their distinct arms. A register jump
-  has an open edge and may have a possible dispatcher return. Reverse closure
-  describes explicit links only. Use the native step to resolve actual
-  targets and effects. Symbolic transfers split on feasible addresses from
-  the fetch directory. Unsupported operations, unproved targets and uncovered
-  regions retain their pending prefixes.
+  algorithms. Direct transfers carry their distinct arms. Each indirect
+  transfer fails structural validation. Only an externally justified outer
+  exit with a matching native return form counts as an exit. An invalid
+  instruction table stops delivery before local relations are generated.
+  A direct destination can still fall outside the image, in which case
+  reaching that edge leaves a pending prefix.
 - The common verifier expects the exact observation catalog, scoped Isla
   definitions at each cutoff, predecessor histories, entry and stops. A
   producer can be tested independently of matching. Faults and unsupported

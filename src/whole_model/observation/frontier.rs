@@ -1,7 +1,9 @@
 //! Structural suffixes rooted at unresolved *instruction* positions. This
 //! never creates events or asserts feasibility of a static alternative.
 use super::{ObservationKey, ObservationTree, Reference};
-use crate::whole_model::control::{Address, Arm, Edge};
+#[cfg(test)]
+use crate::whole_model::control::Arm;
+use crate::whole_model::control::{Address, Edge};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default, Debug)]
@@ -70,11 +72,7 @@ impl Targets {
                 }
                 match steps.get(&pc) {
                     Some(Next::Within(next)) => work.push(Some(*next)),
-                    Some(Next::Boundary(exits)) => work.extend(
-                        exits
-                            .iter()
-                            .map(|e| e.target.filter(|_| e.arm != Arm::Unresolved)),
-                    ),
+                    Some(Next::Boundary(exits)) => work.extend(exits.iter().map(|e| e.target)),
                     None => break false,
                 }
             };
@@ -153,11 +151,7 @@ mod tests {
                     .filter(|i| arms & (1 << i) != 0)
                     .map(|dest| Edge {
                         source: start as u64,
-                        arm: if dest == 3 {
-                            Arm::Unresolved
-                        } else {
-                            Arm::Jump
-                        },
+                        arm: Arm::Jump,
                         target: (dest != 3).then_some(dest),
                     })
                     .collect();

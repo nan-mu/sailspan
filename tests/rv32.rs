@@ -33,6 +33,7 @@ fn mixed_width_instructions_and_native_gpr_events() {
         c.jr ra
     ",
     );
+    let binding = returns::leaf(&binding, &limits, &mixed, &[12]);
     let result = inference::infer(&mixed, None, &binding, &limits, &BTreeMap::new()).unwrap();
     let forest = &result.forest;
 
@@ -142,6 +143,7 @@ fn failed_read_has_no_committed_data_or_write() {
         ..Limits::default()
     };
 
+    let binding = returns::leaf(&binding, &limits, &code, &[16]);
     let forest = inference::infer(&code, None, &binding, &limits, &BTreeMap::new())
         .unwrap()
         .forest;
@@ -229,7 +231,8 @@ fn overlapping_fetch_and_unfinished_histories() {
     let pins = BTreeMap::new();
     // Jump into the upper halfword of the jump itself.
     let jump = assemble("jal zero, 2\n.option rvc\nret");
-    let forest = inference::infer(&jump, None, &binding, &limits, &pins)
+    let linked = returns::leaf(&binding, &limits, &jump, &[4]);
+    let forest = inference::infer(&jump, None, &linked, &limits, &pins)
         .unwrap()
         .forest;
     let [end] = ends(&forest)[..] else {
@@ -238,11 +241,14 @@ fn overlapping_fetch_and_unfinished_histories() {
     assert_eq!(retired_pcs(&forest, end), [0x8000, 0x8002, 0x8004]);
     let mut truncated = assemble(".option rvc\nc.nop\n.option norvc\nnop");
     truncated.truncate(4);
-    // c.unimp stops in Sail before ordinary retirement. The precise
-    // diagnostic depends on the pinned model's treatment of illegal code.
+    for (code, reason) in [
+        (truncated, "truncated"),
+        (assemble(".option rvc\nc.unimp"), "C_ILLEGAL"),
+    ] {
+        let result = inference::infer(&code, None, &binding, &limits, &pins);
+        assert!(matches!(result, Err(ref diagnostic) if diagnostic.contains(reason)));
+    }
     for (code, max_steps, offset, prior, cause) in [
-        (truncated, 8, 2, vec![0x8000], "truncated"),
-        (assemble(".option rvc\nc.unimp"), 8, 0, vec![], "Sail"),
         (
             assemble(".option rvc\nc.j 0"),
             3,
@@ -257,9 +263,20 @@ fn overlapping_fetch_and_unfinished_histories() {
             vec![0x8000],
             "outside",
         ),
-        (assemble("ret"), 0, 0, vec![], "step budget"),
+        (
+            assemble(".option rvc\nc.jr ra"),
+            0,
+            0,
+            vec![],
+            "step budget",
+        ),
     ] {
         limits.max_steps = max_steps;
+        let binding = if max_steps == 0 {
+            returns::leaf(&binding, &limits, &code, &[0])
+        } else {
+            binding.clone()
+        };
 
         let forest = inference::infer(&code, None, &binding, &limits, &pins)
             .unwrap()
@@ -316,15 +333,17 @@ fn a_loop_rebinds_each_visit_and_preserves_an_untouched_input() {
         "
         .option norvc
         li t0, 3
-        li a0, 0
+        andi a0, sp, 0
     loop:
         addi a0, a0, 1
         bltu a0, t0, loop
         add a0, a0, a1
-        ret
+        .option rvc
+        c.jr ra
     ",
     );
 
+    let binding = returns::leaf(&binding, &limits, &machine, &[20]);
     let program = inference::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
     let f = &program.forest;
     assert!(f.pending.is_empty());
@@ -375,7 +394,7 @@ fn a_loop_rebinds_each_visit_and_preserves_an_untouched_input() {
 }
 
 #[test]
-fn an_indirect_arrival_uses_the_full_formal_partition_despite_one_live_direction() {
+fn a_direct_arrival_uses_the_full_formal_partition_despite_one_live_direction() {
     use sailspan::whole_model::local_relation::check_partition;
     let mut binding = Binding::new(Isa::Rv32, "0".into());
     binding.code_base = 0x8000;
@@ -386,18 +405,23 @@ fn an_indirect_arrival_uses_the_full_formal_partition_despite_one_live_direction
     let code = assemble(
         "
         .option norvc
-        auipc t1, 0
-        li t0, 0
-        jalr zero, t1, 16
-        addi t2, t2, 1
+        addi t1, a0, 2
+        andi t0, sp, 0
+        jal zero, 8
+        li t2, 6
         beq t0, zero, take
-        li a0, 1
-        ret
+        sltiu a0, zero, 16
+        .option rvc
+        c.jr ra
+        c.nop
     take:
+        .option norvc
         li a0, 2
-        ret
+        .option rvc
+        c.jr ra
     ",
     );
+    let binding = returns::leaf(&binding, &limits, &code, &[24, 32]);
     let (nodes, plan) = inference::with_sources(&code, None, &binding, &limits, None, |mut s| {
         s.compile_all();
         Ok(s.into_parts())
@@ -406,7 +430,7 @@ fn an_indirect_arrival_uses_the_full_formal_partition_despite_one_live_direction
     let program = inference::infer(&code, None, &binding, &limits, &BTreeMap::new()).unwrap();
     let forest = &program.forest;
     assert!(forest.pending.is_empty());
-    let [end] = ends(&forest)[..] else {
+    let [end] = ends(forest)[..] else {
         panic!("incorrect guard on arrived state")
     };
     assert_eq!(
@@ -445,12 +469,13 @@ fn an_indirect_arrival_uses_the_full_formal_partition_despite_one_live_direction
 fn an_unattempted_instruction_still_has_its_static_observation_obligation() {
     let mut binding = Binding::new(Isa::Rv32, "0".into());
     binding.code_base = 0x8000;
-    let code = assemble(".option norvc\nli a0,2\naddi a0,a0,1\nret");
+    let code = assemble(".option norvc\nli a0,2\naddi a0,a0,1\n.option rvc\nc.jr ra");
     let limits = Limits {
         packet_capacity: 1,
         max_steps: 1,
         ..Limits::default()
     };
+    let binding = returns::leaf(&binding, &limits, &code, &[8]);
     let result = inference::infer(&code, None, &binding, &limits, &BTreeMap::new()).unwrap();
     assert_eq!(result.forest.pending.len(), 1);
     assert!(ends(&result.forest).is_empty());

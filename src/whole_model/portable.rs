@@ -421,6 +421,7 @@ pub(super) fn ebpf_image(
         instructions,
         rodata: None,
         jit_frame: false,
+        outer_exits: Default::default(),
         zero_helper_calls: BTreeSet::new(),
     })
 }

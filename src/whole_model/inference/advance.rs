@@ -263,31 +263,6 @@ impl<'ir> WorkItem<'ir> {
             .ok_or_else(|| format!("missing source at {pc:#x}"))?;
         let source = &graph.sources[&owner];
         let task = &graph.tasks[&owner];
-        // Only an actual open transfer can leave the explicit predecessor
-        // closure. An unrelated indirect jump does not relax this test.
-        let known = |from| task.ancestors.contains(&from);
-        let follows = |start| {
-            let mut at = migrations.as_deref();
-            while let Some(m) = at {
-                if m.edge.arm == Arm::Jump
-                    && m.factor.is_none()
-                    && graph
-                        .sources
-                        .get(&m.edge.source)
-                        .is_some_and(|s| s.exits.iter().any(|e| e.arm == Arm::Unresolved))
-                {
-                    return m
-                        .edge
-                        .target
-                        .is_some_and(|to| known(graph.owners.get(&to).map_or(to, |p| p.0)));
-                }
-                if m.edge.source == start {
-                    break;
-                }
-                at = m.previous.as_deref();
-            }
-            false
-        };
         let prior = incoming
             .as_ref()
             .map(|inlet| forest.instances[inlet.predecessor].source);
@@ -300,7 +275,7 @@ impl<'ir> WorkItem<'ir> {
         .flatten()
         {
             let from = graph.owners.get(&from).map_or(from, |p| p.0);
-            if !known(from) && !follows(from) {
+            if !task.ancestors.contains(&from) {
                 return Err(format!(
                     "arrival history disagrees with the base task at {pc:#x} from {from:#x}"
                 ));
@@ -471,18 +446,7 @@ impl<'ir> WorkItem<'ir> {
                 .exits
                 .iter()
                 .copied()
-                .find(|edge| edge.target == target && target.is_some())
-                .or_else(|| {
-                    program
-                        .exits
-                        .iter()
-                        .any(|e| e.arm == Arm::Unresolved)
-                        .then_some(Edge {
-                            source: owner,
-                            target,
-                            arm: Arm::Jump,
-                        })
-                });
+                .find(|edge| edge.target == target && target.is_some());
             let Some(target) = edge.and_then(|edge| edge.target).filter(|target| {
                 graph.owners.contains_key(target) || graph.migrations.contains_key(target)
             }) else {
@@ -500,22 +464,21 @@ impl<'ir> WorkItem<'ir> {
             let edge = edge.ok_or("sequential transfer lacks an edge")?;
             let connector_input = InputRelation::bind(Arc::clone(&relation.global));
             let connector_output = Arc::new(OutputRelation::identity(&connector_input));
-            let (history, migrations) =
-                if graph.owners.contains_key(&target) || edge.arm == Arm::Jump {
-                    (
-                        queue.words.extend(history, edge),
-                        Some(Arc::new(MigrationStep {
-                            previous: migrations.clone(),
-                            edge,
-                            relation: None,
-                            factor: None,
-                            input: Arc::clone(&connector_input),
-                            output: Arc::clone(&connector_output),
-                        })),
-                    )
-                } else {
-                    (history, migrations.clone())
-                };
+            let (history, migrations) = if graph.owners.contains_key(&target) {
+                (
+                    queue.words.extend(history, edge),
+                    Some(Arc::new(MigrationStep {
+                        previous: migrations.clone(),
+                        edge,
+                        relation: None,
+                        factor: None,
+                        input: Arc::clone(&connector_input),
+                        output: Arc::clone(&connector_output),
+                    })),
+                )
+            } else {
+                (history, migrations.clone())
+            };
             queue.schedule(
                 WorkItem {
                     pc: target,

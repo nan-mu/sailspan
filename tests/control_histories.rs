@@ -2,7 +2,10 @@
 //! index from a forest. All programs are assembled locally for the test.
 #[path = "common/assembly.rs"]
 mod assembly;
+#[path = "common/returns.rs"]
+mod returns;
 use assembly::{assemble, xdp};
+use sailspan::whole_model;
 use sailspan::whole_model::{
     Binding, Isa, Limits,
     inference::{self, Arm},
@@ -18,7 +21,8 @@ fn same_pc() -> (inference::Inference, InputContract) {
         parameters: BTreeMap::from([("flag".into(), 8)]),
         ..Limits::default()
     };
-    let code = assemble("beqz a1, join\njoin:\nli a0, 2\nret");
+    let code = assemble("beqz a1, join\njoin:\nli a0, 2\n.option rvc\nc.jr ra");
+    let binding = returns::leaf(&binding, &limits, &code, &[8]);
     let inference = inference::infer(&code, None, &binding, &limits, &BTreeMap::new()).unwrap();
     (inference, InputContract::from_limits(&limits))
 }

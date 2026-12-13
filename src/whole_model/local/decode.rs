@@ -20,107 +20,137 @@ impl SourceNodes {
         let mut decode = Decode::default();
         let mut positions = BTreeMap::new();
         let mut candidates = BTreeMap::new();
+        let mut errors = Vec::new();
         for (&pc, insn) in &image.instructions {
-            if let Some(reason) = &insn.unresolved {
-                decode.unresolved.insert(pc, reason.clone());
-                positions.insert(pc, (Flow::Unsupported, None));
-                continue;
-            }
-            let mut outcomes = collect_model(
-                shared,
-                frame,
-                &task,
-                checkpoint.clone(),
-                "xdp_decode",
-                &[
-                    bv(pc, 64),
-                    bv(insn.word, 64),
-                    bv(insn.extra, 64),
-                    Value::Bool(image.zero_helper_calls.contains(&pc)),
-                ],
-                |reply, _| reply.map(|(v, _)| v),
-            )?;
-            if outcomes.len() != 1 {
-                return Err(format!("nonunique structural decode at {pc:#x}"));
-            }
-            let reply = outcomes.pop().unwrap();
-            let data = match &reply {
-                Ok(Value::Ctor(_, body)) if matches!(**body, Value::Unit) => None,
-                Ok(Value::Ctor(_, body)) => Some(body),
-                Err(_) => None,
-                _ => return Err(format!("unexpected decoder result at {pc:#x}")),
-            };
-            let Some(Value::Struct(fields)) = data.map(|v| v.as_ref()) else {
-                let detail = reply
-                    .err()
-                    .unwrap_or_else(|| "no complete instruction constructor".into());
-                decode.unresolved.insert(pc, detail);
-                positions.insert(pc, (Flow::Unsupported, None));
-                continue;
-            };
-            let get = |k: &str| {
-                fields
-                    .get(&name(shared, k)?)
-                    .ok_or_else(|| format!("missing {k} from xdp_decode at {pc:#x}"))
-            };
-            let scalar =
-                |k: &str| as_u64(get(k)?).ok_or_else(|| format!("nonconstant {k} at {pc:#x}"));
-            decode.constructors.insert(pc, get("decoded")?.clone());
-            let fall = scalar("sequential")?;
-            let target = scalar("destination")?;
-            let role = scalar("role")?;
-            let flow = match scalar("flow")? {
-                0 => Flow::Sequential,
-                1 => Flow::Compare(Some(target)),
-                2 => Flow::Jump(Some(target)),
-                3 => Flow::Indirect {
-                    resume: (role == 3).then_some(fall),
-                },
-                4 => Flow::Exit,
-                5 => {
-                    decode.unresolved.insert(
-                        pc,
-                        "Sail decoded an illegal or unclassified operation".into(),
-                    );
-                    Flow::Unsupported
+            let offset = insn.file_offset;
+            let binding = image.outer_exits.get(&offset);
+            let inspect = || -> Result<_, String> {
+                if let Some(reason) = &insn.unresolved {
+                    return Err(reason.clone());
                 }
-                _ => return Err(format!("unknown Sail flow at {pc:#x}")),
-            };
-            positions.insert(pc, (flow, Some(fall)));
-            if role == 0 {
-                continue;
-            }
-            let base = scalar("base_reg")?;
-            let access = if base == 0xff {
-                None
-            } else {
-                let direction = match role {
-                    1 => Direction::Read,
-                    2 => Direction::Write,
-                    3 => Direction::LookupKey,
-                    _ => return Err(format!("unexpected address operand at {pc:#x}")),
+                let mut outcomes = collect_model(
+                    shared,
+                    frame,
+                    &task,
+                    checkpoint.clone(),
+                    "xdp_decode",
+                    &[
+                        bv(pc, 64),
+                        bv(insn.word, 64),
+                        bv(insn.extra, 64),
+                        Value::Bool(image.zero_helper_calls.contains(&pc)),
+                    ],
+                    |reply, _| reply.map(|(v, _)| v),
+                )?;
+                if outcomes.len() != 1 {
+                    return Err(format!("nonunique structural decode at {pc:#x}"));
+                }
+                let reply = outcomes.pop().unwrap()?;
+                let Value::Ctor(_, body) = &reply else {
+                    return Err("unexpected Sail decoder result".into());
                 };
-                let width = scalar("width")? as u8;
-                if !matches!(width, 1 | 2 | 4 | 8) {
-                    return Err(format!("invalid native width at {pc:#x}"));
+                let Value::Struct(fields) = body.as_ref() else {
+                    return Err("no complete Sail instruction constructor".into());
+                };
+                let get = |k: &str| {
+                    fields
+                        .get(&name(shared, k)?)
+                        .ok_or_else(|| format!("missing {k} from xdp_decode at {pc:#x}"))
+                };
+                let scalar =
+                    |k: &str| as_u64(get(k)?).ok_or_else(|| format!("nonconstant {k} at {pc:#x}"));
+                let decoded = get("decoded")?;
+                let category = match decoded {
+                    Value::Ctor(id, _) => isla_lib::zencode::decode(shared.symtab.to_str(*id)),
+                    _ => return Err("missing native instruction category".into()),
+                };
+                let fall = scalar("sequential")?;
+                let target = scalar("destination")?;
+                let role = scalar("role")?;
+                let code = scalar("flow")?;
+                if binding.is_some() && (code, role) != (3, 4) {
+                    let nature = match code {
+                        3 => "indirect control transfer",
+                        5 => "illegal or unclassified operation",
+                        _ => "invalid binding",
+                    };
+                    return Err(format!(
+                        "{category}: {nature}, not a native outer return form"
+                    ));
                 }
-                Some(AccessRule {
-                    base_register: base as usize,
-                    displacement: scalar("displacement")? as i16,
-                    width,
-                    direction,
-                })
+                let flow = match code {
+                    0 => Flow::Sequential,
+                    1 => Flow::Compare(Some(target)),
+                    2 => Flow::Jump(Some(target)),
+                    3 if binding.is_some() => Flow::Exit,
+                    3 => {
+                        return Err(format!(
+                            "{category}: indirect control transfer without a certified outer exit"
+                        ));
+                    }
+                    4 => Flow::Exit,
+                    5 => {
+                        return Err(format!(
+                            "{category}: illegal or unclassified Sail operation"
+                        ));
+                    }
+                    _ => return Err(format!("{category}: unknown Sail flow {code}")),
+                };
+                let mut candidate = None;
+                let mut roles = Vec::new();
+                if role != 0 {
+                    let base = scalar("base_reg")?;
+                    let access = if base == 0xff {
+                        None
+                    } else {
+                        let direction = match role {
+                            1 => Direction::Read,
+                            2 => Direction::Write,
+                            3 => Direction::LookupKey,
+                            _ => return Err(format!("unexpected address operand at {pc:#x}")),
+                        };
+                        let width = scalar("width")? as u8;
+                        if !matches!(width, 1 | 2 | 4 | 8) {
+                            return Err(format!("invalid native width at {pc:#x}"));
+                        }
+                        Some(AccessRule {
+                            base_register: base as usize,
+                            displacement: scalar("displacement")? as i16,
+                            width,
+                            direction,
+                        })
+                    };
+                    candidate = Some(Candidate {
+                        pc,
+                        access,
+                        helper: role == 3,
+                        finish: role == 4,
+                    });
+                    roles = static_roles(pc, role)?;
+                }
+                Ok((decoded.clone(), flow, fall, candidate, roles))
             };
-            candidates.insert(
-                pc,
-                Candidate {
-                    pc,
-                    access,
-                    helper: role == 3,
-                    finish: role == 4,
-                },
-            );
-            decode.roles.insert(pc, static_roles(pc, role)?);
+            match inspect() {
+                Err(detail) => errors.push(format!("offset {offset} (pc {pc:#x}): {detail}")),
+                Ok((constructor, flow, fall, candidate, roles)) => {
+                    decode.constructors.insert(pc, constructor);
+                    positions.insert(pc, (flow, Some(fall)));
+                    if let Some(c) = candidate {
+                        candidates.insert(pc, c);
+                        decode.roles.insert(pc, roles);
+                    }
+                    if let Some(basis) = binding {
+                        decode.outer_exits.insert(offset, basis.clone());
+                    }
+                }
+            }
+        }
+        if !errors.is_empty() {
+            return Err(format!(
+                "instruction table rejected ({} errors):\n{}",
+                errors.len(),
+                errors.join("\n")
+            ));
         }
         Ok(SourceNodes::partition(
             image, interface, positions, decode, candidates,

@@ -114,6 +114,9 @@ function xdp_decode(pc : bits(64), word : bits(64), extra : bits(64),
         BPF_JA(JMP64,off,_) => {s with flow = 0x02, destination = fall + sign_extend(off @ 0b000)},
         BPF_JA(JMP32,_,imm) => {s with flow = 0x02, destination = fall + sign_extend(imm @ 0b000)},
         BPF_JMP_CMP(_,_,_,_,off,_,_) => {s with flow = 0x01, destination = fall + sign_extend(off @ 0b000)},
+        // request_tail_call selects code through the table and index in
+        // r2 and r3, even though a failing lookup can fall through.
+        BPF_TAIL_CALL() => {s with flow = 0x03},
         BPF_EXIT() => {s with flow = 0x04, role = 0x04},
         BPF_CALL(CallInternal,_) => {s with flow = 0x05},
         BPF_CALL(CallByStaticID,0x00000001) => ebpf_access(s,RegIdx(2),0x0000,MemWord,0x03),

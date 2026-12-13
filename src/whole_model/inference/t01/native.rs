@@ -327,7 +327,6 @@ pub(super) fn check_migration(slots: &Slots, step: &MigrationStep, edge: Edge, l
         Arm::Taken => Some(true),
         Arm::Fallthrough => Some(false),
         Arm::Jump => None,
-        Arm::Unresolved => panic!("{label} unresolved edge"),
     };
     let choice = step
         .factor

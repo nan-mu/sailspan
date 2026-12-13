@@ -31,9 +31,9 @@ fn report(output: Output) -> Value {
 
 fn pair(dir: &Path, left: &str, right: &str) -> Value {
     fs::write(dir.join("left.o"), xdp(left)).unwrap();
-    fs::write(dir.join("right.bin"), assemble(right)).unwrap();
+    fs::write(dir.join("right.o"), xdp(right)).unwrap();
     json!({"left":{"program":"left.o"},
-     "right":{"program":"right.bin","binding":{"isa":"rv32","entry":"0","code_base":32768,"ctx_base":196608,"stack_top":262144}},
+     "right":{"program":"right.o"},
      "packet_length":1})
 }
 
@@ -60,7 +60,7 @@ fn rejects(dir: &Path, manifest: &Value, saved: &Value) {
 fn a_fresh_comparison_checks_presence_and_binds_the_files() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let read = "lw t0,0(a0)\nli a0,2\nret";
+    let read = "r5 = *(u32 *)(r1 + 0)\nr0 = 2\nexit";
     let plain = pair(dir, "r0 = 2\nexit", read);
     let diff = check(dir, &plain, "Different");
     let row = &diff["result"]["witnesses"][0];
@@ -117,7 +117,11 @@ fn a_fresh_comparison_checks_presence_and_binds_the_files() {
     rejects(dir, &both, &forged);
     // Change a dead destination register. The observations still agree,
     // but the old digest must fail even for an equivalent replacement.
-    fs::write(dir.join("right.bin"), assemble("lw t1,0(a0)\nli a0,2\nret")).unwrap();
+    fs::write(
+        dir.join("right.o"),
+        xdp("r4 = *(u32 *)(r1 + 0)\nr0 = 2\nexit"),
+    )
+    .unwrap();
     rejects(dir, &both, &eq);
     check(dir, &both, "Equivalent");
     let mut injected = both.clone();
@@ -131,17 +135,17 @@ fn split_private_storage_and_split_shared_reads_have_different_contracts() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let storage = "r6 = *(u32 *)(r1 + 0)\n*(u64 *)(r10 - 8) = r6\nr6 = *(u64 *)(r10 - 8)";
-    let split = "lw t0,0(a0)\naddi sp,sp,-16\nsw t0,0(sp)\nsw zero,4(sp)\nlw t0,0(sp)\nlw t1,4(sp)\naddi sp,sp,16";
+    let split = "r5 = *(u32 *)(r1 + 0)\n*(u32 *)(r10 - 8) = r5\n*(u32 *)(r10 - 4) = 0\nr5 = *(u32 *)(r10 - 8)\nr4 = *(u32 *)(r10 - 4)";
     let private = pair(
         dir,
         &format!("{storage}\nr0 = 2\nexit"),
-        &format!("{split}\nli a0,2\nret"),
+        &format!("{split}\nr0 = 2\nexit"),
     );
     check(dir, &private, "Equivalent");
     let shared = pair(
         dir,
         &format!("{storage}\nr0 = *(u64 *)(r1 + 8)\nr0 = 2\nexit"),
-        &format!("{split}\nlw t0,8(a0)\nlw t1,12(a0)\nli a0,2\nret"),
+        &format!("{split}\nr5 = *(u32 *)(r1 + 8)\nr4 = *(u32 *)(r1 + 12)\nr0 = 2\nexit"),
     );
     let split_report = check(dir, &shared, "Different");
     let result = &split_report["result"];
@@ -160,7 +164,7 @@ fn split_private_storage_and_split_shared_reads_have_different_contracts() {
 fn incomplete_analysis_distinguishes_a_future_return_from_an_observed_one() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let mut manifest = pair(dir, "r0 = 2\nexit", "li a0, 2\nret");
+    let mut manifest = pair(dir, "r0 = 2\nexit", "r0 = 2\nexit");
     manifest["max_steps"] = json!(1);
     let compared = check(dir, &manifest, "Unknown");
     for side in ["left", "right"] {
@@ -180,5 +184,30 @@ fn incomplete_analysis_distinguishes_a_future_return_from_an_observed_one() {
             assert_eq!(row["leaves"], 0);
             assert_eq!(row["pending"].as_array().unwrap().len(), 1);
         }
+    }
+}
+
+#[test]
+fn untrusted_return_never_yields_a_comparison_or_a_partial_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("raw.bin"),
+        assemble(".option rvc\nc.li a0,2\nc.jr ra"),
+    )
+    .unwrap();
+    fs::write(dir.join("left.o"), xdp("r0 = 2\nexit")).unwrap();
+    let raw = json!({"program":"raw.bin","binding":{"isa":"rv32","entry":"0"}});
+    for (command, job) in [
+        ("infer", json!({"packet_length":1,"left":raw})),
+        (
+            "compare",
+            json!({"packet_length":1,"left":{"program":"left.o"},"right":raw}),
+        ),
+    ] {
+        let out = run(dir, command, &job, None);
+        assert!(!out.status.success() && out.stdout.is_empty());
+        let msg = String::from_utf8(out.stderr).unwrap();
+        assert!(msg.contains("offset 2 (pc 0x2): C_JR"), "{msg}");
     }
 }

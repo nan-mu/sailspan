@@ -535,14 +535,12 @@ impl LocalProgram {
 
     #[cfg(test)]
     fn compile(graph: &SourceGraph, evaluator: &Evaluator<'_, '_>) -> Result<Self, String> {
-        let mut program =
-            Self::compile_parts(&graph.decode, &graph.sources, &graph.migrations, evaluator)?;
+        let mut program = Self::compile_parts(&graph.sources, &graph.migrations, evaluator)?;
         program.prepare_all(&graph.decode, &graph.migrations, evaluator);
         Ok(program)
     }
 
     fn compile_parts(
-        decode: &Decode,
         sources: &BTreeMap<Address, Source>,
         migrations: &BTreeMap<Address, Migration>,
         evaluator: &Evaluator<'_, '_>,
@@ -555,14 +553,9 @@ impl LocalProgram {
         let compile = |&instruction: &SailInstruction| {
             let pc = instruction.pc;
             let selector = selectors.get(&pc).copied();
-            let unresolved = evaluator.image.instructions[&pc]
-                .unresolved
-                .as_ref()
-                .or_else(|| decode.unresolved.get(&pc))
-                .cloned();
             Ok(LocalStep {
                 instruction,
-                unresolved,
+                unresolved: None,
                 deferred: None,
                 relation: None,
                 operands: OperandInterface::instruction(

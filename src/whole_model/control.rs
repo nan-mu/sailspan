@@ -2,7 +2,6 @@
 //! own direction and is a boundary even if it goes to the following PC.
 //! Control reachability is independent of satisfiability in one history.
 pub(crate) mod history;
-pub(crate) mod targets;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +14,6 @@ pub enum Arm {
     Jump,
     Taken,
     Fallthrough,
-    Unresolved,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize)]
@@ -37,18 +35,12 @@ pub(crate) enum Flow {
     Sequential,
     Jump(Option<Address>),
     Compare(Option<Address>),
-    /// A dynamic jump can also call an external routine and resume at a
-    /// known link. Its remaining destinations still need the native step.
-    Indirect {
-        resume: Option<Address>,
-    },
-    Unsupported,
     Exit,
 }
 
 impl Flow {
     fn boundary(self) -> bool {
-        !matches!(self, Self::Sequential | Self::Exit | Self::Indirect { .. })
+        !matches!(self, Self::Sequential | Self::Exit)
     }
 }
 
@@ -90,18 +82,12 @@ pub(crate) fn partition(
                 continue;
             }
             Flow::Exit => continue,
-            Flow::Unsupported => vec![edge(Arm::Unresolved, None)],
             Flow::Jump(target) => vec![edge(Arm::Jump, target)],
             Flow::Compare(target) => vec![edge(Arm::Taken, target), edge(Arm::Fallthrough, next)],
-            Flow::Indirect { resume } => {
-                // A transfer that may also retire an external action must
-                // have a normal result slot (including termination/fault).
-                // It ends the current segment, never a pure migration.
-                leaders.extend(resume);
-                leaders.insert(source);
-                continue;
-            }
         };
+        // A jump cuts the next encoding even when it has no fallthrough
+        // arm: an overlapping instruction can fall through to this point.
+        leaders.extend(next);
         leaders.extend(edges.iter().filter_map(|edge| edge.target));
         migrations.insert(source, edges);
     }
@@ -118,21 +104,6 @@ pub(crate) fn partition(
             let (flow, target) = positions[&pc];
             if matches!(flow, Flow::Exit) {
                 break Vec::new();
-            }
-            if let Flow::Indirect { resume } = flow {
-                let mut edges = vec![Edge {
-                    source,
-                    arm: Arm::Unresolved,
-                    target: None,
-                }];
-                if let Some(link) = resume {
-                    edges.push(Edge {
-                        source,
-                        arm: Arm::Jump,
-                        target: Some(link),
-                    });
-                }
-                break edges;
             }
             if let Some(to) = target
                 && !leaders.contains(&to)
@@ -201,3 +172,6 @@ pub(crate) fn base_tasks(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

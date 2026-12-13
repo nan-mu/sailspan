@@ -190,14 +190,8 @@ pub fn run(path: &Path, paired: bool) -> Result<()> {
     let job =
         serde_json::from_slice(&fs::read(path)?).context("invalid native analysis manifest")?;
     let dir = path.parent().unwrap_or(Path::new("."));
-    match execute(job, dir, paired, None) {
-        Ok(value) => println!("{value}"),
-        Err(e) if paired => println!(
-            "{}",
-            json!({"result":{"criterion":"mutually unique static observation tree refinement","verdict":"Unknown","obligations":[format!("{e:#}")]}})
-        ),
-        Err(e) => return Err(e),
-    }
+    let value = execute(job, dir, paired, None)?;
+    println!("{value}");
     Ok(())
 }
 

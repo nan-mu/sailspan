@@ -22,7 +22,6 @@ use crate::model::collect_model;
 use super::fresh_domains;
 mod abi;
 mod decode;
-mod dispatch;
 #[path = "inference.rs"]
 pub mod inference;
 mod live;
@@ -564,7 +563,6 @@ impl<'a> Evaluator<'a, '_> {
                 &input.state,
             ));
         }
-        let mut exits = self.resolve(exits, budget.capacity())?;
         if !budget.admit(exits.len()) {
             for output in &mut exits {
                 if let Transfer::Continue { state, .. } = &output.transfer {

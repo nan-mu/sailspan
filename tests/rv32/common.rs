@@ -18,6 +18,9 @@ use sailspan::whole_model::{
 #[path = "../common/assembly.rs"]
 mod assembly;
 pub use assembly::assemble;
+use sailspan::whole_model;
+#[path = "../common/returns.rs"]
+pub mod returns;
 
 pub fn term(value: &Val<B129>) -> Exp<Sym> {
     smt_value(value, SourceLoc::unknown()).unwrap()

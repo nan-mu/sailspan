@@ -721,6 +721,7 @@ fn outstanding_arrivals_keep_their_own_compatible_arm_across_interleaved_work() 
 // evidence for reuse in a distinct history.
 fn rv_prefixes(
     code: &str,
+    exits: &[u64],
     length: Option<u64>,
     budgets: [usize; 2],
 ) -> Result<(Forest, Vec<Cut>), String> {
@@ -735,6 +736,7 @@ fn rv_prefixes(
         packet_capacity: 1,
         ..Limits::default()
     };
+    let binding = crate::returns::leaf(&binding, &limits, &object, exits);
     let pins = length.map(|n| [("packet_length".into(), n)].into());
     with_sources(
         &object,
@@ -767,7 +769,12 @@ fn rv_prefixes(
 #[test]
 fn shared_register_steps_and_live_cuts_retain_their_own_past() -> Result<(), String> {
     for instruction in ["li a0,2", "lw a0,0(a0)"] {
-        let (forest, cuts) = rv_prefixes(&format!("{instruction}\nret"), Some(1), [2; 2])?;
+        let (forest, cuts) = rv_prefixes(
+            &format!("{instruction}\n.option rvc\nc.jr ra"),
+            &[4],
+            Some(1),
+            [2; 2],
+        )?;
         assert!(forest.pending.is_empty());
         let mut origins = BTreeSet::new();
         let mut pasts = BTreeSet::new();
@@ -823,8 +830,9 @@ fn shared_register_steps_and_live_cuts_retain_their_own_past() -> Result<(), Str
 
 #[test]
 fn shared_live_prefixes_preserve_derived_loads_writes_and_fuel() -> Result<(), String> {
-    let body = "lw a2,0(a0)\naddi a3,a2,1\nlbu a4,0(a2)\naddi a5,a4,1\nsb a5,0(a2)\nret";
-    let (forest, cuts) = rv_prefixes(body, Some(1), [6, 5])?;
+    let body =
+        "lw a2,0(a0)\naddi a3,a2,1\nlbu a4,0(a2)\naddi a5,a4,1\nsb a5,0(a2)\n.option rvc\nc.jr ra";
+    let (forest, cuts) = rv_prefixes(body, &[20], Some(1), [6, 5])?;
     let [pending] = forest.pending.as_slice() else {
         panic!("one short history")
     };
@@ -866,8 +874,8 @@ fn shared_live_prefixes_preserve_derived_loads_writes_and_fuel() -> Result<(), S
 
 #[test]
 fn guarded_rv_arms_keep_both_private_histories() -> Result<(), String> {
-    let code = "lw a1,0(a0)\nlw a2,4(a0)\nbeq a1,a2,empty\nli a0,1\nret\nempty:\nli a0,2\nret";
-    let (forest, cuts) = rv_prefixes(code, None, [5; 2])?;
+    let code = "lw a1,0(a0)\nlw a2,4(a0)\nbeq a1,a2,empty\n .option rvc\nc.li a0,1\nc.jr ra\nempty:\nc.li a0,2\nc.jr ra";
+    let (forest, cuts) = rv_prefixes(code, &[14, 18], None, [5; 2])?;
     assert!(forest.pending.is_empty());
     let mut outcomes = BTreeSet::new();
     for i in forest.instances.iter().filter(|i| i.terminated) {
@@ -896,8 +904,9 @@ fn guarded_rv_arms_keep_both_private_histories() -> Result<(), String> {
 #[test]
 fn no_replay_after_a_counter_change_missing_arm_or_fresh_choice() -> Result<(), String> {
     use crate::whole_model::{Isa, assembly::assemble};
-    let code = assemble("li a0,2\nret");
+    let code = assemble("li a0,2\n.option rvc\nc.jr ra");
     let binding = Binding::new(Isa::Rv32, "0".into());
+    let binding = crate::returns::leaf(&binding, &Limits::default(), &code, &[4]);
     with_sources(&code, None, &binding, &Limits::default(), None, |sources| {
         let exec = &sources.execution;
         let frame = &exec.initial.frame;

@@ -47,8 +47,9 @@ fn arithmetic_and_complementary_directions_hold_for_all_local_operands() {
         ..Limits::default()
     };
     let code = assemble(
-        ".option norvc\naddi a0,a2,1\nsub a1,a2,t1\nbeq a1,a2,done\njal t0,done\ndone: ret",
+        ".option norvc\naddi a0,a2,1\nsub a1,a2,t3\nbeq a1,a2,done\njal t0,done\ndone: .option rvc\nc.jr ra",
     );
+    let binding = crate::returns::leaf(&binding, &limits, &code, &[16]);
     with_sources(&code, None, &binding, &limits, None, |mut sources| {
         sources.compile_all();
         let shared = sources.execution.evaluator.shared;
@@ -121,8 +122,8 @@ fn arithmetic_and_complementary_directions_hold_for_all_local_operands() {
                     4 => check(
                         arm,
                         gpr(11),
-                        Exp::Bvsub(input(arm, gpr(12)).into(), input(arm, gpr(6)).into()),
-                        &[gpr(12), gpr(6)],
+                        Exp::Bvsub(input(arm, gpr(12)).into(), input(arm, gpr(28)).into()),
+                        &[gpr(12), gpr(28)],
                     ),
                     8 => {
                         let same = eq(input(arm, gpr(11)), input(arm, gpr(12)));

@@ -35,6 +35,11 @@ an entry offset and a valid placement. A linked image can also supply a
 `layout` path beside `program`. Interpreter streams require a layout and an
 eBPF binding. These bindings must agree with the portable image.
 
+The CLI accepts no return proofs. An RV32 image with a register-indirect
+return therefore requires the Rust API and an independently verified
+entry convention. Both CLI analysis commands fail with a nonzero status
+on an invalid instruction table. No forest or comparison is emitted.
+
 ```json
 {
   "packet_length": 1,
@@ -131,13 +136,31 @@ For static inspection only, `sources.compile_all()` requests every eligible
 local relation, including unreachable positions. Then `sources.into_parts()`
 returns owned nodes and a local program. Use `nodes.into_graph()` to build the
 graph without executing the program. `graph.source_at(pc)` returns the owning
-segment and the first factor to apply. Conditional arms remain distinct
-even when their target addresses agree. An indirect entry may start within
-a segment. RV32 fetch candidates include aligned halfwords inside other
-encodings. A reverse task covers known edges only.
+segment and instruction index. Conditional arms remain distinct even
+when their target addresses agree. Every executable RV32IMC halfword
+is a candidate, including halfwords inside longer encodings. eBPF uses
+the logical instruction starts, excluding the second slot of an LDDW.
+
+The decoder checks the entire table, including unreachable candidates.
+It collects all invalid encodings, failed fetches, unresolved bindings
+and indirect transfers before rejecting the input. An eBPF tail-call
+pseudo-jump selects code through runtime arguments. An RV32 JALR still
+reads a register after an AUIPC or dispatcher relocation.
+
+A trusted caller can implement `TrustedOuterExits` and call
+`binding.bind_outer_exits(machine, layout, limits, verifier)` before
+analysis. Each reported offset is relative to the code base and requires
+an independent justification for every possible arrival. For example,
+a leaf routine whose only instructions are `c.li a0, 2` and `c.jr ra`
+preserves the caller link on its only path. A prior write of 4 to ra
+invalidates that argument. The verifier owns this proof obligation.
+Sailspan checks the loaded image, ABI, model, configuration, limits and
+native return form. Neither a return opcode nor a concrete sentinel
+observed during execution supplies a proof. The grant stays in memory
+and the accepted premises appear in `graph.decode.outer_exits`.
 
 A step in `program.sources[&entry].factors` or `program.migrations[&pc]`
-can have a compiled relation, require a live Sail cut, or carry a decode
+can have a compiled relation, require a live Sail cut, or carry a compilation
 failure. An unrequested position has no reachability implication. Formal
 operands come from the original model profile. Earlier path conditions
 cannot narrow a compiled template.
@@ -160,15 +183,6 @@ when its machine preconditions hold. Steps requiring live data or a
 different profile run against the arriving frame and checkpoint.
 `Instance.steps` counts retired operations including live steps.
 `Instance.factors` identifies applied template directions.
-
-When a native step yields a symbolic target, inference checks for a feasible
-fetch address in the step's Isla checkpoint. Each selected successor inherits
-the constraint that its destination equals that address. Before specializing
-the RV32 frame, the solver must also prove agreement with the architectural
-PC. The remaining guard excludes every selected address. Any reachable
-remainder outside the image, inconclusive query or budget cutoff keeps an
-unresolved prefix. The solver enumerates destinations without enumerating
-packet values.
 
 Each program indexes observations by its own instruction coordinates and
 static role. The shared tree constructor groups cases on the original control

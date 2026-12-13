@@ -41,6 +41,8 @@ pub mod local_relation;
 pub use local::inference;
 mod maps;
 pub mod observation;
+mod outer_exit;
+pub use outer_exit::{ExitSubject, TrustedOuterExits};
 mod pmp;
 mod portable;
 mod rv32;
@@ -88,6 +90,8 @@ pub struct Binding {
     pub code_base: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parameter_registers: BTreeMap<String, usize>,
+    #[serde(skip)]
+    outer_exits: Option<outer_exit::Certificate>,
 }
 
 const fn packet_base() -> u64 {
@@ -112,6 +116,7 @@ impl Binding {
             lookup_target: None,
             code_base: 0,
             parameter_registers: BTreeMap::new(),
+            outer_exits: None,
         }
     }
 }
@@ -299,7 +304,9 @@ fn checked_image(
     layout: Option<&str>,
 ) -> Result<image::Image, String> {
     validate_binding(binding, limits, machine.len())?;
-    image::Image::load_with_layout(machine, binding, layout, limits.map.as_ref())
+    let mut image = image::Image::load_with_layout(machine, binding, layout, limits.map.as_ref())?;
+    outer_exit::check(machine, binding, limits, layout, &mut image)?;
+    Ok(image)
 }
 
 fn with_initial<T>(

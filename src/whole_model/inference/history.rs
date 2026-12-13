@@ -38,26 +38,7 @@ impl Paths<'_> {
         if source.is_some() {
             at.parent = Some((at.word, at.pc));
         }
-        if edge.arm == Arm::Jump
-            && step.factor.is_none()
-            && source.is_some_and(|s| {
-                s.entry == edge.source && s.exits.iter().any(|e| e.arm == Arm::Unresolved)
-            })
-        {
-            let pc = |r: &super::GlobalRelation| {
-                r.state
-                    .get("xdp_pc")
-                    .and_then(|v| crate::whole_model::as_u64(v))
-            };
-            if step.relation.is_some()
-                || pc(&step.input.global) != Some(target)
-                || pc(&step.output.global) != Some(target)
-                || !(self.graph.owners.contains_key(&target)
-                    || self.graph.migrations.contains_key(&target))
-            {
-                return Err("invalid dynamic source connector".into());
-            }
-        } else if edge.arm == Arm::Sequential {
+        if edge.arm == Arm::Sequential {
             if !source.is_some_and(|s| s.exits.contains(&edge))
                 || step.factor.is_some()
                 || step.relation.is_some()
