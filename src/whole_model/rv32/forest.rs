@@ -2,7 +2,7 @@
 //! Arrival zero is the unique entry. Every other arrival borrows the output
 //! of exactly one native migration, even at joins and on loop back edges.
 use super::*;
-use crate::whole_model::observation;
+use crate::whole_model::{forward, observation};
 pub use observation::ObservationKey;
 use std::collections::{BTreeSet, HashMap};
 
@@ -47,15 +47,14 @@ pub struct Forest {
     /// Confirmed returns and faults, separate from unresolved results.
     pub ends: Vec<MigrationId>,
     pub pending: Vec<MigrationId>,
-    pub machine_steps: usize,
 }
 
 #[derive(Debug)]
 pub struct Arrival {
     pub pc: u64,
-    /// The first arrival with this control history. Distinct native cases
-    /// can follow the same directions with different bindings.
-    pub history: ArrivalId,
+    /// Forest-local control word. Distinct arrivals may follow all the
+    /// same directions while retaining separate frames and bindings.
+    pub history: usize,
     pub predecessor: Option<MigrationId>,
     pub results: Vec<MigrationId>,
 }
@@ -290,113 +289,115 @@ fn expand<'ir>(
         occurrences: vec![],
         ends: vec![],
         pending: vec![],
-        machine_steps: 0,
     };
-    let mut histories = BTreeMap::new();
-    let mut ready = vec![(0, frame, 0, None)];
-    while let Some((from, mut frame, depth, previous)) = ready.pop() {
-        let pc = forest.arrivals[from].pc;
-        let incoming = forest.input(from).ok_or("missing RV32 arrival")?.clone();
-        let stop = |reason: String| Exit::Stop(Outcome::Unresolved { pc, reason });
-        let mut results = Vec::new();
-        let issue = match engine.fetch(pc, depth) {
-            Err(detail) => Some(detail),
-            Ok(insn) => {
-                forest.machine_steps += 1;
-                let mut recorder = Recorder::new(
-                    &mut forest.occurrences,
-                    from,
-                    previous,
-                    insn.file_offset,
-                    &incoming,
-                );
-                results = recorder.step(engine, pc, insn, &mut frame)?;
-                for id in results.iter().flat_map(|r| &r.events) {
-                    let site = forest.occurrences[id.index].observation_key();
-                    if !graph
-                        .candidates
-                        .get(&pc)
-                        .is_some_and(|roles| roles.contains(&site))
-                    {
-                        return Err(format!("no static candidate for {site:?} at {pc:#x}"));
+    let root = (0, frame, engine.limits.max_steps, None);
+    forward::explore(
+        root,
+        engine.limits.max_paths,
+        |(from, mut frame, remaining, previous), queue| {
+            let pc = forest.arrivals[from].pc;
+            let incoming = forest.input(from).ok_or("missing RV32 arrival")?.clone();
+            let stop = |reason: String| Exit::Stop(Outcome::Unresolved { pc, reason });
+            let mut results = Vec::new();
+            let issue = match queue.budget.begin(remaining, engine.fetch(pc)) {
+                Err(detail) => Some(detail),
+                Ok(insn) => {
+                    let mut recorder = Recorder::new(
+                        &mut forest.occurrences,
+                        from,
+                        previous,
+                        insn.file_offset,
+                        &incoming,
+                    );
+                    results = recorder.step(engine, pc, insn, &mut frame)?;
+                    for id in results.iter().flat_map(|r| &r.events) {
+                        let site = forest.occurrences[id.index].observation_key();
+                        if !graph
+                            .candidates
+                            .get(&pc)
+                            .is_some_and(|roles| roles.contains(&site))
+                        {
+                            return Err(format!("no static candidate for {site:?} at {pc:#x}"));
+                        }
                     }
-                }
-                results.is_empty().then_some("no feasible Sail successor")
-            }
-        };
-        if let Some(detail) = issue {
-            forest.record(Migration {
-                from,
-                step: None,
-                observations: vec![],
-                output: incoming.unchanged(),
-                exit: stop(detail.into()),
-            });
-            continue;
-        }
-
-        // Preserve even the observations made inside a step that exhausts
-        // the frontier budget. Stop before expanding its successors.
-        let active = ready.len() + forest.ends.len() + forest.pending.len();
-        let capacity = engine.limits.max_paths.saturating_sub(active);
-        let results = dispatch::resolve(engine, pc, results, capacity)?;
-        let exhausted = results.len() > capacity;
-        for NativeStep {
-            result,
-            output,
-            events,
-        } in results
-        {
-            let (step, exit) = match result {
-                Err(reason) => (None, stop(reason)),
-                Ok((next, step, outcome)) => {
-                    let exit = if let Some(outcome) = outcome {
-                        Exit::Stop(outcome)
-                    } else if let Some(target) = as_u64(field(engine.shared, &next, "xdp_pc")?) {
-                        if !graph.allows(pc, step.redirected, target) {
-                            return Err(format!(
-                                "Sail transfer {pc:#x} to {target:#x} contradicts the graph"
-                            ));
-                        }
-                        if exhausted {
-                            Exit::Stop(Outcome::Unresolved {
-                                pc: target,
-                                reason: "path budget exhausted".into(),
-                            })
-                        } else {
-                            let arrival = forest.arrivals.len();
-                            let direction =
-                                (forest.arrivals[from].history, step.redirected, target);
-                            let history = *histories.entry(direction).or_insert(arrival);
-                            forest.arrivals.push(Arrival {
-                                pc: target,
-                                history,
-                                predecessor: Some(forest.migrations.len()),
-                                results: vec![],
-                            });
-                            ready.push((
-                                arrival,
-                                next,
-                                depth + 1,
-                                events.last().copied().or(previous),
-                            ));
-                            Exit::Next(arrival)
-                        }
-                    } else {
-                        stop("symbolic successor PC".into())
-                    };
-                    (Some(step), exit)
+                    results.is_empty().then_some("no feasible Sail successor")
                 }
             };
-            forest.record(Migration {
-                from,
-                step,
-                observations: events,
+            if let Some(detail) = issue {
+                forest.record(Migration {
+                    from,
+                    step: None,
+                    observations: vec![],
+                    output: incoming.unchanged(),
+                    exit: stop(detail.into()),
+                });
+                return Ok(());
+            }
+
+            // Preserve even the observations made inside a step that exhausts
+            // the frontier budget. Stop before expanding its successors.
+            let results = dispatch::resolve(engine, pc, results, queue.budget.capacity())?;
+            let exhausted = !queue.budget.admit(results.len());
+            for NativeStep {
+                result,
                 output,
-                exit,
-            });
-        }
-    }
+                events,
+            } in results
+            {
+                let (step, exit) = match result {
+                    Err(reason) => (None, stop(reason)),
+                    Ok((next, step, outcome)) => {
+                        let exit = if let Some(outcome) = outcome {
+                            Exit::Stop(outcome)
+                        } else if let Some(target) = as_u64(field(engine.shared, &next, "xdp_pc")?)
+                        {
+                            let direction = graph
+                                .direction(pc, step.redirected, target)
+                                .ok_or_else(|| {
+                                    format!(
+                                        "Sail transfer {pc:#x} to {target:#x} contradicts the graph"
+                                    )
+                                })?;
+                            if exhausted {
+                                Exit::Stop(Outcome::Unresolved {
+                                    pc: target,
+                                    reason: forward::PATH_LIMIT.into(),
+                                })
+                            } else {
+                                let arrival = forest.arrivals.len();
+                                let history =
+                                    queue.extend(forest.arrivals[from].history, direction);
+                                forest.arrivals.push(Arrival {
+                                    pc: target,
+                                    history,
+                                    predecessor: Some(forest.migrations.len()),
+                                    results: vec![],
+                                });
+                                queue.schedule((
+                                    arrival,
+                                    next,
+                                    remaining - 1,
+                                    events.last().copied().or(previous),
+                                ));
+                                Exit::Next(arrival)
+                            }
+                        } else {
+                            stop("symbolic successor PC".into())
+                        };
+                        (Some(step), exit)
+                    }
+                };
+                forest.record(Migration {
+                    from,
+                    step,
+                    observations: events,
+                    output,
+                    exit,
+                });
+            }
+            Ok(())
+        },
+    )?;
     Ok((graph, forest))
 }
 

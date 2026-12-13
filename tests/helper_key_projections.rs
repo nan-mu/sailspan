@@ -279,3 +279,53 @@ fn check_last_writers(read: &ReadHistory<'_>, writer: u64) {
         );
     }
 }
+
+#[test]
+fn a_fork_inside_a_source_keeps_the_key_and_both_membership_results() {
+    // The context branch accounts for two paths. Each path reaches a
+    // lookup whose outcomes would extend the frontier beyond that limit.
+    let limits = Limits {
+        packet_capacity: 0,
+        max_paths: 2,
+        ..Limits::default()
+    };
+    let program = analyze_xdp(&lookup_elf(-4, -4), &limits, None).unwrap();
+    let forest = &program.forest;
+    assert!(forest.query("finish").leaves.is_empty());
+    let calls = forest.query("helper_call");
+    assert_eq!(calls.references().count(), 2);
+    let mut keys = Vec::new();
+    for call in calls.references() {
+        let [read] = forest.helper_key_projections(call).unwrap() else {
+            panic!("missing pre-membership key");
+        };
+        keys.push(smt_value(read.logical_arguments().1, SourceLoc::unknown()).unwrap());
+    }
+    for expected in [0x1122_aa44, 0x5566_aa88] {
+        assert!(keys.contains(&bits64(expected, 32)));
+    }
+    let lookups = forest.query("map_lookup");
+    assert_eq!(lookups.leaves.len(), 2);
+    for leaf in &lookups.leaves {
+        let [a, b] = leaf.cases[..] else {
+            panic!("missing lookup outcome")
+        };
+        assert_ne!(
+            forest.observation(a).unwrap().fields["hit"],
+            forest.observation(b).unwrap().fields["hit"]
+        );
+        for lookup in [a, b] {
+            let stop = forest
+                .pending
+                .iter()
+                .find(|p| p.instance == Some(lookup.instance))
+                .unwrap();
+            assert!(stop.detail.contains("path") && stop.detail.contains("budget"));
+            assert_eq!(
+                stop.condition.global.check(&E::Bool(true)).unwrap(),
+                SmtResult::Sat
+            );
+            assert!(forest.instances[lookup.instance].successors.is_empty());
+        }
+    }
+}

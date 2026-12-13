@@ -49,7 +49,6 @@ fn compiled() -> (LocalProgram, Markers) {
                 pc,
                 inference_interface: &entities,
                 task: TaskState::new().with_zero_announce_exit(false),
-                remaining_expansions: limits.max_paths,
             };
             let markers = Markers::from([
                 ("helper_call", crate::model::name(shared, "xdp_call_id")?),

@@ -182,19 +182,32 @@ fn overlapping_fetch_and_unfinished_histories() {
     // Jump into the upper halfword of the jump itself.
     let jump = assemble("jal zero, 2\n.option rvc\nret");
     let (_, forest) = rv32::analyze(&jump, None, &binding, &limits, &pins).unwrap();
-    assert_eq!(
-        forest.arrivals.iter().map(|a| a.pc).collect::<Vec<_>>(),
-        [0x8000, 0x8002, 0x8004]
-    );
-    assert_eq!(forest.ends.len(), 1);
+    let [end] = forest.ends[..] else {
+        panic!("missing return")
+    };
+    assert_eq!(retired_pcs(&forest, end), [0x8000, 0x8002, 0x8004]);
     let mut truncated = assemble(".option rvc\nc.nop\n.option norvc\nnop");
     truncated.truncate(4);
-    for (code, max_steps, offset, count, attempts) in [
-        (truncated, 8, 2, 1, 1),
-        (assemble(".option rvc\nc.unimp"), 8, 0, 0, 1),
-        (assemble(".option rvc\nc.j 0"), 3, 0, 3, 3),
-        (assemble(".option rvc\nc.j 4"), 8, 4, 1, 1),
-        (assemble("ret"), 0, 0, 0, 0),
+    // c.unimp stops in Sail before ordinary retirement. The precise
+    // diagnostic depends on the pinned model's treatment of illegal code.
+    for (code, max_steps, offset, prior, cause) in [
+        (truncated, 8, 2, vec![0x8000], "truncated"),
+        (assemble(".option rvc\nc.unimp"), 8, 0, vec![], "Sail"),
+        (
+            assemble(".option rvc\nc.j 0"),
+            3,
+            0,
+            vec![0x8000; 3],
+            "step budget",
+        ),
+        (
+            assemble(".option rvc\nc.j 4"),
+            8,
+            4,
+            vec![0x8000],
+            "outside",
+        ),
+        (assemble("ret"), 0, 0, vec![], "step budget"),
     ] {
         limits.max_steps = max_steps;
         let (_, forest) = rv32::analyze(&code, None, &binding, &limits, &pins).unwrap();
@@ -203,16 +216,14 @@ fn overlapping_fetch_and_unfinished_histories() {
             panic!("one stopped prefix expected")
         };
         let pending = &forest.migrations[stop];
-        let Exit::Stop(Outcome::Unresolved { pc, .. }) = &pending.exit else {
+        let Exit::Stop(Outcome::Unresolved { pc, reason }) = &pending.exit else {
             panic!()
         };
-        assert_eq!(forest.machine_steps, attempts);
+        assert!(reason.contains(cause), "{reason}");
         assert!(pending.step.is_none());
         assert!(pending.observations.is_empty());
-        assert_eq!(
-            (*pc, forest.result_history(stop).unwrap().len() - 1),
-            (binding.code_base + offset, count)
-        );
+        assert_eq!(*pc, binding.code_base + offset);
+        assert_eq!(retired_pcs(&forest, stop), prior);
         prove(&pending.output, Exp::Bool(true));
     }
 }

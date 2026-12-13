@@ -13,6 +13,7 @@ use isla_lib::{
 use super::{
     Frame, NativeObservation, State, Value, as_u64, bv,
     ebpf::{BoundAccess, Direction, LogicalObject, MemoryKey, Registers},
+    forward::{Budget, PATH_LIMIT},
     image::Image,
     name, reg,
 };
@@ -165,12 +166,12 @@ struct Evaluator<'a, 'b> {
     pc: Name,
     inference_interface: &'b inference::Entities,
     task: TaskState<B129>,
-    remaining_expansions: usize,
 }
 
 impl<'a> Evaluator<'a, '_> {
     fn node_steps<'r>(
         &mut self,
+        budget: &mut Budget,
         steps: impl Iterator<Item = ((u64, u64, u64), Option<&'r native::NativeRelation>)>,
         input: LocalInput<'a>,
         entry: Option<(&inference::InputRelation, &inference::OperandInterface)>,
@@ -195,7 +196,7 @@ impl<'a> Evaluator<'a, '_> {
                     interface,
                     written: &written,
                 });
-                for mut output in self.instruction_step(step, relation, input, reaching)? {
+                for mut output in self.instruction_step(budget, step, relation, input, reaching)? {
                     let mut written = written.clone();
                     if let (Some(relation), Some(choice)) = (relation, output.factors.last()) {
                         written.extend(
@@ -238,6 +239,7 @@ impl<'a> Evaluator<'a, '_> {
 
     fn instruction_step(
         &mut self,
+        budget: &mut Budget,
         (address, word, extra): (u64, u64, u64),
         compiled: Option<&native::NativeRelation>,
         mut input: LocalInput<'a>,
@@ -284,21 +286,14 @@ impl<'a> Evaluator<'a, '_> {
                 SmtResult::Sat => {}
             }
         }
-        let issue = if self.remaining_expansions == 0 {
-            Some("path exploration budget exhausted")
-        } else if input.remaining_steps == 0 {
-            Some("execution step budget exhausted at a reachable continuation")
-        } else {
-            instruction.unresolved.as_deref()
-        };
-        if let Some(detail) = issue {
+        let available = instruction.unresolved.as_deref().map_or(Ok(()), Err);
+        if let Err(detail) = budget.begin(input.remaining_steps, available) {
             return Ok(vec![fail(
                 detail.into(),
                 input.state.checkpoint.clone(),
                 &input.state,
             )]);
         }
-        self.remaining_expansions -= 1;
         let prepared = match &input.state.provenance {
             Some(provenance) => {
                 let selector = match reaching {
@@ -571,6 +566,22 @@ impl<'a> Evaluator<'a, '_> {
                 input.state.checkpoint.clone(),
                 &input.state,
             ));
+        }
+        if !budget.admit(exits.len()) {
+            for output in &mut exits {
+                if let Transfer::Continue { state, .. } = &output.transfer {
+                    // The step has already executed on this guard. Keep its
+                    // committed state and observations, even inside a segment.
+                    output.transfer = Transfer::Unresolved {
+                        detail: PATH_LIMIT.into(),
+                        checkpoint: state.checkpoint.clone(),
+                        prefix: Some(Box::new(RelationState {
+                            entities: self.inference_interface.snapshot(&state.frame),
+                            provenance: state.provenance.clone(),
+                        })),
+                    };
+                }
+            }
         }
         Ok(exits)
     }

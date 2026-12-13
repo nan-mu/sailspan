@@ -63,3 +63,17 @@ pub fn finished_history(forest: &Forest) -> Vec<sailspan::rv32::ObservationRef> 
     assert_eq!(forest.occurrence(reference).unwrap().event.kind, "finish");
     forest.history(reference).unwrap()
 }
+
+/// The order of the original native transfers, independent of how the
+/// producer schedules siblings or numbers the arrival and result tables.
+#[allow(dead_code)]
+pub fn retired_pcs(forest: &Forest, result: usize) -> Vec<u64> {
+    forest
+        .result_history(result)
+        .unwrap()
+        .into_iter()
+        .map(|id| &forest.migrations[id])
+        .filter(|m| m.step.is_some())
+        .map(|m| forest.arrivals[m.from].pc)
+        .collect()
+}

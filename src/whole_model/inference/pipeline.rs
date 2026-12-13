@@ -17,7 +17,6 @@ pub struct XdpPlan<'ir, 'run> {
 }
 
 pub(super) struct Execution<'ir, 'run> {
-    pub entities: &'run Entities,
     pub evaluator: Evaluator<'ir, 'run>,
     pub initial: MachineState<'ir>,
     pub original: BTreeMap<String, Value>,
@@ -228,10 +227,8 @@ pub(super) fn from_entry<'a, T>(
         pc,
         inference_interface: &entities,
         task: TaskState::new().with_zero_announce_exit(false),
-        remaining_expansions: limits.max_paths,
     };
     run(Execution {
-        entities: &entities,
         evaluator,
         initial: state,
         original,

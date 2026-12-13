@@ -87,13 +87,7 @@ pub(super) fn dirty_gprs(shared: &State, frame: &Frame) -> Result<u32, String> {
 }
 
 impl<'ir> Engine<'_, 'ir> {
-    fn fetch(&self, pc: u64, depth: usize) -> Result<&super::image::Instruction, &str> {
-        if depth >= self.limits.max_steps {
-            return Err("instruction budget exhausted");
-        }
-        if self.limits.max_paths == 0 {
-            return Err("path budget exhausted");
-        }
+    fn fetch(&self, pc: u64) -> Result<&super::image::Instruction, &str> {
         let insn = self
             .image
             .instructions

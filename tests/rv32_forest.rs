@@ -459,7 +459,6 @@ fn exhausted_fork_keeps_both_actual_directions() {
     let forest = rv32::infer(&program(), None, &binding, &limits, &pins)
         .unwrap()
         .forest;
-    assert_eq!(forest.machine_steps, 4);
     assert_eq!(forest.pending.len(), 2);
     assert!(forest.ends.is_empty());
     let mut targets = Vec::new();
@@ -470,7 +469,7 @@ fn exhausted_fork_keeps_both_actual_directions() {
         };
         assert!(pending.step.is_some());
         targets.push(*pc);
-
+        assert_eq!(retired_pcs(&forest, id), [0, 4, 8, 12]);
         assert_eq!(pending.step.as_ref().unwrap().redirected, *pc == 24);
         prove(&pending.output, parity(&pending.output, *pc == 16));
     }

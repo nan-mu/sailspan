@@ -181,23 +181,45 @@ impl SourceGraph {
 
     /// A concrete transfer must agree with its static arm. An indirect
     /// target is justified by the native execution, never by the open edge.
-    pub(super) fn allows(&self, pc: Address, redirected: bool, target: Address) -> bool {
+    /// Recover the actual arm, retaining equal-target conditional edges.
+    pub(super) fn direction(&self, pc: Address, redirected: bool, target: Address) -> Option<Edge> {
+        let edge = |arm| Edge {
+            source: pc,
+            arm,
+            target: Some(target),
+        };
         if let Some(edges) = self.migrations.get(&pc) {
-            return edges.iter().any(|edge| match edge.arm {
-                Arm::Unresolved => true,
-                Arm::Taken | Arm::Jump => redirected && edge.target == Some(target),
-                Arm::Fallthrough | Arm::Sequential => !redirected && edge.target == Some(target),
+            if let Some(found) = edges.iter().find(|e| {
+                e.target == Some(target)
+                    && match e.arm {
+                        Arm::Taken | Arm::Jump => redirected,
+                        Arm::Fallthrough | Arm::Sequential => !redirected,
+                        Arm::Unresolved => false,
+                    }
+            }) {
+                return Some(*found);
+            }
+            return edges.iter().any(|e| e.arm == Arm::Unresolved).then(|| {
+                edge(if redirected {
+                    Arm::Jump
+                } else {
+                    Arm::Sequential
+                })
             });
         }
-        self.instructions.get(&pc).is_some_and(|i| {
-            let next = u64::from((pc as u32).wrapping_add(i.width as u32));
-            next == target
-                && (!redirected
-                    || self
-                        .candidates
-                        .get(&pc)
-                        .is_some_and(|roles| roles.iter().any(|a| a.kind == "helper_call")))
-        })
+        let i = self.instructions.get(&pc)?;
+        let next = u64::from((pc as u32).wrapping_add(i.width as u32));
+        if next != target {
+            return None;
+        }
+        if !redirected {
+            return Some(edge(Arm::Sequential));
+        }
+        self.candidates
+            .get(&pc)?
+            .iter()
+            .any(|a| a.kind == "helper_call")
+            .then(|| edge(Arm::Jump))
     }
 }
 

@@ -70,8 +70,18 @@ both indexes from the files before checking the reported claims.
 The job fixes a length in bytes. Packet bytes, extra context bytes and map
 inputs remain symbolic unless pinned by `fixed_inputs`, for example
 `"fixed_inputs": {"packet_0": 7}`. The Rust contract can also span lengths.
-The analysis limits `max_steps` and `max_paths` bound exploration. Reaching
-a limit leaves an obligation. It does not model a machine timeout.
+Both producers use the same frontier. `max_steps` bounds the number of
+instructions on one path. `max_paths` bounds admitted paths, counting
+finished paths too. One ordinary successor replaces its predecessor.
+A split into k outcomes requires k − 1 extra slots. When a split cannot
+fit, the producer preserves any terminal results and all new continuing
+guards as unresolved prefixes, including observations already made by
+the step. Previously admitted siblings may continue. The number of
+unresolved records can therefore exceed the path limit.
+
+A zero allowance leaves a reachable entry unresolved. With one path,
+two steps suffice for a constant assignment followed by a return. These
+limits control inference and do not model a machine timeout.
 
 ## Inspect control flow
 

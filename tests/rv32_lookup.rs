@@ -90,7 +90,12 @@ fn stopped(forest: &Forest, instruction: usize) {
         panic!()
     };
     assert_eq!(pc, 0x8000 + (instruction as u64) * 4);
-    assert_eq!(forest.result_history(stop).unwrap().len(), instruction + 1);
+    assert_eq!(
+        retired_pcs(forest, stop),
+        (0..instruction as u64)
+            .map(|i| 0x8000 + i * 4)
+            .collect::<Vec<_>>()
+    );
     prove(&migration.output, Exp::Bool(true));
 }
 

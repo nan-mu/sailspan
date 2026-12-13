@@ -95,7 +95,11 @@ impl Inference {
                     Exit::Next(next) => {
                         let transition = step.step.as_ref().ok_or("missing RV32 transition")?;
                         let target = f.arrivals.get(next).ok_or("missing RV32 target")?.pc;
-                        if !self.graph.allows(at.pc, transition.redirected, target) {
+                        if self
+                            .graph
+                            .direction(at.pc, transition.redirected, target)
+                            .is_none()
+                        {
                             return Err("RV32 transition is absent from static directions".into());
                         }
                         work.push((next, Some(edge), last));

@@ -1,0 +1,358 @@
+//! Apply the eBPF source and migration relations at a queued arrival.
+//! The shared traversal owns history identities and path admission.
+use super::*;
+use forward::Frontier;
+
+impl Forest {
+    fn next_instance(&self) -> Result<InstanceRef, String> {
+        Ok(InstanceRef {
+            scope: self.scope.ok_or("missing inference scope")?,
+            index: self.instances.len(),
+        })
+    }
+}
+
+impl<'ir> WorkItem<'ir> {
+    pub(super) fn migrate(
+        self,
+        queue: &mut Frontier<Self>,
+        graph: &SourceGraph,
+        migration: &Migration,
+        forest: &mut Forest,
+        evaluator: &mut Evaluator<'ir, '_>,
+    ) -> Result<(), String> {
+        let entities = evaluator.inference_interface;
+        let Self {
+            pc,
+            history,
+            state,
+            remaining,
+            global,
+            incoming,
+            migrations,
+        } = self;
+        let mut local = LocalInput {
+            state,
+            remaining_steps: remaining,
+        };
+        let operation = &forest.program.migrations[&pc];
+        let input = InputRelation::bind_operands(global, &operation.operands, entities)?;
+        local.state.provenance = Some(
+            input
+                .bindings()
+                .ok_or("missing migration bindings")?
+                .clone(),
+        );
+        let written = BTreeSet::new();
+        let mut bindings = LocalBindings::default();
+        for exit in evaluator.instruction_step(
+            &mut queue.budget,
+            operation.operands(),
+            operation.relation.as_deref(),
+            local,
+            Some(ReachingInputs {
+                entry: &input,
+                interface: &operation.operands,
+                written: &written,
+            }),
+        )? {
+            let Evaluated {
+                transfer,
+                relation,
+                factors,
+                attempted_factor,
+                observations,
+                remaining,
+                location,
+                ..
+            } = bind_exit(
+                &mut bindings,
+                forest.next_instance()?,
+                entities,
+                &input,
+                exit,
+                remaining,
+            )?;
+            if !observations.is_empty() {
+                return Err(format!(
+                    "migration emitted a Sail observation at {location:#x}"
+                ));
+            }
+            let predecessor = incoming.as_ref().map(|inlet| inlet.predecessor);
+            let edge = match &transfer {
+                Transfer::Continue { target, .. } => identify_edge(
+                    &migration.edges,
+                    evaluator.shared,
+                    &input,
+                    &relation,
+                    *target,
+                )?,
+                Transfer::Unresolved { .. } => {
+                    let native = factors
+                        .first()
+                        .or(attempted_factor.as_ref())
+                        .and_then(|factor| {
+                            operation
+                                .relation
+                                .as_ref()?
+                                .cases
+                                .get(&factor.case)?
+                                .exits
+                                .get(factor.exit)
+                        });
+                    native.and_then(|exit| unresolved_edge(&migration.edges, exit))
+                }
+                Transfer::Terminate { .. } => None,
+            };
+            let detail = match &transfer {
+                Transfer::Continue { target, .. } => match edge.and_then(|edge| edge.target) {
+                    Some(pc)
+                        if graph.tasks.contains_key(&pc) || graph.migrations.contains_key(&pc) =>
+                    {
+                        match relation.global.check(&Expression::Bool(true))? {
+                            SmtResult::Unsat => continue,
+                            SmtResult::Unknown => {
+                                Some("Isla solver returned unknown for composed migration".into())
+                            }
+                            SmtResult::Sat => None,
+                        }
+                    }
+                    _ => Some(format!(
+                        "Sail migration target {target:?} is outside the graph"
+                    )),
+                },
+                Transfer::Unresolved { detail, .. } => Some(detail.clone()),
+                Transfer::Terminate { .. } => Some("migration terminated unexpectedly".into()),
+            };
+            if let Some(detail) = detail {
+                forest.pending.push(Pending {
+                    arrival: predecessor.map(|id| forest.instances[id].arrival),
+                    instance: predecessor,
+                    location,
+                    edge,
+                    migrations: migrations.clone(),
+                    detail,
+                    condition: relation,
+                });
+                continue;
+            }
+            let edge = edge.ok_or("feasible migration lacks an edge")?;
+            let Transfer::Continue { state, .. } = transfer else {
+                unreachable!()
+            };
+            let output = Arc::new(relation);
+            let step = Arc::new(MigrationStep {
+                previous: migrations.clone(),
+                edge,
+                relation: operation.relation.clone(),
+                factor: factors.first().copied(),
+                input: Arc::clone(&input),
+                output: Arc::clone(&output),
+            });
+            let history = queue.extend(history, edge);
+            queue.schedule(WorkItem {
+                pc: edge.target.ok_or("feasible migration lacks a target")?,
+                history,
+                state: *state,
+                remaining,
+                global: Arc::clone(&output.global),
+                incoming: predecessor.map(|predecessor| Incoming {
+                    predecessor,
+                    edge,
+                    input: Arc::clone(&input),
+                    output,
+                }),
+                migrations: Some(step),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_source(
+        self,
+        queue: &mut Frontier<Self>,
+        graph: &SourceGraph,
+        forest: &mut Forest,
+        histories: &mut Histories,
+        evaluator: &mut Evaluator<'ir, '_>,
+    ) -> Result<(), String> {
+        let entities = evaluator.inference_interface;
+        let Self {
+            pc,
+            history,
+            state,
+            remaining,
+            global,
+            incoming,
+            migrations,
+        } = self;
+        let local = LocalInput {
+            state,
+            remaining_steps: remaining,
+        };
+        let source = graph
+            .sources
+            .get(&pc)
+            .ok_or_else(|| format!("missing source at {pc:#x}"))?;
+        let task = graph
+            .tasks
+            .get(&pc)
+            .ok_or_else(|| format!("missing base task at {pc:#x}"))?;
+        if !task.ancestors.contains(&graph.entry)
+            || incoming.as_ref().is_some_and(|inlet| {
+                !task
+                    .ancestors
+                    .contains(&forest.instances[inlet.predecessor].source)
+            })
+            || migrations
+                .as_ref()
+                .is_some_and(|step| !task.ancestors.contains(&step.edge.source))
+        {
+            return Err(format!(
+                "arrival history disagrees with the base task at {pc:#x}"
+            ));
+        }
+        let mut bindings = LocalBindings::default();
+        let program = task
+            .available(source.entry, &forest.program)
+            .ok_or_else(|| format!("base task lacks the source relation at {pc:#x}"))?;
+        let input = InputRelation::bind_operands(global, &program.operands, entities)?;
+        let predecessor = incoming.as_ref().map(|inlet| inlet.predecessor);
+        let (arrival, arrival_case) = histories.arrive(
+            &mut forest.arrivals,
+            &mut forest.first_arrivals,
+            history,
+            pc,
+            predecessor.map(|id| forest.instances[id].arrival),
+            ArrivalCase {
+                input: Arc::clone(&input),
+                predecessor,
+                migrations: migrations.clone(),
+                results: Vec::new(),
+            },
+        );
+        let exits = program.apply(evaluator, &mut queue.budget, local, &input)?;
+        if exits.is_empty() {
+            forest.pending.push(Pending {
+                arrival: Some(arrival),
+                instance: None,
+                location: evaluator.image.instructions[&pc].file_offset,
+                edge: None,
+                migrations: migrations.clone(),
+                detail: "reachable source has no execution result".into(),
+                condition: OutputRelation::identity(&input),
+            });
+        }
+        for exit in exits {
+            let id = forest.instances.len();
+            let Evaluated {
+                transfer,
+                relation,
+                observations,
+                accesses,
+                factors,
+                remaining,
+                location,
+                ..
+            } = bind_exit(
+                &mut bindings,
+                forest.next_instance()?,
+                entities,
+                &input,
+                exit,
+                remaining,
+            )?;
+            if let Some(inlet) = &incoming {
+                forest.instances[inlet.predecessor].successors.push(id);
+            }
+            if let Transfer::Unresolved { detail, .. } = &transfer {
+                forest.pending.push(Pending {
+                    arrival: Some(arrival),
+                    instance: Some(id),
+                    location,
+                    edge: None,
+                    migrations: migrations.clone(),
+                    detail: detail.clone(),
+                    condition: relation.clone(),
+                });
+            }
+            forest.arrivals[arrival].cases[arrival_case]
+                .results
+                .push(id);
+            forest.instances.push(Instance {
+                arrival,
+                arrival_case,
+                source: source.entry,
+                input: Arc::clone(&input),
+                output: relation.clone(),
+                predecessor: incoming.as_ref().map(clone_inlet),
+                migrations: migrations.clone(),
+                observations,
+                accesses,
+                factors,
+                successors: Vec::new(),
+                terminated: matches!(transfer, Transfer::Terminate { .. }),
+                fault: match &transfer {
+                    Transfer::Terminate { fault, .. } => fault.clone(),
+                    _ => None,
+                },
+            });
+            let Transfer::Continue { state, target } = transfer else {
+                continue;
+            };
+            let edge = program
+                .exits
+                .iter()
+                .copied()
+                .find(|edge| edge.target == target);
+            let Some(target) = edge.and_then(|edge| edge.target).filter(|target| {
+                graph.tasks.contains_key(target) || graph.migrations.contains_key(target)
+            }) else {
+                forest.pending.push(Pending {
+                    arrival: Some(arrival),
+                    instance: Some(id),
+                    location,
+                    edge,
+                    migrations: migrations.clone(),
+                    detail: format!("Sail source target {target:?} is outside the graph"),
+                    condition: relation,
+                });
+                continue;
+            };
+            let edge = edge.ok_or("sequential transfer lacks an edge")?;
+            let connector_input = InputRelation::bind(Arc::clone(&relation.global));
+            let connector_output = Arc::new(OutputRelation::identity(&connector_input));
+            let (history, migrations) = if graph.sources.contains_key(&target) {
+                (
+                    queue.extend(history, edge),
+                    Some(Arc::new(MigrationStep {
+                        previous: migrations.clone(),
+                        edge,
+                        relation: None,
+                        factor: None,
+                        input: Arc::clone(&connector_input),
+                        output: Arc::clone(&connector_output),
+                    })),
+                )
+            } else {
+                (history, migrations.clone())
+            };
+            queue.schedule(WorkItem {
+                pc: target,
+                history,
+                state: *state,
+                remaining,
+                global: Arc::clone(&relation.global),
+                incoming: Some(Incoming {
+                    predecessor: id,
+                    edge,
+                    input: connector_input,
+                    output: connector_output,
+                }),
+                migrations,
+            });
+        }
+        forest.helper_keys.extend(bindings.helper_keys);
+        Ok(())
+    }
+}

@@ -27,6 +27,7 @@ use crate::{
 mod binding_tests;
 pub mod control;
 pub mod ebpf;
+mod forward;
 mod helper;
 pub(crate) mod image;
 mod local;
@@ -117,7 +118,10 @@ pub(crate) const STACK_SIZE: usize = 1024;
 pub struct Limits {
     pub packet_capacity: usize,
     pub parameters: BTreeMap<String, u32>,
+    /// Maximum native instructions on any one path.
     pub max_steps: usize,
+    /// Maximum admitted paths, including completed ones. A step whose
+    /// results cannot all fit retains its newly stopped prefixes as evidence.
     pub max_paths: usize,
     pub map: Option<MapContract>,
 }
