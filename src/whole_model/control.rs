@@ -48,7 +48,7 @@ pub(crate) enum Flow {
 
 impl Flow {
     fn boundary(self) -> bool {
-        !matches!(self, Self::Sequential | Self::Exit)
+        !matches!(self, Self::Sequential | Self::Exit | Self::Indirect { .. })
     }
 }
 
@@ -94,11 +94,12 @@ pub(crate) fn partition(
             Flow::Jump(target) => vec![edge(Arm::Jump, target)],
             Flow::Compare(target) => vec![edge(Arm::Taken, target), edge(Arm::Fallthrough, next)],
             Flow::Indirect { resume } => {
-                let mut edges = vec![edge(Arm::Unresolved, None)];
-                if let Some(link) = resume {
-                    edges.push(edge(Arm::Jump, Some(link)));
-                }
-                edges
+                // A transfer that may also retire an external action must
+                // have a normal result slot (including termination/fault).
+                // It ends the current segment, never a pure migration.
+                leaders.extend(resume);
+                leaders.insert(source);
+                continue;
             }
         };
         leaders.extend(edges.iter().filter_map(|edge| edge.target));
@@ -117,6 +118,21 @@ pub(crate) fn partition(
             let (flow, target) = positions[&pc];
             if matches!(flow, Flow::Exit) {
                 break Vec::new();
+            }
+            if let Flow::Indirect { resume } = flow {
+                let mut edges = vec![Edge {
+                    source,
+                    arm: Arm::Unresolved,
+                    target: None,
+                }];
+                if let Some(link) = resume {
+                    edges.push(Edge {
+                        source,
+                        arm: Arm::Jump,
+                        target: Some(link),
+                    });
+                }
+                break edges;
             }
             if let Some(to) = target
                 && !leaders.contains(&to)

@@ -129,8 +129,13 @@ fn check_access(
 ) {
     let rule = row.access().unwrap();
     assert_eq!(
-        (access.instruction, access.rule),
-        (pc(row.slot), rule),
+        (
+            access.instruction,
+            access.rule,
+            access.width,
+            access.direction
+        ),
+        (pc(row.slot), Some(rule), rule.width, rule.direction),
         "#94 {label}"
     );
     let (object, offset) = match row.slot {
@@ -195,11 +200,11 @@ fn check_access(
     match access.variable_offset.as_slice() {
         [] => assert_eq!(
             access.constant_offset,
-            offset + extra,
+            Some(offset + extra),
             "#94 {label} folded offset"
         ),
         [term] if row.slot == 22 => {
-            assert_eq!(access.constant_offset, offset);
+            assert_eq!(access.constant_offset, Some(offset));
             assert_eq!(
                 (term.instruction, term.register, term.subtract),
                 (pc(21), 8, false)

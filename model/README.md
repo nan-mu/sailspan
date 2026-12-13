@@ -52,8 +52,8 @@ reported. A rejected read cannot supply a key.
   producer can be tested independently of matching. Faults and unsupported
   operations remain distinct from solver uncertainty and resource limits.
 
-A completed silent source (one native instruction on RV32) can supply the
-next step of another history. Within one inference the producer checks
+An eligible completed source can supply the expansion of another
+history. Within one inference the engine checks
 the source, preceding output, persistent Isla registers and lets, and
 the scoped path constraints. The eBPF check includes pointer bindings
 and stack provenance. RV32 retains the architectural retirement counter

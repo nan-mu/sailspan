@@ -3,12 +3,18 @@ use isla_lib::{
     ir::Val,
     primop_util::smt_value,
     smt::{
-        self, Event, SmtResult, Solver, Sym,
+        self, SmtResult, Solver, Sym,
         smtlib::{Def, Exp},
     },
     source_loc::SourceLoc,
 };
-use sailspan::rv32::{Forest, NativeScope};
+use sailspan::whole_model::{
+    inference::{
+        Forest, GlobalRelation, Instance, LocalProgram, LocalStep, MigrationStep, ObservationKey,
+        ObservationRef, ObservationTree,
+    },
+    tree_verification::NativeScope,
+};
 #[path = "../common/assembly.rs"]
 mod assembly;
 pub use assembly::assemble;
@@ -23,7 +29,7 @@ pub fn eq(a: Exp<Sym>, b: Exp<Sym>) -> Exp<Sym> {
 
 /// Borrow the exported definitions, independently replay them, and require a
 /// witness before proving the claim. Missing declarations must fail the test.
-pub fn prove(scope: &NativeScope, claim: Exp<Sym>) {
+pub fn prove(scope: &GlobalRelation, claim: Exp<Sym>) {
     let ctx = smt::Context::new(smt::Config::new());
     let mut solver = Solver::<B129>::new(&ctx);
     for def in scope.definitions() {
@@ -43,37 +49,97 @@ pub fn prove(scope: &NativeScope, claim: Exp<Sym>) {
     );
 }
 
-pub fn registers(forest: &Forest, scope: &NativeScope) -> Vec<(u8, bool)> {
-    scope
-        .local_events()
-        .filter_map(|event| match event {
-            Event::ReadReg(id, ..) => Some((*forest.gprs.get(id)?, false)),
-            Event::WriteReg(id, ..) => Some((*forest.gprs.get(id)?, true)),
-            _ => None,
-        })
+pub fn ends(f: &Forest) -> Vec<usize> {
+    f.instances
+        .iter()
+        .enumerate()
+        .filter_map(|(id, n)| n.terminated.then_some(id))
         .collect()
 }
 
 #[allow(dead_code)]
-pub fn finished_history(forest: &Forest) -> Vec<sailspan::rv32::ObservationRef> {
-    let [end] = forest.ends[..] else {
-        panic!("expected one exit")
+pub fn finished_history(f: &Forest) -> Vec<ObservationRef> {
+    let ids = ends(f);
+    let [end] = ids[..] else {
+        panic!("expected exactly one terminal path, saw {}", ids.len())
     };
-    let reference = *forest.migrations[end].observations.last().unwrap();
-    assert_eq!(forest.occurrence(reference).unwrap().event.kind, "finish");
-    forest.history(reference).unwrap()
+    let last = f.instances[end].observations.last().unwrap();
+    assert_eq!(last.event.kind, "finish");
+    f.history(last.reference).unwrap()
 }
 
-/// The order of the original native transfers, independent of how the
-/// producer schedules siblings or numbers the arrival and result tables.
+/// Static observation coordinates use the linked PC, not the dynamic ordinal.
 #[allow(dead_code)]
-pub fn retired_pcs(forest: &Forest, result: usize) -> Vec<u64> {
-    forest
-        .result_history(result)
+pub fn at(f: &Forest, pc: u64, ordinal: usize, kind: &'static str) -> ObservationTree {
+    f.query_site(ObservationKey { pc, ordinal, kind })
+}
+
+#[allow(dead_code)]
+pub fn step(program: &LocalProgram, pc: u64) -> &LocalStep {
+    program
+        .migrations
+        .get(&pc)
+        .or_else(|| {
+            program
+                .sources
+                .values()
+                .flat_map(|s| &s.factors)
+                .find(|i| i.instruction.pc == pc)
+        })
         .unwrap()
-        .into_iter()
-        .map(|id| &forest.migrations[id])
-        .filter(|m| m.step.is_some())
-        .map(|m| forest.arrivals[m.from].pc)
-        .collect()
+}
+
+#[allow(dead_code)]
+pub fn ancestry(f: &Forest, end: usize) -> Vec<&Instance> {
+    let mut path = Vec::new();
+    let mut current = Some(end);
+    while let Some(id) = current {
+        let n = &f.instances[id];
+        path.push(n);
+        current = n.predecessor.as_ref().map(|p| p.predecessor);
+    }
+    path.reverse();
+    path
+}
+
+#[allow(dead_code)]
+pub fn directions(mut m: Option<&MigrationStep>) -> Vec<&MigrationStep> {
+    let mut steps = Vec::new();
+    while let Some(node) = m {
+        steps.push(node);
+        m = node.previous.as_deref();
+    }
+    steps.reverse();
+    steps
+}
+
+/// Interleave the straight-line prefixes with their actual control
+/// histories. Connectors between segments are not retired instructions.
+#[allow(dead_code)]
+pub fn retired_pcs(f: &Forest, end: usize) -> Vec<u64> {
+    let mut pcs = Vec::new();
+    let mut seen = 0;
+    for n in ancestry(f, end) {
+        let moves = directions(n.migrations.as_deref());
+        for m in &moves[seen..] {
+            if f.program.migrations.contains_key(&m.edge.source) {
+                pcs.push(m.edge.source);
+            }
+        }
+        seen = moves.len();
+        let path = f
+            .program
+            .sources
+            .values()
+            .find_map(|s| {
+                let start = s
+                    .factors
+                    .iter()
+                    .position(|step| step.instruction.pc == n.source)?;
+                Some(&s.factors[start..start + n.steps])
+            })
+            .unwrap();
+        pcs.extend(path.iter().map(|s| s.instruction.pc));
+    }
+    pcs
 }

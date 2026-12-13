@@ -399,97 +399,106 @@ fn two_prefixes(
     };
     let pins = length.map(|n| [("packet_length".into(), n)].into());
     with_xdp_sources(&object, &limits, pins.as_ref(), |sources| {
-        let XdpPlan {
-            graph,
-            program,
-            execution,
-        } = sources.build_graph();
-        let Execution {
-            mut evaluator,
-            original,
-            initial,
-            ..
-        } = execution;
-        let entities = evaluator.inference_interface;
-        let scope = fresh_scope()?;
-        let entry = Arc::new(GlobalRelation::initial(scope, original, &initial, entities));
-        let mut forest = Forest {
-            scope: Some(scope),
-            program,
-            entry: Some(entry.clone()),
-            ..Forest::default()
-        };
-        let mut reuse = Continuations::default();
-        let mut directions = Continuations::default();
-        let mut histories = Histories::default();
-        // Make the first node eligible for discovering a common expansion.
-        drop(reuse.begin(graph.entry, false, &initial.frame, initial.checkpoint()));
-        let mut items = vec![];
-        let mut cuts = vec![];
-        for (name, remaining) in ["xdp_pc", "xdp_regs"].into_iter().zip(budgets) {
-            let ctx = smt::Context::new(smt::Config::new());
-            let mut solver = Solver::from_checkpoint(&ctx, initial.checkpoint().clone());
-            let r = crate::model::name(evaluator.shared, name)?;
-            solver.add_event(Event::ReadReg(
-                r,
-                vec![],
-                reg(&initial.frame, r).unwrap().clone(),
-            ));
-            let cut = smt::checkpoint(&mut solver);
-            let global = OutputRelation::record_prefix(
-                fresh_scope()?,
-                &mut Definitions::default(),
-                &InputRelation::bind(entry.clone()),
-                &cut,
-                &entry.state,
-                entry.bindings(),
-                Some((std::iter::empty::<&Value>(), &[])),
-            )?
-            .global;
-            let mut state =
-                MachineState::reachable(unfreeze_frame(&freeze_frame(&initial.frame)), cut.clone());
-            state.provenance = initial.provenance.clone();
-            cuts.push(cut);
-            items.push(WorkItem {
-                pc: graph.entry,
-                history: 0,
-                state,
-                remaining,
-                global,
-                incoming: None,
-                migrations: None,
-            });
-        }
-        let [first, second]: [_; 2] = items.try_into().ok().unwrap();
-        let mut other = Some(second);
-        forward::explore(first, 4, |mut item, queue| {
-            if let Some(second) = other.take() {
-                queue.schedule(second, None);
-            }
-            entities.install(&mut item.state, &item.global, evaluator.shared)?;
-            if let Some(m) = graph.migrations.get(&item.pc) {
-                item.migrate(
-                    queue,
-                    &graph,
-                    m,
-                    &mut forest,
-                    &mut evaluator,
-                    &mut directions,
-                )
-            } else {
-                item.apply_source(
-                    queue,
-                    &graph,
-                    &mut forest,
-                    &mut histories,
-                    &mut evaluator,
-                    &mut reuse,
-                )
-            }
-        })?;
-
-        Ok((forest, cuts))
+        paired_prefixes(sources, budgets)
     })
+}
+
+// The two producers use exactly the same local composition and reuse
+// policy. Only their initialized register sets differ.
+fn paired_prefixes(
+    sources: XdpSources<'_, '_>,
+    budgets: [usize; 2],
+) -> Result<(Forest, Vec<Cut>), String> {
+    let XdpPlan {
+        graph,
+        program,
+        execution,
+    } = sources.build_graph();
+    let Execution {
+        mut evaluator,
+        original,
+        initial,
+        ..
+    } = execution;
+    let entities = evaluator.inference_interface;
+    let scope = fresh_scope()?;
+    let entry = Arc::new(GlobalRelation::initial(scope, original, &initial, entities));
+    let mut forest = Forest {
+        scope: Some(scope),
+        program,
+        entry: Some(entry.clone()),
+        ..Forest::default()
+    };
+    let mut reuse = Continuations::default();
+    let mut directions = Continuations::default();
+    let mut histories = Histories::default();
+    // Make the first node eligible for discovering a common expansion.
+    drop(reuse.begin(graph.entry, false, &initial.frame, initial.checkpoint()));
+    let mut items = vec![];
+    let mut cuts = vec![];
+    for (name, remaining) in ["xdp_pc", "xdp_regs"].into_iter().zip(budgets) {
+        let ctx = smt::Context::new(smt::Config::new());
+        let mut solver = Solver::from_checkpoint(&ctx, initial.checkpoint().clone());
+        let r = crate::model::name(evaluator.shared, name)?;
+        solver.add_event(Event::ReadReg(
+            r,
+            vec![],
+            reg(&initial.frame, r).unwrap().clone(),
+        ));
+        let cut = smt::checkpoint(&mut solver);
+        let global = OutputRelation::record_prefix(
+            fresh_scope()?,
+            &mut Definitions::default(),
+            &InputRelation::bind(entry.clone()),
+            &cut,
+            &entry.state,
+            entry.bindings(),
+            Some((std::iter::empty::<&Value>(), &[])),
+        )?
+        .global;
+        let mut state =
+            MachineState::reachable(unfreeze_frame(&freeze_frame(&initial.frame)), cut.clone());
+        state.provenance = initial.provenance.clone();
+        cuts.push(cut);
+        items.push(WorkItem {
+            pc: graph.entry,
+            history: 0,
+            state,
+            remaining,
+            global,
+            incoming: None,
+            migrations: None,
+        });
+    }
+    let [first, second]: [_; 2] = items.try_into().ok().unwrap();
+    let mut other = Some(second);
+    forward::explore(first, 4, |mut item, queue| {
+        if let Some(second) = other.take() {
+            queue.schedule(second, None);
+        }
+        entities.install(&mut item.state, &item.global, evaluator.shared)?;
+        if let Some(m) = graph.migrations.get(&item.pc) {
+            item.migrate(
+                queue,
+                &graph,
+                m,
+                &mut forest,
+                &mut evaluator,
+                &mut directions,
+            )
+        } else {
+            item.apply_source(
+                queue,
+                &graph,
+                &mut forest,
+                &mut histories,
+                &mut evaluator,
+                &mut reuse,
+            )
+        }
+    })?;
+
+    Ok((forest, cuts))
 }
 
 fn history_at(cuts: &[Cut], checkpoint: &Cut) -> usize {
@@ -705,4 +714,221 @@ fn outstanding_arrivals_keep_their_own_compatible_arm_across_interleaved_work() 
         Ok(())
     })
     .unwrap();
+}
+
+// Make the first read of the initialized model's lazy PMP registers
+// precede both histories. A first fetch with fresh declarations is never
+// evidence for reuse in a distinct history.
+fn rv_prefixes(
+    code: &str,
+    length: Option<u64>,
+    budgets: [usize; 2],
+) -> Result<(Forest, Vec<Cut>), String> {
+    use crate::whole_model::{Isa, assembly::assemble};
+    let object = assemble(code);
+    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    binding.code_base = 0x8000;
+    binding.packet_base = 0x10000;
+    binding.ctx_base = 0x30000;
+    binding.stack_top = 0x40000;
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    let pins = length.map(|n| [("packet_length".into(), n)].into());
+    with_sources(
+        &object,
+        None,
+        &binding,
+        &limits,
+        pins.as_ref(),
+        |mut sources| {
+            let frame = &mut sources.execution.initial;
+            let shared = sources.execution.evaluator.shared;
+            let ctx = smt::Context::new(smt::Config::new());
+            let mut solver = Solver::from_checkpoint(&ctx, frame.checkpoint().clone());
+            frame
+                .frame
+                .regs_mut()
+                .get(
+                    crate::model::name(shared, "pmpaddr_n")?,
+                    shared,
+                    &mut solver,
+                    SourceLoc::unknown(),
+                )
+                .map_err(|e| e.to_string())?
+                .ok_or("missing PMP register")?;
+            frame.checkpoint = smt::checkpoint(&mut solver);
+            paired_prefixes(sources, budgets)
+        },
+    )
+}
+
+#[test]
+fn shared_register_steps_and_live_cuts_retain_their_own_past() -> Result<(), String> {
+    for instruction in ["li a0,2", "lw a0,0(a0)"] {
+        let (forest, cuts) = rv_prefixes(&format!("{instruction}\nret"), Some(1), [2; 2])?;
+        assert!(forest.pending.is_empty());
+        let mut origins = BTreeSet::new();
+        let mut pasts = BTreeSet::new();
+        for (id, i) in forest
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.source == 0x8000)
+        {
+            origins.insert(forest.reused.get(&id).copied().unwrap_or(id));
+            assert_ne!(
+                i.input.global.state["minstret"],
+                i.output.global.state["minstret"]
+            );
+            let past = history_at(&cuts, i.output.global.checkpoint());
+            assert!(pasts.insert(past));
+            if instruction.starts_with("lw") {
+                let [read] = &i.observations[..] else {
+                    panic!("missing read")
+                };
+                assert_eq!(read.event.kind, "context_read");
+                assert_eq!(read.reference.instance, id);
+                assert_eq!(history_at(&cuts, read.relation.global.checkpoint()), past);
+                assert_eq!(
+                    read.relation.global.state["x10"],
+                    i.input.global.state["x10"]
+                );
+                assert_ne!(
+                    read.relation.global.state["x10"],
+                    i.output.global.state["x10"]
+                );
+                for (key, expected) in [("offset", 0), ("width", 4), ("value", 0x10000)] {
+                    let term = crate::relation::value_smt(&read.event.fields[key])?;
+                    let different = Exp::Neq(
+                        term.into(),
+                        bits64(expected, if key == "width" { 8 } else { 64 }).into(),
+                    );
+                    assert_eq!(read.relation.global.check(&different)?, SmtResult::Unsat);
+                }
+            } else {
+                assert!(i.observations.is_empty());
+                assert_eq!(
+                    crate::whole_model::as_u64(&i.output.global.state["x10"]),
+                    Some(2)
+                );
+            }
+        }
+        assert_eq!(pasts.len(), 2);
+        assert_eq!(origins.len(), 1, "missing reuse for {instruction}");
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_live_prefixes_preserve_derived_loads_writes_and_fuel() -> Result<(), String> {
+    let body = "lw a2,0(a0)\naddi a3,a2,1\nlbu a4,0(a2)\naddi a5,a4,1\nsb a5,0(a2)\nret";
+    let (forest, cuts) = rv_prefixes(body, Some(1), [6, 5])?;
+    let [pending] = forest.pending.as_slice() else {
+        panic!("one short history")
+    };
+    assert_eq!(history_at(&cuts, pending.condition.global.checkpoint()), 1);
+    let mut read_pasts = BTreeSet::new();
+    let mut write_pasts = BTreeSet::new();
+    let mut finishes = 0;
+    for i in &forest.instances {
+        for o in &i.observations {
+            let at = &o.relation.global;
+            let past = history_at(&cuts, at.checkpoint());
+            match o.event.kind {
+                "packet_read" | "packet_write" => {
+                    let input = crate::relation::value_smt(&at.original["packet_0"])?;
+                    let add = u64::from(o.event.kind == "packet_write");
+                    let x = Exp::Bvadd(input.into(), bits64(add, 8).into());
+                    let value = crate::relation::value_smt(&o.event.fields["value"])?;
+                    let wrong = Exp::Neq(Exp::ZeroExtend(56, x.into()).into(), value.into());
+                    assert_eq!(at.check(&wrong)?, SmtResult::Unsat);
+                    assert!(if add == 1 {
+                        write_pasts.insert(past)
+                    } else {
+                        read_pasts.insert(past)
+                    });
+                }
+                "finish" => {
+                    assert_eq!(past, 0);
+                    finishes += 1;
+                }
+                "context_read" => (),
+                _ => panic!("unexpected observation"),
+            }
+        }
+    }
+    assert_eq!((read_pasts.len(), write_pasts.len(), finishes), (2, 2, 1));
+    assert!(!forest.reused.is_empty());
+    Ok(())
+}
+
+#[test]
+fn guarded_rv_arms_keep_both_private_histories() -> Result<(), String> {
+    let code = "lw a1,0(a0)\nlw a2,4(a0)\nbeq a1,a2,empty\nli a0,1\nret\nempty:\nli a0,2\nret";
+    let (forest, cuts) = rv_prefixes(code, None, [5; 2])?;
+    assert!(forest.pending.is_empty());
+    let mut outcomes = BTreeSet::new();
+    for i in forest.instances.iter().filter(|i| i.terminated) {
+        let done = i.observations.last().unwrap();
+        let scope = &done.relation.global;
+        let len = crate::relation::value_smt(&scope.original["packet_length"])?;
+        let empty = Exp::Eq(len.into(), bits64(0, 64).into());
+        let yes = scope.check(&empty)?;
+        let no = scope.check(&Exp::Not(empty.into()))?;
+        let expected = match (yes, no) {
+            (SmtResult::Sat, SmtResult::Unsat) => 2,
+            (SmtResult::Unsat, SmtResult::Sat) => 1,
+            _ => panic!("missing guard"),
+        };
+        let action = crate::relation::value_smt(&done.event.fields["action"])?;
+        assert_eq!(
+            scope.check(&Exp::Neq(action.into(), bits64(expected, 64).into()))?,
+            SmtResult::Unsat
+        );
+        assert!(outcomes.insert((history_at(&cuts, scope.checkpoint()), expected)));
+    }
+    assert_eq!(outcomes.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn no_replay_after_a_counter_change_missing_arm_or_fresh_choice() -> Result<(), String> {
+    use crate::whole_model::{Isa, assembly::assemble};
+    let code = assemble("li a0,2\nret");
+    let binding = Binding::new(Isa::Rv32, "0".into());
+    with_sources(&code, None, &binding, &Limits::default(), None, |sources| {
+        let exec = &sources.execution;
+        let frame = &exec.initial.frame;
+        let cp = exec.initial.checkpoint();
+        let shared = exec.evaluator.shared;
+        let pc = sources.nodes.entry;
+        let mut cache = Continuations::default();
+        let ctx = smt::Context::new(smt::Config::new());
+        let mut solver = Solver::from_checkpoint(&ctx, cp.clone());
+        solver.declare_const(smt::smtlib::Ty::Bool, SourceLoc::unknown());
+        let private = smt::checkpoint(&mut solver);
+        for second in [None, Some(&private), Some(cp)] {
+            let mut candidate = cache.begin(pc, true, frame, cp).unwrap();
+            candidate.record(0, frame, cp, []);
+            if let Some(out) = second {
+                candidate.record(1, frame, out, []);
+            }
+            cache.remember(candidate, 1, 2);
+            let hits = cache.find(pc, frame, cp, 1, |_, _| true);
+            if second.is_some_and(|out| std::ptr::eq(out, cp)) {
+                assert_eq!(hits.unwrap().len(), 2);
+            } else {
+                assert!(hits.is_none());
+            }
+        }
+        assert!(cache.find(pc, frame, cp, 1, |&i, _| i == 0).is_none());
+        let mut different = unfreeze_frame(&freeze_frame(frame));
+        let count = crate::model::name(shared, "minstret")?;
+        assert_ne!(reg(frame, count), Some(&bv(1, 64)));
+        different.regs_mut().assign(count, bv(1, 64), shared);
+        assert!(cache.find(pc, &different, cp, 1, |_, _| true).is_none());
+        Ok(())
+    })
 }

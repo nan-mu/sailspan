@@ -897,6 +897,7 @@ impl Builder<'_> {
                 arrival,
                 arrival_case: 0,
                 source: pc(slot),
+                steps: 0,
                 input: input.clone(),
                 output,
                 predecessor: incoming.as_ref().map(super::super::clone_inlet),
@@ -1041,15 +1042,17 @@ impl Segment<'_> {
         let access = BoundAccess {
             instruction: pc(at),
             file_offset: self.data.base + pc(at),
-            rule: AccessRule {
+            rule: Some(AccessRule {
                 base_register,
                 displacement,
                 width,
                 direction,
-            },
+            }),
+            width,
+            direction,
             object,
             origin: Arc::new(origin),
-            constant_offset: if at == 22 { 8 } else { offset as i128 },
+            constant_offset: Some(if at == 22 { 8 } else { offset as i128 }),
             variable_offset: if at == 22 {
                 vec![OffsetTerm {
                     instruction: pc(21),

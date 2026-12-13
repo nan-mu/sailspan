@@ -55,13 +55,24 @@ pub struct NativeExit {
     pub disposition: Option<u8>,
     pub memory: Option<NativeMemory>,
     pub candidates: Vec<NativeCandidate>,
-    pub(super) markers: Vec<NativeMarker>,
-    events: Vec<usize>,
-    frame_writes: BTreeMap<Name, Value>,
+    pub(in crate::whole_model) markers: Vec<NativeMarker>,
+    pub(in crate::whole_model) events: Vec<usize>,
+    pub(in crate::whole_model) frame_writes: BTreeMap<Name, Value>,
+    /// Reads specialized to the native initialization and machine profile.
+    /// All exits must apply at the same arrival, or the live model is used.
+    pub profile: Profile,
 }
 
 /// An action at its own native prefix. A register marker identifies an
 /// environment result. Memory actions use the native request itself.
+#[derive(Default)]
+pub struct Profile {
+    pub required: BTreeMap<Name, Value>,
+    pub initialized: BTreeSet<Name>,
+    pub lazy: BTreeSet<Name>,
+    pub redirected: Option<bool>,
+}
+
 pub struct NativeCandidate {
     pub kind: &'static str,
     pub ordinal: usize,
@@ -72,7 +83,7 @@ pub struct NativeCandidate {
     pub hit: Option<bool>,
 }
 
-pub(super) struct NativeMarker {
+pub(in crate::whole_model) struct NativeMarker {
     pub event: usize,
     pub observation: Option<usize>,
     pub key: Option<MemoryKey>,
@@ -106,6 +117,22 @@ pub struct NativeMemory {
 }
 
 impl NativeExit {
+    pub(in crate::whole_model) fn accepts(&self, initial: &Frame, frame: &Frame) -> bool {
+        let profile = &self.profile;
+        profile
+            .initialized
+            .iter()
+            .all(|&id| reg(frame, id) == reg(initial, id))
+            && self.reads.keys().all(|slot| {
+                profile.lazy.contains(&slot.register)
+                    || matches!(slot.read(frame), Ok(Value::Symbolic(_) | Value::Bits(_)))
+            })
+            && profile
+                .required
+                .iter()
+                .all(|(&key, wanted)| reg(frame, key) == Some(wanted))
+    }
+
     /// Platform refusal is unresolved, distinct from an original runtime fault.
     pub fn refusal_reason(&self) -> Option<&'static str> {
         refusal_reason(self.disposition?.into())
@@ -251,9 +278,13 @@ impl NativeRelation {
             &mut Solver<B129>,
         ) -> T,
     ) -> Result<NativeReplay<'_, T>, String> {
-        let tag = reg(&input.frame, name(shared, "xdp_ebpf_object")?)
-            .and_then(as_u64)
-            .ok_or("missing prepared XDP object tag")?;
+        let tag = if self.cases.len() == 1 && self.cases.contains_key(&0) {
+            0
+        } else {
+            reg(&input.frame, name(shared, "xdp_ebpf_object")?)
+                .and_then(as_u64)
+                .ok_or("missing prepared XDP object tag")?
+        };
         let case = self
             .cases
             .get(&tag)
@@ -285,6 +316,49 @@ impl NativeRelation {
 }
 
 impl NativeCase {
+    pub fn events<'a>(&'a self, exit: &'a NativeExit) -> impl Iterator<Item = &'a Event<B129>> {
+        exit.events.iter().map(|&i| &self.events[i])
+    }
+
+    /// Finish a native untagged case. Operand identities and the trace are
+    /// those of the model itself. No serialized formulas are introduced.
+    pub(in crate::whole_model) fn plain(
+        shared: &State<'_>,
+        exits: Vec<NativeExit>,
+        events: Vec<Event<B129>>,
+    ) -> Result<Arc<NativeRelation>, String> {
+        local_relation::check_partition(&exits)?;
+        let mut inputs = BTreeMap::new();
+        for exit in &exits {
+            for (&slot, &symbol) in &exit.reads {
+                if inputs.insert(slot, symbol).is_some_and(|old| old != symbol) {
+                    return Err("inconsistent formal across Sail alternatives".into());
+                }
+            }
+        }
+        let register_names = inputs
+            .keys()
+            .chain(exits.iter().flat_map(|exit| exit.writes.keys()))
+            .map(|slot| {
+                (
+                    slot.register,
+                    isla_lib::zencode::decode(shared.symtab.to_str(slot.register)),
+                )
+            })
+            .collect();
+        let case = Self {
+            inputs,
+            exits,
+            events,
+            register_names,
+            lookup_operands: BTreeMap::new(),
+            shared_prefixes: BTreeSet::new(),
+        };
+        Ok(Arc::new(NativeRelation {
+            cases: BTreeMap::from([(0, case)]),
+        }))
+    }
+
     fn compile<'a>(
         shared: &State<'a>,
         template: &Frame<'a>,
@@ -618,6 +692,7 @@ impl NativeCase {
                     ..
                 } = actions;
                 Ok(NativeExit {
+                    profile: Profile::default(),
                     definitions,
                     reads: inputs
                         .iter()
@@ -715,14 +790,41 @@ impl NativeCase {
         reaching: Option<ReachingInputs<'_>>,
         mut consume: impl FnMut(usize, ReplayedExit<'a>, &PrefixCheckpoints, &mut Solver<B129>) -> T,
     ) -> Result<(Vec<T>, PrefixCheckpoints), String> {
+        // A lazy read creates its declaration in this application only.
+        // Preserve the common allocation for all sibling alternatives.
+        let mut prepared = None;
+        if let Some(first) = self.exits.first()
+            && !first.profile.lazy.is_empty()
+        {
+            let mut frame = unfreeze_frame(&freeze_frame(&input.frame));
+            let ctx = smt::Context::new(smt::Config::new());
+            let mut solver = Solver::from_checkpoint(&ctx, input.checkpoint.clone());
+            for id in &first.profile.lazy {
+                frame
+                    .regs_mut()
+                    .get(*id, shared, &mut solver, SourceLoc::unknown())
+                    .map_err(|e| e.to_string())?
+                    .ok_or("missing lazy Sail register")?;
+            }
+            prepared = Some((frame, smt::checkpoint(&mut solver)));
+        }
+        let (frame, checkpoint) = prepared
+            .as_ref()
+            .map_or((&input.frame, input.checkpoint()), |(frame, checkpoint)| {
+                (frame, checkpoint)
+            });
         let bindings = self
             .inputs
             .iter()
             .map(|(&slot, &symbol)| {
                 let operand = self.input_operand(slot);
-                let value = if let Some(reaching) =
-                    reaching.filter(|reaching| operand.inherited(reaching.written))
-                {
+                let value = if let Some(reaching) = reaching.filter(|reaching| {
+                    operand.inherited(reaching.written)
+                        && !self
+                            .exits
+                            .iter()
+                            .any(|e| e.profile.lazy.contains(&slot.register))
+                }) {
                     reaching
                         .entry
                         .operand_value(operand)
@@ -732,7 +834,7 @@ impl NativeCase {
                         InputOperand::Provenance => {
                             return Err("structured binding used as a Sail value".into());
                         }
-                        InputOperand::Frame(slot) => slot.read(&input.frame)?,
+                        InputOperand::Frame(slot) => slot.read(frame)?,
                         InputOperand::Lookup { pointer, .. } => pointer
                             .value(input.provenance.as_ref())
                             .ok_or("map value operand has no reaching lookup")?,
@@ -741,8 +843,7 @@ impl NativeCase {
                 Ok((symbol, value.clone()))
             })
             .collect::<Result<HashMap<_, _>, String>>()?;
-        let checkpoint = input.checkpoint();
-        let input = freeze_frame(&input.frame);
+        let input = freeze_frame(frame);
         let mut results = Vec::new();
         let mut prefixes = HashMap::new();
         let mut checkpoints = PrefixCheckpoints::new();
@@ -788,7 +889,7 @@ impl NativeCase {
                         .assign(register, substitute_value(value, &values)?, shared);
                 }
                 for (&slot, value) in &exit.writes {
-                    if slot.index.is_some() {
+                    if slot.index.is_some() || !exit.frame_writes.contains_key(&slot.register) {
                         slot.commit(&mut frame, shared, substitute_value(value, &values)?)?;
                     }
                 }

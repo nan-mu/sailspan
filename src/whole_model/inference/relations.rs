@@ -14,7 +14,8 @@ use isla_lib::{
 };
 
 use super::{
-    BoundAccess, Frame, InputOperand, MachineState, OperandInterface, SailInterface, State, Value,
+    BoundAccess, Frame, InputOperand, LocalOutput, LocalRecord, MachineState, OperandInterface,
+    SailInterface, State, Transfer, Value,
     ebpf::{PointerOrigin, Registers, StackWrite},
     fresh_domains, reg,
 };
@@ -35,7 +36,7 @@ pub struct GlobalSymbol {
 /// Checkpoints hold the trace alive while sibling results are being composed.
 #[derive(Default)]
 pub(super) struct Definitions {
-    scopes: HashMap<*const Event<B129>, usize>,
+    pub(super) scopes: HashMap<*const Event<B129>, usize>,
 }
 
 impl Definitions {
@@ -296,6 +297,102 @@ impl InputRelation {
         Ok(input)
     }
 
+    /// Live steps have no prior template for every operand. Complete the
+    /// interface from all native alternatives before publishing this arrival.
+    /// Inherited frame components which merely pass through are not reads.
+    pub(super) fn complete_live(
+        input: &mut Arc<Self>,
+        exits: &[LocalOutput<'_>],
+        entities: &Entities,
+    ) -> Result<(), String> {
+        let entry = Arc::get_mut(input).ok_or("published a live input before binding")?;
+        let mut used = Default::default();
+        let mut prefix = |checkpoint: &Checkpoint<B129>,
+                          state: &BTreeMap<&'static str, Arc<Value>>,
+                          fields: Vec<&Value>|
+         -> Result<(), String> {
+            for (&key, value) in state {
+                let prior = entry.global.state.get(key).map(Arc::as_ref);
+                changed(prior, value, |v| v.collect_symbolic_variables(&mut used));
+            }
+            for value in fields {
+                value.collect_symbolic_variables(&mut used);
+            }
+            // Walk backwards from the writes, observations and guards.
+            // A direct register-to-register copy may have no SMT definition.
+            for event in suffix(entry.global.checkpoint(), checkpoint)? {
+                match event {
+                    Event::ReadReg(_, _, v) => v.collect_symbolic_variables(&mut used),
+                    Event::Smt(Def::Assert(term), ..) => term.collect_variables(&mut used),
+                    Event::Smt(Def::DefineConst(k, term), ..) if used.contains(k) => {
+                        term.collect_variables(&mut used)
+                    }
+                    _ => (),
+                }
+            }
+            Ok(())
+        };
+        for exit in exits {
+            let frame;
+            let (checkpoint, state) = match &exit.transfer {
+                Transfer::Continue { state, .. } => {
+                    frame = entities.snapshot(&state.frame);
+                    (state.checkpoint(), &frame)
+                }
+                Transfer::Terminate {
+                    frame: out,
+                    checkpoint,
+                    ..
+                } => {
+                    frame = entities.snapshot(out);
+                    (checkpoint, &frame)
+                }
+                Transfer::Unresolved {
+                    checkpoint,
+                    prefix: Some(state),
+                    ..
+                } => (checkpoint, &state.entities),
+                Transfer::Unresolved {
+                    checkpoint,
+                    prefix: None,
+                    ..
+                } => (checkpoint, &entry.global.state),
+            };
+            let mut values: Vec<_> = exit.accesses.iter().flat_map(access_values).collect();
+            if let Transfer::Terminate {
+                fault: Some(fault), ..
+            } = &exit.transfer
+            {
+                values.extend(fault.fields.values());
+            }
+            prefix(checkpoint, state, values)?;
+            for record in &exit.records {
+                let (cut, fields) = match record {
+                    LocalRecord::Observation(o) => (&o.snapshot, o.event.fields.values().collect()),
+                    LocalRecord::HelperKey(k) => (
+                        &k.snapshot,
+                        vec![&k.read.value, &k.read.key.start, &k.map_id],
+                    ),
+                };
+                prefix(&cut.checkpoint, &cut.state.entities, fields)?;
+            }
+        }
+        if used
+            .iter()
+            .any(|id| entry.mapping.contains_key(id) && !entry.i.contains(id))
+        {
+            let mut available = Default::default();
+            for value in entry.global.state.values() {
+                value.collect_symbolic_variables(&mut available);
+            }
+            entry.i.extend(
+                used.into_iter()
+                    .filter(|id| available.contains(id) && entry.mapping.contains_key(id)),
+            );
+        }
+        Ok(())
+    }
+
     fn with_operands(
         global: Arc<GlobalRelation>,
         operands: BTreeMap<InputOperand, BoundOperand>,
@@ -394,6 +491,7 @@ impl OutputRelation {
         // A path guard may refer to a private choice introduced here,
         // but cannot silently read a historical symbol outside the interface.
         let mut hidden = HashSet::new();
+        let mut choices = HashSet::new();
         for &event in events.iter().rev() {
             let Event::Smt(def, ..) = event else { continue };
             if let Some(native) = symbol(event) {
@@ -411,6 +509,9 @@ impl OutputRelation {
                 hidden.contains(v) || (!input.i.contains(v) && input.mapping.contains_key(v))
             };
             match def {
+                Def::DeclareConst(name, _) => {
+                    choices.insert(*name);
+                }
                 Def::Assert(guard) => {
                     if projection.is_some()
                         && let Some(id) = guard.variables().iter().find(|v| missing(v))
@@ -425,10 +526,9 @@ impl OutputRelation {
                     let vars = expression.variables();
                     if vars.iter().any(missing) {
                         hidden.insert(*output);
-                    } else if vars
-                        .iter()
-                        .all(|v| input.i.contains(v) || expressions.contains_key(v))
-                    {
+                    } else if vars.iter().all(|v| {
+                        input.i.contains(v) || choices.contains(v) || expressions.contains_key(v)
+                    }) {
                         expressions.insert(*output, expression);
                     }
                 }
@@ -453,16 +553,9 @@ impl OutputRelation {
             // A changed GPR vector also carries every untouched register.
             // Only changed components contribute to this local expression.
             for (&key, value) in &updates {
-                match (input.global.state.get(key).map(Arc::as_ref), value.as_ref()) {
-                    (Some(Value::Vector(old)), Value::Vector(new)) if old.len() == new.len() => {
-                        for (before, after) in old.iter().zip(new) {
-                            if before != after {
-                                after.collect_symbolic_variables(&mut used);
-                            }
-                        }
-                    }
-                    _ => value.collect_symbolic_variables(&mut used),
-                }
+                changed(input.global.state.get(key).map(Arc::as_ref), value, |v| {
+                    v.collect_symbolic_variables(&mut used)
+                });
             }
             for value in projected_values
                 .into_iter()
@@ -471,7 +564,9 @@ impl OutputRelation {
                 value.collect_symbolic_variables(&mut used);
             }
             for native in used {
-                if input.i.contains(&native) {
+                if input.i.contains(&native) || choices.contains(&native) {
+                    // Fresh declarations are bound once by the retained
+                    // ordered definitions, not by a cyclic assignment.
                     continue;
                 }
                 let expression = expressions.get(&native).ok_or_else(|| {
@@ -502,14 +597,37 @@ impl OutputRelation {
     }
 }
 
+fn changed(prior: Option<&Value>, value: &Value, mut use_value: impl FnMut(&Value)) {
+    match (prior, value) {
+        (Some(Value::Vector(old)), Value::Vector(new)) if old.len() == new.len() => {
+            for (before, after) in old.iter().zip(new) {
+                if before != after {
+                    use_value(after);
+                }
+            }
+        }
+        (Some(before), after) if before == after => (),
+        _ => use_value(value),
+    }
+}
+
 fn access_values(access: &BoundAccess) -> impl Iterator<Item = &Value> {
+    let native_address = match access.origin.as_ref() {
+        PointerOrigin::Native { address, .. } => Some(address),
+        _ => None,
+    };
     let lookup = match access.origin.as_ref() {
-        PointerOrigin::Lookup { key, result, .. } => Some([key, result]),
+        PointerOrigin::Lookup { key, result, .. }
+        | PointerOrigin::Native {
+            address: result,
+            business_key: Some(key),
+        } => Some([key, result]),
         _ => None,
     };
     [&access.base, &access.offset]
         .into_iter()
         .chain(lookup.into_iter().flatten())
+        .chain(native_address)
         .chain(access.data.iter())
         .chain(access.key.iter())
         .chain(access.variable_offset.iter().map(|term| &term.operand))
@@ -527,7 +645,7 @@ fn symbol(event: &Event<B129>) -> Option<Sym> {
 
 pub(in crate::whole_model::local) use crate::whole_model::fresh_domains::suffix;
 
-pub(in crate::whole_model::local) struct Entities {
+pub(in crate::whole_model) struct Entities {
     registers: Vec<(&'static str, Name)>,
 }
 
@@ -552,7 +670,7 @@ impl Entities {
             .filter_map(|&(key, id)| Some((key, reg(frame, id)?)))
     }
 
-    pub(in crate::whole_model::local) fn snapshot(
+    pub(in crate::whole_model) fn snapshot(
         &self,
         frame: &Frame<'_>,
     ) -> BTreeMap<&'static str, Arc<Value>> {
@@ -561,7 +679,7 @@ impl Entities {
             .collect()
     }
 
-    pub(in crate::whole_model::local) fn apply_prefix_write(
+    pub(in crate::whole_model) fn apply_prefix_write(
         &self,
         state: &mut BTreeMap<&'static str, Arc<Value>>,
         register: Name,

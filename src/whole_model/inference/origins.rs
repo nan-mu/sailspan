@@ -74,7 +74,7 @@ impl Forest {
     pub fn access_history(&self, instance: InstanceRef, index: usize) -> Option<ReadHistory<'_>> {
         let node = self.resolve_instance(instance)?;
         let access = node.accesses.get(index)?;
-        if access.rule.direction == Direction::Write {
+        if access.direction == Direction::Write {
             return None;
         }
         self.read_before(
@@ -102,7 +102,7 @@ impl Forest {
             // reached through a back edge can have the very same PC.
             for access in node.accesses.iter().rev() {
                 if (id != instance || access.instruction < pc)
-                    && access.rule.direction == Direction::Write
+                    && access.direction == Direction::Write
                 {
                     writes.push((id, access));
                 }

@@ -10,13 +10,72 @@ use isla_lib::{
     },
     source_loc::SourceLoc,
 };
-use sailspan::rv32::{self, Binding, ByteSource, Exit, Isa, Limits, NativeScope, Outcome};
-use sailspan::whole_model::control::Arm;
+use sailspan::whole_model::{
+    self, Binding, Isa, Limits,
+    access::{BoundAccess, LogicalObject},
+    control::Arm,
+    inference::{self, ByteSource, Forest, GlobalRelation, ObservationRef, ObservationTree},
+    tree_verification::{NativeScope, ObservationIndex},
+};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn both(scope: &NativeScope, condition: Exp<Sym>) {
+fn load<'a>(
+    ctx: &'a smt::Context,
+    scope: &GlobalRelation,
+) -> Solver<'a, isla_lib::bitvector::b129::B129> {
+    let mut solver = Solver::new(ctx);
+    for d in scope.definitions() {
+        solver.add(d.clone());
+    }
+    solver
+}
+
+fn bytes(f: &Forest, r: ObservationRef, i: u8) -> Vec<ByteSource<'_>> {
+    let reads = f.read_history(r).unwrap();
+    let [read] = reads.as_slice() else {
+        panic!("expected one read")
+    };
+    read.byte_sources(i).unwrap()
+}
+
+// The first matching write supplies this byte. A symbolic offset may
+// leave syntactic alternatives, even when only one is feasible.
+fn writer(f: &Forest, r: ObservationRef, i: u8) -> (usize, &BoundAccess, u8) {
+    let reads = f.read_history(r).unwrap();
+    let [read] = reads.as_slice() else {
+        panic!("expected one read")
+    };
+    for source in read.byte_sources(i).unwrap() {
+        if let ByteSource::Write {
+            instance,
+            access,
+            byte,
+            matches,
+        } = source
+        {
+            match read.prefix.check(&matches).unwrap() {
+                SmtResult::Unsat => continue,
+                SmtResult::Sat => {
+                    prove(read.prefix, matches);
+                    return (instance, access, byte);
+                }
+                SmtResult::Unknown => panic!("unresolved prior writer"),
+            }
+        }
+    }
+    panic!("no feasible preceding write")
+}
+
+fn graph_for(code: &[u8], binding: &Binding, limits: &Limits) -> inference::SourceGraph {
+    inference::with_sources(code, None, binding, limits, None, |s| {
+        Ok(s.into_parts().0.into_graph())
+    })
+    .unwrap()
+}
+
+fn both(scope: &GlobalRelation, condition: Exp<Sym>) {
     let ctx = smt::Context::new(smt::Config::new());
-    let mut solver = Solver::from_checkpoint(&ctx, scope.checkpoint().clone());
+    let mut solver = load(&ctx, scope);
     let loc = SourceLoc::unknown();
     assert_eq!(solver.check_sat_with(&condition, loc), SmtResult::Sat);
     assert_eq!(
@@ -25,7 +84,7 @@ fn both(scope: &NativeScope, condition: Exp<Sym>) {
     );
 }
 
-fn parity(scope: &NativeScope, odd: bool) -> Exp<Sym> {
+fn parity(scope: &GlobalRelation, odd: bool) -> Exp<Sym> {
     let byte = term(&scope.inputs()["packet_0"]);
     eq(Exp::Extract(0, 0, Box::new(byte)), bits64(odd.into(), 1))
 }
@@ -61,31 +120,29 @@ fn branch_prefixes_and_rejoining_reads() {
     };
     let pins = BTreeMap::from([("ctx_8".into(), 17)]);
     let machine = program();
-    let graph = rv32::source_graph(&machine, None, &binding, &limits).unwrap();
-    let result = rv32::infer(&machine, None, &binding, &limits, &pins).unwrap();
-    assert_eq!(
-        graph.instructions.keys().collect::<Vec<_>>(),
-        result.graph.instructions.keys().collect::<Vec<_>>()
-    );
+    let graph = graph_for(&machine, &binding, &limits);
+    let result = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
+    assert!(graph.decode.constructors == result.graph.decode.constructors);
+    assert_eq!(graph.decode.roles, result.graph.decode.roles);
     let forest = &result.forest;
-
-    let inputs = forest.entry.inputs();
+    let inputs = forest.entry.as_ref().unwrap().inputs();
     let byte = term(&inputs["packet_0"]);
     let one = eq(term(&inputs["packet_length"]), bits64(1, 64));
     assert_eq!(result.graph.entry, binding.code_base);
-    assert_eq!(result.graph.instructions[&0x801c].width, 2);
-    assert_eq!(forest.ends.len(), 3);
+    assert_eq!(step(&forest.program, 0x801c).instruction.extra, 2);
+    assert_eq!(ends(&forest).len(), 3);
     assert!(forest.pending.is_empty());
-    assert_eq!(result.trees.len(), 6);
-    let ctx = forest.query(0, 0, "context_read");
-    let first = forest.query(4, 0, "packet_read");
-    let write = forest.query(20, 0, "packet_write");
-    let last = forest.query(24, 0, "packet_read");
-    let finish = forest.query(28, 0, "finish");
-    let fault = forest.query(4, 0, "runtime_packet_bounds");
+    assert_eq!(result.trees.len(), 5);
+    assert_eq!(result.faults.len(), 1);
+    let ctx = at(&forest, binding.code_base + 0, 0, "context_read");
+    let first = at(&forest, binding.code_base + 4, 0, "packet_read");
+    let write = at(&forest, binding.code_base + 20, 0, "packet_write");
+    let last = at(&forest, binding.code_base + 24, 0, "packet_read");
+    let finish = at(&forest, binding.code_base + 28, 0, "finish");
+    let fault = &forest.instances[result.faults[0]];
     assert_eq!(ctx.leaves.len(), 1);
     assert_eq!(first.leaves.len(), 1);
-    assert_eq!(fault.leaves.len(), 1);
+    assert_eq!(fault.fault.as_ref().unwrap().kind, "runtime_packet_bounds");
     assert_eq!(write.leaves.len(), 1);
     assert_eq!(last.leaves.len(), 2);
     assert_eq!(finish.leaves.len(), 2);
@@ -93,38 +150,56 @@ fn branch_prefixes_and_rejoining_reads() {
     let read = first.leaves[0].cases[0];
     let store = write.leaves[0].cases[0];
 
-    both(&forest.occurrence(early).unwrap().prefix, one.clone());
+    both(
+        &forest.occurrence(early).unwrap().relation.global,
+        one.clone(),
+    );
     let event = forest.occurrence(read).unwrap();
     assert_eq!(forest.history(read).unwrap(), [early, read]);
     // The load has its data before the destination write. The instruction's
     // native trace acquires that write only in the completed migration.
-    assert!(!registers(forest, &event.prefix).contains(&(6, true)));
-    let step = &forest.migrations[forest.arrivals[event.arrival]
-        .results
-        .iter()
-        .copied()
-        .find(|&m| forest.migrations[m].observations.contains(&read))
-        .unwrap()];
-    assert!(registers(forest, &step.output).contains(&(6, true)));
+
+    let read_scope = &event.relation.global;
+    let after = &forest.instances[read.instance];
     assert_eq!(
-        step.step.as_ref().unwrap().access.as_deref(),
-        event.access.as_deref()
+        read_scope.state.get("x6"),
+        forest.entry.as_ref().unwrap().state.get("x6")
     );
-    assert_eq!(forest.byte_sources(read, 0).unwrap(), [ByteSource::Entry]);
-    assert!(forest.byte_sources(read, 1).is_none());
-    prove(&event.prefix, one.clone());
-    both(&event.prefix, parity(&event.prefix, true));
     prove(
-        &event.prefix,
+        &after.output.global,
+        eq(
+            term(&after.output.global.state["x6"]),
+            Exp::ZeroExtend(24, byte.clone().into()),
+        ),
+    );
+    let access = after
+        .accesses
+        .iter()
+        .find(|a| a.instruction == event.pc)
+        .unwrap();
+    assert_eq!(access.memory_key(), event.key);
+    assert!(matches!(&bytes(forest, read, 0)[..], [ByteSource::Entry]));
+    assert!(
+        forest.read_history(read).unwrap()[0]
+            .byte_sources(1)
+            .is_err()
+    );
+    prove(&event.relation.global, one.clone());
+    both(&event.relation.global, parity(&event.relation.global, true));
+    prove(
+        &event.relation.global,
         eq(
             term(&event.event.fields["value"]),
             Exp::ZeroExtend(56, Box::new(byte.clone())),
         ),
     );
     let written = forest.occurrence(store).unwrap();
-    prove(&written.prefix, parity(&written.prefix, true));
     prove(
-        &written.prefix,
+        &written.relation.global,
+        parity(&written.relation.global, true),
+    );
+    prove(
+        &written.relation.global,
         eq(
             term(&written.event.fields["value"]),
             Exp::ZeroExtend(56, Box::new(inc(byte.clone(), 1))),
@@ -137,56 +212,58 @@ fn branch_prefixes_and_rejoining_reads() {
         let last = forest.occurrence(id).unwrap();
         let history = forest.history(id).unwrap();
         let migrations = forest.migration_history(id).unwrap();
-        let branch = &forest.migrations[migrations[3]];
-        let redirected = branch.step.as_ref().unwrap().redirected;
-        let Exit::Next(arrival) = branch.exit else {
-            panic!()
-        };
-        let successor = forest.input(arrival).unwrap();
-        for state in [successor, &branch.output] {
+
+        let branch = migrations.iter().find(|m| m.edge.source == 0x800c).unwrap();
+        let redirected = branch.edge.arm == Arm::Taken;
+        let target = branch.edge.target.unwrap();
+        let successor = ancestry(forest, id.instance)
+            .into_iter()
+            .find(|n| n.source == target)
+            .unwrap();
+        for state in [&successor.input.global, &branch.output.global] {
             prove(state, parity(state, !redirected));
             prove(state, one.clone());
         }
         let expected = if redirected {
             assert_eq!(history, [early, read, id]);
-            assert_eq!(forest.byte_sources(id, 0).unwrap(), [ByteSource::Entry]);
+            assert!(matches!(&bytes(forest, id, 0)[..], [ByteSource::Entry]));
             byte.clone()
         } else {
             assert_eq!(history, [early, read, store, id]);
-            assert_eq!(
-                forest.byte_sources(id, 0).unwrap(),
-                [ByteSource::Write {
-                    migration: migrations[5],
-                    byte: 0,
-                    matches: Exp::Bool(true)
-                }]
-            );
+
+            let (instance, access, index) = writer(forest, id, 0);
+            assert_eq!(index, 0);
+            assert_eq!(instance, store.instance);
+            assert_eq!(access.instruction, written.pc);
             inc(byte.clone(), 1)
         };
-        prove(&last.prefix, parity(&last.prefix, !redirected));
         prove(
-            &last.prefix,
+            &last.relation.global,
+            parity(&last.relation.global, !redirected),
+        );
+        prove(
+            &last.relation.global,
             eq(
                 term(&last.event.fields["value"]),
                 Exp::ZeroExtend(56, Box::new(expected)),
             ),
         );
-        assert_eq!(term(&last.prefix.inputs()["ctx_8"]), bits64(17, 8));
-        assert_eq!(inputs, last.prefix.inputs());
+        assert_eq!(term(&last.relation.global.inputs()["ctx_8"]), bits64(17, 8));
+        assert_eq!(inputs, last.relation.global.inputs());
         for input in inputs.values() {
             if let Val::Symbolic(sym) = input {
                 assert_eq!(
-                    last.prefix.symbol_scope(*sym),
-                    forest.entry.symbol_scope(*sym)
+                    last.relation.global.symbol_scope(*sym),
+                    forest.entry.as_ref().unwrap().symbol_scope(*sym)
                 );
             }
         }
     }
-    let fault = forest.occurrence(fault.leaves[0].cases[0]).unwrap();
-    prove(&fault.prefix, Exp::Not(Box::new(one)));
-    assert_eq!(result.trees, forest.trees());
+
+    prove(&fault.output.global, Exp::Not(Box::new(one)));
+    assert_eq!(result.trees, forest.input_trees());
     for (site, tree) in &result.trees {
-        assert_eq!(tree, &forest.query(site.pc, site.ordinal, site.kind));
+        assert_eq!(tree, &forest.query_site(*site));
     }
 }
 
@@ -199,31 +276,33 @@ fn incomplete_arms_keep_their_inputs_and_prior_observations() {
         max_steps: 6,
         ..Limits::default()
     };
-    let inference = rv32::infer(&program(), None, &binding, &limits, &pins).unwrap();
+    let inference = inference::infer(&program(), None, &binding, &limits, &pins).unwrap();
     let forest = inference.forest;
     assert_eq!(forest.pending.len(), 1);
-    assert_eq!(forest.ends.len(), 1);
-    let path = forest.result_history(forest.pending[0]).unwrap();
-    assert_eq!(path.len(), 7);
-    let stopped = &forest.migrations[forest.pending[0]];
-    let Exit::Stop(Outcome::Unresolved { pc, .. }) = &stopped.exit else {
-        panic!()
-    };
-    assert_eq!(*pc, 24);
-    assert!(stopped.step.is_none());
-    assert!(stopped.output.local_events().next().is_none());
+    assert_eq!(ends(&forest).len(), 1);
 
-    prove(&stopped.output, parity(&stopped.output, true));
-    let tree = forest.query(20, 0, "packet_write");
-    assert_eq!(tree.pending, forest.pending);
+    let stopped = &forest.pending[0];
+    assert_eq!(stopped.location, 24);
+    assert_eq!(
+        retired_pcs(&forest, stopped.instance.unwrap()),
+        [0, 4, 8, 12, 16, 20]
+    );
+    let condition = &stopped.condition.global;
+    prove(condition, parity(condition, true));
+    let tree = at(&forest, binding.code_base + 20, 0, "packet_write");
+    assert_eq!(tree.pending, [0]);
     assert_eq!(tree.leaves.len(), 1);
-    let absent = forest.query(20, 0, "map_write");
-    assert_eq!(absent.pending, forest.pending);
+    let absent = at(&forest, binding.code_base + 20, 0, "map_write");
+    assert_eq!(absent.pending, [0]);
     assert!(absent.leaves.is_empty());
-    let result = forest.query(28, 0, "finish");
+    let result = at(&forest, binding.code_base + 28, 0, "finish");
     assert_eq!(result.leaves.len(), 1);
 
-    let prefix = &forest.occurrence(result.leaves[0].cases[0]).unwrap().prefix;
+    let prefix = &forest
+        .occurrence(result.leaves[0].cases[0])
+        .unwrap()
+        .relation
+        .global;
     prove(prefix, parity(prefix, false));
 }
 
@@ -245,28 +324,28 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
     let mut binding = Binding::new(Isa::Rv32, "0".into());
     binding.code_base = 0x8000;
     binding.lookup_target = Some(0x8100);
-    binding.map = Some(rv32::MapBinding {
+    binding.map = Some(whole_model::MapBinding {
         handle: 1024,
         values_base: 0x6000,
         symbol: None,
     });
     let limits = Limits {
         packet_capacity: 4,
-        map: Some(rv32::MapContract {
+        map: Some(whole_model::MapContract {
             id: 1,
-            kind: rv32::MapKind::Hash,
+            kind: whole_model::MapKind::Hash,
             entries: 1,
             value_bytes: 4,
         }),
         ..Limits::default()
     };
-    let mut result = rv32::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    let mut result = inference::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
     let forest = &result.forest;
-    let requests = forest.query(20, 0, "helper_call");
-    let reads = forest.query(20, 1, "packet_read");
-    let lookups = forest.query(20, 2, "map_lookup");
+    let requests = at(&forest, binding.code_base + 20, 0, "helper_call");
+    let reads = at(&forest, binding.code_base + 20, 1, "packet_read");
+    let lookups = at(&forest, binding.code_base + 20, 2, "map_lookup");
     assert_eq!(forest.pending.len(), 1);
-    assert_eq!(forest.ends.len(), 2);
+    assert_eq!(ends(&forest).len(), 2);
     assert_eq!(requests.leaves.len(), 1);
     assert_eq!(requests.leaves[0].cases.len(), 1);
     assert_eq!(reads.leaves.len(), 1);
@@ -278,57 +357,65 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
     let request = forest.occurrence(call).unwrap();
 
     assert_eq!(term(&request.event.fields["helper_id"]), bits64(1, 64));
-    assert_eq!(request.helper_keys.len(), 1);
+    assert_eq!(forest.helper_key_projections(call).unwrap().len(), 1);
     assert!(!request.event.fields.contains_key("key"));
-    let key = &request.helper_keys[0];
-    assert_eq!(key.read, Some(read));
-    assert_eq!(forest.key_sources(call, 0, 2).unwrap(), [ByteSource::Entry]);
-    let input = request.prefix.inputs();
+
+    let key = &forest.helper_key_projections(call).unwrap()[0];
+    assert_eq!(result.previous(read).unwrap(), Some(call));
+    assert!(matches!(&bytes(forest, call, 2)[..], [ByteSource::Entry]));
+    let input = request.relation.global.inputs();
     let valid = eq(term(&input["packet_length"]), bits64(4, 64));
-    let key_term = term(&key.fields["key"]);
+    let key_term = term(&key.read.value);
     let packet_key = (0..4)
         .rev()
         .map(|i| term(&input[&format!("packet_{i}")]))
         .reduce(|a, b| Exp::Concat(Box::new(a), Box::new(b)))
         .unwrap();
-    prove(&key.prefix, eq(key_term.clone(), packet_key));
-    assert_eq!(term(&key.fields["map_id"]), bits64(1, 64));
+    prove(&key.relation.global, eq(key_term.clone(), packet_key));
+    assert_eq!(term(&key.map_id), bits64(1, 64));
     let found = Exp::And(
         Box::new(eq(term(&input["map_present_0"]), bits64(1, 1))),
         Box::new(eq(term(&input["map_key_0"]), key_term.clone())),
     );
-    both(&request.prefix, valid.clone());
-    prove(&key.prefix, valid.clone());
+    both(&request.relation.global, valid.clone());
+    prove(&key.relation.global, valid.clone());
     let public = forest.occurrence(read).unwrap();
     assert_eq!(term(&public.event.fields["width"]), bits64(4, 8));
-    for scope in [&key.prefix, &public.prefix] {
+    for scope in [&key.relation.global, &public.relation.global] {
         both(scope, found.clone());
         for sym in key_term.variables() {
-            assert_eq!(scope.symbol_scope(sym), key.prefix.symbol_scope(sym));
+            assert_eq!(
+                scope.symbol_scope(sym),
+                key.relation.global.symbol_scope(sym)
+            );
         }
     }
-    assert_eq!(Some(key.access.as_ref()), public.access.as_deref());
+    assert_eq!(Some(&key.read.key), public.key.as_ref());
     // Both conditions predate the hit/miss decision. Auxiliary read values
     // may be inlined, or may have fresh names private to their projection.
-    prove(&public.prefix, valid.clone());
+    prove(&public.relation.global, valid.clone());
     prove(
-        &public.prefix,
-        eq(
-            term(&public.event.fields["value"]),
-            Exp::ZeroExtend(32, Box::new(key_term)),
-        ),
+        &public.relation.global,
+        eq(term(&public.event.fields["value"]), key_term),
     );
-    let pending = &forest.migrations[forest.pending[0]];
-    assert_eq!(pending.observations, [call]);
-    assert!(pending.step.is_none());
-    prove(&pending.output, Exp::Not(Box::new(valid)));
+
+    let pending = &forest.pending[0];
+    let stopped = &forest.instances[pending.instance.unwrap()];
+    assert_eq!(stopped.observations.last().unwrap().reference, call);
+    assert!(
+        stopped
+            .observations
+            .iter()
+            .all(|o| o.pc != request.pc || o.reference == call)
+    );
+    prove(&pending.condition.global, Exp::Not(Box::new(valid)));
     let mut hits = vec![];
     for &id in &lookups.leaves[0].cases {
         let lookup = forest.occurrence(id).unwrap();
         let hit = term(&lookup.event.fields["hit"]);
         hits.push(hit.clone());
         prove(
-            &lookup.prefix,
+            &lookup.relation.global,
             eq(
                 hit,
                 Exp::Ite(
@@ -344,13 +431,13 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
         );
     }
     assert!(hits.contains(&bits64(0, 8)) && hits.contains(&bits64(1, 8)));
-    let finish = forest.query(32, 0, "finish");
+    let finish = at(&forest, binding.code_base + 32, 0, "finish");
     assert_eq!(finish.leaves.len(), 1);
     assert_eq!(finish.leaves[0].cases.len(), 2);
     for &id in &finish.leaves[0].cases {
         let event = forest.occurrence(id).unwrap();
         prove(
-            &event.prefix,
+            &event.relation.global,
             eq(
                 term(&event.event.fields["action"]),
                 Exp::Ite(
@@ -364,48 +451,78 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
 
     // The two return frames differ but share their control word. Even
     // rebuilding every tree cannot certify an invented distinction.
-    use sailspan::whole_model::tree_verification::ObservationIndex;
-    result.validate().unwrap();
-    let arrivals: Vec<_> = result
-        .forest
-        .occurrences
-        .iter()
-        .filter(|o| o.event.kind == "finish")
-        .map(|o| o.arrival)
-        .collect();
-    assert_eq!(arrivals.len(), 2);
-    assert_ne!(arrivals[0], arrivals[1]);
-    let names = &mut result.forest.arrivals;
-    assert_eq!(names[arrivals[0]].history, names[arrivals[1]].history);
-    names[arrivals[1]].history = usize::MAX;
-    result.trees = result.forest.trees();
-    assert!(result.validate().is_err(), "one control word got two names");
 
+    result.validate().unwrap();
+    let ends = finish.leaves[0]
+        .cases
+        .iter()
+        .map(|r| r.instance)
+        .collect::<Vec<_>>();
+    assert_eq!(ends.len(), 2);
+    assert_ne!(ends[0], ends[1]);
+    let first = forest.instances[ends[0]].arrival;
+    assert_eq!(first, forest.instances[ends[1]].arrival);
+    // Give a real path two distinct control identities, while keeping
+    // every result reachable and regenerating the entire tree directory.
+    let mut duplicate = inference::Arrival {
+        source: forest.arrivals[first].source,
+        predecessor: forest.arrivals[first].predecessor,
+        successors: Default::default(),
+        cases: Vec::new(),
+    };
+    let new = result.forest.arrivals.len();
+    let split = result.forest.arrivals[first].cases.pop().unwrap();
+    for &id in &split.results {
+        let n = &mut result.forest.instances[id];
+        n.arrival = new;
+        n.arrival_case = 0;
+    }
+    if let Some(parent) = duplicate.predecessor {
+        result.forest.arrivals[parent].successors.insert(new);
+    } else {
+        result.forest.first_arrivals.insert(new);
+    }
+    duplicate.cases.push(split);
+    result.forest.arrivals.push(duplicate);
+    result.trees = result.forest.input_trees();
+    assert!(result.validate().is_err(), "one control word got two names");
     // Exhaust the frontier inside this call. The failing request and both
     // successful results survive without executing the following instruction.
     let limited = Limits {
         max_paths: 1,
         ..limits
     };
-    let (_, stopped) = rv32::analyze(&machine, None, &binding, &limited, &BTreeMap::new()).unwrap();
-    assert!(stopped.ends.is_empty());
+    let stopped = inference::infer(&machine, None, &binding, &limited, &BTreeMap::new())
+        .unwrap()
+        .forest;
+    assert!(common::ends(&stopped).is_empty());
     assert_eq!(stopped.pending.len(), 3);
-    assert!(stopped.query(32, 0, "finish").leaves.is_empty());
-    let calls = stopped.query(20, 0, "helper_call");
+    assert!(
+        at(&stopped, binding.code_base + 32, 0, "finish")
+            .leaves
+            .is_empty()
+    );
+    let calls = at(&stopped, binding.code_base + 20, 0, "helper_call");
     let [call] = calls.leaves[0].cases[..] else {
         panic!("one request")
     };
-    let lookups = stopped.query(20, 2, "map_lookup");
-    assert_eq!(lookups.pending, stopped.pending);
+    let lookups = at(&stopped, binding.code_base + 20, 2, "map_lookup");
+
+    assert_eq!(lookups.pending, [0, 1, 2]);
     assert_eq!(lookups.leaves[0].cases.len(), 2);
-    for &id in &stopped.pending {
-        let attempt = &stopped.migrations[id];
-        assert_eq!(attempt.observations[0], call);
-        assert_eq!(
-            attempt.observations.len(),
-            if attempt.step.is_some() { 3 } else { 1 }
-        );
+    let mut lengths = Vec::new();
+    for p in &stopped.pending {
+        let attempt = &stopped.instances[p.instance.unwrap()];
+        let events = attempt
+            .observations
+            .iter()
+            .filter(|o| o.pc == 0x8014)
+            .collect::<Vec<_>>();
+        assert_eq!(events[0].reference, call);
+        lengths.push(events.len());
     }
+    lengths.sort();
+    assert_eq!(lengths, [1, 3, 3]);
 }
 
 #[test]
@@ -429,12 +546,14 @@ fn loop_iterations_have_separate_cutoffs_and_writers() {
         ..Limits::default()
     };
     let pins = BTreeMap::from([("packet_length".into(), 1)]);
-    let (_, forest) = rv32::analyze(&machine, None, &binding, &limits, &pins).unwrap();
-    let reads = forest.query(8, 0, "packet_read");
-    let stores = forest.query(16, 0, "packet_write");
+    let forest = inference::infer(&machine, None, &binding, &limits, &pins)
+        .unwrap()
+        .forest;
+    let reads = at(&forest, binding.code_base + 8, 0, "packet_read");
+    let stores = at(&forest, binding.code_base + 16, 0, "packet_write");
     assert_eq!(reads.leaves.len(), 2);
     assert_eq!(stores.leaves.len(), 2);
-    let ordered = |t: &rv32::ObservationTree| {
+    let ordered = |t: &ObservationTree| {
         let mut refs: Vec<_> = t.leaves.iter().map(|leaf| leaf.cases[0]).collect();
         refs.sort_by_key(|&id| forest.history(id).unwrap().len());
         refs
@@ -448,16 +567,16 @@ fn loop_iterations_have_separate_cutoffs_and_writers() {
     let history = forest.history(second).unwrap();
     assert_eq!(&history[1..], [first, store, second]);
     assert_eq!(forest.history(first).unwrap(), &history[..2]);
-    let [ByteSource::Write { migration, .. }] = forest.byte_sources(second, 0).unwrap()[..] else {
-        panic!()
-    };
-    assert_eq!(forest.migrations[migration].observations, [store]);
 
-    let byte = term(&forest.entry.inputs()["packet_0"]);
+    let (instance, access, index) = writer(&forest, second, 0);
+    assert_eq!(index, 0);
+    assert_eq!(instance, store.instance);
+    assert_eq!(access.instruction, forest.occurrence(store).unwrap().pc);
+    let byte = term(&forest.entry.as_ref().unwrap().inputs()["packet_0"]);
     for (i, &id) in writes_by_visit.iter().enumerate() {
         let event = forest.occurrence(id).unwrap();
         prove(
-            &event.prefix,
+            &event.relation.global,
             eq(
                 term(&event.event.fields["value"]),
                 Exp::ZeroExtend(56, Box::new(inc(byte.clone(), i as u64 + 1))),
@@ -475,28 +594,32 @@ fn exhausted_fork_keeps_both_actual_directions() {
         ..Limits::default()
     };
     let pins = BTreeMap::from([("packet_length".into(), 1)]);
-    let forest = rv32::infer(&program(), None, &binding, &limits, &pins)
+    let forest = inference::infer(&program(), None, &binding, &limits, &pins)
         .unwrap()
         .forest;
     assert_eq!(forest.pending.len(), 2);
-    assert!(forest.ends.is_empty());
+    assert!(ends(&forest).is_empty());
     let mut targets = Vec::new();
-    for &id in &forest.pending {
-        let pending = &forest.migrations[id];
-        let Exit::Stop(Outcome::Unresolved { pc, .. }) = &pending.exit else {
-            panic!()
-        };
-        assert!(pending.step.is_some());
-        targets.push(*pc);
-        assert_eq!(retired_pcs(&forest, id), [0, 4, 8, 12]);
-        assert_eq!(pending.step.as_ref().unwrap().redirected, *pc == 24);
-        prove(&pending.output, parity(&pending.output, *pc == 16));
+
+    for pending in &forest.pending {
+        let edge = pending.edge.unwrap();
+        let pc = edge.target.unwrap();
+        assert_eq!(edge.source, 12);
+        targets.push(pc);
+        assert_eq!(retired_pcs(&forest, pending.instance.unwrap()), [0, 4, 8]);
+        assert_eq!(edge.arm == Arm::Taken, pc == 24);
+        let condition = &pending.condition.global;
+        prove(
+            condition,
+            eq(term(&condition.state["xdp_pc"]), bits64(pc, 64)),
+        );
+        prove(condition, parity(condition, pc == 16));
     }
     targets.sort();
     assert_eq!(targets, [16, 24]);
-    let earlier = forest.query(4, 0, "packet_read");
+    let earlier = at(&forest, binding.code_base + 4, 0, "packet_read");
     assert_eq!(earlier.leaves.len(), 1);
-    assert_eq!(earlier.pending, forest.pending);
+    assert_eq!(earlier.pending, [0, 1]);
 }
 
 #[test]
@@ -515,8 +638,8 @@ fn equal_target_pcs_do_not_erase_the_taken_direction() {
         parameters: BTreeMap::from([("flag".into(), 8)]),
         ..Limits::default()
     };
-    let (graph, forest) =
-        rv32::analyze(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    let inference::Inference { graph, forest, .. } =
+        inference::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
     let arms = graph.predecessors[&4]
         .iter()
         .filter(|e| e.source == 0)
@@ -525,22 +648,19 @@ fn equal_target_pcs_do_not_erase_the_taken_direction() {
     assert_eq!(arms.len(), 2);
     assert!(arms.contains(&Arm::Taken) && arms.contains(&Arm::Fallthrough));
     assert!(graph.sources.keys().all(|pc| *pc != 0));
-    let returns = forest.query(4, 0, "finish");
+    let returns = at(&forest, binding.code_base + 4, 0, "finish");
     assert_eq!(returns.leaves.len(), 2);
     for leaf in &returns.leaves {
         let id = leaf.cases[0];
         let occurrence = forest.occurrence(id).unwrap();
         let branch = forest.migration_history(id).unwrap()[0];
-        let redirected = forest.migrations[branch].step.as_ref().unwrap().redirected;
-        let Exit::Next(arrival) = forest.migrations[branch].exit else {
-            panic!()
-        };
-        assert_eq!(arrival, occurrence.arrival);
-        assert_eq!(forest.arrivals[arrival].pc, 4);
 
-        let flag = term(&occurrence.prefix.inputs()["arg_flag"]);
+        let redirected = branch.edge.arm == Arm::Taken;
+        assert_eq!(branch.edge.target, Some(4));
+        assert_eq!(forest.instances[id.instance].source, 4);
+        let flag = term(&occurrence.relation.global.inputs()["arg_flag"]);
         prove(
-            &occurrence.prefix,
+            &occurrence.relation.global,
             eq(eq(flag, bits64(0, 8)), Exp::Bool(redirected)),
         );
     }
@@ -570,7 +690,7 @@ fn stack_keys_are_private_and_each_map_load_occurs_once() {
     binding.parameter_registers.insert("key".into(), 11);
     binding.code_base = 0x8000;
     binding.lookup_target = Some(0x8100);
-    binding.map = Some(rv32::MapBinding {
+    binding.map = Some(whole_model::MapBinding {
         handle: 1024,
         values_base: 0x6000,
         symbol: None,
@@ -578,9 +698,9 @@ fn stack_keys_are_private_and_each_map_load_occurs_once() {
     let limits = Limits {
         packet_capacity: 0,
         parameters: BTreeMap::from([("key".into(), 32)]),
-        map: Some(rv32::MapContract {
+        map: Some(whole_model::MapContract {
             id: 1,
-            kind: rv32::MapKind::Hash,
+            kind: whole_model::MapKind::Hash,
             entries: 1,
             value_bytes: 4,
         }),
@@ -591,9 +711,11 @@ fn stack_keys_are_private_and_each_map_load_occurs_once() {
         ("map_present_0".into(), 1),
         ("map_key_0".into(), 37),
     ]);
-    let (_, forest) = rv32::analyze(&machine, None, &binding, &limits, &pins).unwrap();
+    let forest = inference::infer(&machine, None, &binding, &limits, &pins)
+        .unwrap()
+        .forest;
     assert!(forest.pending.is_empty());
-    assert_eq!(forest.ends.len(), 1);
+    assert_eq!(ends(&forest).len(), 1);
     let history = finished_history(&forest);
     let kinds: Vec<_> = history
         .iter()
@@ -610,44 +732,51 @@ fn stack_keys_are_private_and_each_map_load_occurs_once() {
             "finish"
         ]
     );
-    let request = forest.occurrence(history[0]).unwrap();
-    assert!(request.helper_keys[0].read.is_none());
-    assert_eq!(request.helper_keys[0].access.object, rv32::Object::Stack);
-    let sources = forest.key_sources(history[0], 0, 3).unwrap();
-    let [
-        ByteSource::Write {
-            migration, byte: 3, ..
-        },
-    ] = sources[..]
-    else {
+
+    let [key] = forest.helper_key_projections(history[0]).unwrap() else {
         panic!()
     };
-
-    assert_eq!(
-        forest.arrivals[forest.migrations[migration].from].pc,
-        binding.code_base + 8
-    );
+    assert_eq!(key.read.key.object, LogicalObject::Stack);
+    let (_, access, index) = writer(&forest, history[0], 3);
+    assert_eq!(index, 3);
+    assert_eq!(access.instruction, binding.code_base + 8);
     // A private key never shifts map_lookup to the public read slot.
-    assert_eq!(forest.query(24, 2, "map_lookup").leaves.len(), 1);
-    assert!(forest.query(24, 1, "map_lookup").leaves.is_empty());
-    assert!(forest.query(24, 1, "packet_read").leaves.is_empty());
-    let value = term(&forest.entry.inputs()["map_value_0"]);
+    assert_eq!(
+        at(&forest, binding.code_base + 24, 2, "map_lookup")
+            .leaves
+            .len(),
+        1
+    );
+    assert!(
+        at(&forest, binding.code_base + 24, 1, "map_lookup")
+            .leaves
+            .is_empty()
+    );
+    assert!(
+        at(&forest, binding.code_base + 24, 1, "packet_read")
+            .leaves
+            .is_empty()
+    );
+    let value = term(&forest.entry.as_ref().unwrap().inputs()["map_value_0"]);
     for (id, delta) in [(2, 0), (4, 1)] {
         let occurrence = forest.occurrence(history[id]).unwrap();
         let byte = Exp::Extract(7, 0, Box::new(value.clone()));
         prove(
-            &occurrence.prefix,
+            &occurrence.relation.global,
             eq(
                 term(&occurrence.event.fields["value"]),
                 Exp::ZeroExtend(56, Box::new(inc(byte, delta))),
             ),
         );
     }
-    let [ByteSource::Write { migration, .. }] = forest.byte_sources(history[4], 0).unwrap()[..]
-    else {
-        panic!()
-    };
-    assert_eq!(forest.migrations[migration].observations, [history[3]]);
+
+    let (instance, access, index) = writer(&forest, history[4], 0);
+    assert_eq!(index, 0);
+    assert_eq!(instance, history[3].instance);
+    assert_eq!(
+        access.instruction,
+        forest.occurrence(history[3]).unwrap().pc
+    );
 }
 
 #[test]
@@ -671,48 +800,46 @@ fn symbolic_alias_guard_explains_the_selected_byte() {
         ..Limits::default()
     };
     let pins = BTreeMap::from([("packet_length".into(), 2)]);
-    let (_, forest) = rv32::analyze(&machine, None, &binding, &limits, &pins).unwrap();
+    let forest = inference::infer(&machine, None, &binding, &limits, &pins)
+        .unwrap()
+        .forest;
     assert!(
         forest.pending.is_empty(),
         "{:?}",
-        forest
-            .pending
-            .iter()
-            .map(|&id| &forest.migrations[id].exit)
-            .collect::<Vec<_>>()
+        forest.pending.iter().map(|p| &p.detail).collect::<Vec<_>>()
     );
-    let indexed = forest.query(24, 0, "packet_read");
+    let indexed = at(&forest, binding.code_base + 24, 0, "packet_read");
     assert_eq!(indexed.leaves.len(), 1);
     for &id in &indexed.leaves[0].cases {
         let event = forest.occurrence(id).unwrap();
-        let byte = term(&event.prefix.inputs()["packet_0"]);
+        let byte = term(&event.relation.global.inputs()["packet_0"]);
         let index = Exp::Bvand(Box::new(byte), Box::new(bits64(1, 8)));
         prove(
-            &event.prefix,
+            &event.relation.global,
             eq(
                 term(&event.event.fields["offset"]),
                 Exp::ZeroExtend(56, Box::new(index)),
             ),
         );
     }
-    let reads = forest.query(28, 0, "packet_read");
+    let reads = at(&forest, binding.code_base + 28, 0, "packet_read");
     assert_eq!(reads.leaves.len(), 1);
-    let byte = term(&forest.entry.inputs()["packet_0"]);
-    let same = parity(&forest.entry, false);
+    let byte = term(&forest.entry.as_ref().unwrap().inputs()["packet_0"]);
+    let same = parity(forest.entry.as_ref().unwrap(), false);
     for &id in &reads.leaves[0].cases {
         let event = forest.occurrence(id).unwrap();
-        let sources = forest.byte_sources(id, 0).unwrap();
+        let sources = bytes(&forest, id, 0);
         let [ByteSource::Write { matches, .. }, ByteSource::Entry] = sources.as_slice() else {
-            panic!("{sources:?}")
+            panic!("expected a conditional write and the original byte")
         };
-        prove(&event.prefix, eq(matches.clone(), same.clone()));
+        prove(&event.relation.global, eq(matches.clone(), same.clone()));
         let expected = Exp::Ite(
             Box::new(same.clone()),
             Box::new(bits64(7, 8)),
             Box::new(byte.clone()),
         );
         prove(
-            &event.prefix,
+            &event.relation.global,
             eq(
                 term(&event.event.fields["value"]),
                 Exp::ZeroExtend(56, Box::new(expected)),
@@ -739,11 +866,13 @@ fn branch_private_declarations_are_distinct_and_input_bindings_are_shared() {
         ..Limits::default()
     };
     let pins = BTreeMap::from([("ctx_8".into(), 17)]);
-    let (_, forest) = rv32::analyze(&machine, None, &binding, &limits, &pins).unwrap();
+    let forest = inference::infer(&machine, None, &binding, &limits, &pins)
+        .unwrap()
+        .forest;
     drop(machine);
-    let returns = forest.query(8, 0, "finish");
+    let returns = at(&forest, binding.code_base + 8, 0, "finish");
     assert_eq!(returns.leaves.len(), 2);
-    let entry = &forest.entry;
+    let entry = forest.entry.as_ref().unwrap();
     assert!(
         entry
             .definitions()
@@ -757,7 +886,7 @@ fn branch_private_declarations_are_distinct_and_input_bindings_are_shared() {
     for leaf in &returns.leaves {
         let id = leaf.cases[0];
         let event = forest.occurrence(id).unwrap();
-        let scope = &event.prefix;
+        let scope = &event.relation.global;
 
         assert_eq!(entry.inputs(), scope.inputs());
         assert_eq!(scope.symbol_scope(input), entry.symbol_scope(input));
@@ -766,23 +895,23 @@ fn branch_private_declarations_are_distinct_and_input_bindings_are_shared() {
         };
         let namespace = scope.symbol_scope(action).unwrap();
         actions.push((action, namespace));
-        let branch = &forest.migrations[forest.migration_history(id).unwrap()[0]];
-        let taken = branch.step.as_ref().unwrap().redirected;
+        let branch = forest.migration_history(id).unwrap()[0];
+        let taken = branch.edge.arm == Arm::Taken;
         let is_zero = Exp::Eq(Box::new(Exp::Var(input)), Box::new(bits64(0, 8)));
         let value = Exp::Bvadd(
             Box::new(Exp::ZeroExtend(56, Box::new(Exp::Var(input)))),
             Box::new(bits64(1, 64)),
         );
         prove(
-            &event.prefix,
+            &event.relation.global,
             Exp::And(
                 Box::new(Exp::Eq(Box::new(is_zero), Box::new(Exp::Bool(taken)))),
                 Box::new(Exp::Eq(Box::new(Exp::Var(action)), Box::new(value))),
             ),
         );
-        let end = forest.arrivals[event.arrival].results[0];
+        let end = id.instance;
         assert_eq!(
-            forest.migrations[end].output.symbol_scope(action),
+            forest.instances[end].output.global.symbol_scope(action),
             Some(namespace)
         );
     }
@@ -817,7 +946,7 @@ fn one_lookup_site_keeps_its_slot_across_public_and_private_keys() {
     binding.code_base = 0x8000;
     binding.lookup_target = Some(0x8100);
     binding.parameter_registers.insert("private".into(), 11);
-    binding.map = Some(rv32::MapBinding {
+    binding.map = Some(whole_model::MapBinding {
         handle: 1024,
         values_base: 0x6000,
         symbol: None,
@@ -825,39 +954,42 @@ fn one_lookup_site_keeps_its_slot_across_public_and_private_keys() {
     let limits = Limits {
         packet_capacity: 4,
         parameters: BTreeMap::from([("private".into(), 1)]),
-        map: Some(rv32::MapContract {
+        map: Some(whole_model::MapContract {
             id: 1,
-            kind: rv32::MapKind::Hash,
+            kind: whole_model::MapKind::Hash,
             entries: 1,
             value_bytes: 4,
         }),
         ..Limits::default()
     };
     let pins = BTreeMap::from([("packet_length".into(), 4), ("map_present_0".into(), 0)]);
-    let result = rv32::infer(&machine, None, &binding, &limits, &pins).unwrap();
+    let result = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
     let forest = &result.forest;
     assert!(
         forest.pending.is_empty(),
         "{:?}",
-        forest
-            .pending
-            .iter()
-            .map(|&i| &forest.migrations[i].exit)
-            .collect::<Vec<_>>()
+        forest.pending.iter().map(|p| &p.detail).collect::<Vec<_>>()
     );
-    let requests = forest.query(44, 0, "helper_call");
-    let reads = forest.query(44, 1, "packet_read");
-    let lookups = forest.query(44, 2, "map_lookup");
+    let requests = at(&forest, binding.code_base + 44, 0, "helper_call");
+    let reads = at(&forest, binding.code_base + 44, 1, "packet_read");
+    let lookups = at(&forest, binding.code_base + 44, 2, "map_lookup");
     assert_eq!(requests.leaves.len(), 1);
     let [call] = requests.leaves[0].cases[..] else {
         panic!("one shared call")
     };
     let request = forest.occurrence(call).unwrap();
-    let private = eq(term(&request.prefix.inputs()["arg_private"]), bits64(1, 1));
-    both(&request.prefix, private.clone());
-    assert_eq!(request.helper_keys.len(), 2);
+    let private = eq(
+        term(&request.relation.global.inputs()["arg_private"]),
+        bits64(1, 1),
+    );
+    both(&request.relation.global, private.clone());
+    assert_eq!(forest.helper_key_projections(call).unwrap().len(), 2);
     assert_eq!(reads.leaves.len(), 1);
-    assert!(forest.query(44, 1, "map_lookup").leaves.is_empty());
+    assert!(
+        at(&forest, binding.code_base + 44, 1, "map_lookup")
+            .leaves
+            .is_empty()
+    );
     assert_eq!(lookups.leaves.len(), 1);
     assert_eq!(lookups.leaves[0].cases.len(), 2);
     let mut lengths = vec![];
@@ -866,11 +998,14 @@ fn one_lookup_site_keeps_its_slot_across_public_and_private_keys() {
         let history = forest.history(id).unwrap();
         lengths.push(history.len());
         prove(
-            &lookup.prefix,
-            eq(private.clone(), Exp::Bool(lookup.previous == Some(call))),
+            &lookup.relation.global,
+            eq(
+                private.clone(),
+                Exp::Bool(result.previous(id).unwrap() == Some(call)),
+            ),
         );
         prove(
-            &lookup.prefix,
+            &lookup.relation.global,
             eq(term(&lookup.event.fields["hit"]), bits64(0, 8)),
         );
     }
@@ -898,10 +1033,17 @@ fn a_target_inside_another_encoding_has_its_own_source_and_guard() {
         parameters: BTreeMap::from([("choice".into(), 8)]),
         ..Limits::default()
     };
-    let graph = rv32::source_graph(&machine, None, &binding, &limits).unwrap();
+    let graph = graph_for(&machine, &binding, &limits);
     for (pc, bytes, arm) in [(0x8008, 4, Arm::Fallthrough), (0x800a, 2, Arm::Taken)] {
-        assert_eq!(graph.instructions[&pc].width, bytes);
-        assert_eq!(graph.sources[&pc].instructions, [pc]);
+        assert_eq!(graph.sources[&pc].ir[0].extra, bytes);
+        assert_eq!(
+            graph.sources[&pc]
+                .ir
+                .iter()
+                .map(|i| i.pc)
+                .collect::<Vec<_>>(),
+            [pc]
+        );
         assert!(
             graph.predecessors[&pc]
                 .iter()
@@ -915,20 +1057,31 @@ fn a_target_inside_another_encoding_has_its_own_source_and_guard() {
         .map(|e| e.source)
         .collect::<BTreeSet<_>>();
     assert_eq!(joins, BTreeSet::from([0x8008, 0x800a]));
-    let (_, f) = rv32::analyze(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    let f = inference::infer(&machine, None, &binding, &limits, &BTreeMap::new())
+        .unwrap()
+        .forest;
     assert!(f.pending.is_empty());
-    let returns = f.query(12, 0, "finish");
+    let returns = at(&f, binding.code_base + 12, 0, "finish");
     assert_eq!(returns.leaves.len(), 2);
     let mut reached = BTreeSet::new();
     for r in returns.references() {
         let event = f.occurrence(r).unwrap();
         let path = f.migration_history(r).unwrap();
-        let start = f.arrivals[f.migrations[path[2]].from].pc;
+        let start = path
+            .iter()
+            .find(|m| m.edge.source == 0x8004)
+            .unwrap()
+            .edge
+            .target
+            .unwrap();
         assert!(reached.insert(start));
-        let zero = eq(term(&event.prefix.inputs()["arg_choice"]), bits64(0, 8));
-        prove(&event.prefix, eq(zero, Exp::Bool(start == 0x800a)));
+        let zero = eq(
+            term(&event.relation.global.inputs()["arg_choice"]),
+            bits64(0, 8),
+        );
+        prove(&event.relation.global, eq(zero, Exp::Bool(start == 0x800a)));
         prove(
-            &event.prefix,
+            &event.relation.global,
             eq(
                 term(&event.event.fields["action"]),
                 bits64(if start == 0x800a { 2 } else { 1104 }, 64),
@@ -956,16 +1109,14 @@ fn compressed_back_edge_and_jump_chain_have_no_empty_source() {
     ",
     );
     let binding = Binding::new(Isa::Rv32, "0".into());
-    let graph = rv32::source_graph(
+    let graph = graph_for(
         &code,
-        None,
         &binding,
         &Limits {
             packet_capacity: 0,
             ..Limits::default()
         },
-    )
-    .unwrap();
+    );
     for (pc, to, arm) in [
         (0, 6, Arm::Jump),
         (2, 6, Arm::Taken),
@@ -975,6 +1126,7 @@ fn compressed_back_edge_and_jump_chain_have_no_empty_source() {
     ] {
         assert!(
             graph.migrations[&pc]
+                .edges
                 .iter()
                 .any(|e| e.target == Some(to) && e.arm == arm)
         );
@@ -984,9 +1136,16 @@ fn compressed_back_edge_and_jump_chain_have_no_empty_source() {
         graph.tasks[&10].ancestors,
         BTreeSet::from([0, 2, 4, 6, 8, 10])
     );
-    assert_eq!(graph.sources[&6].instructions, [6]);
+    assert_eq!(
+        graph.sources[&6]
+            .ir
+            .iter()
+            .map(|i| i.pc)
+            .collect::<Vec<_>>(),
+        [6]
+    );
     assert!(
-        graph.candidates[&12]
+        graph.decode.roles[&12]
             .iter()
             .any(|site| site.kind == "finish")
     );
@@ -1010,26 +1169,32 @@ fn an_open_indirect_target_keeps_the_live_input_and_earlier_read() {
         max_paths: 2,
         ..Limits::default()
     };
-    let (g, f) = rv32::analyze(&code, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    let inference::Inference {
+        graph: g,
+        forest: f,
+        ..
+    } = inference::infer(&code, None, &binding, &limits, &BTreeMap::new()).unwrap();
     assert!(
-        g.migrations[&4]
+        g.sources[&4]
+            .exits
             .iter()
             .any(|e| e.arm == Arm::Unresolved && e.target.is_none())
     );
     assert_eq!(g.tasks[&0].candidates, [0]);
-    let reads = f.query(0, 0, "context_read");
+    let reads = at(&f, binding.code_base + 0, 0, "context_read");
     assert_eq!(reads.leaves.len(), 1);
     assert!(!f.pending.is_empty());
-    assert!(f.ends.is_empty());
+    assert!(ends(&f).is_empty());
     // Check the disjoint union. Sail can fork while checking the jump,
     // so no individual unresolved prefix has to retain every assignment.
     let mut coverage = [0usize; 256];
-    for &id in &f.pending {
-        let m = &f.migrations[id];
-        assert_eq!(f.arrivals[m.from].pc, 4);
-        let target = term(&m.output.inputs()["arg_target"]);
+
+    for stop in &f.pending {
+        let g = &stop.condition.global;
+        assert_eq!(stop.location, 4);
+        let target = term(&g.inputs()["arg_target"]);
         let ctx = smt::Context::new(smt::Config::new());
-        let mut solver = Solver::from_checkpoint(&ctx, m.output.checkpoint().clone());
+        let mut solver = load(&ctx, g);
         assert_eq!(solver.check_sat(SourceLoc::unknown()), SmtResult::Sat);
         for (n, count) in coverage.iter_mut().enumerate() {
             match solver.check_sat_with(
@@ -1043,7 +1208,7 @@ fn an_open_indirect_target_keeps_the_live_input_and_earlier_read() {
         }
     }
     assert_eq!(coverage, [1; 256]);
-    assert_eq!(reads.pending, f.pending);
+    assert_eq!(reads.pending, (0..f.pending.len()).collect::<Vec<_>>());
 }
 
 #[test]
@@ -1071,54 +1236,75 @@ fn symbolic_dispatch_partitions_concrete_targets_and_the_exact_remainder() {
             max_paths: budget,
             ..Limits::default()
         };
-        let result = rv32::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
+        let result = inference::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
         let f = &result.forest;
-        let stops = f
-            .pending
-            .iter()
-            .map(|&i| &f.migrations[i].exit)
-            .collect::<Vec<_>>();
+        let stops = f.pending.iter().map(|p| &p.detail).collect::<Vec<_>>();
         assert_eq!(
-            (f.ends.len(), f.pending.len()),
+            (ends(f).len(), f.pending.len()),
             (complete, unresolved),
             "{mask} {budget}: {stops:?}"
         );
         let mut claimed = BTreeSet::new();
-        for &id in &f.ends {
-            let end = &f.migrations[id];
-            let event = f.occurrence(*end.observations.last().unwrap()).unwrap();
-            let choice = term(&event.prefix.inputs()["arg_route"]);
+        for id in ends(f) {
+            let event = f.instances[id].observations.last().unwrap();
+            let choice = term(&event.relation.global.inputs()["arg_route"]);
             let addend = Exp::Bvand(choice.into(), bits64(mask, 8).into());
             let start = event.event.file_offset - 4;
             assert!(matches!(start, 16 | 24) && claimed.insert(start));
-            prove(&event.prefix, eq(addend, bits64(start - 16, 8)));
+            prove(&event.relation.global, eq(addend, bits64(start - 16, 8)));
             prove(
-                &event.prefix,
+                &event.relation.global,
                 eq(
                     term(&event.event.fields["action"]),
                     bits64(if start == 16 { 1 } else { 2 }, 64),
                 ),
             );
             let history = f.migration_history(event.reference).unwrap();
-            let transfer = &f.migrations[history[2]];
-            assert!(transfer.step.as_ref().unwrap().redirected);
-            assert!(registers(f, &transfer.output).contains(&(11, false)));
+
+            let transfer = history.iter().find(|m| m.edge.source == 8).unwrap();
+            assert_eq!(transfer.edge.arm, Arm::Jump);
+            assert_eq!(transfer.edge.target, Some(start));
+            let dispatch = ancestry(f, id).into_iter().find(|n| n.source == 8).unwrap();
+            let frame = &dispatch.input.global;
+            prove(
+                frame,
+                eq(
+                    term(&frame.state["x11"]),
+                    Exp::Bvadd(
+                        bits64(16, 32).into(),
+                        Exp::ZeroExtend(
+                            24,
+                            Exp::Bvand(
+                                term(&frame.inputs()["arg_route"]).into(),
+                                bits64(mask, 8).into(),
+                            )
+                            .into(),
+                        )
+                        .into(),
+                    ),
+                ),
+            );
         }
         // Independent finite check of *both* inclusion directions. No
         // preferred model or solver choice determines the expected answer.
         let mut covered = [0usize; 256];
-        for &id in f.ends.iter().chain(&f.pending) {
-            let step = &f.migrations[id];
+
+        for (id, (scope, finish)) in ends(f)
+            .into_iter()
+            .map(|id| {
+                let n = &f.instances[id];
+                (&n.output.global, Some(n.observations.last().unwrap().pc))
+            })
+            .chain(f.pending.iter().map(|p| (&p.condition.global, None)))
+            .enumerate()
+        {
             let ctx = smt::Context::new(smt::Config::new());
-            let mut solver = Solver::from_checkpoint(&ctx, step.output.checkpoint().clone());
-            let x = term(&step.output.inputs()["arg_route"]);
+            let mut solver = load(&ctx, scope);
+            let x = term(&scope.inputs()["arg_route"]);
             for (v, count) in covered.iter_mut().enumerate() {
                 let start = 16 + ((v as u64) & mask);
-                let expected = if f.pending.contains(&id) {
-                    !claimed.contains(&start)
-                } else {
-                    f.arrivals[step.from].pc == start + 4
-                };
+                let expected =
+                    finish.map_or_else(|| !claimed.contains(&start), |pc| pc == start + 4);
                 let actual = solver
                     .check_sat_with(&eq(x.clone(), bits64(v as u64, 8)), SourceLoc::unknown());
                 assert_eq!(

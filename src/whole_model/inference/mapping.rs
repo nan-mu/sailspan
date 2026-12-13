@@ -430,10 +430,10 @@ fn operand_value_preserves_joint_successor_inputs() {
                     .expect("write not in this history");
                     assert_eq!(instance, owner, "wrong writer instance for byte {i}");
                     assert_eq!(access.rule, recorded.rule);
-                    assert_eq!(access.rule.direction, ebpf::Direction::Write);
+                    assert_eq!(access.direction, ebpf::Direction::Write);
                     assert_eq!(access.memory_key(), recorded.memory_key());
                     assert_eq!(access.data, recorded.data);
-                    assert!(byte < access.rule.width);
+                    assert!(byte < access.width);
                     assert!(matches!(
                         access.origin.as_ref(),
                         ebpf::PointerOrigin::EntryRegister(10)

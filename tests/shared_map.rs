@@ -15,8 +15,8 @@ use sailspan::whole_model::tree_verification::{NativeScope, ObservationIndex};
 use sailspan::whole_model::{
     Binding, Isa, Limits, MapBinding,
     ebpf::xdp_binding,
+    inference,
     inference::analyze_xdp,
-    rv32,
     tree_verification::{InputContract, Verdict, verify},
 };
 use std::collections::BTreeMap;
@@ -142,7 +142,7 @@ fn empty_slots_are_invisible_but_do_not_renumber_the_matching_value() {
     ]);
     // Slot 1 remains symbolic and may duplicate 42 only when absent.
     let left = analyze_xdp(&elf, &limits, Some(&pins)).unwrap();
-    let right = rv32::infer(&rv, None, &binding, &rv_limits, &pins).unwrap();
+    let right = inference::infer(&rv, None, &binding, &rv_limits, &pins).unwrap();
     check_observations(&left);
     check_observations(&right);
     let mut contract = InputContract::from_limits(&rv_limits);
@@ -157,7 +157,7 @@ fn empty_slots_are_invisible_but_do_not_renumber_the_matching_value() {
     assert_eq!(empty.verdict, Verdict::Unknown);
     assert!(empty.obligations.iter().any(|s| s.contains("empty legal")));
     assert!(analyze_xdp(&elf, &limits, Some(&pins)).is_err());
-    assert!(rv32::infer(&rv, None, &binding, &rv_limits, &pins).is_err());
+    assert!(inference::infer(&rv, None, &binding, &rv_limits, &pins).is_err());
 }
 
 // Reconstruct a small independent domain at entry. All eight live masks
@@ -297,7 +297,7 @@ fn check_symbolic_lookup<I: ObservationIndex>(index: &I) {
 fn every_active_slot_supplies_its_own_value_for_the_candidate_key() {
     let (elf, rv, binding, limits, rv_limits) = machines(3);
     let left = analyze_xdp(&elf, &limits, None).unwrap();
-    let right = rv32::infer(&rv, None, &binding, &rv_limits, &BTreeMap::new()).unwrap();
+    let right = inference::infer(&rv, None, &binding, &rv_limits, &BTreeMap::new()).unwrap();
     check_entry_domain(&left);
     check_entry_domain(&right);
     check_symbolic_lookup(&left);
@@ -316,7 +316,7 @@ fn last_slot_has_its_full_offset_and_remains_visible_behind_holes() {
         pins.insert(format!("map_value_{i}"), if i == 255 { 2 } else { 1 });
     }
     let left = analyze_xdp(&elf, &limits, Some(&pins)).unwrap();
-    let right = rv32::infer(&rv, None, &binding, &rv_limits, &pins).unwrap();
+    let right = inference::infer(&rv, None, &binding, &rv_limits, &pins).unwrap();
     check_observations(&left);
     check_observations(&right);
     let mut contract = InputContract::from_limits(&rv_limits);

@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::Image;
-use crate::whole_model::ebpf::AccessRule;
+use super::{Image, ObservationKey, Value};
+use crate::whole_model::access::AccessRule;
 
 use crate::whole_model::control::{self, Flow};
 pub use crate::whole_model::control::{Address, Arm, BaseTask, Edge};
@@ -30,11 +30,19 @@ pub struct Source {
 #[derive(Debug, Serialize)]
 pub struct SailInterface {
     pub step: &'static str,
+    /// If supplied, a live step records the direction independently of
+    /// its destination, even for a zero-distance conditional transfer.
+    pub redirect: Option<&'static str>,
+    pub alignment: u64,
+    pub architectural_pc: Option<(&'static str, u32)>,
     pub entities: &'static [&'static str],
 }
 
-pub(super) static XDP_INTERFACE: SailInterface = SailInterface {
+pub(in crate::whole_model::local) static XDP_INTERFACE: SailInterface = SailInterface {
     step: "xdp_step",
+    redirect: None,
+    alignment: 8,
+    architectural_pc: None,
     entities: &[
         "xdp_pc",
         "xdp_regs",
@@ -90,13 +98,29 @@ pub struct Candidate {
 /// or reverse edges are needed to compile their native relations.
 #[derive(Debug, Serialize)]
 pub struct SourceNodes {
+    pub interface: &'static SailInterface,
+    pub decode: Decode,
     pub entry: Address,
     pub sources: BTreeMap<Address, Source>,
     pub migrations: BTreeMap<Address, Migration>,
 }
 
+/// Decoder facts, keyed by the linked PC. An absent role list says the
+/// roles are supplied by the local compiler, not that the step is silent.
+#[derive(Default, Debug, Serialize)]
+pub struct Decode {
+    #[serde(skip)]
+    pub constructors: BTreeMap<Address, Value>,
+    pub roles: BTreeMap<Address, Vec<ObservationKey>>,
+    pub unresolved: BTreeMap<Address, String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct SourceGraph {
+    pub decode: Decode,
+    // A dynamic transfer may select the interior of a straight segment.
+    // No instruction, template or original source is duplicated.
+    pub(super) owners: BTreeMap<Address, (Address, usize)>,
     pub entry: Address,
     pub interface: &'static SailInterface,
     pub sources: BTreeMap<Address, Source>,
@@ -122,17 +146,43 @@ fn flow(pc: Address, word: u64) -> Flow {
         0x85 if matches!((word >> 12) & 0xf, 0 | 2) => Flow::Sequential,
         0x95 => Flow::Exit,
         _ if matches!(opcode >> 4, 1..=7 | 10..=13) => Flow::Compare(relative(off)),
-        _ => Flow::Indirect { resume: None },
+        _ => Flow::Unsupported,
     }
 }
 
 impl SourceNodes {
-    pub(super) fn decode(image: &Image) -> Self {
+    pub(in crate::whole_model::local) fn decode(image: &Image) -> Self {
         let positions = image
             .instructions
             .iter()
             .map(|(&pc, i)| (pc, (flow(pc, i.word), next(pc, i.word))))
             .collect();
+        Self::partition(
+            image,
+            &XDP_INTERFACE,
+            positions,
+            Decode::default(),
+            |i, flow| {
+                let access = AccessRule::decode(i.word);
+                let helper = i.word as u8 == 0x85;
+                let finish = matches!(flow, Flow::Exit);
+                (access.is_some() || helper || finish).then_some(Candidate {
+                    pc: i.pc,
+                    access,
+                    helper,
+                    finish,
+                })
+            },
+        )
+    }
+
+    pub(in crate::whole_model) fn partition(
+        image: &Image,
+        interface: &'static SailInterface,
+        positions: BTreeMap<Address, (Flow, Option<Address>)>,
+        decode: Decode,
+        candidate: impl Fn(SailInstruction, Flow) -> Option<Candidate>,
+    ) -> Self {
         let partition = control::partition(image.entry, &positions);
         let linked = |pc| {
             let instruction = &image.instructions[&pc];
@@ -163,25 +213,14 @@ impl SourceNodes {
                 let body: Vec<_> = segment.instructions.into_iter().map(linked).collect();
                 let candidates = body
                     .iter()
-                    .filter_map(|instruction| {
-                        let SailInstruction { pc, word, .. } = *instruction;
-                        let access = AccessRule::decode(word);
-                        let helper = word as u8 == 0x85;
-                        let finish = matches!(positions[&pc].0, Flow::Exit);
-                        (access.is_some() || helper || finish).then_some(Candidate {
-                            pc,
-                            access,
-                            helper,
-                            finish,
-                        })
-                    })
+                    .filter_map(|&i| candidate(i, positions[&i.pc].0))
                     .collect();
                 (
                     entry,
                     Source {
                         entry,
                         ir: body,
-                        interface: &XDP_INTERFACE,
+                        interface,
                         exits: segment.exits,
                         candidates,
                     },
@@ -189,6 +228,8 @@ impl SourceNodes {
             })
             .collect();
         Self {
+            interface,
+            decode,
             entry: image.entry,
             sources,
             migrations,
@@ -197,20 +238,58 @@ impl SourceNodes {
 
     /// Build reverse edges and base tasks without executing instructions.
     pub fn into_graph(self) -> SourceGraph {
-        SourceGraph::from_parts(self.entry, self.sources, self.migrations)
+        SourceGraph::connect(
+            self.entry,
+            self.interface,
+            self.decode,
+            self.sources,
+            self.migrations,
+        )
     }
 }
 
 impl SourceGraph {
+    /// The unique static owner and the index of the actual entry.
+    pub fn source_at(&self, pc: Address) -> Option<(&Source, usize)> {
+        let &(owner, index) = self.owners.get(&pc)?;
+        let source = self.sources.get(&owner)?;
+        (source.ir.get(index)?.pc == pc).then_some((source, index))
+    }
+
     pub(super) fn build(image: &Image) -> Self {
         SourceNodes::decode(image).into_graph()
     }
 
+    #[cfg(test)]
     pub(super) fn from_parts(
         entry: Address,
         sources: BTreeMap<Address, Source>,
         migrations: BTreeMap<Address, Migration>,
     ) -> Self {
+        Self::connect(
+            entry,
+            &XDP_INTERFACE,
+            Decode::default(),
+            sources,
+            migrations,
+        )
+    }
+
+    fn connect(
+        entry: Address,
+        interface: &'static SailInterface,
+        decode: Decode,
+        sources: BTreeMap<Address, Source>,
+        migrations: BTreeMap<Address, Migration>,
+    ) -> Self {
+        let owners = sources
+            .iter()
+            .flat_map(|(&owner, s)| {
+                s.ir.iter()
+                    .enumerate()
+                    .map(move |(index, i)| (i.pc, (owner, index)))
+            })
+            .collect();
         let predecessors = control::predecessors(
             sources
                 .values()
@@ -225,7 +304,9 @@ impl SourceGraph {
         );
         Self {
             entry,
-            interface: &XDP_INTERFACE,
+            interface,
+            decode,
+            owners,
             sources,
             migrations,
             predecessors,

@@ -18,8 +18,7 @@ impl SourceRelation {
         ) && exit.records.iter().all(|record| {
             matches!(record, LocalRecord::Observation(o)
                 if (o.key.is_some() || o.event.kind == "finish") && o.helper_key.is_none())
-        }) && exit.factors.len() == self.factors.len()
-            && exit.consumed_steps == exit.factors.len()
+        }) && exit.consumed_steps == self.factors.len()
             && exit.attempted_factor.is_none()
     }
 }
@@ -66,6 +65,7 @@ impl Forest {
             _ => return false,
         };
         a.source == b.source
+            && a.steps == b.steps
             && a.factors == b.factors
             && a.output.o == b.output.o
             && a.output.p == b.output.p
@@ -134,7 +134,7 @@ impl Forest {
             .instruction
             .file_offset;
         if previous.observations.len() != hit.prefixes.len() {
-            return Err("missing replayed eBPF observation prefix".into());
+            return Err("missing replayed Sail observation prefix".into());
         }
         let records = previous
             .observations
@@ -176,12 +176,13 @@ impl Forest {
             }
         };
         Ok(LocalOutput {
+            allocations: Vec::new(),
             transfer,
             records,
             accesses: previous.accesses.clone(),
             factors: previous.factors.clone(),
             attempted_factor: None,
-            consumed_steps: previous.factors.len(),
+            consumed_steps: previous.steps,
             location,
         })
     }
@@ -211,6 +212,7 @@ pub(super) fn apply_directions<'ir>(
             let mut state = MachineState::reachable(frame, hit.output);
             state.provenance = prior.output.global.bindings().cloned();
             Ok(LocalOutput {
+                allocations: Vec::new(),
                 transfer: Transfer::Continue {
                     state: Box::new(state),
                     target,

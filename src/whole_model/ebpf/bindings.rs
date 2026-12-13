@@ -66,7 +66,7 @@ fn load(
     mut share: impl FnMut(Guard) -> Guard,
 ) -> Result<Vec<(Guard, Register)>, String> {
     let mut choices = Vec::new();
-    match (access.object, access.rule.width) {
+    match (access.object, access.width) {
         (ObjectId::Context, 4) => {
             for offset in [0, 4] {
                 let guard = match as_u64(&access.offset) {

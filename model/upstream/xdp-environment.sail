@@ -9,6 +9,10 @@ struct xdp_observation = {
   kind : bits(8), offset : bits(64), width : bits(8), value : bits(64),
   map_id : bits(64), key : bits(32)
 }
+// Keep the selected logical interval in the same Isla declaration scope
+// as the operation. An unsupported request cannot authorize an interval.
+register xdp_object : bits(8) = 0x00
+register xdp_object_offset : bits(64) = 0x0000000000000000
 register xdp_event : xdp_observation
 register xdp_event2 : xdp_observation
 register xdp_map_keys : vector(256,bits(32))
@@ -75,6 +79,8 @@ function xdp_access(addr : bits(64), n : range(1,8), writing : bool,
   var result : bits(64) = sail_zeros(64);
   var written : bits(64) = sail_zeros(64);
   if unsigned(p) < unsigned(xdp_packet_extent) then {
+    xdp_object = 0x01;
+    xdp_object_offset = p;
     if unsigned(p) + n > unsigned(xdp_len) | unsigned(p) + n > unsigned(xdp_packet_extent) then xdp_emit(0x04, p, n, sail_zeros(64))
     else foreach (j from 0 to 7) {
       if j < n then {
@@ -89,6 +95,8 @@ function xdp_access(addr : bits(64), n : range(1,8), writing : bool,
     };
     if writing & xdp_event.kind == 0x00 then xdp_emit(0x02,p,n,written)
   } else if unsigned(c) < 16 & unsigned(c) + n <= 16 then {
+    xdp_object = 0x02;
+    xdp_object_offset = c;
     if writing == false & n == 4 then {
       if c == sail_zeros(64) then return(zero_extend(xdp_packet_base[31..0]));
       if c == 0x0000000000000004 then return(zero_extend(truncate(xdp_packet_base+xdp_len,32)))
@@ -112,6 +120,8 @@ function xdp_access(addr : bits(64), n : range(1,8), writing : bool,
       else xdp_emit(0x03,c,n,written)
     }
   } else if unsigned(s) < 1024 & unsigned(s) + n <= 1024 then {
+    xdp_object = 0x03;
+    xdp_object_offset = sub_bits(addr,xdp_stack_top);
     if xdp_check_stack_initialization & writing == false & xdp_stack_can_read(xdp_stack_initialized,unsigned(s),n) == false then {
       xdp_uninitialized_read = true;
       xdp_emit(0x0a,sub_bits(addr,xdp_stack_top),n,sail_zeros(64));
@@ -130,6 +140,8 @@ function xdp_access(addr : bits(64), n : range(1,8), writing : bool,
       }
     }
   } else if unsigned(ro) < 512 & unsigned(ro)+n <= unsigned(xdp_rodata_len) then {
+    xdp_object = 0x04;
+    xdp_object_offset = ro;
     if writing then xdp_unsupported(word)
     else foreach (j from 0 to 7) {
       if j < n then {
@@ -145,6 +157,8 @@ function xdp_access(addr : bits(64), n : range(1,8), writing : bool,
       let recent = xdp_last_map_ptr != sail_zeros(64) & unsigned(sub_bits(addr,xdp_last_map_ptr)) < 8;
       let bound = recent | (slot < unsigned(xdp_map_entries) & xdp_map_present[slot] == 0b1);
       if bound & off+n <= unsigned(xdp_map_value_width) then {
+        xdp_object = 0x05;
+        xdp_object_offset = get_slice_int(64,off,0);
         let old = xdp_map_values[slot];
         var updated = old;
         foreach (j from 0 to 7) {
@@ -194,6 +208,8 @@ function xdp_lookup(site : helper_call_site, frame_base : bits(64), frame_top : 
   };
   var key : bits(32) = sail_zeros(32);
   if in_frame then {
+    xdp_object = 0x03;
+    xdp_object_offset = sub_bits(key_addr,xdp_stack_top);
     let offset = unsigned(sub_bits(key_addr,backing_base));
     if xdp_check_stack_initialization & xdp_stack_can_read(xdp_stack_initialized,offset,4) == false then {
       xdp_uninitialized_read = true;

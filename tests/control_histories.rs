@@ -6,12 +6,11 @@ use assembly::{assemble, xdp};
 use sailspan::whole_model::{
     Binding, Isa, Limits,
     inference::{self, Arm},
-    rv32::{self, Exit},
     tree_verification::{InputContract, ObservationIndex, Verdict::*, verify},
 };
 use std::collections::BTreeMap;
 
-fn same_pc() -> (rv32::Inference, InputContract) {
+fn same_pc() -> (inference::Inference, InputContract) {
     let mut binding = Binding::new(Isa::Rv32, "0".into());
     binding.parameter_registers.insert("flag".into(), 11);
     let limits = Limits {
@@ -20,7 +19,7 @@ fn same_pc() -> (rv32::Inference, InputContract) {
         ..Limits::default()
     };
     let code = assemble("beqz a1, join\njoin:\nli a0, 2\nret");
-    let inference = rv32::infer(&code, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    let inference = inference::infer(&code, None, &binding, &limits, &BTreeMap::new()).unwrap();
     (inference, InputContract::from_limits(&limits))
 }
 
@@ -30,17 +29,12 @@ fn equal_target_and_equal_result_do_not_identify_branch_histories() {
     let finish = p.trees.values().next().unwrap();
     assert_eq!(finish.leaves.len(), 2);
     assert_eq!(verify(&p, &p, &contract).verdict, Equivalent);
-    let mut exits: Vec<_> = p
-        .forest
-        .occurrences
-        .iter()
-        .filter(|o| o.event.kind == "finish")
-        .map(|o| o.arrival)
-        .collect();
-    exits.sort_unstable();
+    let exits = finish.references().map(|r| r.instance).collect::<Vec<_>>();
     assert_eq!(exits.len(), 2);
-    p.forest.arrivals[exits[0]].history = p.forest.arrivals[exits[1]].history;
-    p.trees = p.forest.trees();
+    let previous = p.forest.instances[exits[0]].arrival;
+    assert_ne!(previous, p.forest.instances[exits[1]].arrival);
+    p.forest.instances[exits[1]].arrival = previous;
+    p.trees = p.forest.input_trees();
     assert_eq!(p.trees.values().next().unwrap().leaves.len(), 1);
     let r = verify(&p, &p, &contract);
     assert_eq!(r.verdict, Unknown, "accepted a merged control history");
@@ -52,23 +46,21 @@ fn equal_target_and_equal_result_do_not_identify_branch_histories() {
 fn changing_local_names_and_moving_the_entry_preserve_the_proof() {
     let (mut p, contract) = same_pc();
     let f = &mut p.forest;
-    for a in &mut f.arrivals {
-        a.history = usize::MAX - a.history;
-        a.results.reverse();
-    }
-    // Permute every use of a local arrival name consistently.
+    // Rename every arrival, including entry, and update all references.
     let last = f.arrivals.len() - 1;
     f.arrivals.reverse();
-    for m in &mut f.migrations {
-        m.from = last - m.from;
-        if let Exit::Next(n) = &mut m.exit {
-            *n = last - *n;
+    for a in &mut f.arrivals {
+        a.predecessor = a.predecessor.map(|id| last - id);
+        a.successors = a.successors.iter().map(|&id| last - id).collect();
+        for c in &mut a.cases {
+            c.results.reverse();
         }
     }
-    for o in &mut f.occurrences {
-        o.arrival = last - o.arrival;
+    for node in &mut f.instances {
+        node.arrival = last - node.arrival;
     }
-    p.trees = p.forest.trees();
+    f.first_arrivals = f.first_arrivals.iter().map(|&id| last - id).collect();
+    p.trees = f.input_trees();
     p.validate().unwrap();
     assert_eq!(verify(&p, &p, &contract).verdict, Equivalent);
 }

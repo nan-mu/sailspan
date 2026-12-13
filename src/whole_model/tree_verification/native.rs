@@ -11,7 +11,8 @@ use super::super::{
     Value, as_u64,
     ebpf::LogicalObject,
     inference::{
-        GlobalRelation, Inference, ObservationKey, ObservationRef, ObservationTree, Occurrence,
+        Forest, GlobalRelation, HelperKeyProjection, Inference, ObservationKey, ObservationRef,
+        ObservationTree, Occurrence,
     },
     observation::{self, covers},
 };
@@ -102,15 +103,85 @@ impl ObservationIndex for Inference {
             return Err("incomplete pending index".into());
         }
         let mut faults = BTreeSet::new();
+        let mut stopped = BTreeSet::new();
+        for cut in &forest.pending {
+            if let Some(id) = cut.instance {
+                let issued = forest.instances.get(id).ok_or("dangling pending result")?;
+                if cut.arrival != Some(issued.arrival) || issued.terminated {
+                    return Err("pending result disagrees with its arrival".into());
+                }
+                stopped.insert(id);
+            }
+        }
+        check_helper_directory(forest)?;
         for (id, instance) in forest.instances.iter().enumerate() {
             if instance.fault.is_some() {
                 faults.insert(id);
             }
-            let source = &self.graph.sources[&instance.source];
+            let (source, first) = self
+                .graph
+                .source_at(instance.source)
+                .ok_or("missing source position")?;
+            if instance.steps > source.ir.len() - first
+                || (!instance.terminated
+                    && instance.successors.is_empty()
+                    && !stopped.contains(&id))
+            {
+                return Err(format!("incomplete source outcome {id}"));
+            }
+            let last = instance.observations.last();
+            let finish = last.is_some_and(|o| o.event.kind == "finish");
+            if instance.terminated != (finish || instance.fault.is_some())
+                || finish && instance.fault.is_some()
+            {
+                return Err(format!("terminal outcome disagrees with result {id}"));
+            }
+            if let Some(fault) = &instance.fault {
+                let slot = instance
+                    .steps
+                    .checked_sub(1)
+                    .and_then(|n| source.ir.get(first + n));
+                if slot.map(|s| s.file_offset) != Some(fault.file_offset)
+                    || !matches!(
+                        fault.kind,
+                        "runtime_packet_bounds" | "runtime_uninitialized_stack"
+                    )
+                {
+                    return Err(format!("fault outside retired prefix {id}"));
+                }
+            }
+            let mut prior = None;
             for (index, o) in instance.observations.iter().enumerate() {
+                if prior.is_some_and(|p| p >= (o.pc, o.ordinal))
+                    || (o.event.kind == "finish" && index + 1 != instance.observations.len())
+                {
+                    return Err(format!("misordered source observations at {id}/{index}"));
+                }
+                prior = Some((o.pc, o.ordinal));
+                let static_role = if let Some(roles) = self.graph.decode.roles.get(&o.pc) {
+                    roles.contains(&o.observation_key())
+                } else {
+                    source.candidates.iter().any(|site| {
+                        site.pc == o.pc
+                            && match o.event.kind {
+                                "helper_call" | "map_lookup" => site.helper,
+                                "finish" => site.finish,
+                                kind if kind.ends_with("_read") => {
+                                    site.access.is_some() || site.helper
+                                }
+                                kind if kind.ends_with("_write") => site.access.is_some(),
+                                _ => false,
+                            }
+                    })
+                };
+                if !static_role {
+                    return Err(format!("undeclared observation at {id}/{index}"));
+                }
                 if !source
                     .ir
                     .iter()
+                    .skip(first)
+                    .take(instance.steps + usize::from(stopped.contains(&id)))
                     .any(|slot| slot.pc == o.pc && slot.file_offset == o.event.file_offset)
                 {
                     return Err(format!(
@@ -138,6 +209,9 @@ impl ObservationIndex for Inference {
                     return Err("inconsistent native symbol mapping".into());
                 }
                 check_key(o)?;
+                if o.event.kind == "map_lookup" || o.helper_key.is_some() {
+                    check_helper_use(forest, id, index, o)?;
+                }
             }
         }
         if !covers(&self.faults, &faults) {
@@ -256,6 +330,44 @@ impl ObservationIndex for Inference {
     }
 }
 
+// Sail may evaluate the same offset twice. Raw native names need not
+// coincide. Both expressions must agree at this cut, before later guards.
+fn same_bits(scope: &GlobalRelation, a: &Value, b: &Value) -> Result<bool, String> {
+    use crate::relation::value_smt;
+    use isla_lib::{
+        bitvector::BV,
+        smt::{self, SmtResult, Solver, smtlib::Exp},
+        source_loc::SourceLoc,
+    };
+    if a == b {
+        return Ok(true);
+    }
+    let ctx = smt::Context::new(smt::Config::new());
+    let mut solver = Solver::<isla_lib::bitvector::b129::B129>::new(&ctx);
+    for def in scope.definitions() {
+        solver.add(def.clone());
+    }
+    let mut width = |v: &Value| match v {
+        Value::Bits(b) => Some(b.len()),
+        Value::Symbolic(id) if scope.symbol_scope(*id).is_some() => solver.length(*id),
+        _ => None,
+    };
+    let Some(w) = width(a) else { return Ok(false) };
+    if width(b) != Some(w) {
+        return Ok(false);
+    }
+    let different = Exp::Not(Exp::Eq(value_smt(a)?.into(), value_smt(b)?.into()).into());
+    let loc = SourceLoc::unknown();
+    if solver.check_sat(loc) != SmtResult::Sat {
+        return Err("unconfirmed observation prefix".into());
+    }
+    match solver.check_sat_with(&different, loc) {
+        SmtResult::Unsat => Ok(true),
+        SmtResult::Sat => Ok(false),
+        SmtResult::Unknown => Err("unresolved native field equality".into()),
+    }
+}
+
 fn check_key(o: &Occurrence) -> Result<(), String> {
     let kind = o.event.kind;
     if !kind.ends_with("_read") && !kind.ends_with("_write") {
@@ -278,10 +390,106 @@ fn check_key(o: &Occurrence) -> Result<(), String> {
         LogicalObject::Stack => return Err("private access in the observation index".into()),
     };
     if kind.split_once('_').map(|(name, _)| name) != Some(object)
-        || fields.get("offset") != Some(&key.start)
+        || !same_bits(
+            &o.relation.global,
+            &key.start,
+            fields.get("offset").ok_or("missing memory offset")?,
+        )?
         || fields.get("width").and_then(as_u64) != Some(key.width.into())
     {
-        return Err("inconsistent logical interval".into());
+        return Err(format!("inconsistent {kind} logical interval"));
+    }
+    Ok(())
+}
+
+fn check_helper_directory(f: &Forest) -> Result<(), String> {
+    for (&call, keys) in &f.helper_keys {
+        let request = f.occurrence(call).ok_or("dangling request")?;
+        if request.reference != call || request.event.kind != "helper_call" || keys.is_empty() {
+            return Err("unrelated helper key directory entry".into());
+        }
+        for key in keys {
+            let scope = &key.relation.global;
+            if key.read.key.width != 4
+                || key.relation.mapping != scope.symbols
+                || request
+                    .relation
+                    .mapping
+                    .iter()
+                    .any(|(id, name)| scope.symbols.get(id) != Some(name))
+                || scope.original != request.relation.global.original
+            {
+                return Err("invalid lookup key evidence".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn same_key(a: &HelperKeyProjection, b: &HelperKeyProjection) -> bool {
+    std::ptr::eq(a, b)
+        || (a.map_id == b.map_id
+            && a.read.key == b.read.key
+            && a.read.value == b.read.value
+            && a.relation.mapping == b.relation.mapping
+            && a.relation.global.symbols == b.relation.global.symbols
+            && a.relation.global.state == b.relation.global.state
+            && a.relation.global.original == b.relation.global.original
+            && crate::whole_model::continuation::same_block(
+                a.relation.global.definitions(),
+                b.relation.global.definitions(),
+            ))
+}
+
+// Resolve the request in this exact history. An ordinary public read
+// of the same object later in the run cannot witness an earlier lookup.
+fn check_helper_use(f: &Forest, id: usize, index: usize, o: &Occurrence) -> Result<(), String> {
+    let key = o.helper_key.as_ref().ok_or("lookup without its key cut")?;
+    let prior = &f.instances[id].observations[..index];
+    let public = key.read.key.object != LogicalObject::Stack;
+    let request = match o.event.kind {
+        "map_lookup" => {
+            let fields = &o.event.fields;
+            let scope = &o.relation.global;
+            if !same_bits(
+                scope,
+                &key.map_id,
+                fields.get("map_id").ok_or("lookup without a map")?,
+            )? || !same_bits(
+                scope,
+                &key.read.value,
+                fields.get("key").ok_or("lookup without a key")?,
+            )? {
+                return Err("lookup did not use the submitted key".into());
+            }
+            let before = if public {
+                let (read, earlier) = prior.split_last().ok_or("missing public helper read")?;
+                if read.pc != o.pc
+                    || !read.event.kind.ends_with("_read")
+                    || read.key.as_ref() != Some(&key.read.key)
+                {
+                    return Err("unrelated helper read".into());
+                }
+                earlier
+            } else {
+                prior
+            };
+            before.last()
+        }
+        kind if kind.ends_with("_read") && public && o.key.as_ref() == Some(&key.read.key) => {
+            prior.last()
+        }
+        _ => return Err("unrelated helper key projection".into()),
+    }
+    .ok_or("missing earlier request")?;
+    if request.event.kind != "helper_call"
+        || request.pc != o.pc
+        || !f
+            .helper_keys
+            .get(&request.reference)
+            .is_some_and(|keys| keys.iter().any(|candidate| same_key(key, candidate)))
+    {
+        return Err("wrong request for helper key".into());
     }
     Ok(())
 }

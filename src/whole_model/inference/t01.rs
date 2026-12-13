@@ -43,6 +43,7 @@ fn compiled() -> (LocalProgram, Markers) {
         |shared, _, isa, pc, state| {
             let entities = Entities::new(shared, graph.interface)?;
             let evaluator = Evaluator {
+                abi: super::super::abi::Abi::Typed,
                 shared,
                 image: &image,
                 isa,

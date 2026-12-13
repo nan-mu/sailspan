@@ -4,9 +4,8 @@ mod assembly;
 use assembly::{assemble, xdp};
 use object::{Object, ObjectSection};
 use sailspan::whole_model::{
-    Binding, Isa, Limits,
+    Binding, Isa, Limits, inference,
     inference::{Inference, analyze_xdp},
-    rv32,
     tree_verification::{InputContract, ObservationIndex, Verdict, verify},
 };
 
@@ -121,7 +120,7 @@ fn same_control_location_does_not_erase_changing_machine_state() {
         max_paths: 1,
         ..Limits::default()
     };
-    let rv = rv32::infer(
+    let rv = inference::infer(
         &assemble("li a0,0\nloop:\naddi a0,a0,1\nj loop"),
         None,
         &binding,
@@ -131,15 +130,31 @@ fn same_control_location_does_not_erase_changing_machine_state() {
     .unwrap();
     rv.validate().unwrap();
     assert_eq!(rv.forest.pending.len(), 1);
-    for id in 0..rv.forest.migrations.len() {
-        assert_eq!(rv.forest.continuation_origin(id), Some(id));
-    }
-    let path = rv.forest.result_history(rv.forest.pending[0]).unwrap();
     assert_eq!(
-        path.iter()
-            .filter(|&&id| rv.forest.migrations[id].step.is_some())
-            .count(),
-        17
+        self::origins(&rv),
+        (0..rv.forest.instances.len()).collect::<Vec<_>>()
+    );
+    // Compare the architectural counter with its entry value independently
+    // of segment length or of which applications used a local template.
+    let entry = rv.forest.entry.as_ref().unwrap();
+    let stop = &rv.forest.pending[0].condition.global;
+    let term = |state: &inference::GlobalRelation| {
+        isla_lib::primop_util::smt_value(
+            &state.state["minstret"],
+            isla_lib::source_loc::SourceLoc::unknown(),
+        )
+        .unwrap()
+    };
+    use isla_lib::smt::{
+        SmtResult,
+        smtlib::{Exp, bits64},
+    };
+    let expected = Exp::Bvadd(term(entry).into(), bits64(17, 64).into());
+    assert_eq!(stop.check(&Exp::Bool(true)).unwrap(), SmtResult::Sat);
+    assert_eq!(
+        stop.check(&Exp::Neq(term(stop).into(), expected.into()))
+            .unwrap(),
+        SmtResult::Unsat
     );
     assert_eq!(
         verify(&ebpf, &rv, &InputContract::fixed_length(1)).verdict,

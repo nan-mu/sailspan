@@ -60,8 +60,10 @@ target/release/sailspan replay pair.json report.json
 
 Use `infer single.json` with only the left program for a tree inventory.
 The Rust API exposes the underlying guards and histories. Use
-`whole_model::inference::analyze_xdp`, `analyze_portable` or `rv32::infer`
-once per image. Pass the results and the common `InputContract` to
+`whole_model::inference::infer(machine, layout, binding, limits, pins)`
+once per image. The binding selects the Sail model. A self-describing eBPF
+ELF can also supply its own binding via `analyze_xdp`. Both return the same
+`Inference`. Pass the two results and the common `InputContract` to
 `whole_model::tree_verification::verify`. This function borrows the two
 indexes, their original Isla definitions and typed values. It has no
 machine input and launches no Sail tasks. The CLI replay command reconstructs
@@ -78,7 +80,7 @@ comparison with this version.
 The job fixes a length in bytes. Packet bytes, extra context bytes and map
 inputs remain symbolic unless pinned by `fixed_inputs`, for example
 `"fixed_inputs": {"packet_0": 7}`. The Rust contract can also span lengths.
-Both producers use the same frontier. `max_steps` bounds the number of
+Each invocation owns its frontier. `max_steps` bounds the number of
 instructions on one path. `max_paths` bounds admitted paths, counting
 finished paths too. One ordinary successor replaces its predecessor.
 A split into k outcomes requires k − 1 extra slots. When a split cannot
@@ -92,7 +94,7 @@ two steps suffice for a constant assignment followed by a return. These
 limits control inference and do not model a machine timeout.
 
 A repeated instruction or source can reuse a previously completed
-expansion inside one inference. Both producers check the live state,
+expansion inside one inference. The engine checks the live state,
 the incoming conditions and the preceding source output. These are
 sufficient checks and can miss semantically equivalent entries. For a
 direct branch, all feasible successors must be reusable together.
@@ -111,46 +113,43 @@ free bindings agree. A new independent declaration cannot.
 
 ## Inspect control flow
 
-The Rust API exposes `rv32::source_graph` independently of forward execution.
-It retains the original constructor from Sail's `ext_decode` or
-`ext_decode_compressed` for each complete linked fetch. A compressed target
-inside a longer encoding can begin its own source. The predecessor graph
-preserves parallel taken and fallthrough edges even when the target is equal.
-Register jumps have open edges. A reverse task lists ancestors along known
-links and cannot justify pruning those jumps.
+Use `inference::with_sources` to inspect the decoded program before
+exploration. Inside its callback, `sources.nodes()` exposes straight-line
+segments, independent migrations and observation candidates.
+`sources.build_graph()` attaches structural predecessors and reverse
+tasks. Call `plan.infer()` to explore feasible arrivals, then
+`forward.finish()` to index all observation trees from that forest.
+The final query needs no machine or Sail executor.
 
-Use `rv32::local_graph` to also run Sail's `xdp_step` on fresh formal
-operands before forward exploration. `graph.relations[&pc]` lists the
-directions of an eligible instruction. `graph.deferred` records why an
-instruction needs a live step, for example to capture an observation or
-resolve an indirect transfer.
+For static inspection only, `sources.compile_all()` requests every eligible
+local relation, including unreachable positions. Then `sources.into_parts()`
+returns owned nodes and a local program. Use `nodes.into_graph()` to build the
+graph without executing the program. `graph.source_at(pc)` returns the owning
+segment and the first factor to apply. Conditional arms remain distinct
+even when their target addresses agree. An indirect entry may start within
+a segment. RV32 fetch candidates include aligned halfwords inside other
+encodings. A reverse task covers known edges only.
 
-Forward inference decodes all positions and prepares the formal operand
-interface before traversal. It requests a local relation at the first
-admitted fetch of each PC. Compilation always uses the original symbolic
-operands. A previous branch or register value cannot narrow the result.
-The returned graph records the requested positions in `relations` and
-`deferred`. A position in neither directory was never requested and may
-still be reachable. Use `local_graph` for the exhaustive static directory.
-Indirect destinations and overlapping compressed instructions use the
-same rule. The scheduling choice does not remove any observation sites.
+A step in `program.sources[&entry].factors` or `program.migrations[&pc]`
+can have a compiled relation, require a live Sail cut, or carry a decode
+failure. An unrequested position has no reachability implication. Formal
+operands come from the original model profile. Earlier path conditions
+cannot narrow a compiled template.
 
-Both eBPF and RV32 implement `whole_model::local_relation::LocalRelation`.
-Each direction has its own operand names, native Isla definitions in binding
-order and typed outputs. To check a family of guards, `check_partition`
-binds a single value to each input location across directions. It checks
-that no assignment enables zero or multiple directions. This is a guard
-check under a common machine profile. The machine's register accesses and
-updates still require a faithful Sail model and a correct binding.
+Each `NativeExit` implements `whole_model::local_relation::LocalRelation`.
+Its inputs name positions in the Isla state, its definitions retain their
+binding order, and its outputs describe native updates. To check a family
+of guards, `check_partition` binds a single value to each input location
+across directions. This checks guard coverage and mutual exclusion under
+the supplied machine profile.
 
-An RV32 transition with `local_exit = Some(i)` used direction `i` of
-its source PC. An uncached visit substitutes the current operands,
-checks the guard in the incoming checkpoint and commits the native updates.
-Untouched registers and the environment pass through. Specialized reads
-such as the PC and validity flags must agree with the prepared profile.
-If they change, the engine runs the live Sail step. A live step may still
-produce an unresolved prefix. Precomputation alone never makes a path
-reachable.
+At an arrival the engine substitutes the current operands, checks guards
+and commits native updates. Registers and environment components outside
+the update pass through unchanged. A specialized template applies only
+when its machine preconditions hold. Steps requiring live data or a
+different profile run against the arriving frame and checkpoint.
+`Instance.steps` counts retired operations including live steps.
+`Instance.factors` identifies applied template directions.
 
 When a native step yields a symbolic target, inference checks for a feasible
 fetch address in the step's Isla checkpoint. Each selected successor inherits
@@ -161,7 +160,7 @@ remainder outside the image, inconclusive query or budget cutoff keeps an
 unresolved prefix. The solver enumerates destinations without enumerating
 packet values.
 
-Both producers index observations by their own instruction coordinates and
+Each program indexes observations by its own instruction coordinates and
 static role. The shared tree constructor groups cases on the original control
 history and retains all predecessor instances. The verifier reads only the
 completed indices, Isla definitions and native values.

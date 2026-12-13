@@ -30,15 +30,38 @@ impl Paths<'_> {
         let target = edge
             .target
             .ok_or("completed migration has no destination")?;
-        let source = self.graph.sources.get(&at.pc);
+        let source = self
+            .graph
+            .owners
+            .get(&at.pc)
+            .map(|(owner, _)| &self.graph.sources[owner]);
         if source.is_some() {
             at.parent = Some((at.word, at.pc));
         }
-        if edge.arm == Arm::Sequential {
+        if edge.arm == Arm::Jump
+            && step.factor.is_none()
+            && source.is_some_and(|s| {
+                s.entry == edge.source && s.exits.iter().any(|e| e.arm == Arm::Unresolved)
+            })
+        {
+            let pc = |r: &super::GlobalRelation| {
+                r.state
+                    .get("xdp_pc")
+                    .and_then(|v| crate::whole_model::as_u64(v))
+            };
+            if step.relation.is_some()
+                || pc(&step.input.global) != Some(target)
+                || pc(&step.output.global) != Some(target)
+                || !(self.graph.owners.contains_key(&target)
+                    || self.graph.migrations.contains_key(&target))
+            {
+                return Err("invalid dynamic source connector".into());
+            }
+        } else if edge.arm == Arm::Sequential {
             if !source.is_some_and(|s| s.exits.contains(&edge))
                 || step.factor.is_some()
                 || step.relation.is_some()
-                || !self.graph.sources.contains_key(&target)
+                || !self.graph.owners.contains_key(&target)
             {
                 return Err(format!("invalid source connector at {:#x}", at.pc));
             }
@@ -57,30 +80,39 @@ impl Paths<'_> {
                 .migrations
                 .get(&edge.source)
                 .ok_or("unknown migration source")?;
-            let (Some(factor), Some(relation)) = (step.factor, &step.relation) else {
-                return Err(format!(
-                    "missing native jump evidence at {:#x}",
-                    edge.source
-                ));
-            };
-            let exit = relation
-                .cases
-                .get(&factor.case)
-                .and_then(|c| c.exits.get(factor.exit))
-                .ok_or("unknown native jump alternative")?;
             let taken = match edge.arm {
                 Arm::Taken => Some(true),
                 Arm::Fallthrough => Some(false),
                 Arm::Jump => None,
                 _ => return Err(format!("not a resolved branch at {:#x}", edge.source)),
             };
-            if factor.pc != edge.source
-                || !migration.edges.contains(&edge)
-                || exit.fault.is_some()
-                || exit.disposition != Some(0)
-                || exit.taken != taken
-                || exit.target != edge.target
-            {
+            let valid = match (step.factor, step.relation.as_ref()) {
+                (Some(factor), Some(relation)) => {
+                    let exit = relation
+                        .cases
+                        .get(&factor.case)
+                        .and_then(|case| case.exits.get(factor.exit))
+                        .ok_or("unknown native jump alternative")?;
+                    factor.pc == edge.source
+                        && exit.fault.is_none()
+                        && exit.disposition == Some(0)
+                        && exit.taken == taken
+                        && exit.target == edge.target
+                }
+                (None, None) => {
+                    // A specialized template was unavailable. Check the
+                    // direction and PC saved by the native instruction.
+                    let state = &step.output.global.state;
+                    state
+                        .get("xdp_pc")
+                        .and_then(|v| crate::whole_model::as_u64(v))
+                        == Some(target)
+                        && self.graph.interface.direction(&step.output.global)
+                            == Some(taken.unwrap_or(true))
+                }
+                _ => false,
+            };
+            if !valid || !migration.edges.contains(&edge) {
                 return Err(format!(
                     "inconsistent native direction at {:#x}",
                     edge.source
@@ -139,7 +171,7 @@ impl Inference {
                 counts
             });
         for (arrival, node) in forest.arrivals.iter().enumerate() {
-            if !self.graph.sources.contains_key(&node.source) || node.cases.is_empty() {
+            if !self.graph.owners.contains_key(&node.source) || node.cases.is_empty() {
                 return Err(format!("missing source or cases at arrival {arrival}"));
             }
             if let Some(parent) = node.predecessor {

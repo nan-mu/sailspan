@@ -42,6 +42,22 @@ impl<'ir, 'run> XdpSources<'ir, 'run> {
         &self.program
     }
 
+    /// Materialize every eligible step, including statically unreachable ones.
+    /// The ordinary execution requests the same templates as needed.
+    pub fn compile_all(&mut self) {
+        let decode = &self.nodes.decode;
+        for source in self.program.sources.values_mut() {
+            source.prepare(decode, &self.execution.evaluator, 0, usize::MAX);
+        }
+        for (&pc, step) in &mut self.program.migrations {
+            let conditional = self.nodes.migrations[&pc]
+                .edges
+                .iter()
+                .any(|e| e.arm == Arm::Taken);
+            step.prepare(decode, conditional, &self.execution.evaluator);
+        }
+    }
+
     /// Keep the static artifacts without running forward inference.
     pub fn into_parts(self) -> (SourceNodes, LocalProgram) {
         (self.nodes, self.program)
@@ -106,6 +122,42 @@ impl ForwardInference {
     }
 }
 
+/// Decode one linked machine. The Sail binding selects the model at
+/// initialization only. Each invocation owns its local symbol namespace.
+pub fn with_sources<T>(
+    machine: &[u8],
+    layout: Option<&str>,
+    binding: &Binding,
+    limits: &Limits,
+    pins: Option<&BTreeMap<String, u64>>,
+    run: impl FnOnce(XdpSources<'_, '_>) -> Result<T, String>,
+) -> Result<T, String> {
+    if limits.packet_capacity > MAX_PACKET_LENGTH {
+        return Err("packet capacity exceeds the Sail model".into());
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let image = checked_image(machine, binding, limits, layout)?;
+        with_linked(&image, binding, limits, pins, |execution| {
+            run(execution.compile()?)
+        })
+    }))
+    .map_err(panic_detail)?
+}
+
+/// Analyze either model with precisely the same graph, frontier, relation
+/// composition and observation index. No ISA-specific result is produced.
+pub fn infer(
+    machine: &[u8],
+    layout: Option<&str>,
+    binding: &Binding,
+    limits: &Limits,
+    pins: &BTreeMap<String, u64>,
+) -> Result<Inference, String> {
+    with_sources(machine, layout, binding, limits, Some(pins), |sources| {
+        Ok(sources.build_graph().infer()?.finish())
+    })
+}
+
 /// Analyze one linked eBPF object and deliver all observation trees.
 pub fn analyze_xdp(
     machine: &[u8],
@@ -116,31 +168,6 @@ pub fn analyze_xdp(
         sources.build_graph().infer()
     })?;
     Ok(forward.finish())
-}
-
-/// Run the same linked eBPF semantics on a portable interpreter stream.
-/// The supplied layout is mandatory and validates the code extent, entry
-/// and any map-index relocation. It does not model an interpreter watchdog.
-pub fn analyze_portable(
-    machine: &[u8],
-    layout: &str,
-    binding: &Binding,
-    limits: &Limits,
-    pins: Option<&BTreeMap<String, u64>>,
-) -> Result<Inference, String> {
-    if !matches!(binding.isa, crate::whole_model::Isa::Ebpf) {
-        return Err("eBPF stream requires an eBPF binding".into());
-    }
-    if limits.packet_capacity > MAX_PACKET_LENGTH {
-        return Err("packet capacity exceeds the Sail model".into());
-    }
-    std::panic::catch_unwind(|| {
-        let image = checked_image(machine, binding, limits, Some(layout))?;
-        with_linked(&image, binding, limits, pins, |execution| {
-            Ok(execution.compile()?.build_graph().infer()?.finish())
-        })
-    })
-    .map_err(panic_detail)?
 }
 
 /// Decode the object and compile its native relations once.
@@ -183,8 +210,12 @@ fn with_linked<T>(
 
 impl<'ir, 'run> Execution<'ir, 'run> {
     pub(super) fn compile(self) -> Result<XdpSources<'ir, 'run>, String> {
-        let nodes = SourceNodes::decode(self.evaluator.image);
+        let nodes = self
+            .evaluator
+            .abi
+            .decode(self.evaluator.image, &self.initial)?;
         let program = LocalProgram::compile_parts(
+            &nodes.decode,
             &nodes.sources,
             &nodes.migrations,
             &self.evaluator,
@@ -211,6 +242,7 @@ pub(super) fn from_entry<'a, T>(
     mut state: MachineState<'a>,
     run: impl FnOnce(Execution<'a, '_>) -> Result<T, String>,
 ) -> Result<T, String> {
+    let abi = super::super::abi::Abi::link(image, binding, limits, shared, original, &mut state)?;
     let logical_inputs = inputs(limits);
     let original = logical_inputs
         .iter()
@@ -222,9 +254,9 @@ pub(super) fn from_entry<'a, T>(
             (input.name.clone(), value)
         })
         .collect();
-    state.provenance = Some(ebpf::Registers::entry(image, binding, limits.map.as_ref()));
-    let entities = Entities::new(shared, &graph::XDP_INTERFACE)?;
+    let entities = Entities::new(shared, abi.interface())?;
     let evaluator = Evaluator {
+        abi,
         shared,
         image,
         isa,
@@ -301,9 +333,19 @@ impl Forest {
                             kind: c.observation.kind,
                         },
                     )
-                }),
+                })
+                .chain(
+                    graph
+                        .decode
+                        .roles
+                        .iter()
+                        .flat_map(|(&pc, roles)| roles.iter().map(move |&role| (pc, role))),
+                ),
             steps
-                .filter(|s| s.relation.is_none())
+                .filter(|s| {
+                    s.unresolved.is_some()
+                        || graph.decode.unresolved.contains_key(&s.instruction.pc)
+                })
                 .map(|s| s.instruction.pc),
         );
         self

@@ -3,11 +3,8 @@
 //! every specialized register read before its first write. Data accesses,
 //! external actions and profiles outside that precondition use live Sail.
 use super::*;
-use crate::whole_model::{
-    fresh_domains,
-    local_relation::{self, LocalRelation, Slot},
-};
-use isla_lib::bitvector::BV;
+use crate::whole_model::{fresh_domains, local_relation::Slot};
+
 use isla_lib::{
     executor::{freeze_frame, unfreeze_frame},
     ir::Name,
@@ -15,50 +12,13 @@ use isla_lib::{
 };
 use std::collections::BTreeSet;
 
-/// One direction of a precomputed xdp_step. Logical coordinates and
-/// expressions use exactly the same interface as the eBPF producer.
-#[derive(Debug)]
-pub struct LocalExit {
-    /// Specialized native reads, required on entry to this instruction.
-    pub required: BTreeMap<Name, Value>,
-    /// Registers whose initialized values must remain in the original
-    /// scope of this model invocation. No external symbol IDs are stored.
-    pub initialized: BTreeSet<Name>,
-    pub target: u64,
-    pub redirected: bool,
-    inputs: BTreeMap<Slot, Sym>,
-    outputs: BTreeMap<Slot, Value>,
-    events: Vec<Event<B129>>,
-    internal: BTreeMap<Name, Value>,
-    init: BTreeSet<Name>,
-}
-
-impl LocalRelation for LocalExit {
-    fn inputs(&self) -> &BTreeMap<Slot, Sym> {
-        &self.inputs
-    }
-    fn outputs(&self) -> &BTreeMap<Slot, Value> {
-        &self.outputs
-    }
-    fn definitions(&self) -> impl DoubleEndedIterator<Item = &Def> {
-        self.events.iter().filter_map(|ev| match ev {
-            Event::Smt(def, ..) => Some(def),
-            _ => None,
-        })
-    }
-}
-
-impl LocalExit {
-    /// The local trace in the formal namespace, including native forks
-    /// and the actual general-purpose register accesses.
-    pub fn events(&self) -> &[Event<B129>] {
-        &self.events
-    }
-}
+use crate::whole_model::inference::{
+    NativeCase, NativeExit, NativeRelation, Profile, SailInstruction,
+};
 
 // Shared only by local compilations in the current initialized model.
 // No entry assertion, parameter binding or previous instruction is used.
-pub(super) struct Formals<'ir> {
+pub(in crate::whole_model) struct Formals<'ir> {
     frame: Frame<'ir>,
     start: Checkpoint<B129>,
     slots: BTreeMap<Slot, Sym>,
@@ -189,9 +149,11 @@ impl<'ir> Formals<'ir> {
     pub fn compile(
         &self,
         engine: &Engine<'_, 'ir>,
-        pc: u64,
-        insn: &Instruction,
-    ) -> Result<Vec<LocalExit>, String> {
+        insn: SailInstruction,
+        conditional: bool,
+    ) -> Result<Arc<NativeRelation>, String> {
+        let pc = insn.pc;
+        let mut events = Vec::new();
         let shared = engine.shared;
         let mut frame = unfreeze_frame(&freeze_frame(&self.frame));
         for (key, width) in [("xdp_pc", 64), ("PC", 32)] {
@@ -206,29 +168,45 @@ impl<'ir> Formals<'ir> {
             &TaskState::new(),
             self.start.clone(),
             "xdp_step",
-            &[bv(1, 8), bv(insn.word, 64), bv(insn.width, 64)],
-            |result, solver| -> Result<LocalExit, String> {
+            &[bv(1, 8), bv(insn.word, 64), bv(insn.extra, 64)],
+            |result, solver| -> Result<NativeExit, String> {
                 let (Value::Unit, out) = result? else {
                     return Err("unexpected step result".into());
                 };
                 if out.get_exception().is_some() {
                     return Err("exception in local step".into());
                 }
-                let (step, stop) = engine.completed(&out, solver, pc, &[], &[])?;
-                if stop.is_some() || step.access.is_some() {
+                let step = engine.completed(&out, pc, &[], None)?;
+                if step.terminal || step.request.is_some() {
                     return Err("requires live action".into());
                 }
                 let checkpoint = smt::checkpoint(solver);
                 let trace = fresh_domains::suffix(&self.start, &checkpoint)?;
-                self.extract(shared, &frame, &out, trace, step.redirected)
+                self.extract(
+                    shared,
+                    &frame,
+                    &out,
+                    trace,
+                    step.redirected,
+                    &mut events,
+                    conditional,
+                )
             },
         )?
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
-        LocalExit::cover(&exits)?;
-        Ok(exits)
+        for (i, arm) in exits.iter().enumerate() {
+            if !exits[..i]
+                .iter()
+                .all(|other| common_bindings(arm, other, &events))
+            {
+                return Err("diverging declarations before an Isla fork".into());
+            }
+        }
+        NativeCase::plain(shared, exits, events)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn extract(
         &self,
         shared: &State,
@@ -236,7 +214,9 @@ impl<'ir> Formals<'ir> {
         out: &Frame,
         trace: Vec<&Event<B129>>,
         redirected: bool,
-    ) -> Result<LocalExit, String> {
+        pool: &mut Vec<Event<B129>>,
+        conditional: bool,
+    ) -> Result<NativeExit, String> {
         if !frame.memory().regions().is_empty()
             || !out.memory().regions().is_empty()
             || !crate::whole_model::continuation::same_lets(frame, out)
@@ -378,136 +358,82 @@ impl<'ir> Formals<'ir> {
             return Err("unbound register or private local dependency".into());
         }
         let init = before.intersection(&self.lazy).copied().collect();
-        Ok(LocalExit {
-            required,
-            initialized,
-            inputs,
-            outputs,
-            internal,
-            init,
-            target,
-            redirected,
-            events: events.into_iter().cloned().collect(),
+        let definitions = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Smt(d, ..) => Some(d.clone()),
+                _ => None,
+            })
+            .collect();
+        let start = pool.len();
+        pool.extend(events.into_iter().cloned());
+        Ok(NativeExit {
+            profile: Profile {
+                required,
+                initialized,
+                lazy: init,
+                redirected: Some(redirected),
+            },
+            reads: inputs,
+            writes: outputs,
+            frame_writes: internal,
+            target: Some(target),
+            taken: conditional.then_some(redirected),
+            disposition: Some(0),
+            fault: None,
+            memory: None,
+            markers: Vec::new(),
+            candidates: Vec::new(),
+            definitions,
+            events: (start..pool.len()).collect(),
         })
     }
 }
 
-impl LocalExit {
-    fn cover(exits: &[LocalExit]) -> Result<(), String> {
-        for (index, exit) in exits.iter().enumerate() {
-            if !exits[..index]
-                .iter()
-                .all(|other| exit.common_bindings(other))
-            {
-                return Err("diverging declarations before an Isla fork".into());
-            }
-        }
-        local_relation::check_partition(exits)
+// Compaction may retain a different subset on each exit. Share a
+// scope only if the same dynamic names must be allocated up to the
+// first distinct fork. No private declaration is admitted here.
+fn common_bindings(first: &NativeExit, other: &NativeExit, pool: &[Event<B129>]) -> bool {
+    fn allocations(e: &&Event<B129>) -> bool {
+        matches!(
+            e,
+            Event::Fork(..) | Event::Smt(Def::DefineConst(..) | Def::DefineEnum(..), ..)
+        )
     }
-
-    // Compaction may retain a different subset on each exit. Share a
-    // scope only if the same dynamic names must be allocated up to the
-    // first distinct fork. No private declaration is admitted here.
-    fn common_bindings(&self, other: &Self) -> bool {
-        fn allocations(e: &&Event<B129>) -> bool {
-            matches!(
-                e,
-                Event::Fork(..) | Event::Smt(Def::DefineConst(..) | Def::DefineEnum(..), ..)
-            )
-        }
-        if self.init != other.init {
-            return false;
-        }
-        let mut a = self.events.iter().filter(allocations);
-        let mut b = other.events.iter().filter(allocations);
-        loop {
-            match (a.next(), b.next()) {
-                (
-                    Some(Event::Smt(Def::DefineConst(x, e), ..)),
-                    Some(Event::Smt(Def::DefineConst(y, f), ..)),
-                ) if x == y && e == f => {}
-                (
-                    Some(Event::Smt(Def::DefineEnum(x, e), ..)),
-                    Some(Event::Smt(Def::DefineEnum(y, f), ..)),
-                ) if x == y && e == f => {}
-                (Some(Event::Fork(i, x, u, _)), Some(Event::Fork(j, y, v, _)))
-                    if i == j && x == y =>
-                {
-                    if u != v {
-                        return true;
-                    }
+    if first.profile.lazy != other.profile.lazy {
+        return false;
+    }
+    let mut a = first.events.iter().map(|&id| &pool[id]).filter(allocations);
+    let mut b = other.events.iter().map(|&id| &pool[id]).filter(allocations);
+    loop {
+        match (a.next(), b.next()) {
+            (
+                Some(Event::Smt(Def::DefineConst(x, e), ..)),
+                Some(Event::Smt(Def::DefineConst(y, f), ..)),
+            ) if x == y && e == f => {}
+            (
+                Some(Event::Smt(Def::DefineEnum(x, e), ..)),
+                Some(Event::Smt(Def::DefineEnum(y, f), ..)),
+            ) if x == y && e == f => {}
+            (Some(Event::Fork(i, x, u, _)), Some(Event::Fork(j, y, v, _))) if i == j && x == y => {
+                if u != v {
+                    return true;
                 }
-                (None, None) => return true,
-                _ => return false,
             }
+            (None, None) => return true,
+            _ => return false,
         }
-    }
-
-    pub(super) fn accepts(&self, initial: &Frame, frame: &Frame) -> bool {
-        self.initialized
-            .iter()
-            .all(|&id| reg(frame, id) == reg(initial, id))
-            && self.inputs.keys().all(|slot| {
-                self.init.contains(&slot.register)
-                    || matches!(slot.read(frame), Ok(Value::Symbolic(_) | Value::Bits(_)))
-            })
-            && self
-                .required
-                .iter()
-                .all(|(&key, wanted)| reg(frame, key) == Some(wanted))
-    }
-
-    pub(super) fn instantiate<'ir>(
-        &self,
-        shared: &State<'ir>,
-        start: &Frame<'ir>,
-        solver: &mut Solver<B129>,
-    ) -> Result<Option<Frame<'ir>>, String> {
-        let mut frame = unfreeze_frame(&freeze_frame(start));
-        for id in &self.init {
-            frame
-                .regs_mut()
-                .get(*id, shared, solver, SourceLoc::unknown())
-                .map_err(|e| e.to_string())?
-                .ok_or("missing lazy register")?;
-        }
-        let mut values = std::collections::HashMap::new();
-        for (&slot, &sym) in &self.inputs {
-            let value = slot.read(&frame)?;
-            let width = match value {
-                Value::Bits(v) => Some(v.len()),
-                Value::Symbolic(x) => solver.length(*x),
-                _ => None,
-            };
-            if width != Some(slot.width) {
-                return Err("incompatible native operand".into());
-            }
-            values.insert(sym, value.clone());
-        }
-        for event in &self.events {
-            if !local_relation::replay_event(event, &mut values, solver, &mut frame)? {
-                return Ok(None);
-            }
-        }
-        for (&register, value) in &self.internal {
-            let actual = local_relation::substitute_value(value, &values)?;
-            frame.regs_mut().assign(register, actual, shared);
-        }
-        for (&slot, value) in &self.outputs {
-            slot.commit(
-                &mut frame,
-                shared,
-                local_relation::substitute_value(value, &values)?,
-            )?;
-        }
-        Ok(Some(frame))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::whole_model::assembly::assemble;
+    use crate::whole_model::{
+        Binding, Isa, Limits,
+        assembly::assemble,
+        local_relation::{self, LocalRelation},
+    };
     use isla_lib::smt::smtlib::bits64;
 
     // Add the original declarations and definitions to a fresh solver.
@@ -542,14 +468,42 @@ mod tests {
         let code = assemble(
             ".option norvc\naddi a0,a2,1\nsub a1,a2,t1\nbeq a1,a2,done\njal t0,done\ndone: ret",
         );
-        graph::with_graph(
-            &code,
-            None,
+        use crate::whole_model::{checked_image, with_initial};
+        let image = checked_image(&code, &binding, &limits, None).unwrap();
+        with_initial(
+            &image,
             &binding,
             &limits,
             None,
-            true,
-            |mut graph, engine, base, _cp| {
+            |shared, inputs, _, _, state| {
+                let engine = Engine {
+                    shared,
+                    image: &image,
+                    inputs,
+                };
+                let cp =
+                    checkpoint::entry(shared, inputs, &state.frame, state.checkpoint().clone());
+                let base = state.frame;
+                let graph = decode(&engine, &base, &cp, None)?;
+                let formals = Formals::new(&engine, &base, &cp)?;
+                let mut compiled = BTreeMap::new();
+                for i in graph
+                    .sources
+                    .values()
+                    .flat_map(|s| s.ir.iter())
+                    .chain(graph.migrations.values().map(|m| &m.instruction))
+                {
+                    if !(i.pc - graph.entry).is_multiple_of(4) || i.pc >= graph.entry + 16 {
+                        continue;
+                    }
+                    let mut relation = formals.compile(&engine, *i, i.pc == graph.entry + 8)?;
+                    let case = Arc::get_mut(&mut relation)
+                        .unwrap()
+                        .cases
+                        .remove(&0)
+                        .unwrap();
+                    compiled.insert(i.pc, case.exits);
+                }
                 let slot = |id: &str, width| Slot {
                     register: name(engine.shared, id).unwrap(),
                     index: None,
@@ -558,8 +512,8 @@ mod tests {
                 };
                 let gpr = |i: u8| slot(&format!("x{i}"), 32);
                 let eq = |a: Exp<Sym>, b: Exp<Sym>| Exp::Eq(a.into(), b.into());
-                let input = |e: &LocalExit, s| Exp::Var(e.inputs()[&s]);
-                let check = |e: &LocalExit, dst, expected, operands: &[Slot]| {
+                let input = |e: &NativeExit, s| Exp::Var(e.inputs()[&s]);
+                let check = |e: &NativeExit, dst, expected, operands: &[Slot]| {
                     let result = e.output_expression(dst).unwrap();
                     assert_eq!(
                         e.free_inputs(&result),
@@ -568,7 +522,7 @@ mod tests {
                     prove(e, eq(result, expected));
                 };
                 let mut covered = BTreeSet::new();
-                for (&pc, arms) in &graph.relations {
+                for (&pc, arms) in &compiled {
                     if !(pc - graph.entry).is_multiple_of(4) || pc >= graph.entry + 16 {
                         continue;
                     }
@@ -597,21 +551,25 @@ mod tests {
                                 let same = eq(input(arm, gpr(11)), input(arm, gpr(12)));
                                 prove(
                                     arm,
-                                    if arm.redirected {
+                                    if arm.profile.redirected.unwrap() {
                                         same
                                     } else {
                                         Exp::Not(same.into())
                                     },
                                 );
                                 assert_eq!(
-                                    arm.target,
-                                    if arm.redirected { 0x8010 } else { 0x800c }
+                                    arm.target.unwrap(),
+                                    if arm.profile.redirected.unwrap() {
+                                        0x8010
+                                    } else {
+                                        0x800c
+                                    }
                                 );
                             }
                             12 => check(arm, gpr(5), bits64(0x8010, 32), &[]),
                             _ => unreachable!(),
                         }
-                        covered.insert((pc, arm.redirected));
+                        covered.insert((pc, arm.profile.redirected.unwrap()));
                     }
                 }
                 assert_eq!(
@@ -623,10 +581,8 @@ mod tests {
                         (0x8008, false),
                         (0x800c, true)
                     ]),
-                    "{:?}",
-                    graph.deferred
                 );
-                let first = &graph.relations[&graph.entry][0];
+                let first = &compiled[&graph.entry][0];
                 assert!(first.accepts(&base, &base));
                 let mut dirty = unfreeze_frame(&freeze_frame(&base));
                 dirty.regs_mut().assign(
@@ -648,22 +604,22 @@ mod tests {
                     !first.accepts(&base, &displaced),
                     "PC specialization is a precondition"
                 );
-                let mut arms = graph.relations.remove(&0x8008).unwrap();
-                assert!(LocalExit::cover(&arms).is_ok());
-                assert!(LocalExit::cover(&arms[..1]).is_err());
+                let mut arms = compiled.remove(&0x8008).unwrap();
+                assert!(local_relation::check_partition(&arms).is_ok());
+                assert!(local_relation::check_partition(&arms[..1]).is_err());
                 // A raw symbol number cannot stand for two distinct
                 // architectural operands. Move just the second arm's source.
-                let x = arms[1].inputs.remove(&gpr(11)).unwrap();
-                arms[1].inputs.insert(gpr(7), x);
+                let x = arms[1].reads.remove(&gpr(11)).unwrap();
+                arms[1].reads.insert(gpr(7), x);
                 assert!(local_relation::check_partition(&arms).is_err());
-                arms[1].inputs.remove(&gpr(7));
-                arms[1].inputs.insert(gpr(11), x);
+                arms[1].reads.remove(&gpr(7));
+                arms[1].reads.insert(gpr(11), x);
                 assert!(local_relation::check_partition(&arms).is_ok());
-                let guard = |ev: &Event<B129>| matches!(ev, Event::Smt(Def::Assert(_), ..));
+                let guard = |def: &Def| matches!(def, Def::Assert(_));
                 // Without one guard the other arm still exists, and the
                 // disjunction covers every input. It is no longer disjoint.
-                arms[0].events.retain(|ev| !guard(ev));
-                assert!(LocalExit::cover(&arms).is_err());
+                arms[0].definitions.retain(|ev| !guard(ev));
+                assert!(local_relation::check_partition(&arms).is_err());
                 Ok(())
             },
         )

@@ -12,9 +12,8 @@ use isla_lib::{
     source_loc::SourceLoc,
 };
 use sailspan::whole_model::{
-    Binding, Isa, Limits,
+    Binding, Isa, Limits, inference,
     inference::analyze_xdp,
-    rv32,
     tree_verification::{InputContract, NativeScope, ObservationIndex, Verdict::*, verify},
 };
 use std::collections::BTreeMap;
@@ -41,7 +40,7 @@ fn one_straight_path_can_retire_multiple_native_instructions() {
             ..Limits::default()
         };
         let left = analyze_xdp(&program, &limits, Some(&pins)).unwrap();
-        let right = rv32::infer(&machine, None, &binding, &limits, &pins).unwrap();
+        let right = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
         let blocked = steps < 2 || paths == 0;
         assert_eq!(
             (left.forest.pending.len(), right.forest.pending.len()),
@@ -55,7 +54,7 @@ fn one_straight_path_can_retire_multiple_native_instructions() {
         );
         let report = verify(&left, &right, &InputContract::fixed_length(1));
         assert_eq!(report.verdict, if blocked { Unknown } else { Equivalent });
-        for (side, pc) in [(&report.left, 8), (&report.right, 4)] {
+        for (side, pc) in [(&report.left, 8), (&report.right, binding.code_base + 4)] {
             let row = side
                 .trees
                 .iter()
@@ -166,7 +165,7 @@ fn fork_keeps_committed_writes_and_all_input_guards() {
             ..Limits::default()
         };
         let left = analyze_xdp(&program, &limits, Some(&pins)).unwrap();
-        let right = rv32::infer(&machine, None, &rv(), &limits, &pins).unwrap();
+        let right = inference::infer(&machine, None, &rv(), &limits, &pins).unwrap();
         inspect_fork(&left, max_paths == 1);
         inspect_fork(&right, max_paths == 1);
         let report = verify(&left, &right, &InputContract::fixed_length(1));
@@ -240,7 +239,7 @@ fn a_refused_fork_does_not_revoke_an_admitted_sibling() {
             ..Limits::default()
         };
         let left = analyze_xdp(&program, &limits, Some(&pins)).unwrap();
-        let right = rv32::infer(&machine, None, &rv(), &limits, &pins).unwrap();
+        let right = inference::infer(&machine, None, &rv(), &limits, &pins).unwrap();
         if max_paths == 2 {
             sibling_coverage(&left);
             sibling_coverage(&right);
@@ -325,20 +324,20 @@ fn an_open_transfer_retains_possible_targets_and_its_unclassified_remainder() {
         max_steps: 0,
         ..Limits::default()
     };
-    let mut f = rv32::infer(&machine, None, &rv(), &limits, &pins).unwrap();
+    let mut f = inference::infer(&machine, None, &rv(), &limits, &pins).unwrap();
     f.validate().unwrap();
-    assert_eq!(f.unclassified(), f.forest.pending);
+    assert_eq!(f.unclassified(), f.pending);
     let site = *f
         .trees
         .keys()
-        .find(|k| k.kind == "finish" && k.pc == 4)
+        .find(|k| k.kind == "finish" && k.pc == rv().code_base + 4)
         .unwrap();
     let tree = &f.trees[&site];
-    assert_eq!(*tree, f.forest.query(site.pc, site.ordinal, site.kind));
-    assert_eq!(tree.pending, f.forest.pending);
+    assert_eq!(*tree, f.forest.query_site(site));
+    assert_eq!(tree.pending, f.pending);
     assert!(tree.leaves.is_empty());
     assert_eq!(f.references().count(), 0);
-    let mut other = rv32::infer(&machine, None, &rv(), &limits, &pins).unwrap();
+    let mut other = inference::infer(&machine, None, &rv(), &limits, &pins).unwrap();
     f.trees.insert(site, other.trees.remove(&site).unwrap());
     assert!(
         f.validate().is_err(),

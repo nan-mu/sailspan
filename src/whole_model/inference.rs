@@ -1,4 +1,4 @@
-//! Source graph, feasible instance forest and observation history for linked eBPF.
+//! Source graph, feasible instance forest and observation history for linked Sail programs.
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
@@ -15,14 +15,12 @@ use super::{
     Frame, LocalHelperKey, LocalInput, LocalObservation, LocalOutput, LocalRecord, MachineState,
     ObservationState, ReachingInputs, Transfer, fresh_domains,
 };
-use crate::{
-    model::comparison_taken_in,
-    whole_model::{
-        Binding, Limits, MAX_PACKET_LENGTH, NativeObservation, State, Value, bv, checked_image,
-        ebpf::{self, BoundAccess, MemoryKey},
-        image::Image,
-        inputs, panic_detail, reg, with_initial,
-    },
+use crate::whole_model::{
+    Binding, Limits, MAX_PACKET_LENGTH, NativeObservation, State, Value,
+    access::{self, BoundAccess, MemoryKey},
+    bv, checked_image, ebpf,
+    image::Image,
+    inputs, panic_detail, reg, with_initial,
 };
 
 #[path = "inference/advance.rs"]
@@ -30,7 +28,7 @@ mod advance;
 #[path = "inference/continuations.rs"]
 mod continuations;
 #[path = "inference/graph.rs"]
-mod graph;
+pub(super) mod graph;
 #[path = "inference/history.rs"]
 mod history;
 #[path = "inference/origins.rs"]
@@ -46,15 +44,15 @@ mod relations;
 mod t01;
 pub use super::native::{
     FactorChoice, InputOperand, LookupField, LookupOperand, NativeCandidate, NativeCase,
-    NativeExit, NativeMemory, NativeRelation, Slot,
+    NativeExit, NativeMemory, NativeRelation, Profile, Slot,
 };
 pub use crate::whole_model::helper::HelperRead;
 pub use graph::{
-    Address, Arm, BaseTask, Candidate, Edge, Migration, SailInstruction, SailInterface, Source,
-    SourceGraph, SourceNodes,
+    Address, Arm, BaseTask, Candidate, Decode, Edge, Migration, SailInstruction, SailInterface,
+    Source, SourceGraph, SourceNodes,
 };
 use relations::Definitions;
-pub(super) use relations::Entities;
+pub(in crate::whole_model) use relations::Entities;
 pub(super) use relations::suffix;
 pub use relations::{
     BoundOperand, Expression, GlobalRelation, GlobalSymbol, InputRelation, OutputRelation,
@@ -124,6 +122,9 @@ pub struct Instance {
     pub predecessor: Option<Incoming>,
     pub migrations: Option<Arc<MigrationStep>>,
     pub accesses: Vec<BoundAccess>,
+    /// Length of the executed prefix at this arrival, including live Sail
+    /// operations. A stopped attempt does not lengthen the prefix.
+    pub steps: usize,
     pub factors: Vec<FactorChoice>,
     pub observations: Vec<Arc<Occurrence>>,
     pub successors: Vec<InstanceId>,
@@ -153,6 +154,8 @@ pub struct LocalStep {
     pub instruction: SailInstruction,
     /// Link or decode failure, including at instructions never reached.
     pub unresolved: Option<String>,
+    /// A live Sail step is required when there is no applicable template.
+    pub deferred: Option<String>,
     pub relation: Option<Arc<NativeRelation>>,
     pub operands: OperandInterface,
 }
@@ -177,32 +180,61 @@ pub struct SourceRelation {
 #[derive(Default)]
 pub struct OperandInterface {
     pub inputs: BTreeSet<InputOperand>,
-    pub selectors: BTreeMap<Address, ebpf::AccessRule>,
+    pub selectors: BTreeMap<Address, access::AccessRule>,
+    /// Live steps read the current native frame without a fixed operand list.
+    pub live: bool,
 }
 
 impl OperandInterface {
     fn instruction(
         instruction: SailInstruction,
-        selector: Option<ebpf::AccessRule>,
+        selector: Option<access::AccessRule>,
         relation: Option<&NativeRelation>,
+        typed: bool,
     ) -> Self {
         let inputs = relation
             .into_iter()
             .flat_map(|relation| relation.cases.values())
-            .flat_map(|case| case.inputs.keys().map(|&slot| case.input_operand(slot)))
-            .chain([InputOperand::Provenance])
+            .flat_map(|case| {
+                case.inputs
+                    .keys()
+                    .filter(|slot| {
+                        !case
+                            .exits
+                            .iter()
+                            .any(|e| e.profile.lazy.contains(&slot.register))
+                    })
+                    .map(|&slot| case.input_operand(slot))
+            })
+            .chain(typed.then_some(InputOperand::Provenance))
             .collect();
         let selectors = selector
             .into_iter()
             .map(|rule| (instruction.pc, rule))
             .collect();
-        Self { inputs, selectors }
+        Self {
+            inputs,
+            selectors,
+            live: !typed
+                && relation.is_none_or(|r| {
+                    r.cases
+                        .values()
+                        .flat_map(|c| &c.exits)
+                        .any(|e| !e.profile.lazy.is_empty())
+                }),
+        }
     }
 
     fn source(factors: &[LocalStep]) -> Self {
         let mut operands = Self::default();
         let mut written = BTreeSet::new();
-        operands.inputs.insert(InputOperand::Provenance);
+        if factors
+            .iter()
+            .any(|step| step.operands.inputs.contains(&InputOperand::Provenance))
+        {
+            operands.inputs.insert(InputOperand::Provenance);
+        }
+        operands.live = factors.iter().any(|step| step.operands.live);
         for (index, factor) in factors.iter().enumerate() {
             operands.inputs.extend(
                 factor
@@ -234,7 +266,7 @@ impl OperandInterface {
                         && e.disposition == Some(0)
                         && e.target == Some(next.instruction.pc)
                 });
-            let Some(first) = exits.next() else { break };
+            let Some(first) = exits.next() else { continue };
             let mut definite: BTreeSet<_> = first.writes.keys().copied().collect();
             for exit in exits {
                 definite.retain(|slot| exit.writes.contains_key(slot));
@@ -310,12 +342,25 @@ impl<'a> SourceProjection<'a> {
     pub fn memory_writes(&self) -> impl Iterator<Item = (FactorChoice, &'a NativeMemory)> + '_ {
         self.p.iter().filter_map(|factor| {
             let memory = factor.native.memory.as_ref()?;
-            (memory.rule.direction == ebpf::Direction::Write).then_some((factor.choice, memory))
+            (memory.rule.direction == access::Direction::Write).then_some((factor.choice, memory))
         })
     }
 }
 
 impl SourceRelation {
+    fn prepare(
+        &mut self,
+        decode: &Decode,
+        evaluator: &Evaluator<'_, '_>,
+        start: usize,
+        remaining: usize,
+    ) {
+        for step in self.factors.iter_mut().skip(start).take(remaining) {
+            step.prepare(decode, false, evaluator);
+        }
+        self.operands = OperandInterface::source(&self.factors);
+    }
+
     /// Enumerate distinct native prefixes in program and action order.
     /// Mutually exclusive object cases have separate formal environments.
     pub fn observation_candidates(&self) -> impl Iterator<Item = GuardedCandidate<'_>> {
@@ -358,7 +403,10 @@ impl SourceRelation {
         if path.len() > self.factors.len() {
             return None;
         }
-        let mut i = BTreeSet::from([InputOperand::Provenance]);
+        let mut i = BTreeSet::new();
+        if self.operands.inputs.contains(&InputOperand::Provenance) {
+            i.insert(InputOperand::Provenance);
+        }
         let mut provenance_from = None;
         let mut o: BTreeMap<Slot, FactorChoice> = BTreeMap::new();
         let mut p = Vec::new();
@@ -416,25 +464,42 @@ impl SourceRelation {
         budget: &mut forward::Budget,
         mut input: LocalInput<'a>,
         bound: &InputRelation,
+        start: usize,
+        operands: &OperandInterface,
     ) -> Result<Vec<LocalOutput<'a>>, String> {
-        input.state.provenance = Some(bound.bindings().ok_or("missing segment bindings")?.clone());
+        input.state.install_bindings(bound)?;
         evaluator.node_steps(
             budget,
-            self.factors
-                .iter()
-                .map(|step| (step.operands(), step.relation.as_deref())),
+            self.factors.iter().skip(start),
             input,
-            Some((bound, &self.operands)),
+            Some((bound, operands)),
         )
     }
 }
 
 impl LocalStep {
-    fn operands(&self) -> (Address, u64, u64) {
-        let SailInstruction {
-            pc, word, extra, ..
-        } = self.instruction;
-        (pc, word, extra)
+    /// Specialize from the original formal frame only. Reachability may
+    /// trigger compilation but cannot contribute values or assertions.
+    fn prepare(&mut self, decode: &Decode, conditional: bool, evaluator: &Evaluator<'_, '_>) {
+        if self.relation.is_some() || self.unresolved.is_some() || self.deferred.is_some() {
+            return;
+        }
+        let pc = self.instruction.pc;
+        let relation = if decode.roles.contains_key(&pc) {
+            Err("requires live observation cutoffs".into())
+        } else {
+            evaluator
+                .abi
+                .prepare_template(self.instruction, conditional)
+        };
+        match relation {
+            Ok(relation) => {
+                self.operands =
+                    OperandInterface::instruction(self.instruction, None, Some(&relation), false);
+                self.relation = Some(relation);
+            }
+            Err(detail) => self.deferred = Some(detail),
+        }
     }
 }
 
@@ -445,10 +510,17 @@ impl LocalProgram {
         evaluator: &Evaluator<'a, '_>,
         frame: &Frame<'a>,
     ) -> Result<Self, String> {
-        Self::compile_parts(&graph.sources, &graph.migrations, evaluator, frame)
+        Self::compile_parts(
+            &graph.decode,
+            &graph.sources,
+            &graph.migrations,
+            evaluator,
+            frame,
+        )
     }
 
     fn compile_parts<'a>(
+        decode: &Decode,
         sources: &BTreeMap<Address, Source>,
         migrations: &BTreeMap<Address, Migration>,
         evaluator: &Evaluator<'a, '_>,
@@ -456,9 +528,14 @@ impl LocalProgram {
     ) -> Result<Self, String> {
         let compile = |&instruction: &SailInstruction| {
             let SailInstruction { pc, word, .. } = instruction;
-            let selector = ebpf::AccessRule::decode(word);
-            let unresolved = evaluator.image.instructions[&pc].unresolved.clone();
-            let relation = if unresolved.is_none() {
+            let selector = evaluator.abi.selector(word);
+            let unresolved = evaluator.image.instructions[&pc]
+                .unresolved
+                .as_ref()
+                .or_else(|| decode.unresolved.get(&pc))
+                .cloned();
+            let typed = evaluator.abi.has_bindings();
+            let relation = if unresolved.is_none() && typed {
                 Some(NativeRelation::compile(
                     evaluator.shared,
                     frame,
@@ -471,10 +548,11 @@ impl LocalProgram {
                 None
             };
             let operands =
-                OperandInterface::instruction(instruction, selector, relation.as_deref());
+                OperandInterface::instruction(instruction, selector, relation.as_deref(), typed);
             Ok(LocalStep {
                 instruction,
                 unresolved,
+                deferred: None,
                 relation,
                 operands,
             })
@@ -637,6 +715,19 @@ impl Forest {
         Some(history)
     }
 
+    /// Select one static role, preserving its exact pending obligations.
+    pub fn query_site(&self, site: ObservationKey) -> ObservationTree {
+        self.collect_trees(|_, event| (event.observation_key() == site).then_some(site))
+            .remove(&site)
+            .unwrap_or_else(|| {
+                self.targets.empty_at(
+                    self.scope,
+                    site,
+                    &(0..self.pending.len()).collect::<Vec<_>>(),
+                )
+            })
+    }
+
     pub fn query(&self, kind: &str) -> ObservationTree {
         self.query_where(|_, occurrence| occurrence.event.kind == kind)
     }
@@ -736,7 +827,7 @@ mod pipeline;
 #[cfg(test)]
 use pipeline::analyze_linked;
 pub use pipeline::{
-    ForwardInference, XdpPlan, XdpSources, analyze_portable, analyze_xdp, with_xdp_sources,
+    ForwardInference, XdpPlan, XdpSources, analyze_xdp, infer, with_sources, with_xdp_sources,
 };
 
 fn load(machine: &[u8], limits: &Limits) -> Result<(Binding, Limits, Image), String> {
@@ -843,7 +934,7 @@ fn bind_prefix<'value>(
 
 // Entry and exit definitions share one process-wide namespace. Only uniqueness
 // matters here, so the counter need not synchronize any other memory.
-fn fresh_scope() -> Result<usize, String> {
+pub(in crate::whole_model) fn fresh_scope() -> Result<usize, String> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .map_err(|_| "global symbol scopes exhausted".to_owned())
@@ -858,6 +949,7 @@ fn bind_exit<'a>(
     remaining: usize,
 ) -> Result<Evaluated<'a>, String> {
     let scope = fresh_scope()?;
+    bindings.definitions.scopes.extend(exit.allocations);
     let (state_values, checkpoint, provenance) = match &exit.transfer {
         Transfer::Continue { state, .. } => (
             entities.snapshot(&state.frame),
@@ -905,7 +997,7 @@ fn bind_exit<'a>(
                             "helper key read lacks its bound call"
                         })?;
                     let buffer_key = match &local.read.key.object {
-                        ebpf::LogicalObject::MapValue { business_key, .. } => Some(business_key),
+                        access::LogicalObject::MapValue { business_key, .. } => Some(business_key),
                         _ => None,
                     };
                     let relation = bind_prefix(
@@ -1074,7 +1166,7 @@ fn bind_exit<'a>(
         attempted_factor: exit.attempted_factor,
         remaining: remaining
             .checked_sub(exit.consumed_steps)
-            .ok_or("eBPF result exceeds this arrival's remaining step allowance")?,
+            .ok_or("Sail result exceeds this arrival's remaining step allowance")?,
         location,
     })
 }
@@ -1154,43 +1246,28 @@ fn evaluate(
     Ok(forest.with_targets(graph))
 }
 
-fn identify_edge(
-    edges: &[Edge],
-    shared: &State<'_>,
-    input: &InputRelation,
-    output: &OutputRelation,
-    target: Option<Address>,
-) -> Result<Option<Edge>, String> {
-    if edges.iter().any(|edge| edge.arm == Arm::Taken) {
-        let events = suffix(input.global.checkpoint(), output.global.checkpoint())?;
-        let arm = match comparison_taken_in(shared, events) {
-            Some(true) => Arm::Taken,
-            Some(false) => Arm::Fallthrough,
-            None => return Ok(None),
-        };
-        Ok(edges
-            .iter()
-            .copied()
-            .find(|edge| edge.arm == arm && edge.target == target))
+fn select_edge(edges: &[Edge], target: Option<Address>, taken: Option<bool>) -> Option<Edge> {
+    let target = target?;
+    let arm = if edges.iter().any(|e| e.arm == Arm::Taken) {
+        if taken? { Arm::Taken } else { Arm::Fallthrough }
     } else {
-        Ok(edges
-            .iter()
-            .copied()
-            .find(|edge| edge.target == target && edge.target.is_some()))
-    }
-}
-
-fn unresolved_edge(edges: &[Edge], exit: &NativeExit) -> Option<Edge> {
-    let target = exit.target?;
-    let arm = exit
-        .taken
-        .map(|taken| if taken { Arm::Taken } else { Arm::Fallthrough });
-    let mut edges = edges
+        Arm::Jump
+    };
+    let mut matches = edges
         .iter()
         .copied()
-        .filter(|edge| edge.target == Some(target) && arm.is_none_or(|arm| edge.arm == arm));
-    let edge = edges.next()?;
-    edges.next().is_none().then_some(edge)
+        .filter(|e| e.target == Some(target) && e.arm == arm);
+    let edge = matches.next()?;
+    matches.next().is_none().then_some(edge)
+}
+
+impl SailInterface {
+    fn direction(&self, output: &GlobalRelation) -> Option<bool> {
+        match output.state.get(self.redirect?)?.as_ref() {
+            Value::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
 }
 
 fn clone_inlet(inlet: &Incoming) -> Incoming {

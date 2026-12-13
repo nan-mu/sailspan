@@ -1,7 +1,7 @@
 //! Command input and artifact binding. Matching receives only inference outputs.
 use anyhow::{Context, Result, bail};
 use sailspan::whole_model::{
-    Binding, Isa, Limits, MAX_PACKET_LENGTH, MapContract, ebpf, inference, rv32,
+    Binding, Isa, Limits, MAX_PACKET_LENGTH, MapContract, ebpf, inference,
     tree_verification::{InputContract, ObservationIndex, Report, replay, verify},
 };
 use serde::Deserialize;
@@ -91,24 +91,8 @@ impl Image {
             "layout_sha256":self.layout.as_ref().map(|s|digest(s.as_bytes())), "binding":self.binding})
     }
 
-    fn ebpf(&self, limits: &Limits, pins: &BTreeMap<String, u64>) -> Result<inference::Inference> {
-        if let Some(layout) = &self.layout {
-            return inference::analyze_portable(
-                &self.bytes,
-                layout,
-                &self.binding,
-                limits,
-                Some(pins),
-            )
-            .map_err(anyhow::Error::msg);
-        }
-        let mut limits = limits.clone();
-        limits.map = None;
-        inference::analyze_xdp(&self.bytes, &limits, Some(pins)).map_err(anyhow::Error::msg)
-    }
-
-    fn rv(&self, limits: &Limits, pins: &BTreeMap<String, u64>) -> Result<rv32::Inference> {
-        rv32::infer(
+    fn infer(&self, limits: &Limits, pins: &Assignment) -> Result<inference::Inference> {
+        inference::infer(
             &self.bytes,
             self.layout.as_deref(),
             &self.binding,
@@ -116,20 +100,6 @@ impl Image {
             pins,
         )
         .map_err(anyhow::Error::msg)
-    }
-
-    fn compare_to(
-        &self,
-        left: &impl ObservationIndex,
-        limits: &Limits,
-        contract: &InputContract,
-        claims: Option<&[&Assignment]>,
-    ) -> Result<Report> {
-        let pins = &contract.fixed_inputs;
-        match self.binding.isa {
-            Isa::Ebpf => check(left, &self.ebpf(limits, pins)?, contract, claims),
-            Isa::Rv32 => check(left, &self.rv(limits, pins)?, contract, claims),
-        }
     }
 }
 
@@ -200,29 +170,17 @@ fn execute(job: Job, dir: &Path, paired: bool, claims: Option<&[&Assignment]>) -
     if let Some(other) = &right {
         evidence["right"] = other.evidence();
     }
-    let result = match left.binding.isa {
-        Isa::Ebpf => {
-            let result = left
-                .ebpf(&limits, &contract.fixed_inputs)
-                .context("left eBPF inference")?;
-            match right {
-                Some(other) => {
-                    serde_json::to_value(other.compare_to(&result, &limits, &contract, claims)?)?
-                }
-                None => summary(&result)?,
-            }
+    let first = left
+        .infer(&limits, &contract.fixed_inputs)
+        .context("left inference")?;
+    let result = match right {
+        Some(other) => {
+            let second = other
+                .infer(&limits, &contract.fixed_inputs)
+                .context("right inference")?;
+            serde_json::to_value(check(&first, &second, &contract, claims)?)?
         }
-        Isa::Rv32 => {
-            let result = left
-                .rv(&limits, &contract.fixed_inputs)
-                .context("left RV32 inference")?;
-            match right {
-                Some(other) => {
-                    serde_json::to_value(other.compare_to(&result, &limits, &contract, claims)?)?
-                }
-                None => summary(&result)?,
-            }
-        }
+        None => summary(&first)?,
     };
     evidence["result"] = result;
     Ok(evidence)

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 /// Compact the initializer once. Register initialization is machine state,
 /// not a sequence of instruction accesses.
-pub(super) fn entry(
+pub(in crate::whole_model) fn entry(
     shared: &State,
     inputs: &Inputs,
     frame: &Frame,
@@ -27,7 +27,7 @@ pub(super) fn entry(
 
 /// Newest first. At a marker only the preceding writes and assertions
 /// are available. At retirement also retain the successor frame's roots.
-pub(super) fn append(
+pub(in crate::whole_model) fn append(
     shared: &State,
     solver: &mut Solver<B129>,
     events: Vec<&Event<B129>>,
@@ -35,7 +35,29 @@ pub(super) fn append(
     inputs: &Inputs,
     next: Sym,
 ) {
-    for event in live_events(shared, events, frame, inputs) {
+    append_with_roots(
+        shared,
+        solver,
+        events,
+        frame,
+        inputs,
+        next,
+        std::iter::empty(),
+    );
+}
+
+/// A marker can precede retirement. Keep every definition used by the
+/// state *at that marker*, including store results overwritten later.
+pub(super) fn append_with_roots<'v>(
+    shared: &State,
+    solver: &mut Solver<B129>,
+    events: Vec<&Event<B129>>,
+    frame: Option<&Frame>,
+    inputs: &Inputs,
+    next: Sym,
+    roots: impl Iterator<Item = &'v Value>,
+) {
+    for event in rooted(shared, events, frame, inputs, roots) {
         solver.add_event(event.clone());
     }
     // Replaying enum declarations consumes a subset of the original IDs.
@@ -47,15 +69,28 @@ pub(super) fn append(
 /// recording use the same root set and the same guard retention rule.
 pub(super) fn live_events<'a>(
     shared: &State,
+    events: Vec<&'a Event<B129>>,
+    frame: Option<&Frame>,
+    inputs: &Inputs,
+) -> Vec<&'a Event<B129>> {
+    rooted(shared, events, frame, inputs, std::iter::empty())
+}
+
+fn rooted<'a, 'v>(
+    shared: &State,
     mut events: Vec<&'a Event<B129>>,
     frame: Option<&Frame>,
     inputs: &Inputs,
+    roots: impl Iterator<Item = &'v Value>,
 ) -> Vec<&'a Event<B129>> {
     let mut live = Default::default();
     if let Some(frame) = frame {
         frame.collect_symbolic_variables(&mut live);
     }
     live.extend(inputs.values().copied());
+    for value in roots {
+        value.collect_symbolic_variables(&mut live);
+    }
     let mut tags = HashSet::new();
     let mut domains = HashSet::new();
     let mut active = false;
@@ -114,6 +149,7 @@ pub(super) fn live_events<'a>(
                         }
                         "zxdp_helper_site" | "zxdp_helper_key" => true,
                         "zxdp_pc" => as_u64(value).is_none(),
+                        "zxdp_object_offset" => true,
                         "zrv32_request_address" | "zrv32_request_data" => data,
                         _ => false,
                     };

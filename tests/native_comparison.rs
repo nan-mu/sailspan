@@ -5,10 +5,9 @@ mod assembly;
 use assembly::{assemble, xdp};
 use isla_lib::executor::TaskId;
 use sailspan::whole_model::{
-    Binding, Isa, Limits,
+    Binding, Isa, Limits, inference,
     inference::{Inference, analyze_xdp},
     observation::{ObservationKey, ObservationTree, Reference},
-    rv32,
     tree_verification::{InputContract, ObservationIndex, Report, Verdict::*, replay, verify},
 };
 use std::collections::BTreeMap;
@@ -37,7 +36,7 @@ fn infer_left(body: &str) -> Inference {
     .unwrap()
 }
 
-fn infer_right(body: &str, max_steps: usize) -> rv32::Inference {
+fn infer_right(body: &str, max_steps: usize) -> inference::Inference {
     let machine = assemble(&format!(
         "
         .option rvc
@@ -54,7 +53,7 @@ fn infer_right(body: &str, max_steps: usize) -> rv32::Inference {
     binding.code_base = 0x8000;
     binding.ctx_base = 0x30000;
     binding.stack_top = 0x40000;
-    rv32::infer(
+    inference::infer(
         &machine,
         None,
         &binding,
@@ -271,7 +270,7 @@ fn compare_register_dispatch() {
             max_paths,
             ..Limits::default()
         };
-        let right = rv32::infer(
+        let right = inference::infer(
             &code,
             None,
             &binding,

@@ -53,17 +53,13 @@ pub(super) struct Frontier<T> {
 }
 
 impl<T> Frontier<T> {
-    pub(super) fn has_sibling(&self) -> bool {
-        !self.ready.is_empty()
-    }
-
     pub(super) fn schedule(&mut self, item: T, via: Option<Ticket>) {
         self.ready.push_back((item, via));
     }
 }
 
-/// The producer expands either a local source relation or one native
-/// instruction at a time. Both charge each instruction inside that step.
+/// Expand an arrival at a source or migration. Every retired instruction
+/// is charged to the current history, including replayed steps.
 pub(super) fn explore<T>(
     root: T,
     max_paths: usize,

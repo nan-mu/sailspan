@@ -23,6 +23,7 @@ use crate::{
     relation::{self, Inputs},
 };
 
+pub mod access;
 #[cfg(test)]
 #[path = "../tests/common/assembly.rs"]
 mod assembly;
@@ -42,7 +43,7 @@ mod maps;
 pub mod observation;
 mod pmp;
 mod portable;
-pub mod rv32;
+mod rv32;
 mod storage;
 pub mod tree_verification;
 mod vector;

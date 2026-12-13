@@ -1,4 +1,4 @@
-//! Apply the eBPF source and migration relations at a queued arrival.
+//! Apply the native source and migration relations at a queued arrival.
 //! The shared traversal owns history identities and path admission.
 use super::*;
 use forward::Frontier;
@@ -36,14 +36,18 @@ impl<'ir> WorkItem<'ir> {
             state,
             remaining_steps: remaining,
         };
+        if queue.budget.begin(remaining, Ok(())).is_ok() {
+            let conditional = migration.edges.iter().any(|edge| edge.arm == Arm::Taken);
+            forest
+                .program
+                .migrations
+                .get_mut(&pc)
+                .ok_or("missing control step")?
+                .prepare(&graph.decode, conditional, evaluator);
+        }
         let operation = &forest.program.migrations[&pc];
-        let input = InputRelation::bind_operands(global, &operation.operands, entities)?;
-        local.state.provenance = Some(
-            input
-                .bindings()
-                .ok_or("missing migration bindings")?
-                .clone(),
-        );
+        let mut input = InputRelation::bind_operands(global, &operation.operands, entities)?;
+        local.state.install_bindings(&input)?;
         let written = BTreeSet::new();
         let mut bindings = LocalBindings::default();
         let predecessor = incoming.as_ref().map(|inlet| inlet.predecessor);
@@ -82,8 +86,7 @@ impl<'ir> WorkItem<'ir> {
             }
             evaluator.instruction_step(
                 &mut queue.budget,
-                operation.operands(),
-                operation.relation.as_deref(),
+                operation,
                 local,
                 Some(ReachingInputs {
                     entry: &input,
@@ -92,6 +95,9 @@ impl<'ir> WorkItem<'ir> {
                 }),
             )?
         };
+        if operation.operands.live {
+            InputRelation::complete_live(&mut input, &exits, entities)?;
+        }
         let expected = exits.len();
         for (arm, exit) in exits.into_iter().enumerate() {
             let reusable = exit.consumed_steps == 1
@@ -121,35 +127,32 @@ impl<'ir> WorkItem<'ir> {
                     "migration emitted a Sail observation at {location:#x}"
                 ));
             }
+            let native = factors
+                .first()
+                .or(attempted_factor.as_ref())
+                .and_then(|factor| {
+                    operation
+                        .relation
+                        .as_ref()?
+                        .cases
+                        .get(&factor.case)?
+                        .exits
+                        .get(factor.exit)
+                });
+            let taken = native
+                .and_then(|exit| exit.taken)
+                .or_else(|| graph.interface.direction(&relation.global));
             let edge = match &transfer {
-                Transfer::Continue { target, .. } => identify_edge(
-                    &migration.edges,
-                    evaluator.shared,
-                    &input,
-                    &relation,
-                    *target,
-                )?,
+                Transfer::Continue { target, .. } => select_edge(&migration.edges, *target, taken),
                 Transfer::Unresolved { .. } => {
-                    let native = factors
-                        .first()
-                        .or(attempted_factor.as_ref())
-                        .and_then(|factor| {
-                            operation
-                                .relation
-                                .as_ref()?
-                                .cases
-                                .get(&factor.case)?
-                                .exits
-                                .get(factor.exit)
-                        });
-                    native.and_then(|exit| unresolved_edge(&migration.edges, exit))
+                    native.and_then(|exit| select_edge(&migration.edges, exit.target, exit.taken))
                 }
                 Transfer::Terminate { .. } => None,
             };
             let detail = match &transfer {
                 Transfer::Continue { target, .. } => match edge.and_then(|edge| edge.target) {
                     Some(pc)
-                        if graph.tasks.contains_key(&pc) || graph.migrations.contains_key(&pc) =>
+                        if graph.owners.contains_key(&pc) || graph.migrations.contains_key(&pc) =>
                     {
                         match relation.global.check(&Expression::Bool(true))? {
                             SmtResult::Unsat => continue,
@@ -186,7 +189,7 @@ impl<'ir> WorkItem<'ir> {
             let step = Arc::new(MigrationStep {
                 previous: migrations.clone(),
                 edge,
-                relation: operation.relation.clone(),
+                relation: factors.first().and(operation.relation.clone()),
                 factor: factors.first().copied(),
                 input: Arc::clone(&input),
                 output: Arc::clone(&output),
@@ -251,47 +254,72 @@ impl<'ir> WorkItem<'ir> {
             state,
             remaining_steps: remaining,
         };
-        let source = graph
-            .sources
+        let &(owner, start_index) = graph
+            .owners
             .get(&pc)
             .ok_or_else(|| format!("missing source at {pc:#x}"))?;
-        let task = graph
-            .tasks
-            .get(&pc)
-            .ok_or_else(|| format!("missing base task at {pc:#x}"))?;
-        if !task.ancestors.contains(&graph.entry)
-            || incoming.as_ref().is_some_and(|inlet| {
-                !task
-                    .ancestors
-                    .contains(&forest.instances[inlet.predecessor].source)
-            })
-            || migrations
-                .as_ref()
-                .is_some_and(|step| !task.ancestors.contains(&step.edge.source))
+        let source = &graph.sources[&owner];
+        let task = &graph.tasks[&owner];
+        // Only an actual open transfer can leave the explicit predecessor
+        // closure. An unrelated indirect jump does not relax this test.
+        let known = |from| task.ancestors.contains(&from);
+        let follows = |start| {
+            let mut at = migrations.as_deref();
+            while let Some(m) = at {
+                if m.edge.arm == Arm::Jump
+                    && m.factor.is_none()
+                    && graph
+                        .sources
+                        .get(&m.edge.source)
+                        .is_some_and(|s| s.exits.iter().any(|e| e.arm == Arm::Unresolved))
+                {
+                    return m
+                        .edge
+                        .target
+                        .is_some_and(|to| known(graph.owners.get(&to).map_or(to, |p| p.0)));
+                }
+                if m.edge.source == start {
+                    break;
+                }
+                at = m.previous.as_deref();
+            }
+            false
+        };
+        let prior = incoming
+            .as_ref()
+            .map(|inlet| forest.instances[inlet.predecessor].source);
+        for from in [
+            Some(graph.entry),
+            prior,
+            migrations.as_ref().map(|s| s.edge.source),
+        ]
+        .into_iter()
+        .flatten()
         {
-            return Err(format!(
-                "arrival history disagrees with the base task at {pc:#x}"
-            ));
+            let from = graph.owners.get(&from).map_or(from, |p| p.0);
+            if !known(from) && !follows(from) {
+                return Err(format!(
+                    "arrival history disagrees with the base task at {pc:#x} from {from:#x}"
+                ));
+            }
         }
         let mut bindings = LocalBindings::default();
+        if queue.budget.begin(remaining, Ok(())).is_ok() {
+            forest
+                .program
+                .sources
+                .get_mut(&owner)
+                .ok_or("missing source relation")?
+                .prepare(&graph.decode, evaluator, start_index, remaining);
+        }
         let program = task
             .available(source.entry, &forest.program)
             .ok_or_else(|| format!("base task lacks the source relation at {pc:#x}"))?;
-        let input = InputRelation::bind_operands(global, &program.operands, entities)?;
+        let suffix =
+            (start_index != 0).then(|| OperandInterface::source(&program.factors[start_index..]));
+        let operands = suffix.as_ref().unwrap_or(&program.operands);
+        let mut input = InputRelation::bind_operands(global, operands, entities)?;
         let predecessor = incoming.as_ref().map(|inlet| inlet.predecessor);
-        let (arrival, arrival_case) = histories.arrive(
-            &mut forest.arrivals,
-            &mut forest.first_arrivals,
-            history,
-            pc,
-            predecessor.map(|id| forest.instances[id].arrival),
-            ArrivalCase {
-                input: Arc::clone(&input),
-                predecessor,
-                migrations: migrations.clone(),
-                results: Vec::new(),
-            },
-        );
         reuse.arrive(queue.incoming.as_ref());
         let eligible = queue.budget.capacity() != 0;
         let cached = if eligible {
@@ -314,12 +342,35 @@ impl<'ir> WorkItem<'ir> {
                     .is_some_and(|edges| edges.len() > 1);
                 start = reuse.begin(pc, join, &local.state.frame, local.state.checkpoint());
             }
-            let exits = program.apply(evaluator, &mut queue.budget, local, &input)?;
+            let exits = program.apply(
+                evaluator,
+                &mut queue.budget,
+                local,
+                &input,
+                start_index,
+                operands,
+            )?;
             if !program.can_share(&exits) {
                 start = None;
             }
             exits
         };
+        if operands.live {
+            InputRelation::complete_live(&mut input, &exits, entities)?;
+        }
+        let (arrival, arrival_case) = histories.arrive(
+            &mut forest.arrivals,
+            &mut forest.first_arrivals,
+            history,
+            pc,
+            predecessor.map(|id| forest.instances[id].arrival),
+            ArrivalCase {
+                input: Arc::clone(&input),
+                predecessor,
+                migrations: migrations.clone(),
+                results: Vec::new(),
+            },
+        );
         if exits.is_empty() {
             forest.pending.push(Pending {
                 arrival: Some(arrival),
@@ -333,6 +384,7 @@ impl<'ir> WorkItem<'ir> {
         }
         for exit in exits {
             let id = forest.instances.len();
+            let steps = exit.consumed_steps;
             let Evaluated {
                 transfer,
                 relation,
@@ -370,7 +422,8 @@ impl<'ir> WorkItem<'ir> {
             forest.instances.push(Instance {
                 arrival,
                 arrival_case,
-                source: source.entry,
+                steps,
+                source: pc,
                 input: Arc::clone(&input),
                 output: relation.clone(),
                 predecessor: incoming.as_ref().map(clone_inlet),
@@ -417,9 +470,20 @@ impl<'ir> WorkItem<'ir> {
                 .exits
                 .iter()
                 .copied()
-                .find(|edge| edge.target == target);
+                .find(|edge| edge.target == target && target.is_some())
+                .or_else(|| {
+                    program
+                        .exits
+                        .iter()
+                        .any(|e| e.arm == Arm::Unresolved)
+                        .then_some(Edge {
+                            source: owner,
+                            target,
+                            arm: Arm::Jump,
+                        })
+                });
             let Some(target) = edge.and_then(|edge| edge.target).filter(|target| {
-                graph.tasks.contains_key(target) || graph.migrations.contains_key(target)
+                graph.owners.contains_key(target) || graph.migrations.contains_key(target)
             }) else {
                 forest.pending.push(Pending {
                     arrival: Some(arrival),
@@ -435,21 +499,22 @@ impl<'ir> WorkItem<'ir> {
             let edge = edge.ok_or("sequential transfer lacks an edge")?;
             let connector_input = InputRelation::bind(Arc::clone(&relation.global));
             let connector_output = Arc::new(OutputRelation::identity(&connector_input));
-            let (history, migrations) = if graph.sources.contains_key(&target) {
-                (
-                    queue.words.extend(history, edge),
-                    Some(Arc::new(MigrationStep {
-                        previous: migrations.clone(),
-                        edge,
-                        relation: None,
-                        factor: None,
-                        input: Arc::clone(&connector_input),
-                        output: Arc::clone(&connector_output),
-                    })),
-                )
-            } else {
-                (history, migrations.clone())
-            };
+            let (history, migrations) =
+                if graph.owners.contains_key(&target) || edge.arm == Arm::Jump {
+                    (
+                        queue.words.extend(history, edge),
+                        Some(Arc::new(MigrationStep {
+                            previous: migrations.clone(),
+                            edge,
+                            relation: None,
+                            factor: None,
+                            input: Arc::clone(&connector_input),
+                            output: Arc::clone(&connector_output),
+                        })),
+                    )
+                } else {
+                    (history, migrations.clone())
+                };
             queue.schedule(
                 WorkItem {
                     pc: target,

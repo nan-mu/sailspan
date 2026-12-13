@@ -1,6 +1,5 @@
 //! Label Sail requests without selecting a model or re-reading memory.
 use super::*;
-use isla_lib::smt::smtlib::bits64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Object {
@@ -18,6 +17,7 @@ pub struct Access {
     pub write: bool,
     /// Physical address, including the slot for keyed map accesses.
     pub address: Value,
+    pub offset: Value,
     pub bytes: u8,
 }
 
@@ -34,48 +34,29 @@ impl Access {
         })
     }
 
-    /// The marker solver belongs only to this observation. Defining the
-    /// relative offset here cannot change the executor's allocation frontier.
-    pub(super) fn read(
-        &self,
-        shared: &State,
-        frame: &Frame,
-        solver: &mut Solver<B129>,
-        file_offset: u64,
-        value: &Value,
-    ) -> Result<Option<NativeObservation>, String> {
-        let Some(kind) = self.read_kind() else {
-            return Ok(None);
-        };
-        let base = field(
-            shared,
-            frame,
-            match self.object {
-                Object::Context => "xdp_ctx_base",
-                Object::Packet => "xdp_packet_base",
-                Object::ReadOnly => "xdp_rodata_base",
-                _ => unreachable!(),
-            },
-        )?;
-        let offset = match (as_u64(&self.address), as_u64(base)) {
-            (Some(addr), Some(base)) => bv(addr.wrapping_sub(base), 64),
-            _ => Value::Symbolic(solver.define_const(
-                Exp::Bvsub(
-                    Box::new(value_smt(&self.address)?),
-                    Box::new(value_smt(base)?),
-                ),
-                SourceLoc::unknown(),
-            )),
-        };
-        Ok(Some(NativeObservation {
+    pub(super) fn read(&self, file_offset: u64, value: &Value) -> Option<NativeObservation> {
+        Some(NativeObservation {
             file_offset,
-            kind,
+            kind: self.read_kind()?,
             fields: BTreeMap::from([
+                ("offset".into(), self.offset.clone()),
                 ("value".into(), value.clone()),
                 ("width".into(), bv(self.bytes.into(), 8)),
-                ("offset".into(), offset),
             ]),
-        }))
+        })
+    }
+}
+
+// The marker must name the object chosen by the successful Sail arm.
+// Never classify a symbolic address again with a different solver.
+fn selected(tag: &Value) -> Result<Object, String> {
+    match as_u64(tag) {
+        Some(1) => Ok(Object::Packet),
+        Some(2) => Ok(Object::Context),
+        Some(3) => Ok(Object::Stack),
+        Some(4) => Ok(Object::ReadOnly),
+        Some(5) => Ok(Object::MapValue),
+        _ => Err("unknown native access object".into()),
     }
 }
 
@@ -83,8 +64,6 @@ impl Access {
 /// and from the completed instruction's register file.
 pub(super) fn request<'a>(
     shared: &State,
-    frame: &Frame,
-    solver: &mut Solver<B129>,
     get: impl Fn(&str) -> Result<&'a Value, String>,
     kind: Option<&str>,
 ) -> Result<Option<Access>, String> {
@@ -108,15 +87,21 @@ pub(super) fn request<'a>(
         return Err("invalid RV32 request width".into());
     };
     let address = get("rv32_request_address")?;
-    let object = match kind {
-        Some("map_read" | "map_write") => Object::MapValue,
-        Some("packet_write" | "runtime_packet_bounds") => Object::Packet,
-        Some("context_write") => Object::Context,
-        Some("runtime_uninitialized_stack") => Object::Stack,
-        _ => locate(shared, frame, solver, address, *bytes as u64)?,
+    let object = selected(get("xdp_object")?)?;
+    let offset = get("xdp_object_offset")?.clone();
+    let expected = match kind {
+        Some("map_read" | "map_write") => Some(Object::MapValue),
+        Some("packet_write" | "runtime_packet_bounds") => Some(Object::Packet),
+        Some("context_write") => Some(Object::Context),
+        Some("runtime_uninitialized_stack") => Some(Object::Stack),
+        _ => None,
     };
+    if expected.is_some_and(|k| k != object) {
+        return Err("mismatched native memory role".into());
+    }
     Ok(Some(Access {
         object,
+        offset,
         completed: !matches!(
             kind,
             Some("runtime_packet_bounds" | "runtime_uninitialized_stack")
@@ -126,75 +111,29 @@ pub(super) fn request<'a>(
         bytes: *bytes as u8,
     }))
 }
-/// The checked image has disjoint regions. Only classify a symbolic address
-/// when every model on this history puts the whole access in that region.
-/// This labels a request after Sail handled it and never chooses the data.
-fn locate(
-    shared: &State,
-    frame: &Frame,
-    solver: &mut Solver<B129>,
-    address: &Value,
-    bytes: u64,
-) -> Result<Object, String> {
-    let get = |id| as_u64(field(shared, frame, id)?).ok_or_else(|| format!("symbolic region {id}"));
-    let stack = super::super::STACK_SIZE as u64;
-    for (object, base, size) in [
-        (Object::Context, get("xdp_ctx_base")?, 16),
-        (
-            Object::Packet,
-            get("xdp_packet_base")?,
-            get("xdp_packet_extent")?,
-        ),
-        (Object::Stack, get("xdp_stack_top")? - stack, stack),
-        (
-            Object::ReadOnly,
-            get("xdp_rodata_base")?,
-            get("xdp_rodata_len")?,
-        ),
-    ] {
-        let Some(last) = size.checked_sub(bytes) else {
-            continue;
-        };
-        if let Some(at) = as_u64(address) {
-            if let Some(off) = at.checked_sub(base)
-                && off <= last
-            {
-                return Ok(object);
-            }
-        } else {
-            let off = Exp::Bvsub(Box::new(value_smt(address)?), Box::new(bits64(base, 64)));
-            let outside = Exp::Bvugt(Box::new(off), Box::new(bits64(last, 64)));
-            if solver.check_sat_with(&outside, SourceLoc::unknown()) == SmtResult::Unsat {
-                return Ok(object);
-            }
-        }
-    }
-    Err("RV32 access does not resolve to a unique XDP object".into())
-}
 
 /// Only Sail's successful key assignment establishes this dereference.
-pub(super) fn lookup_key(
+pub(super) fn lookup_key<'a>(
     shared: &State,
-    frame: &Frame,
-    solver: &mut Solver<B129>,
-    site: &Value,
+    get: impl Fn(&str) -> Result<&'a Value, String>,
     map_read: bool,
 ) -> Result<Access, String> {
-    let Value::Struct(site) = site else {
+    let Value::Struct(site) = get("xdp_helper_site")? else {
         return Err("missing helper site".into());
     };
     let address = site
         .get(&name(shared, "key_addr")?)
         .ok_or("missing key pointer")?;
+    let object = selected(get("xdp_object")?)?;
+    if (object == Object::MapValue) != map_read || object == Object::Context {
+        return Err("wrong object at helper key cut".into());
+    }
     Ok(Access {
-        object: if map_read {
-            Object::MapValue
-        } else {
-            locate(shared, frame, solver, address, 4)?
-        },
+        object,
+        offset: get("xdp_object_offset")?.clone(),
         completed: true,
         write: false,
-        bytes: 4,
         address: address.clone(),
+        bytes: 4,
     })
 }
