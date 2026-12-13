@@ -1,5 +1,5 @@
 //! Native step relations for ordinary instructions and direct transfers.
-//! Compile before reaching any program point. The precondition includes
+//! Compile without a live arrival. The precondition includes
 //! every specialized register read before its first write. Data accesses,
 //! external actions and profiles outside that precondition use live Sail.
 use super::*;

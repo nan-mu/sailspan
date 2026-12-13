@@ -14,8 +14,8 @@ pub struct SourceGraph {
     /// Precomputed directions keyed by linked PC. These never replace
     /// an instruction outside the proved operand and machine profile.
     pub relations: BTreeMap<Address, Vec<LocalExit>>,
-    /// Why a decoded instruction needs a live step. A structural-only
-    /// request leaves both local directories empty.
+    /// Why an attempted instruction needs a live step. Absence from
+    /// both directories means no request, never infeasibility.
     pub deferred: BTreeMap<Address, String>,
     /// Truncated fetches and positions without a static rule.
     pub unresolved: BTreeMap<Address, String>,
@@ -50,8 +50,8 @@ pub fn source_graph(
     )
 }
 
-/// Compile native local steps and connect them without exploring from
-/// the entry point. The same directories are available after inference.
+/// Request local steps at every decoded position, independently of reachability.
+/// Forward inference uses the same compiler when an instruction is needed.
 pub fn local_graph(
     machine: &[u8],
     layout: Option<&str>,
@@ -99,8 +99,13 @@ pub(super) fn with_graph<T>(
                     image: &image,
                     limits,
                 };
-                let graph =
-                    SourceGraph::build(&engine, &state.frame, &checkpoint, binding, compile)?;
+                let mut graph = SourceGraph::build(&engine, &state.frame, &checkpoint, binding)?;
+                if compile {
+                    let formals = relations::Formals::new(&engine, &state.frame, &checkpoint)?;
+                    for &pc in image.instructions.keys() {
+                        graph.prepare(pc, &formals, &engine);
+                    }
+                }
                 run(graph, &engine, state.frame, checkpoint)
             },
         )
@@ -114,15 +119,9 @@ impl SourceGraph {
         frame: &Frame<'ir>,
         checkpoint: &Checkpoint<B129>,
         binding: &Binding,
-        compile: bool,
     ) -> Result<Self, String> {
         let image = engine.image;
         let mut instructions = BTreeMap::new();
-        let formals = compile
-            .then(|| relations::Formals::new(engine, frame, checkpoint))
-            .transpose()?;
-        let mut relations = BTreeMap::new();
-        let mut deferred = BTreeMap::new();
         let mut unresolved = BTreeMap::new();
         let mut positions = BTreeMap::new();
         let mut candidates = BTreeMap::new();
@@ -176,23 +175,6 @@ impl SourceGraph {
                     "Sail decoded an illegal or unclassified operation".into(),
                 );
             }
-            if let Some(formals) = &formals {
-                let compiled = if !roles.is_empty() {
-                    Err("requires live observation cutoffs".to_owned())
-                } else if matches!(flow, Flow::Indirect { .. } | Flow::Unsupported) {
-                    Err("requires live control resolution".to_owned())
-                } else {
-                    formals.compile(engine, pc, &instruction)
-                };
-                match compiled {
-                    Ok(arms) => {
-                        relations.insert(pc, arms);
-                    }
-                    Err(reason) => {
-                        deferred.insert(pc, reason);
-                    }
-                }
-            }
             if !roles.is_empty() {
                 candidates.insert(pc, roles);
             }
@@ -225,8 +207,8 @@ impl SourceGraph {
         Ok(Self {
             entry: image.entry,
             instructions,
-            relations,
-            deferred,
+            relations: BTreeMap::new(),
+            deferred: BTreeMap::new(),
             unresolved,
             zero_helper_calls: image.zero_helper_calls.clone(),
             sources,
@@ -235,6 +217,42 @@ impl SourceGraph {
             tasks,
             candidates,
         })
+    }
+
+    /// The compiler has only the pristine formal frame. A first visit
+    /// chooses the PC, never the register values or guards to specialize.
+    pub(super) fn prepare<'ir>(
+        &mut self,
+        pc: Address,
+        formals: &relations::Formals<'ir>,
+        engine: &Engine<'_, 'ir>,
+    ) {
+        let Some(insn) = self.instructions.get(&pc) else {
+            return;
+        };
+        if self.relations.contains_key(&pc) || self.deferred.contains_key(&pc) {
+            return;
+        }
+        let compiled = if self.candidates.contains_key(&pc) {
+            Err("requires live observation cutoffs".to_owned())
+        } else if self.unresolved.contains_key(&pc)
+            || self
+                .migrations
+                .get(&pc)
+                .is_some_and(|edges| edges.iter().any(|e| e.arm == Arm::Unresolved))
+        {
+            Err("requires live control resolution".to_owned())
+        } else {
+            formals.compile(engine, pc, insn)
+        };
+        match compiled {
+            Ok(arms) => {
+                self.relations.insert(pc, arms);
+            }
+            Err(reason) => {
+                self.deferred.insert(pc, reason);
+            }
+        }
     }
 
     /// A concrete transfer must agree with its static arm. An indirect

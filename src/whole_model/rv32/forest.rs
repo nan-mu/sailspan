@@ -322,18 +322,21 @@ pub fn analyze(
         binding,
         limits,
         Some(pins),
-        true,
+        false,
         |graph, engine, frame, checkpoint| expand(graph, engine, frame, checkpoint, pins),
     )
 }
 
 fn expand<'ir>(
-    graph: SourceGraph,
+    mut graph: SourceGraph,
     engine: &Engine<'_, 'ir>,
     frame: Frame<'ir>,
     checkpoint: Checkpoint<B129>,
     pins: &BTreeMap<String, u64>,
 ) -> Result<(SourceGraph, Forest), String> {
+    // Build the operand interface before any arrival is explored.
+    // Unused overlapping fetches still have their own decoded positions.
+    let formals = relations::Formals::new(engine, &frame, &checkpoint)?;
     let mut forest = Forest {
         entry: NativeScope::entry(engine, pins, checkpoint)?,
         gprs: (1..=31)
@@ -373,6 +376,7 @@ fn expand<'ir>(
             let issue = match queue.budget.begin(remaining, engine.fetch(pc)) {
                 Err(detail) => Some(detail),
                 Ok(insn) => {
+                    graph.prepare(pc, &formals, engine);
                     // Static direct edges have concrete targets. Keep dispatch,
                     // helpers and incomplete steps on the live route.
                     let eligible = graph

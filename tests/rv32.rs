@@ -322,3 +322,89 @@ fn a_loop_rebinds_each_visit_and_preserves_an_untouched_input() {
         ),
     );
 }
+
+#[test]
+fn an_indirect_arrival_uses_the_full_formal_partition_despite_one_live_direction() {
+    use sailspan::whole_model::local_relation::check_partition;
+    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    binding.code_base = 0x8000;
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    let code = assemble(
+        "
+        .option norvc
+        auipc t1, 0
+        li t0, 0
+        jalr zero, t1, 16
+        addi t2, t2, 1
+        beq t0, zero, take
+        li a0, 1
+        ret
+    take:
+        li a0, 2
+        ret
+    ",
+    );
+    let plan = rv32::local_graph(&code, None, &binding, &limits).unwrap();
+    let program = rv32::infer(&code, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    let forest = &program.forest;
+    assert!(forest.pending.is_empty());
+    let [end] = forest.ends[..] else {
+        panic!("incorrect guard on arrived state")
+    };
+    assert_eq!(
+        retired_pcs(forest, end),
+        [0x8000, 0x8004, 0x8008, 0x8010, 0x801c, 0x8020]
+    );
+    let terminal = forest
+        .occurrence(*finished_history(forest).last().unwrap())
+        .unwrap();
+    prove(
+        &terminal.prefix,
+        eq(term(&terminal.event.fields["action"]), bits64(2, 64)),
+    );
+    for graph in [&plan, &program.graph] {
+        assert!(graph.instructions.contains_key(&0x800c));
+        assert!(graph.instructions.contains_key(&0x8014));
+        let arms = &graph.relations[&0x8010];
+        check_partition(arms).unwrap();
+        assert_eq!(
+            arms.iter()
+                .map(|arm| arm.target)
+                .collect::<std::collections::BTreeSet<_>>(),
+            [0x8014, 0x801c].into()
+        );
+    }
+    // The explicit static request has both cold local relations. Their
+    // absence from a dynamic history cannot erase either fetch address.
+    assert!(plan.relations.contains_key(&0x800c));
+    assert!(plan.relations.contains_key(&0x8014));
+}
+
+#[test]
+fn an_unattempted_instruction_still_has_its_static_observation_obligation() {
+    let mut binding = Binding::new(Isa::Rv32, "0".into());
+    binding.code_base = 0x8000;
+    let code = assemble(".option norvc\nli a0,2\naddi a0,a0,1\nret");
+    let limits = Limits {
+        packet_capacity: 1,
+        max_steps: 1,
+        ..Limits::default()
+    };
+    let result = rv32::infer(&code, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    assert_eq!(result.forest.pending.len(), 1);
+    assert!(result.forest.ends.is_empty());
+    let tree = result
+        .trees
+        .iter()
+        .find(|(site, _)| site.kind == "finish" && site.pc == 8)
+        .unwrap()
+        .1;
+    assert!(tree.leaves.is_empty());
+    assert!(!tree.pending.is_empty());
+    assert!(result.graph.instructions.contains_key(&0x8004));
+    assert!(!result.graph.relations.contains_key(&0x8004));
+    assert!(!result.graph.deferred.contains_key(&0x8004));
+}

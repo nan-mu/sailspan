@@ -107,7 +107,17 @@ Use `rv32::local_graph` to also run Sail's `xdp_step` on fresh formal
 operands before forward exploration. `graph.relations[&pc]` lists the
 directions of an eligible instruction. `graph.deferred` records why an
 instruction needs a live step, for example to capture an observation or
-resolve an indirect transfer. `rv32::infer` returns the same two directories.
+resolve an indirect transfer.
+
+Forward inference decodes all positions and prepares the formal operand
+interface before traversal. It requests a local relation at the first
+admitted fetch of each PC. Compilation always uses the original symbolic
+operands. A previous branch or register value cannot narrow the result.
+The returned graph records the requested positions in `relations` and
+`deferred`. A position in neither directory was never requested and may
+still be reachable. Use `local_graph` for the exhaustive static directory.
+Indirect destinations and overlapping compressed instructions use the
+same rule. The scheduling choice does not remove any observation sites.
 
 Both eBPF and RV32 implement `whole_model::local_relation::LocalRelation`.
 Each direction has its own operand names, native Isla definitions in binding
