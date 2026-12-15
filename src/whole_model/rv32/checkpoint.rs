@@ -69,7 +69,9 @@ pub(in crate::whole_model) fn live_events<'a>(
             false
         }
         Event::WriteReg(id, ..) if access.ports.retained.contains(id) => true,
-        Event::ReadReg(id, ..) | Event::WriteReg(id, ..) => active && access.gpr_at(*id).is_some(),
+        Event::ReadReg(id, ..) | Event::WriteReg(id, ..) => {
+            active && access.gpr_at(access.model, *id).is_some()
+        }
         _ => false,
     })
 }

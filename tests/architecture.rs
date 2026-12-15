@@ -37,7 +37,7 @@ fn same_load_reuses_every_checked_slot_and_physical_copies_preserve_their_input(
                 assert_eq!(slot.model, id);
                 if let Some(root) = slot.root {
                     assert!(roots.insert(root));
-                    assert_eq!(table.gpr_at(root), Some(slot));
+                    assert_eq!(table.gpr_at(id, root), Some(slot));
                     assert!(matches!(d.register(id,root),Some(Ty::Bits(n)) if *n==slot.width));
                 } else {
                     assert_eq!(
@@ -221,6 +221,14 @@ fn same_load_reuses_every_checked_slot_and_physical_copies_preserve_their_input(
             assert_ne!(first.model(), d.model());
             assert!(first.access(d.model()).is_none());
             assert!(d.access(first.model()).is_none());
+            let old = first.access(first.model()).unwrap();
+            let new = d.access(d.model()).unwrap();
+            for reg in old.gprs() {
+                if let Some(root) = reg.root {
+                    assert_eq!(old.gpr_at(reg.model, root), Some(reg));
+                    assert_eq!(new.gpr_at(reg.model, root), None);
+                }
+            }
             assert_eq!(
                 first.access(first.model()).unwrap().fingerprint(),
                 d.access(d.model()).unwrap().fingerprint()

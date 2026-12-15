@@ -62,7 +62,12 @@ impl AccessTable {
     pub fn gpr(&self, index: usize) -> Option<&Gpr> {
         self.registers.get(index)
     }
-    pub fn gpr_at(&self, root: Name) -> Option<&Gpr> {
+    /// Resolve a declaration from a particular loaded model. Equal numeric
+    /// IDs from two loads do not identify the same root.
+    pub fn gpr_at(&self, model: inference::ModelId, root: Name) -> Option<&Gpr> {
+        if model != self.model {
+            return None;
+        }
         self.registers.iter().find(|r| r.root == Some(root))
     }
     pub fn fingerprint(&self) -> String {

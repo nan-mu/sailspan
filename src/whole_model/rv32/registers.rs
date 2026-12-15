@@ -35,7 +35,7 @@ impl<'ir> Formals<'ir> {
         let pmp = name(shared, "pmpaddr_n")?;
         for (&id, register) in frame.regs().iter() {
             if id == pmp
-                || engine.access.gpr_at(id).is_some()
+                || engine.access.gpr_at(engine.access.model, id).is_some()
                 || (engine.access.ports.retained.contains(&id) && id != name(shared, "pmpcfg_n")?)
             {
                 continue;
