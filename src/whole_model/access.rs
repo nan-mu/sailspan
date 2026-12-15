@@ -44,6 +44,8 @@ pub enum PointerOrigin {
     /// source object even when the read is used as another lookup's key.
     Native {
         address: Value,
+        /// Physical stack pointer at the request, when the ABI supplies it.
+        stack_pointer: Option<Value>,
         business_key: Option<Value>,
     },
     EntryRegister(usize),

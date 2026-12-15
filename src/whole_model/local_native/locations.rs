@@ -195,14 +195,17 @@ impl NativeExit {
     }
 }
 
-/// A native sequential-memory callback. The success symbol of a write
-/// is distinct from its data. Versions refer to actual arrays in this cut.
+/// A completed array request. The optional success symbol on an Isla
+/// WriteMem callback is distinct from its data. A register-based store
+/// instead names its last vector commit. Computed ABI fields with no
+/// backing-array access remain available through NativeExit::memory.
 pub struct NativeRequest<'a> {
     pub at: usize,
     pub event: &'a Event<B129>,
     pub address: &'a Value,
     pub data: &'a Value,
     pub bytes: u32,
+    pub write: bool,
     pub success: Option<Sym>,
     pub register: Name,
     pub before: Sym,
@@ -213,45 +216,48 @@ impl NativeCut {
     pub fn memory_requests(&self) -> impl Iterator<Item = NativeRequest<'_>> {
         let mut array = self.storage;
         let mut previous = None;
-        self.ordered().filter_map(move |(at, _, event)| {
-            let (register, before) = array?;
-            let prior = previous.replace(event);
-            let (address, data, bytes, success, version) = match event {
-                Event::ReadMem {
-                    address,
-                    value,
-                    bytes,
-                    ..
-                } => (address, value, *bytes, None, before),
-                Event::WriteMem {
+        self.ordered()
+            .filter_map(move |(at, _, event)| {
+                let (register, before) = array?;
+                let prior = previous.replace(event);
+                let (address, data, bytes, success, version) = match event {
+                    Event::ReadMem {
+                        address,
+                        value,
+                        bytes,
+                        ..
+                    } => (address, value, *bytes, None, before),
+                    Event::WriteMem {
+                        address,
+                        data,
+                        bytes,
+                        value,
+                        ..
+                    } => {
+                        let Event::WriteReg(id, path, Value::Symbolic(version)) = prior? else {
+                            return None;
+                        };
+                        if *id != register || !path.is_empty() {
+                            return None;
+                        }
+                        (address, data, *bytes, Some(*value), *version)
+                    }
+                    _ => return None,
+                };
+                array = Some((register, version));
+                Some(NativeRequest {
+                    at,
+                    event,
                     address,
                     data,
                     bytes,
-                    value,
-                    ..
-                } => {
-                    let Event::WriteReg(id, path, Value::Symbolic(version)) = prior? else {
-                        return None;
-                    };
-                    if *id != register || !path.is_empty() {
-                        return None;
-                    }
-                    (address, data, *bytes, Some(*value), *version)
-                }
-                _ => return None,
-            };
-            array = Some((register, version));
-            Some(NativeRequest {
-                at,
-                event,
-                address,
-                data,
-                bytes,
-                success,
-                register,
-                before,
-                version,
+                    write: success.is_some(),
+                    success,
+                    register,
+                    before,
+                    version,
+                })
             })
-        })
+            .chain(self.register_request())
     }
 }

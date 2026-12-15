@@ -15,7 +15,8 @@ pub struct ReadHistory<'a> {
     pub value: &'a Value,
     pub prefix: &'a GlobalRelation,
     pub entry: &'a GlobalRelation,
-    writes: Vec<(InstanceId, &'a BoundAccess)>,
+    pub stack: Option<super::StackBinding<'a>>,
+    writes: Vec<(InstanceId, &'a BoundAccess, Option<super::StackFrameId>)>,
 }
 
 /// Evaluate in order under ReadHistory.prefix. The first matching write
@@ -104,13 +105,21 @@ impl Forest {
                 if (id != instance || access.instruction < pc)
                     && access.direction == Direction::Write
                 {
-                    writes.push((id, access));
+                    let frame = self.stack_binding(node, access).and_then(|b| b.frame.ok());
+                    writes.push((id, access, frame));
                 }
             }
             current = node.predecessor.as_ref().map(|edge| edge.predecessor);
         }
+        let node = self.instances.get(instance)?;
+        let stack = node
+            .accesses
+            .iter()
+            .find(|a| a.instruction == pc && a.direction != Direction::Write)
+            .and_then(|a| self.stack_binding(node, a));
         Some(ReadHistory {
             key,
+            stack,
             value,
             prefix,
             entry: self.entry.as_deref()?,
@@ -136,7 +145,18 @@ impl<'a> ReadHistory<'a> {
         };
         let address = offset(&self.key.start, index)?;
         let mut sources = Vec::new();
-        for &(instance, access) in &self.writes {
+        let read_frame = if matches!(self.key.object, LogicalObject::Stack) {
+            Some(
+                self.stack
+                    .as_ref()
+                    .ok_or("stack read has no frame binding")?
+                    .frame
+                    .map_err(str::to_owned)?,
+            )
+        } else {
+            None
+        };
+        for &(instance, access, write_frame) in &self.writes {
             let write = access.memory_key().ok_or("write without object binding")?;
             let same_object = match (&self.key.object, &write.object) {
                 (
@@ -150,6 +170,15 @@ impl<'a> ReadHistory<'a> {
                     },
                 ) if id == other => {
                     Exp::Eq(Box::new(value_smt(a)?), Box::new(value_smt(b)?)).eval()
+                }
+                (LogicalObject::Stack, LogicalObject::Stack) => {
+                    if write_frame.is_none() {
+                        return Err("cannot exclude a write without its frame binding".into());
+                    }
+                    if read_frame != write_frame {
+                        continue;
+                    }
+                    Exp::Bool(true)
                 }
                 (a, b) if a == b => Exp::Bool(true),
                 _ => continue,

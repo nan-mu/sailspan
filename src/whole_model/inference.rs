@@ -37,6 +37,9 @@ pub use declarations::{Declarations, ModelId};
 pub(super) mod graph;
 #[path = "inference/history.rs"]
 mod history;
+#[path = "inference/locations.rs"]
+mod locations;
+pub use locations::{LocatedAccess, StackBinding, StackFrameId};
 #[path = "inference/origins.rs"]
 mod origins;
 pub use origins::{ByteSource, ReadHistory};

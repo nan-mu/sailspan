@@ -45,7 +45,7 @@ impl Span {
         })
     }
 
-    fn extract(self, high: u32, low: u32) -> Option<Self> {
+    pub(super) fn extract(self, high: u32, low: u32) -> Option<Self> {
         if high >= self.width || high < low {
             return None;
         }

@@ -22,6 +22,8 @@ mod execution;
 pub use execution::NativeCut;
 #[path = "local_native/locations.rs"]
 mod locations;
+#[path = "local_native/request.rs"]
+mod request;
 pub(super) use locations::Roles;
 pub use locations::{NativeRequest, Phase, RegisterAccess, RegisterUse, VectorItem};
 

@@ -153,7 +153,7 @@ impl Projection {
     ) -> Result<NativeExit, String> {
         let Slice {
             raw: trace,
-            origin,
+            mut origin,
             tag,
             carried,
             ..
@@ -320,6 +320,9 @@ impl Projection {
                 &events,
                 trace_events,
             )?;
+            if let Some(memory) = &actions.memory {
+                origin.index_request(shared, frame, after, memory)?;
+            }
         }
         if let Some(memory) = &actions.memory
             && let LogicalObject::MapValue { business_key, .. } = &memory.key.object

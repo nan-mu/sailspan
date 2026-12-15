@@ -125,7 +125,10 @@ pub(super) fn lookup_key<'a>(
         .get(&name(shared, "key_addr")?)
         .ok_or("missing key pointer")?;
     let object = selected(get("xdp_object")?)?;
-    if (object == Object::MapValue) != map_read || object == Object::Context {
+    // A formal length has no entry bound yet. Retain the object that
+    // Sail actually selected, including a context branch that cannot be
+    // authorized under the XDP input contract.
+    if (object == Object::MapValue) != map_read {
         return Err("wrong object at helper key cut".into());
     }
     Ok(Access {

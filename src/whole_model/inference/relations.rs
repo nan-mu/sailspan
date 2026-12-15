@@ -392,6 +392,7 @@ impl InputRelation {
 /// Constants stay in the corresponding state value or observation.
 #[derive(Clone)]
 pub struct OutputRelation {
+    pub(super) application: Option<usize>,
     pub o: HashSet<Sym>,
     pub p: HashMap<Sym, Expression>,
     pub guards: Vec<Expression>,
@@ -404,6 +405,7 @@ pub struct OutputRelation {
 impl OutputRelation {
     pub(super) fn identity(input: &InputRelation) -> Self {
         Self {
+            application: None,
             o: HashSet::new(),
             p: HashMap::new(),
             guards: Vec::new(),
@@ -529,6 +531,7 @@ impl OutputRelation {
             checkpoint: checkpoint.clone(),
         });
         Ok(Self {
+            application: Some(scope),
             o,
             p,
             guards,
@@ -564,6 +567,7 @@ fn access_values(access: &BoundAccess) -> impl Iterator<Item = &Value> {
         | PointerOrigin::Native {
             address: result,
             business_key: Some(key),
+            ..
         } => Some([key, result]),
         _ => None,
     };

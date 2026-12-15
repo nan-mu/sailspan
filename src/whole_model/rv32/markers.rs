@@ -149,6 +149,16 @@ impl Access {
             object,
             origin: Arc::new(PointerOrigin::Native {
                 address: self.address.clone(),
+                stack_pointer: if self.object == Object::Stack {
+                    engine
+                        .access
+                        .gpr(2)
+                        .and_then(|g| g.root)
+                        .and_then(|id| reg(before, id))
+                        .cloned()
+                } else {
+                    None
+                },
                 business_key,
             }),
             constant_offset: None,
@@ -571,6 +581,14 @@ impl Cut<'_, '_> {
             Some("runtime_packet_bounds" | "runtime_uninitialized_stack")
         ) {
             return Ok(action);
+        }
+        if key_value.is_some()
+            && action
+                .request
+                .as_ref()
+                .is_some_and(|r| r.object == Object::Context)
+        {
+            return Err("no authorization for a context-backed lookup key".into());
         }
         let snapshot = Arc::new(ObservationState {
             checkpoint,

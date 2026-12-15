@@ -15,6 +15,7 @@ pub struct NativeCut {
     pub(super) range: Range<usize>,
     pub(super) arguments: BTreeMap<Slot, Sym>,
     pub(super) storage: Option<(Name, Sym)>,
+    pub(super) register_request: Option<super::request::RegisterRequest>,
 }
 
 impl NativeCut {
@@ -207,6 +208,7 @@ impl<'a, 'ir> Run<'a, 'ir> {
             range,
             arguments,
             storage,
+            register_request: None,
         };
         Ok(Some(Slice {
             raw: body.iter().rev().copied().collect(),
