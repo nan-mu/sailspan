@@ -81,17 +81,21 @@ impl<R: Reference> ObservationTree<R> {
 /// multiple sites must keep the site in the leaf identity. No native value,
 /// definition or checkpoint is copied here.
 pub(crate) fn index<K: Ord + Copy, R: Reference>(
+    mut trees: BTreeMap<K, ObservationTree<R>>,
     scope: Option<R::Forest>,
     pending: &[usize],
     occurrences: impl IntoIterator<Item = (K, ObservationKey, usize, R)>,
     predecessor: impl Fn(usize) -> (usize, Option<usize>),
 ) -> BTreeMap<K, ObservationTree<R>> {
-    let mut trees = BTreeMap::new();
     let mut positions = BTreeMap::new();
     for (key, site, instance, reference) in occurrences {
         let tree = trees
             .entry(key)
             .or_insert_with(|| ObservationTree::empty(scope, pending));
+        if tree.leaves.is_empty() {
+            tree.pending.clear();
+            tree.pending.extend_from_slice(pending);
+        }
         let history = predecessor(instance).0;
         let pos = positions.entry((key, site, history)).or_insert_with(|| {
             let i = tree.leaves.len();

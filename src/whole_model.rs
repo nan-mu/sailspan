@@ -63,6 +63,19 @@ pub enum Isa {
 }
 
 impl Isa {
+    fn result_register(self) -> usize {
+        match self {
+            Self::Ebpf => 0,
+            Self::Rv32 => 10,
+        }
+    }
+    fn entry_registers(self) -> (usize, usize) {
+        match self {
+            Self::Ebpf => (1, 10),
+            Self::Rv32 => (10, 2),
+        }
+    }
+
     fn model(&self) -> &'static str {
         match self {
             Isa::Ebpf => ebpf::IR,
@@ -447,11 +460,12 @@ fn initialize_image<'ir, T>(
         }
     }
     let mut regs = vec![bv(0, 64); 32];
-    let (isa, ctx_reg, stack_reg) = match binding.isa {
-        Isa::Ebpf => (0, 1, 10),
+    let (ctx_reg, stack_reg) = binding.isa.entry_registers();
+    let isa = match binding.isa {
+        Isa::Ebpf => 0,
         Isa::Rv32 => {
             regs[1] = bv(u64::from(u32::MAX), 64);
-            (1, 10, 2)
+            1
         }
     };
     for (name, &reg) in &binding.parameter_registers {

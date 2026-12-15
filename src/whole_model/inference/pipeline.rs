@@ -346,6 +346,8 @@ pub(super) fn from_entry<'a, T>(
         abi,
         shared,
         image,
+        binding,
+        limits,
         isa,
         pc,
         inference_interface: &entities,
@@ -387,16 +389,6 @@ impl Forest {
             .clone()
             .map(|s| (s.instruction.file_offset, s.instruction.pc))
             .collect();
-        let exits = graph
-            .sources
-            .values()
-            .flat_map(|s| &s.candidates)
-            .filter(|c| c.finish)
-            .map(|c| ObservationKey {
-                pc: c.pc,
-                ordinal: 0,
-                kind: "finish",
-            });
         self.targets = observation::Targets::collect(
             self.pending.iter().enumerate().map(|(id, p)| {
                 let start = match p.edge {
@@ -413,28 +405,12 @@ impl Forest {
                 .migrations
                 .iter()
                 .map(|(&pc, m)| (pc, m.edges.as_slice())),
-            exits.clone().map(|c| (c.pc, c)).chain(
-                program
-                    .sources
-                    .values()
-                    .flat_map(|s| s.observation_candidates())
-                    .map(|c| {
-                        let pc = c.choice.pc;
-                        (
-                            pc,
-                            ObservationKey {
-                                pc,
-                                ordinal: c.observation.ordinal,
-                                kind: c.observation.kind,
-                            },
-                        )
-                    }),
-            ),
+            program.sites.keys().map(|&site| (site.pc, site)),
             steps
                 .filter(|s| s.unresolved.is_some())
                 .map(|s| s.instruction.pc),
         );
-        for site in exits {
+        for &site in program.sites.keys() {
             self.targets.register(site);
         }
         self

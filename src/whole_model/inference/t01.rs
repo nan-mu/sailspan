@@ -66,6 +66,8 @@ fn compiled() -> (LocalProgram, Markers) {
                 )?,
                 shared,
                 image: &image,
+                binding: &binding,
+                limits: &limits,
                 isa,
                 pc,
                 inference_interface: &entities,

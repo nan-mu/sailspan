@@ -117,19 +117,15 @@ impl Targets {
         }
     }
 
-    /// Actual trees keep their original leaves and conservative frontier.
-    /// Multiple continuations to the same unobserved role create one row.
-    pub(crate) fn include<R: Reference>(
+    /// The complete static directory, before adding any occurrences.
+    pub(crate) fn directory<R: Reference>(
         &self,
         scope: Option<R::Forest>,
-        mut trees: BTreeMap<ObservationKey, ObservationTree<R>>,
     ) -> BTreeMap<ObservationKey, ObservationTree<R>> {
-        for &site in self.sites.keys() {
-            trees
-                .entry(site)
-                .or_insert_with(|| self.empty_at(scope, site, &[]));
-        }
-        trees
+        self.sites
+            .keys()
+            .map(|&site| (site, self.empty_at(scope, site, &[])))
+            .collect()
     }
 }
 

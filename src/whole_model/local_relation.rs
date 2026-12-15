@@ -389,6 +389,16 @@ fn substitute(expression: &Exp<Sym>, values: &HashMap<Sym, Value>) -> Result<Exp
     Ok(result.eval())
 }
 
+/// Partial evaluation for static object selection only. An unavailable
+/// variable or a nonconstant expression supplies no address fact.
+pub(super) fn constant(expression: &Exp<Sym>, values: &HashMap<Sym, Value>) -> Option<Value> {
+    let term = substitute(expression, values).ok()?;
+    match term {
+        Exp::Bool(b) => Some(Value::Bool(b)),
+        _ => literal(&term).map(Value::Bits),
+    }
+}
+
 fn literal(expression: &Exp<Sym>) -> Option<B129> {
     match expression {
         Exp::Bits64(bits) => Some(B129::new(bits.lower_u64(), bits.len())),

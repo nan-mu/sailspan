@@ -116,6 +116,7 @@ impl<'ir> WorkItem<'ir> {
                 &input,
                 exit,
                 remaining,
+                &forest.program.sites,
             )?;
             if !observations.is_empty() {
                 return Err(format!(
@@ -361,6 +362,7 @@ impl<'ir> WorkItem<'ir> {
                 &input,
                 exit,
                 remaining,
+                &forest.program.sites,
             )?;
             if let Some(inlet) = &incoming {
                 forest.instances[inlet.predecessor].successors.push(id);

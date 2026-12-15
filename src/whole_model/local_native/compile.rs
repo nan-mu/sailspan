@@ -309,6 +309,18 @@ impl Projection {
                 )?;
             }
         }
+        if let abi::Abi::Registers(m) = &eval.abi
+            && let Ok(after) = &outcome
+        {
+            (actions.candidates, actions.memory) = crate::whole_model::rv32::index(
+                &m.engine,
+                origin.instruction.pc,
+                frame,
+                after,
+                &events,
+                trace_events,
+            )?;
+        }
         if let Some(memory) = &actions.memory
             && let LogicalObject::MapValue { business_key, .. } = &memory.key.object
         {

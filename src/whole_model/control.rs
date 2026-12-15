@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type Address = u64;
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Arm {
     Sequential,
@@ -16,7 +16,7 @@ pub enum Arm {
     Fallthrough,
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Edge {
     pub source: Address,
     pub arm: Arm,

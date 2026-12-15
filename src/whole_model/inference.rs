@@ -23,6 +23,9 @@ use crate::whole_model::{
     inputs, panic_detail, reg, with_initial,
 };
 
+#[path = "inference/sites.rs"]
+mod sites;
+pub use sites::SiteAlternative;
 #[path = "inference/advance.rs"]
 mod advance;
 #[path = "inference/continuations.rs"]
@@ -72,8 +75,8 @@ pub type ArrivalId = usize;
 pub struct Inference {
     pub graph: SourceGraph,
     pub forest: Forest,
-    /// One tree per observation target, including roles known only from
-    /// unresolved prefixes. Such trees have no leaves.
+    /// One tree per statically registered position. A zero-leaf tree may
+    /// have a pending suffix or may be absent for every admitted input.
     pub trees: BTreeMap<ObservationKey, ObservationTree>,
     /// Indices into Forest::pending, even when no observation was confirmed.
     pub pending: Vec<usize>,
@@ -183,6 +186,10 @@ pub enum PreparationEvent {
 
 #[derive(Default)]
 pub struct LocalProgram {
+    /// Static observation positions. A definite exit or a call can have
+    /// no enabled prefix. Its position is still part of the directory.
+    pub sites: BTreeMap<ObservationKey, Vec<SiteAlternative>>,
+    registered: bool,
     pub sources: BTreeMap<Address, SourceRelation>,
     pub migrations: BTreeMap<Address, LocalStep>,
 }
@@ -340,7 +347,7 @@ impl<'a> SourceProjection<'a> {
     pub fn memory_writes(&self) -> impl Iterator<Item = (FactorChoice, &'a NativeMemory)> + '_ {
         self.p.iter().filter_map(|factor| {
             let memory = factor.native.memory.as_ref()?;
-            (memory.rule.direction == access::Direction::Write).then_some((factor.choice, memory))
+            (memory.direction == access::Direction::Write).then_some((factor.choice, memory))
         })
     }
 }
@@ -400,13 +407,9 @@ impl SourceRelation {
                             case,
                             exit,
                         };
-                        for marker in &native.markers {
-                            let Some(index) = marker.observation else {
-                                continue;
-                            };
-                            let observation = &native.candidates[index];
+                        for observation in &native.candidates {
                             prefixes
-                                .entry((observation.ordinal, case, marker.event))
+                                .entry((observation.ordinal, case, observation.event))
                                 .or_insert_with(|| GuardedCandidate {
                                     choice,
                                     choices: Vec::new(),
@@ -588,6 +591,10 @@ impl LocalProgram {
             let conditional = migrations[&pc].edges.iter().any(|e| e.arm == Arm::Taken);
             step.prepare(conditional, evaluator, notify);
         }
+        if !self.registered && self.require_prepared().is_ok() {
+            self.sites = sites::register(self, migrations, evaluator);
+            self.registered = true;
+        }
     }
 
     #[cfg(test)]
@@ -649,6 +656,7 @@ impl LocalProgram {
         Ok(Self {
             sources,
             migrations,
+            ..Default::default()
         })
     }
 }
@@ -782,15 +790,17 @@ impl Forest {
 
     /// Select one static role, preserving its exact pending obligations.
     pub fn query_site(&self, site: ObservationKey) -> ObservationTree {
-        self.collect_trees(|_, event| (event.observation_key() == site).then_some(site))
-            .remove(&site)
-            .unwrap_or_else(|| {
-                self.targets.empty_at(
-                    self.scope,
-                    site,
-                    &(0..self.pending.len()).collect::<Vec<_>>(),
-                )
-            })
+        self.collect_trees(BTreeMap::new(), |_, event| {
+            (event.observation_key() == site).then_some(site)
+        })
+        .remove(&site)
+        .unwrap_or_else(|| {
+            self.targets.empty_at(
+                self.scope,
+                site,
+                &(0..self.pending.len()).collect::<Vec<_>>(),
+            )
+        })
     }
 
     pub fn query(&self, kind: &str) -> ObservationTree {
@@ -801,18 +811,19 @@ impl Forest {
         &self,
         mut select: impl FnMut(&Instance, &Occurrence) -> bool,
     ) -> ObservationTree {
-        self.collect_trees(|node, event| select(node, event).then_some(()))
-            .remove(&())
-            .unwrap_or_else(|| self.empty_tree())
+        self.collect_trees(BTreeMap::new(), |node, event| {
+            select(node, event).then_some(())
+        })
+        .remove(&())
+        .unwrap_or_else(|| self.empty_tree())
     }
 
     /// Build all input trees in one scan of the sealed forest. A shared
     /// event appears only at its canonical slot, even if later exits copy it.
     pub fn input_trees(&self) -> BTreeMap<ObservationKey, ObservationTree> {
-        self.targets.include(
-            self.scope,
-            self.collect_trees(|_, event| Some(event.observation_key())),
-        )
+        self.collect_trees(self.targets.directory(self.scope), |_, event| {
+            Some(event.observation_key())
+        })
     }
 
     fn empty_tree(&self) -> ObservationTree {
@@ -829,6 +840,7 @@ impl Forest {
 
     fn collect_trees<K: Ord + Copy>(
         &self,
+        initial: BTreeMap<K, ObservationTree>,
         mut select: impl FnMut(&Instance, &Occurrence) -> Option<K>,
     ) -> BTreeMap<K, ObservationTree> {
         let canonical = self
@@ -841,6 +853,7 @@ impl Forest {
                 })
             });
         observation::index(
+            initial,
             self.scope,
             &(0..self.pending.len()).collect::<Vec<_>>(),
             canonical.filter_map(|(instance, o)| {
@@ -1007,6 +1020,7 @@ fn bind_exit<'a>(
     input: &InputRelation,
     exit: LocalOutput<'a>,
     remaining: usize,
+    sites: &BTreeMap<ObservationKey, Vec<SiteAlternative>>,
 ) -> Result<Evaluated<'a>, String> {
     let scope = fresh_scope()?;
     bindings.definitions.scopes.extend(exit.allocations);
@@ -1134,10 +1148,18 @@ fn bind_exit<'a>(
                     format!("{} at {:#x}: {detail}", local.event.kind, local.pc)
                 })?
             };
-            let occurrence = Arc::new(Occurrence {
-                reference: id.observation(observations.len()),
+            let position = ObservationKey {
                 pc: local.pc,
                 ordinal: local.ordinal,
+                kind: local.event.kind,
+            };
+            let (&site, _) = sites.get_key_value(&position).ok_or_else(|| {
+                format!("native observation has no registered position: {position:?}")
+            })?;
+            let occurrence = Arc::new(Occurrence {
+                reference: id.observation(observations.len()),
+                pc: site.pc,
+                ordinal: site.ordinal,
                 event: local.event.clone(),
                 key: local.key.clone(),
                 helper_key,
@@ -1252,7 +1274,7 @@ fn evaluate(
         ..Forest::default()
     };
     match global.check(&Expression::Bool(true))? {
-        SmtResult::Unsat => return Ok(forest),
+        SmtResult::Unsat => return Ok(forest.with_targets(graph)),
         SmtResult::Unknown => {
             let location = evaluator.image.instructions[&graph.entry].file_offset;
             let input = InputRelation::bind(global);

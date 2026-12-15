@@ -87,6 +87,8 @@ pub struct Profile {
 }
 
 pub struct NativeCandidate {
+    /// Event in this local alternative at the observation cutoff.
+    pub event: usize,
     pub kind: &'static str,
     pub ordinal: usize,
     pub prefix_definitions: usize,
@@ -128,7 +130,8 @@ pub(super) enum ReplayedExit<'a> {
 /// A successful access to a logical interval, under the exit's native guard.
 pub struct NativeMemory {
     pub key: MemoryKey,
-    pub rule: ebpf::AccessRule,
+    pub rule: Option<ebpf::AccessRule>,
+    pub direction: Direction,
     pub address: Value,
     pub value: Value,
     /// For a helper dereference this identifies the map consuming `value`
@@ -207,7 +210,7 @@ impl LocalRelation for NativeExit {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FactorChoice {
     pub pc: u64,
     pub case: u64,

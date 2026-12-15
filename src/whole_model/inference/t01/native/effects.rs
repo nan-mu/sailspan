@@ -140,7 +140,7 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
             .memory
             .as_ref()
             .unwrap_or_else(|| panic!("{label} missing memory"));
-        assert_eq!(memory.rule, rule, "{label}");
+        assert_eq!(memory.rule, Some(rule), "{label}");
         if row.tag != 3 {
             let ordinal = usize::from(row.slot == 26);
             let candidate = &exit.candidates[ordinal];

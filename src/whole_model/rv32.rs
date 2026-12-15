@@ -17,7 +17,7 @@ mod markers;
 mod memory;
 mod registers;
 use super::inference::SailInterface;
-pub(super) use markers::{Capture, Cut, Markers};
+pub(super) use markers::{Capture, Cut, Markers, index};
 use memory::{Access, Object};
 
 pub(super) static INTERFACE: SailInterface = SailInterface {

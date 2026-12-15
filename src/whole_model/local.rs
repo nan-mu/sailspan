@@ -183,6 +183,8 @@ struct Evaluator<'a, 'b> {
     abi: abi::Abi<'a, 'b>,
     shared: &'b State<'a>,
     image: &'b Image,
+    binding: &'b crate::whole_model::Binding,
+    limits: &'b crate::whole_model::Limits,
     isa: u64,
     pc: Name,
     inference_interface: &'b inference::Entities,

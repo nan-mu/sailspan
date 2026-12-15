@@ -210,7 +210,8 @@ impl Actions {
                     );
                 }
                 self.memory = Some(NativeMemory {
-                    rule,
+                    rule: Some(rule),
+                    direction,
                     key: interval.clone(),
                     address: address.clone(),
                     value: value.clone(),
@@ -226,6 +227,7 @@ impl Actions {
         let observation = kind.map(|kind| {
             let index = self.candidates.len();
             self.candidates.push(NativeCandidate {
+                event: id,
                 kind,
                 ordinal: self.markers.len(),
                 prefix_definitions,
