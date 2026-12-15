@@ -20,6 +20,8 @@ mod compile;
 #[path = "local_native/execution.rs"]
 mod execution;
 pub use execution::NativeCut;
+#[path = "local_native/ground.rs"]
+mod ground;
 #[path = "local_native/locations.rs"]
 mod locations;
 #[path = "local_native/request.rs"]
@@ -76,6 +78,7 @@ pub struct NativeExit {
     pub memory: Option<NativeMemory>,
     pub candidates: Vec<NativeCandidate>,
     pub(in crate::whole_model) markers: Vec<NativeMarker>,
+    first_marker: Option<usize>,
     pub(in crate::whole_model) events: Vec<usize>,
     pub(in crate::whole_model) frame_writes: BTreeMap<Name, Value>,
     /// Reads specialized to the native initialization and machine profile.
@@ -461,7 +464,18 @@ impl NativeCase {
         let mut results = Vec::new();
         let mut prefixes = HashMap::new();
         let mut checkpoints = PrefixCheckpoints::new();
+        let context = std::cell::OnceCell::new();
+        let mut ground = arms
+            .clone()
+            .nth(1)
+            .map(|_| ground::Prefix::new(&context, &bindings));
         for (exit_index, exit) in arms {
+            if ground
+                .as_mut()
+                .is_some_and(|p| p.refuted(exit, &self.events).is_some())
+            {
+                continue;
+            }
             let (skip, start, mut values) = exit
                 .events
                 .iter()

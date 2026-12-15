@@ -309,6 +309,7 @@ impl Projection {
                 )?;
             }
         }
+        let mut first_marker = actions.markers.first().map(|m| m.event);
         if let abi::Abi::Registers(m) = &eval.abi
             && let Ok(after) = &outcome
         {
@@ -319,6 +320,7 @@ impl Projection {
                 after,
                 &events,
                 trace_events,
+                &mut first_marker,
             )?;
             if let Some(memory) = &actions.memory {
                 origin.index_request(shared, frame, after, memory)?;
@@ -486,6 +488,7 @@ impl Projection {
             memory,
             candidates,
             markers,
+            first_marker,
             events,
             frame_writes,
         })

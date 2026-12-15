@@ -427,6 +427,7 @@ pub(in crate::whole_model) fn index(
     after: &Frame,
     ids: &[usize],
     events: &[Event<B129>],
+    first_marker: &mut Option<usize>,
 ) -> Result<
     (
         Vec<crate::whole_model::inference::NativeCandidate>,
@@ -459,6 +460,7 @@ pub(in crate::whole_model) fn index(
         })
     };
     visit(engine, pc, &trace, |i, marker| {
+        first_marker.get_or_insert(ids[ids.len() - 1 - i]);
         let d = describe(
             engine,
             pc,

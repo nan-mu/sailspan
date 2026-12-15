@@ -232,6 +232,10 @@ relations with their instruction offsets before forward inference. Formal
 operands come from the original model profile. Earlier path conditions
 cannot narrow a compiled template.
 
+The block collector retains the success or error of each result and its
+original checkpoint. It releases the terminal executor frame after the
+call. Per-instruction states come from the native events at the cuts.
+
 Each `NativeExit` implements `whole_model::local_relation::LocalRelation`.
 Its inputs name positions in the Isla state, its definitions retain their
 binding order, and its outputs describe native updates. To check a family
@@ -249,6 +253,16 @@ the update pass through unchanged. A specialized template applies only
 when its machine preconditions hold. Incompatible bindings leave
 an unresolved prefix. `Instance.steps` counts retired operations.
 `Instance.factors` identifies applied template directions.
+
+Before restoring a checkpoint for an alternative, the engine can discard
+a closed, contradictory prefix. A fresh solver sees only constant Boolean
+and bit-vector definitions from this application of this native case.
+Each such definition has the same value in every extension of the
+entry binding, by induction over definition order. If an assertion on
+these definitions is unsatisfiable, adding the remaining guards cannot
+admit the arm. This check stops before the first retained marker, array
+operation or unsupported event. An open expression alone cannot exclude
+anything. Solver uncertainty goes through the ordinary path.
 
 ## Inspect direct and transitive inputs
 
