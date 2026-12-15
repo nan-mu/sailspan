@@ -21,6 +21,7 @@ pub struct SiteAlternative {
     pub from: Option<Edge>,
     pub choice: FactorChoice,
     pub candidate: usize,
+    scope: usize,
 }
 
 impl LocalProgram {
@@ -40,7 +41,19 @@ impl LocalProgram {
             .get(&a.choice.case)?
             .exits
             .get(a.choice.exit)?;
-        Some((native, native.candidates.get(a.candidate)?))
+        if native.scope != a.scope {
+            return None;
+        }
+        let action = native.candidates.get(a.candidate)?;
+        let site = ObservationKey {
+            pc: a.choice.pc,
+            ordinal: action.ordinal,
+            kind: action.kind,
+        };
+        self.sites
+            .get(&site)?
+            .contains(a)
+            .then_some((native, action))
     }
 }
 
@@ -623,6 +636,7 @@ fn collect(
                         from,
                         choice,
                         candidate: index,
+                        scope: native.scope,
                     });
                 }
                 if native.disposition == Some(0)

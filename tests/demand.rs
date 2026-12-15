@@ -565,6 +565,17 @@ fn direct_operations_are_scoped_even_when_the_model_is_reused() {
     assert!(seed.at.definitions(own).is_some());
     for other in [&q, &r] {
         let (next, foreign) = select(other);
+        let original = &p.sites[&key(0, "context_read")][0];
+        let unrelated = &other.sites[&key(0, "context_read")][0];
+        assert_eq!(original.choice.pc, unrelated.choice.pc);
+        assert!(
+            p.site_prefix(unrelated).is_none(),
+            "foreign static prefix accepted"
+        );
+        assert!(
+            other.site_prefix(original).is_none(),
+            "reverse lookup accepted a foreign static prefix"
+        );
         assert_eq!(op.at, next.at.storage(foreign).unwrap().at);
         assert!(seed.at.storage(foreign).is_none());
         assert!(seed.at.definitions(foreign).is_none());
