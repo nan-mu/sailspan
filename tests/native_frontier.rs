@@ -367,17 +367,16 @@ fn an_out_of_image_direct_target_fails_before_the_frontier() {
     assert!(f.trees.is_empty() && f.forest.query_site(site).is_none());
     assert_eq!(f.forest.pending_for(site), f.pending);
     assert_eq!(f.references().count(), 0);
-    let mut full = inference::infer(
-        &machine,
-        None,
-        &binding,
-        &Limits {
-            max_steps: 5,
-            ..limits
-        },
-        &pins,
-    )
-    .unwrap();
+    let complete = Limits {
+        max_steps: 5,
+        ..limits
+    };
+    assert!(
+        matches!(inference::infer(&machine,None,&binding,&complete,&pins),
+        Err(e) if e.contains("proof subject changed"))
+    );
+    let confirmed = returns::leaf(&rv(), &complete, &machine, &[4]);
+    let mut full = inference::infer(&machine, None, &confirmed, &complete, &pins).unwrap();
     f.trees.insert(site, full.trees.remove(&site).unwrap());
     assert!(
         f.validate().is_err(),
