@@ -12,6 +12,11 @@ use super::{State, fresh_scope};
 /// Process-local identity of one model load, independent of its IR digest.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ModelId(usize);
+impl ModelId {
+    pub(in crate::whole_model) fn allocate() -> Result<Self, String> {
+        Ok(Self(fresh_scope()?))
+    }
+}
 
 /// An owned copy of the original Isla tables, shared by all relations
 /// derived from this load. Referenced types are resolved by name, without
@@ -19,6 +24,7 @@ pub struct ModelId(usize);
 pub struct Declarations {
     model: ModelId,
     roots: HashMap<Name, Ty<Name>>,
+    access: Option<crate::whole_model::architecture::AccessTable>,
     types: IRTypeInfo,
     names: HashMap<Name, (String, String)>,
 }
@@ -33,7 +39,22 @@ impl fmt::Debug for Declarations {
 }
 
 impl Declarations {
-    pub(super) fn load(state: &State<'_>) -> Result<Arc<Self>, String> {
+    pub(in crate::whole_model) fn load(
+        model: ModelId,
+        state: &State<'_>,
+        declared: &HashMap<Name, Ty<Name>>,
+        access: crate::whole_model::architecture::AccessTable,
+    ) -> Result<Arc<Self>, String> {
+        if access.model != model {
+            return Err("access table belongs to another loaded model".into());
+        }
+        if state.registers.len() != declared.len()
+            || declared
+                .iter()
+                .any(|(name, ty)| state.registers.get(name).is_none_or(|v| !same_type(ty, v)))
+        {
+            return Err("Sail declarations differ from loaded register identities or types".into());
+        }
         let types = &state.type_info;
         let mut names = HashMap::new();
         for &name in state
@@ -52,13 +73,24 @@ impl Declarations {
             names.insert(name, (raw.to_owned(), label));
         }
         Ok(Arc::new(Self {
-            model: ModelId(fresh_scope()?),
+            model,
             roots: state.registers.clone(),
+            access: Some(access),
             types: types.clone(),
             names,
         }))
     }
 
+    /// Only the table validated for this namespace can resolve a slot.
+    pub fn access(&self, model: ModelId) -> Option<&crate::whole_model::architecture::AccessTable> {
+        self.access.as_ref().filter(|_| model == self.model)
+    }
+    pub(in crate::whole_model) fn checked(
+        &self,
+    ) -> Result<&crate::whole_model::architecture::AccessTable, String> {
+        self.access(self.model)
+            .ok_or("no checked model access rules".into())
+    }
     pub fn model(&self) -> ModelId {
         self.model
     }
@@ -94,8 +126,69 @@ impl Declarations {
         Arc::new(Self {
             model: ModelId(fresh_scope().unwrap()),
             roots: HashMap::new(),
+            access: None,
             types: IRTypeInfo::new::<isla_lib::bitvector::b129::B129>(&[]),
             names: HashMap::new(),
         })
+    }
+}
+
+fn same_type(a: &Ty<Name>, b: &Ty<Name>) -> bool {
+    use Ty::*;
+    match (a, b) {
+        (I64, I64)
+        | (I128, I128)
+        | (AnyBits, AnyBits)
+        | (Bool, Bool)
+        | (Bit, Bit)
+        | (Unit, Unit)
+        | (String, String)
+        | (Real, Real)
+        | (RoundingMode, RoundingMode) => true,
+        (Bits(a), Bits(b)) => a == b,
+        (Enum(a), Enum(b)) | (Struct(a), Struct(b)) | (Union(a), Union(b)) => a == b,
+        (Vector(a), Vector(b)) | (List(a), List(b)) | (Ref(a), Ref(b)) => same_type(a, b),
+        (FixedVector(n, a), FixedVector(m, b)) => n == m && same_type(a, b),
+        (Float(a), Float(b)) => {
+            a.exponent_width() == b.exponent_width()
+                && a.significand_width() == b.significand_width()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::whole_model::{Isa, with_architecture};
+    #[test]
+    fn labels_are_not_identity_and_malformed_inventories_do_not_load() -> Result<(), String> {
+        for isa in [Isa::Ebpf, Isa::Rv32] {
+            with_architecture(isa, |a| {
+                let d = a.declarations();
+                let shared = &a.loaded.shared_state;
+                let rules = d.checked()?;
+                let id = d.model();
+                let mut owned = Declarations::load(id, shared, d.registers(), rules.clone())?;
+                let value = Arc::get_mut(&mut owned).unwrap();
+                for pair in value.names.values_mut() {
+                    *pair = ("identical".into(), "identical".into());
+                }
+                assert_eq!(value.checked()?.fingerprint(), rules.fingerprint());
+                assert_eq!(value.checked()?.gprs(), rules.gprs());
+                let mut wrong = d.roots.clone();
+                let two = rules.gpr(2).unwrap().root.unwrap();
+                wrong.insert(two, Ty::Bits(3));
+                assert!(Declarations::load(id, shared, &wrong, rules.clone()).is_err());
+                wrong.remove(&two);
+                assert!(Declarations::load(id, shared, &wrong, rules.clone()).is_err());
+                assert!(
+                    Declarations::load(ModelId::allocate()?, shared, d.registers(), rules.clone())
+                        .is_err()
+                );
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 }

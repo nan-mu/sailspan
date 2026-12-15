@@ -188,10 +188,11 @@ impl Markers {
                 Event::WriteReg(id, _, value) => (*id, value),
                 _ => continue,
             };
-            let marker = match shared.symtab.to_str(id) {
+            use crate::whole_model::architecture::Port;
+            let marker = match cut.engine.access.ports.role(id) {
                 // The dispatcher rejects a dirty read after try_step. Its
                 // provisional accesses are already invalid at their markers.
-                "zrv32_dirty_read" => {
+                Some(Port::DirtyRead) => {
                     let Value::Bool(dirty) = value else {
                         return Err("symbolic RV32 read validity".into());
                     };
@@ -199,12 +200,12 @@ impl Markers {
                     continue;
                 }
                 _ if dirty_read => continue,
-                "zxdp_helper_site" => {
+                Some(Port::Request) => {
                     helper = true;
                     Marker::Request(value)
                 }
-                "zxdp_helper_key" => Marker::Key(value),
-                "zxdp_event" | "zxdp_event2" => {
+                Some(Port::Key) => Marker::Key(value),
+                Some(Port::Event) => {
                     match event_code(shared, value)? {
                         // The late helper acknowledgement is already represented
                         // by the earlier request, even on a rejected lookup.
@@ -227,7 +228,7 @@ impl Markers {
                     };
                     Marker::Event(event, ordinal)
                 }
-                "zrv32_request_kind_reg" => {
+                Some(Port::Kind) => {
                     let Value::Enum(kind) = value else {
                         return Err("symbolic RV32 request kind".into());
                     };
@@ -239,7 +240,7 @@ impl Markers {
                 // rv32_begin_request clears data. The next assignment is
                 // xdp_access's whole load, before the destination write.
                 // The fragment mask itself can be symbolic.
-                "zrv32_request_data" if load => {
+                Some(Port::Data) if load => {
                     if !cleared {
                         cleared = true;
                         continue;

@@ -166,6 +166,49 @@ pub fn with_sources<T>(
     .map_err(panic_detail)?
 }
 
+impl crate::whole_model::Architecture<'_> {
+    /// Reuse the checked architecture across independent program images.
+    /// Only model definitions and their access rules survive between calls.
+    pub fn with_sources<T>(
+        &self,
+        machine: &[u8],
+        layout: Option<&str>,
+        binding: &Binding,
+        limits: &Limits,
+        pins: Option<&BTreeMap<String, u64>>,
+        run: impl FnOnce(XdpSources<'_, '_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if limits.packet_capacity > MAX_PACKET_LENGTH {
+            return Err("packet capacity exceeds the Sail model".into());
+        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let image = checked_image(machine, binding, limits, layout)?;
+            self.with_image(
+                &image,
+                binding,
+                limits,
+                pins,
+                |shared, original, isa, pc, state, bodies| {
+                    from_entry(
+                        &image,
+                        binding,
+                        limits,
+                        pins,
+                        shared,
+                        original,
+                        isa,
+                        pc,
+                        state,
+                        bodies,
+                        |execution| run(execution.compile()?),
+                    )
+                },
+            )
+        }))
+        .map_err(panic_detail)?
+    }
+}
+
 /// Analyze either model with precisely the same graph, frontier, relation
 /// composition and observation index. No ISA-specific result is produced.
 pub fn infer(
@@ -267,7 +310,15 @@ pub(super) fn from_entry<'a, T>(
     bodies: &'a super::super::blocks::Bodies,
     run: impl FnOnce(Execution<'a, '_>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let abi = super::super::abi::Abi::link(image, binding, limits, shared, original, &mut state)?;
+    let abi = super::super::abi::Abi::link(
+        image,
+        binding,
+        limits,
+        shared,
+        original,
+        &mut state,
+        bodies.declarations.checked()?,
+    )?;
     let logical_inputs = inputs(limits);
     let original = logical_inputs
         .iter()
@@ -279,9 +330,9 @@ pub(super) fn from_entry<'a, T>(
             (input.name.clone(), value)
         })
         .collect();
-    let entities = Entities::new(shared, abi.interface())?;
+    let entities = Entities::new(shared, abi.interface(), bodies.declarations.checked()?)?;
     let evaluator = Evaluator {
-        declarations: Declarations::load(shared)?,
+        declarations: Arc::clone(&bodies.declarations),
         bodies,
         abi,
         shared,

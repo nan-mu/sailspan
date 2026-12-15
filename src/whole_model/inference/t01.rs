@@ -46,17 +46,23 @@ fn compiled() -> (LocalProgram, Markers) {
                 &image,
                 &ebpf::INTERFACE,
                 shared,
-                Declarations::load(shared)?,
+                Arc::clone(&bodies.declarations),
                 &state.frame,
                 state.checkpoint(),
             )?
             .into_graph();
-            let entities = Entities::new(shared, graph.interface)?;
+            let entities = Entities::new(shared, graph.interface, bodies.declarations.checked()?)?;
             let evaluator = Evaluator {
                 declarations: graph.decode.declarations.clone(),
                 bodies,
                 abi: super::super::abi::Abi::link(
-                    &image, &binding, &limits, shared, inputs, &mut state,
+                    &image,
+                    &binding,
+                    &limits,
+                    shared,
+                    inputs,
+                    &mut state,
+                    bodies.declarations.checked()?,
                 )?,
                 shared,
                 image: &image,

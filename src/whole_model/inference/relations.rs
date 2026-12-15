@@ -596,15 +596,27 @@ impl Entities {
     pub(super) fn new(
         shared: &State<'_>,
         interface: &'static SailInterface,
+        access: &crate::whole_model::AccessTable,
     ) -> Result<Self, String> {
-        Ok(Self {
-            registers: interface
-                .entities
-                .iter()
-                .copied()
-                .map(|key| Ok((key, name(shared, key)?)))
-                .collect::<Result<_, String>>()?,
-        })
+        let mut registers = interface
+            .entities
+            .iter()
+            .copied()
+            .map(|key| Ok((key, name(shared, key)?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        // The keys are public display labels only. The numbered Sail
+        // accessors determined all the corresponding declaration IDs.
+        static LABELS: std::sync::LazyLock<[String; 32]> =
+            std::sync::LazyLock::new(|| std::array::from_fn(|n| format!("x{n}")));
+        for g in access.gprs() {
+            if g.transfer == Some(crate::whole_model::Transport::InitialAndMirrored) {
+                registers.push((
+                    LABELS[g.index].as_str(),
+                    g.root.ok_or("no physical register")?,
+                ));
+            }
+        }
+        Ok(Self { registers })
     }
 
     fn read<'f>(&self, frame: &'f Frame<'_>) -> impl Iterator<Item = (&'static str, &'f Value)> {

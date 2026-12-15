@@ -98,37 +98,39 @@ impl Actions {
         prefix_definitions: usize,
         shared: &State<'_>,
         frame: &Frame<'_>,
+        ports: &crate::whole_model::architecture::Ports,
     ) -> Result<(), String> {
+        use crate::whole_model::architecture::Port;
         let mut helper_key = false;
         let mut key = None;
         let mut hit = None;
         let (kind, marker, payload) = match event {
             Event::WriteReg(register, path, value) if path.is_empty() => {
-                let (kind, payload) = match shared.symtab.to_str(*register) {
-                    "zxdp_object_offset" => {
+                let (kind, payload) = match ports.role(*register) {
+                    Some(Port::Offset) => {
                         self.offset = Some(value.clone());
                         return Ok(());
                     }
-                    "zxdp_call_id" => {
+                    Some(Port::Call) => {
                         self.call = true;
                         ("helper_call", value.clone())
                     }
-                    "zxdp_last_map_hit" => {
+                    Some(Port::Hit) => {
                         let Value::Bool(result) = value else {
                             return Err("lookup branch did not establish membership".into());
                         };
                         self.lookup_hit = Some(*result);
                         return Ok(());
                     }
-                    "zxdp_last_map_ptr" => {
+                    Some(Port::Pointer) => {
                         hit = Some(self.lookup_hit.ok_or("lookup result precedes membership")?);
                         ("map_lookup", value.clone())
                     }
-                    "zxdp_action" => {
+                    Some(Port::Action) => {
                         self.finish = Some(value.clone());
                         return Ok(());
                     }
-                    "zxdp_status" if as_u64(value) == Some(1) => {
+                    Some(Port::Status) if as_u64(value) == Some(1) => {
                         ("finish", self.finish.take().ok_or("missing EXIT action")?)
                     }
                     _ => return Ok(()),

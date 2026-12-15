@@ -36,82 +36,57 @@ pub(in crate::whole_model) fn entry<'ir>(
     let mut reduced = Solver::new(&compact_ctx);
     let mut events = solver.trace().to_vec();
     events.retain(|e| matches!(e, Event::Smt(..)));
-    append(shared, &mut reduced, events, Some(frame), inputs, next);
+    append(&mut reduced, events, Some(frame), inputs, next);
     Ok(smt::checkpoint(&mut reduced))
 }
 
-/// Newest first. At a marker only the preceding writes and assertions
-/// are available. At retirement also retain the successor frame's roots.
-pub(in crate::whole_model) fn append(
-    shared: &State,
+/// Compact the initial solver before the first machine step.
+fn append(
     solver: &mut Solver<B129>,
     events: Vec<&Event<B129>>,
     frame: Option<&Frame>,
     inputs: &Inputs,
     next: Sym,
 ) {
-    append_with_roots(
-        shared,
-        solver,
-        events,
-        frame,
-        inputs,
-        next,
-        std::iter::empty(),
-    );
-}
-
-/// A marker can precede retirement. Keep every definition used by the
-/// state *at that marker*, including store results overwritten later.
-pub(super) fn append_with_roots<'v>(
-    shared: &State,
-    solver: &mut Solver<B129>,
-    events: Vec<&Event<B129>>,
-    frame: Option<&Frame>,
-    inputs: &Inputs,
-    next: Sym,
-    roots: impl Iterator<Item = &'v Value>,
-) {
-    for event in rooted(shared, events, frame, inputs, roots, false) {
+    for event in rooted(events, frame, inputs, |_| true) {
         solver.add_event(event.clone());
     }
-    // Replaying enum declarations consumes a subset of the original IDs.
-    // Preserve the allocator frontier, including gaps left by compaction.
     while solver.fresh() != next {}
 }
 
-/// In chronological order. Local compilation and live instruction
-/// recording use the same root set and the same guard retention rule.
+/// Trace only the model's own register and ABI identities. All definitions
+/// used at an intermediate write remain live even when later overwritten.
 pub(in crate::whole_model) fn live_events<'a>(
-    shared: &State,
+    access: &crate::whole_model::AccessTable,
     events: Vec<&'a Event<B129>>,
     frame: Option<&Frame>,
     inputs: &Inputs,
 ) -> Vec<&'a Event<B129>> {
-    rooted(shared, events, frame, inputs, std::iter::empty(), true)
+    let mut active = false;
+    rooted(events, frame, inputs, |e| match e {
+        Event::WriteReg(id, _, Value::Bool(v)) if *id == access.observe => {
+            active = *v;
+            false
+        }
+        Event::WriteReg(id, ..) if access.ports.retained.contains(id) => true,
+        Event::ReadReg(id, ..) | Event::WriteReg(id, ..) => active && access.gpr_at(*id).is_some(),
+        _ => false,
+    })
 }
 
-fn rooted<'a, 'v>(
-    shared: &State,
+fn rooted<'a>(
     mut events: Vec<&'a Event<B129>>,
     frame: Option<&Frame>,
     inputs: &Inputs,
-    roots: impl Iterator<Item = &'v Value>,
-    compiling: bool,
+    mut keep: impl FnMut(&'a Event<B129>) -> bool,
 ) -> Vec<&'a Event<B129>> {
     let mut live = Default::default();
     if let Some(frame) = frame {
         frame.collect_symbolic_variables(&mut live);
     }
     live.extend(inputs.values().copied());
-    for value in roots {
-        value.collect_symbolic_variables(&mut live);
-    }
     let mut tags = HashSet::new();
     let mut domains = HashSet::new();
-    let mut active = false;
-    let mut data = false;
-    let mut dirty_read = false;
     events.reverse();
     events.retain(|&event| {
         match event {
@@ -133,81 +108,8 @@ fn rooted<'a, 'v>(
             Event::Fork(_, sym, ..) => {
                 live.insert(*sym);
             }
-            Event::WriteReg(id, _, v)
-                if compiling
-                    && matches!(
-                        shared.symtab.to_str(*id),
-                        "zrv32_dirty_read"
-                            | "zrv32_data_seen"
-                            | "zrv32_request_kind_reg"
-                            | "zrv32_request_data"
-                            | "zrv32_request_address"
-                            | "zrv32_request_width"
-                            | "zrv32_request_mask"
-                            | "zxdp_event"
-                            | "zxdp_event2"
-                            | "zxdp_helper_site"
-                            | "zxdp_helper_key"
-                            | "zxdp_object"
-                            | "zxdp_object_offset"
-                            | "zxdp_packet"
-                            | "zxdp_ctx_extra"
-                            | "zxdp_stack"
-                            | "zxdp_stack_initialized"
-                            | "zxdp_map_values"
-                            | "zxdp_last_map_key"
-                            | "zxdp_last_map_ptr"
-                            | "zxdp_last_map_hit"
-                            | "zxdp_regs"
-                            | "zrv32_dirty_gprs"
-                            | "zrv32_dirty_stack_top"
-                            | "zrv32_frame_top"
-                            | "zrv32_frame_return"
-                            | "zrv32_frame_known"
-                    ) =>
-            {
+            Event::ReadReg(_, _, v) | Event::WriteReg(_, _, v) if keep(event) => {
                 v.collect_symbolic_variables(&mut live);
-            }
-            Event::WriteReg(id, _, Value::Bool(enabled))
-                if shared.symtab.to_str(*id) == "zrv32_observe_gprs" =>
-            {
-                active = *enabled;
-                return false;
-            }
-            Event::WriteReg(id, _, Value::Bool(dirty))
-                if shared.symtab.to_str(*id) == "zrv32_dirty_read" =>
-            {
-                dirty_read = *dirty;
-                return false;
-            }
-            Event::WriteReg(id, _, Value::Bool(seen))
-                if shared.symtab.to_str(*id) == "zrv32_data_seen" =>
-            {
-                data = *seen;
-                return false;
-            }
-            Event::ReadReg(id, _, value) | Event::WriteReg(id, _, value) => {
-                let name = shared.symtab.to_str(*id);
-                let gpr = active
-                    && name
-                        .strip_prefix("zx")
-                        .is_some_and(|n| n.parse::<u8>().is_ok());
-                let marker = !dirty_read
-                    && matches!(event, Event::WriteReg(..))
-                    && match name {
-                        "zxdp_event" | "zxdp_event2" => {
-                            !matches!(event_code(shared, value), Ok(0 | 5 | 6))
-                        }
-                        "zxdp_helper_site" | "zxdp_helper_key" => true,
-                        "zxdp_pc" => as_u64(value).is_none(),
-                        "zxdp_object_offset" => true,
-                        "zrv32_request_address" | "zrv32_request_data" => data,
-                        _ => false,
-                    };
-                if !gpr && !marker {
-                    return false;
-                }
-                value.collect_symbolic_variables(&mut live);
             }
             _ => return false,
         }
@@ -235,7 +137,7 @@ mod tests {
     use super::*;
     use isla_lib::smt::smtlib::Exp;
     use isla_lib::{
-        ir::{self, IRTypeInfo, Symtab},
+        ir::{self, Symtab},
         smt::{Sym, smtlib::bits64},
     };
 
@@ -254,17 +156,6 @@ mod tests {
         let mut symbols = Symtab::new();
         let gpr = symbols.intern("zx10");
         let observe = symbols.intern("zrv32_observe_gprs");
-        let shared = State::new(
-            symbols,
-            &[],
-            IRTypeInfo::new::<B129>(&[]),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            vec![],
-            vec![],
-            vec![],
-        );
         let frame = Frame::new(gpr, &[], &ir::Ty::Unit, None, &[]);
         let ctx = smt::Context::new(smt::Config::new());
         let mut solver = Solver::new(&ctx);
@@ -281,7 +172,6 @@ mod tests {
         let next = solver.fresh();
         let mut reduced = Solver::new(&ctx);
         append(
-            &shared,
             &mut reduced,
             solver.trace().to_vec(),
             Some(&frame),

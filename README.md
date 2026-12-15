@@ -118,6 +118,39 @@ Each consumer must still pass the relation checks at every step. A repeated
 definition can use a new local scope when the ordered expression and its
 free bindings agree. A new independent declaration cannot.
 
+## Prepare an architecture
+
+Use `whole_model::with_architecture(isa, |model| ...)` to initialize one
+Sail model before supplying a program. The callback can inspect
+`model.declarations()` immediately and invoke `model.with_sources(...)`
+for multiple images of that ISA. Each image has independent inputs,
+instruction bodies, frame and solver. The usual single-image APIs perform
+the same preparation automatically.
+
+The loader compares the entire register inventory and nested type references
+with the declarations of the same Jib load. A position belongs to that load's
+`ModelId`. For a declaration table `d`, `d.access(d.model())` returns
+the checked GPR rules, model digest, upstream revision, tool versions and
+a reproducible mapping fingerprint. Reloads have different identities even
+when their fingerprints agree.
+
+The adapter specifies the numbered access operations and legal number
+ranges. `rX` selects the declaration using distinct symbolic values.
+The checker also calls `wX` and compares the physical destination and
+all other register entries under both modes of the model's observation
+flag. eBPF R10 accepts transport but rejects instruction writes. The
+execution bank and its slots synchronize at load and successful save.
+RV32 x0 always reads zero. Initialization imports the other slots and
+observed writes mirror the new values and update validity and link state.
+The XDP ABI separately names the environment ports. A register number
+or a raw address alone grants no object provenance.
+
+Reproduce the cross-checks with `cargo test --locked --test architecture
+--test declarations` and `cargo test --locked --lib architecture::`.
+These checks depend on the pinned IR, Isla interpreter and SMT solver.
+They cover the stated accessors and test two copy instructions per model.
+They do not establish correctness of every opcode or every execution mode.
+
 ## Inspect control flow
 
 Use `inference::source_graph(machine, layout, binding, limits)` for a
@@ -129,14 +162,15 @@ and migrations. A decoded candidate alone establishes no reachable event.
 Use `inference::with_sources` to inspect the decoded program before
 exploration. Inside its callback, `sources.nodes()` exposes straight-line
 segments, independent migrations and observation candidates.
-`sources.build_graph()` attaches structural predecessors and reverse
-tasks. Call `plan.infer()` to explore feasible arrivals, then
+`sources.build_graph()` prepares all static relations before attaching
+structural predecessors and reverse tasks. Call `plan.infer()` to explore feasible arrivals, then
 `forward.finish()` to index all observation trees from that forest.
 The final query needs no machine or Sail executor.
 
-For static inspection only, `sources.compile_all()` requests every eligible
-local relation, including unreachable positions. Then `sources.into_parts()`
-returns owned nodes and a local program. Use `nodes.into_graph()` to build the
+Call `sources.compile_all()` to inspect every local relation, including
+unreachable positions, before graph construction. The call is idempotent.
+`sources.into_parts()` also prepares every relation and returns owned nodes
+and a local program. Use `nodes.into_graph()` to build the
 graph without executing the program. `graph.source_at(pc)` returns the owning
 segment and instruction index. Conditional arms remain distinct even
 when their target addresses agree. eBPF uses logical instruction starts,
@@ -191,9 +225,9 @@ native return form. Neither a return opcode nor a concrete sentinel
 observed during execution supplies a proof. The grant stays in memory
 and the accepted premises appear in `graph.decode.outer_exits`.
 
-A step in `program.sources[&entry].factors` or `program.migrations[&pc]`
-can have a compiled relation, require a live Sail cut, or carry a compilation
-failure. An unrequested position has no reachability implication. Formal
+A single Isla task compiles each straight-line segment. Independent
+transfers use their own tasks. `program.require_prepared()` reports missing
+relations with their instruction offsets before forward inference. Formal
 operands come from the original model profile. Earlier path conditions
 cannot narrow a compiled template.
 
@@ -211,9 +245,8 @@ that no selected case reads can therefore remain in the global frame without
 becoming an operand of this local relation. Open prefixes keep a conservative
 interface. Registers and environment components outside
 the update pass through unchanged. A specialized template applies only
-when its machine preconditions hold. Steps requiring live data or a
-different profile run against the arriving frame and checkpoint.
-`Instance.steps` counts retired operations including live steps.
+when its machine preconditions hold. Incompatible bindings leave
+an unresolved prefix. `Instance.steps` counts retired operations.
 `Instance.factors` identifies applied template directions.
 
 Each program indexes observations by its own instruction coordinates and

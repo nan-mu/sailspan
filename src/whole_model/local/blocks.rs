@@ -7,7 +7,7 @@ use inference::SailInstruction;
 use isla_lib::{
     bitvector::{BV, b64::B64},
     error::ExecError,
-    ir::{Exp, Instr, Loc, RETURN, Symtab, Ty},
+    ir::{Exp, Instr, Loc, RETURN, Ty},
 };
 use std::sync::OnceLock;
 
@@ -17,21 +17,28 @@ type Body = Vec<Instr<Name, B129>>;
 /// Bodies have to outlive all frames in an Isla invocation. They borrow no
 /// arrival state, and are allocated only for an actual source or migration.
 pub(in crate::whole_model) struct Bodies {
+    pub(super) declarations: Arc<inference::Declarations>,
     code: BTreeMap<u64, OnceLock<Body>>,
     pub(super) cut: Name,
     pub(super) selector: Name,
 }
 
 impl Bodies {
-    pub(in crate::whole_model) fn new(image: &Image, symbols: &mut Symtab<'_>) -> Self {
+    pub(in crate::whole_model) fn new(
+        image: &Image,
+        cut: Name,
+        selector: Name,
+        declarations: Arc<inference::Declarations>,
+    ) -> Self {
         Self {
             code: image
                 .instructions
                 .keys()
                 .map(|&pc| (pc, OnceLock::new()))
                 .collect(),
-            cut: symbols.intern("zsailspan_step_cut"),
-            selector: symbols.intern("zsailspan_object_selector"),
+            cut,
+            selector,
+            declarations,
         }
     }
 }

@@ -32,13 +32,11 @@ impl<'ir> Formals<'ir> {
         // including trap vectors on a rejected memory operation. A formal
         // array, physical operand or entry assertion has no place here.
         let mut need = Default::default();
+        let pmp = name(shared, "pmpaddr_n")?;
         for (&id, register) in frame.regs().iter() {
-            let label = shared.symtab.to_str(id);
-            if label == "zpmpaddr_n"
-                || label.starts_with("zxdp_")
-                || label
-                    .strip_prefix("zx")
-                    .is_some_and(|n| n.parse::<u8>().is_ok())
+            if id == pmp
+                || engine.access.gpr_at(id).is_some()
+                || (engine.access.ports.retained.contains(&id) && id != name(shared, "pmpcfg_n")?)
             {
                 continue;
             }
@@ -82,7 +80,6 @@ impl<'ir> Formals<'ir> {
             );
             Value::Symbolic(sym)
         };
-        let pmp = name(shared, "pmpaddr_n")?;
         let Some(Value::Vector(elements)) = reg(&frame, pmp) else {
             return Err("invalid upstream PMP state".into());
         };
@@ -102,9 +99,12 @@ impl<'ir> Formals<'ir> {
         frame
             .regs_mut()
             .assign(pmp, Value::Vector(parameters), shared);
-        for i in 1..32 {
-            let id = name(shared, &format!("x{i}"))?;
-            frame.regs_mut().assign(id, parameter(id, None, 32), shared);
+        for g in engine.access.gprs() {
+            if let Some(id) = g.root {
+                frame
+                    .regs_mut()
+                    .assign(id, parameter(id, None, g.width), shared);
+            }
         }
         for (field, width) in [
             ("xdp_len", 64),
@@ -196,6 +196,7 @@ impl<'ir> Formals<'ir> {
         {
             return Err("non-register local state".into());
         }
+        let vector = name(shared, "sailspan_vector_item")?;
         let mut before = BTreeSet::new();
         let mut writes = BTreeSet::new();
         for event in trace.iter().rev() {
@@ -216,8 +217,7 @@ impl<'ir> Formals<'ir> {
                 | Event::Instr(..)
                 | Event::Fork(..)
                 | Event::Function { .. } => (),
-                Event::Abstract { name, .. }
-                    if shared.symtab.to_str(*name) == "zsailspan_vector_item" => {}
+                Event::Abstract { name, .. } if *name == vector => {}
                 _ => return Err("unsupported local event".into()),
             }
         }

@@ -47,7 +47,8 @@ impl NativeRelation {
         let mut columns: Vec<BTreeMap<u64, Projection>> =
             (0..steps.len()).map(|_| BTreeMap::new()).collect();
         let mut shared_cuts = HashMap::new();
-        let roles = Arc::new(eval.abi.roles(eval.shared)?);
+        let access = eval.declarations.checked()?;
+        let roles = Arc::new(eval.abi.roles(access));
         for (result, checkpoint) in &results {
             let mut frame = unfreeze_frame(&freeze_frame(&formals.frame));
             frame
@@ -105,7 +106,7 @@ impl NativeRelation {
                     .map(|(tag, c)| {
                         Ok((
                             tag,
-                            c.finish(eval.shared, tag, selectors.get(&inst.pc).copied())?,
+                            c.finish(eval.shared, access, tag, selectors.get(&inst.pc).copied())?,
                         ))
                     })
                     .collect::<Result<_, String>>()?;
@@ -132,8 +133,9 @@ impl Projection {
             ..
         } = slice;
         let shared = eval.shared;
-        let layout = eval.abi.bank(shared)?;
-        let gprs = name(shared, "xdp_regs")?;
+        let access = eval.declarations.checked()?;
+        let layout = eval.abi.bank(access);
+        let gprs = access.bank;
         let business_key = if tag == 5 {
             let key = name(shared, ebpf::LOOKUP_KEY)?;
             Some(Value::Symbolic(
@@ -165,9 +167,9 @@ impl Projection {
         let mut uses = BTreeSet::new();
         let mut transfer = false;
         let mut updated = BTreeSet::new();
-        let load = shared.symtab.get("zload_ebpf_state");
-        let save = shared.symtab.get("zsave_ebpf_state");
-        let vector = name(shared, "sailspan_vector_item")?;
+        let load = access.ports.load;
+        let save = access.ports.save;
+        let vector = access.ports.vector;
         let mut loaded = false;
         let mut events = Vec::new();
         let mut used_inputs = Default::default();
@@ -236,9 +238,7 @@ impl Projection {
                         if loaded && let Some(&index) = layout.gprs.get(register) {
                             written_gprs.insert(index);
                         }
-                        if !shared.symtab.to_str(*register).starts_with("zxdp_")
-                            || *register == gprs
-                        {
+                        if !access.ports.retained.contains(register) || *register == gprs {
                             continue;
                         }
                         if path.is_empty() {
@@ -267,7 +267,14 @@ impl Projection {
             });
             events.push(id);
             if layout.is_some() {
-                actions.record(id, &trace_events[id], definitions.len(), shared, frame)?;
+                actions.record(
+                    id,
+                    &trace_events[id],
+                    definitions.len(),
+                    shared,
+                    frame,
+                    &access.ports,
+                )?;
             }
         }
         if let Some(memory) = &actions.memory
@@ -376,10 +383,9 @@ impl Projection {
             // other location does not establish a physical use of its slot.
             let physical = uses.contains(&(slot.register, slot.index));
             if tag == 5
-                && matches!(
-                    shared.symtab.to_str(slot.register),
-                    "zxdp_ebpf_map_pointer" | "zsailspan_lookup_key"
-                )
+                && (access.ports.lookup == Some(slot.register)
+                    || access.ports.role(slot.register)
+                        == Some(crate::whole_model::architecture::Port::ObjectPointer))
             {
                 if entry {
                     operands.insert(slot, Value::Symbolic(sym));
@@ -440,6 +446,7 @@ impl Projection {
     fn finish(
         self,
         shared: &State<'_>,
+        access: &crate::whole_model::AccessTable,
         tag: u64,
         selector: Option<ebpf::AccessRule>,
     ) -> Result<NativeCase, String> {
@@ -448,7 +455,7 @@ impl Projection {
             exits,
             ..
         } = self;
-        let gprs = name(shared, "xdp_regs")?;
+        let gprs = access.bank;
         let inputs: BTreeSet<_> = exits
             .iter()
             .flat_map(|exit| exit.operands.keys().copied())
@@ -498,21 +505,11 @@ impl Projection {
                 }
             }
         }
-        let abi_cuts = [
-            "rv32_request_data",
-            "xdp_helper_site",
-            "xdp_helper_key",
-            "xdp_event",
-            "xdp_event2",
-        ]
-        .iter()
-        .filter_map(|n| name(shared, n).ok())
-        .collect::<BTreeSet<_>>();
         let register_cuts = trace_events
             .iter()
             .enumerate()
             .filter_map(|(i, raw)| match raw {
-                Event::WriteReg(r, _, _) if abi_cuts.contains(r) => Some(i),
+                Event::WriteReg(r, _, _) if access.ports.cut(*r) => Some(i),
                 _ => None,
             })
             .collect();

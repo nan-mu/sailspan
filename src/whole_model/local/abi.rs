@@ -29,6 +29,7 @@ impl<'ir, 'run> Abi<'ir, 'run> {
         shared: &'run State<'ir>,
         inputs: &'run Inputs,
         state: &mut MachineState<'ir>,
+        access: &'run crate::whole_model::AccessTable,
     ) -> Result<Self, String> {
         Ok(match binding.isa {
             Isa::Ebpf => {
@@ -47,6 +48,7 @@ impl<'ir, 'run> Abi<'ir, 'run> {
                     shared,
                     image,
                     inputs,
+                    access,
                 };
                 let formals = Formals::for_registers(&engine, &state.frame, state.checkpoint())?;
                 Self::Registers(Box::new(Machine {
@@ -65,57 +67,46 @@ impl<'ir, 'run> Abi<'ir, 'run> {
         }
     }
 
-    pub(super) fn roles(&self, shared: &State) -> Result<native::Roles, String> {
-        let mut gprs = BTreeMap::new();
-        match self {
-            Self::Typed(_) => {
-                let register = name(shared, "xdp_regs")?;
-                for index in 0..=10 {
-                    gprs.insert(
-                        name(shared, &format!("r{index}"))?,
-                        native::Slot {
-                            register,
-                            index: Some(index),
-                            width: 64,
-                            array: false,
-                        },
-                    );
-                }
-            }
-            Self::Registers(_) => {
-                for index in 1..=31 {
-                    let register = name(shared, &format!("x{index}"))?;
-                    gprs.insert(
+    pub(super) fn roles(&self, access: &crate::whole_model::AccessTable) -> native::Roles {
+        let gprs = access
+            .gprs()
+            .iter()
+            .filter_map(|g| {
+                let root = g.root?;
+                let (register, index) = if self.has_bindings() {
+                    (access.bank, Some(g.index))
+                } else {
+                    (root, None)
+                };
+                Some((
+                    root,
+                    native::Slot {
                         register,
-                        native::Slot {
-                            register,
-                            index: None,
-                            width: 32,
-                            array: false,
-                        },
-                    );
-                }
-            }
-        }
-        Ok(native::Roles {
+                        index,
+                        width: g.width,
+                        array: false,
+                    },
+                ))
+            })
+            .collect();
+        native::Roles {
             gprs,
-            vector: name(shared, "sailspan_vector_item")?,
-            load: shared.symtab.get("zload_ebpf_state"),
-            save: shared.symtab.get("zsave_ebpf_state"),
-        })
+            vector: access.ports.vector,
+            load: access.ports.load,
+            save: access.ports.save,
+        }
     }
 
-    pub fn bank(&self, shared: &State) -> Result<Option<RegisterBank>, String> {
-        if !self.has_bindings() {
-            return Ok(None);
-        }
-        Ok(Some(RegisterBank {
-            observe: name(shared, "ebpf_observe_gprs")?,
-            dirty: name(shared, "ebpf_dirty_gprs")?,
-            gprs: (0..11)
-                .map(|index| Ok((name(shared, &format!("r{index}"))?, index)))
-                .collect::<Result<_, String>>()?,
-        }))
+    pub fn bank(&self, access: &crate::whole_model::AccessTable) -> Option<RegisterBank> {
+        self.has_bindings().then(|| RegisterBank {
+            observe: access.observe,
+            dirty: access.dirty,
+            gprs: access
+                .gprs()
+                .iter()
+                .filter_map(|g| Some((g.root?, g.index)))
+                .collect(),
+        })
     }
 
     pub fn has_bindings(&self) -> bool {
@@ -170,7 +161,8 @@ impl<'ir, 'run> Abi<'ir, 'run> {
             Self::Registers(m) => {
                 let after = out.ok_or("incomplete native return")?;
                 let profile = m.formals.register_profile(shared, frame, after, &events)?;
-                let events = rv32::checkpoint::live_events(shared, events, out, &Inputs::new());
+                let events =
+                    rv32::checkpoint::live_events(m.engine.access, events, out, &Inputs::new());
                 Ok((profile, events))
             }
         }

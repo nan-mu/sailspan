@@ -6,7 +6,12 @@ mod assembly;
 use std::collections::BTreeSet;
 
 use assembly::{assemble, xdp};
-use isla_lib::ir::{Name, Ty};
+use isla_lib::{
+    bitvector::b129::B129,
+    ir::{Def, Name, Symtab, Ty},
+    ir_lexer::new_ir_lexer,
+    ir_parser::IrParser,
+};
 use sailspan::whole_model::{
     Binding, Limits, Rv32Format,
     ebpf::xdp_binding,
@@ -15,26 +20,29 @@ use sailspan::whole_model::{
 
 fn check_inventory(d: &Declarations, ir: &str) {
     let model = d.model();
-    let raw_names = ir
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("register "))
-        .map(|line| line.split_whitespace().next().unwrap())
+    // Parse a separate copy to audit the exported inventory. Encoded
+    // labels below are presentation metadata, never the access mapping.
+    let mut names = Symtab::new();
+    let parsed: Vec<Def<Name, B129>> = IrParser::new().parse(&mut names, new_ir_lexer(ir)).unwrap();
+    let declarations = parsed
+        .iter()
+        .filter_map(|d| match d {
+            Def::Register(id, ty, _) => Some((names.to_str(*id), ty)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let expected = declarations
+        .iter()
+        .map(|(label, _)| *label)
         .collect::<BTreeSet<_>>();
-    let names = d
+    let display = d
         .registers()
         .keys()
-        .map(|&n| d.names(model, n).unwrap().0)
+        .map(|id| d.names(model, *id).unwrap().0)
         .collect::<BTreeSet<_>>();
-    assert_eq!(d.registers().len(), raw_names.len());
-    assert_eq!(names, raw_names);
-    eprintln!(
-        "{} roots, {} XDP roots",
-        names.len(),
-        names
-            .iter()
-            .filter(|name| name.starts_with("zxdp_"))
-            .count()
-    );
+    assert_eq!(expected, display);
+    assert_eq!(d.registers().len(), declarations.len());
+    eprintln!("{} model storage declarations", declarations.len());
     let types = d.type_info();
     for &name in types
         .structs
@@ -76,7 +84,11 @@ fn declarations_include_unaccessed_roots_and_preserve_nested_native_types() {
     let graph = inference::source_graph(&bytes, None, &binding, &limits).unwrap();
     let d = &graph.decode.declarations;
     check_inventory(d, include_str!("../model/ebpf-typed-xdp.ir"));
-    assert!(matches!(root(d, "r6"), Ty::Bits(64)));
+    let six = d.access(d.model()).unwrap().gpr(6).unwrap();
+    assert!(matches!(
+        d.register(d.model(), six.root.unwrap()),
+        Some(Ty::Bits(64))
+    ));
     let Ty::Enum(endian) = root(d, "host_endian") else {
         panic!()
     };
@@ -131,7 +143,11 @@ fn declarations_include_unaccessed_roots_and_preserve_nested_native_types() {
     let graph = inference::source_graph(&bytes, None, &rv, &limits).unwrap();
     let rv = &graph.decode.declarations;
     check_inventory(rv, include_str!("../model/rv32-xdp.ir"));
-    assert!(matches!(root(rv, "x1"), Ty::Bits(32)));
+    let ra = rv.access(rv.model()).unwrap().gpr(1).unwrap();
+    assert!(matches!(
+        rv.register(rv.model(), ra.root.unwrap()),
+        Some(Ty::Bits(32))
+    ));
     assert!(matches!(root(rv, "vr0"), Ty::AnyBits));
     assert_ne!(rv.model(), d.model());
     assert!(

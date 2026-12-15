@@ -24,6 +24,8 @@ use crate::{
 };
 
 pub mod access;
+mod architecture;
+pub use architecture::{AccessTable, Architecture, Gpr, GprWrite, Transport, with_architecture};
 #[cfg(test)]
 #[path = "../tests/common/assembly.rs"]
 mod assembly;
@@ -53,7 +55,7 @@ mod storage;
 pub mod tree_verification;
 mod vector;
 pub use maps::{MapBinding, MapContract, MapKind};
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Isa {
     Ebpf,
@@ -340,51 +342,31 @@ fn with_initial<T>(
         &'ir local::blocks::Bodies,
     ) -> Result<T, String>,
 ) -> Result<T, String> {
-    let ebpf = matches!(binding.isa, Isa::Ebpf);
-    let ir = binding.isa.model();
-    let lookup_key = zencode::encode(ebpf::LOOKUP_KEY);
-    let mut symbols = Symtab::new();
-    let mut defs = IrParser::new()
-        .parse(&mut symbols, new_ir_lexer(ir))
-        .map_err(|e| e.to_string())?;
-    let storage = storage::consumers(&symbols);
-    vector::install(
-        &mut defs,
-        true,
-        &storage,
-        symbols.intern("zsailspan_vector_item"),
-    );
-    if ebpf {
-        symbols.intern(&lookup_key);
-    } else {
-        rv32::specialize_fragments(&mut defs, &symbols)?;
-    }
-    pmp::install(&mut defs, &symbols);
-    remainder::install(&mut defs);
-    let types = IRTypeInfo::new(&defs);
-    let pc = symbols
-        .get(&zencode::encode("xdp_pc"))
-        .ok_or("model lacks xdp_pc")?;
-    let mut config = local_config(pc);
-    let step = symbols
-        .get(&zencode::encode("xdp_step"))
-        .ok_or("model lacks xdp_step")?;
-    config.trace_functions.insert(step);
-    for role in ["zload_ebpf_state", "zsave_ebpf_state"] {
-        if let Some(id) = symbols.get(role) {
-            config.trace_functions.insert(id);
-        }
-    }
-    let bodies = local::blocks::Bodies::new(image, &mut symbols);
-    let arch = initialize_architecture(
-        &mut defs,
-        symbols,
-        types,
-        &config,
-        AssertionMode::Pessimistic,
-        true,
-    );
+    with_architecture(binding.isa, |arch| {
+        arch.with_image(image, binding, limits, concrete, run)
+    })
+}
+
+fn initialize_image<'ir, T>(
+    prepared: &Architecture<'ir>,
+    bodies: &'ir local::blocks::Bodies,
+    image: &image::Image,
+    binding: &Binding,
+    limits: &Limits,
+    concrete: Option<&BTreeMap<String, u64>>,
+    run: impl FnOnce(
+        &State<'ir>,
+        &Inputs,
+        u64,
+        Name,
+        local::MachineState<'ir>,
+        &'ir local::blocks::Bodies,
+    ) -> Result<T, String>,
+) -> Result<T, String> {
+    let ebpf = prepared.isa == Isa::Ebpf;
+    let arch = &prepared.loaded;
     let shared = &arch.shared_state;
+    let pc = prepared.pc;
     let initializer = "xdp_initialize";
     let entry = name(shared, "xdp_step")?;
     let (params, ty, body) = shared
@@ -629,7 +611,7 @@ fn with_initial<T>(
         isa,
         pc,
         local::MachineState::new(frame, checkpoint),
-        &bodies,
+        bodies,
     )
 }
 
