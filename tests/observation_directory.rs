@@ -62,7 +62,7 @@ fn directory(
                 let (exit, action) = plan.program().site_prefix(arm).unwrap();
                 assert_eq!(site.pc, arm.choice.pc);
                 assert_eq!((action.ordinal, action.kind), (site.ordinal, site.kind));
-                assert!(action.prefix_definitions <= exit.definitions.len());
+                assert!(action.prefix_definitions <= exit.definitions().len());
             }
         }
         let stride = if binding.isa == Isa::Ebpf { 8 } else { 4 };

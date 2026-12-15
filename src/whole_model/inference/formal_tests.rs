@@ -201,23 +201,47 @@ fn arithmetic_and_complementary_directions_hold_for_all_local_operands() {
             !first.accepts(&base, &displaced),
             "PC specialization is a precondition"
         );
-        let mut arms = compiled.remove(&0x8008).unwrap();
+        // Mutate only the test's view. The case owns its normalized guards.
+        struct Arm<'a> {
+            inputs: BTreeMap<Slot, Sym>,
+            outputs: &'a BTreeMap<Slot, Value>,
+            defs: Vec<&'a Def>,
+        }
+        impl LocalRelation for Arm<'_> {
+            fn inputs(&self) -> &BTreeMap<Slot, Sym> {
+                &self.inputs
+            }
+            fn outputs(&self) -> &BTreeMap<Slot, Value> {
+                self.outputs
+            }
+            fn definitions(&self) -> impl DoubleEndedIterator<Item = &Def> {
+                self.defs.iter().copied()
+            }
+        }
+        let original = &compiled[&0x8008];
+        let mut arms = original
+            .iter()
+            .map(|arm| Arm {
+                inputs: arm.reads.clone(),
+                outputs: &arm.writes,
+                defs: arm.definitions().collect(),
+            })
+            .collect::<Vec<_>>();
         assert!(local_relation::check_partition(&arms).is_ok());
         assert!(local_relation::check_partition(&arms[..1]).is_err());
         // A raw symbol number cannot stand for two distinct
         // architectural operands. Move just the second arm's source.
-        let normal = arms.iter().position(|a| a.taken == Some(true)).unwrap();
-        let x = arms[normal].reads.remove(&gpr(11)).unwrap();
-        arms[normal].reads.insert(gpr(7), x);
+        let normal = original.iter().position(|a| a.taken == Some(true)).unwrap();
+        let x = arms[normal].inputs.remove(&gpr(11)).unwrap();
+        arms[normal].inputs.insert(gpr(7), x);
         assert!(local_relation::check_partition(&arms).is_err());
-        arms[normal].reads.remove(&gpr(7));
-        arms[normal].reads.insert(gpr(11), x);
+        arms[normal].inputs = original[normal].reads.clone();
         assert!(local_relation::check_partition(&arms).is_ok());
-        let guard = |def: &Def| matches!(def, Def::Assert(_));
         // Without one guard the other arm still exists, and the
         // disjunction covers every input. It is no longer disjoint.
-        arms[0].definitions.retain(|ev| !guard(ev));
+        arms[0].defs.retain(|d| !matches!(d, Def::Assert(_)));
         assert!(local_relation::check_partition(&arms).is_err());
+        assert!(local_relation::check_partition(original).is_ok());
         Ok(())
     })
     .unwrap();

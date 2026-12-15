@@ -65,11 +65,11 @@ impl OperationDemand {
         selected.condition |= self.inputs.condition != Requirements::default();
     }
 
-    pub fn definitions<'a>(&self, exit: &'a NativeExit) -> Option<&'a [Def]> {
+    pub fn definitions<'a>(&self, exit: &'a NativeExit) -> Option<NativeDefinitions<'a>> {
         if self.scope != exit.scope {
             return None;
         }
-        exit.definitions.get(..self.prefix_definitions)
+        exit.definition_prefix(self.prefix_definitions)
     }
 
     pub fn storage<'a>(&self, exit: &'a NativeExit) -> Option<NativeRequest<'a>> {

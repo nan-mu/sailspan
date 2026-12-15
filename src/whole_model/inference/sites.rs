@@ -104,7 +104,7 @@ impl Local {
     }
 
     fn extend(&mut self, native: &NativeExit) {
-        for def in &native.definitions {
+        for def in native.definitions() {
             if let Def::DefineConst(id, term) = def {
                 if let Some(value) = local_relation::constant(term, &self.values) {
                     if let Ok(literal) = crate::relation::value_smt(&value)
@@ -278,7 +278,7 @@ impl<'a> Layout<'a> {
         for d in native
             .origin
             .inherited()
-            .chain(native.definitions.iter().take(candidate.prefix_definitions))
+            .chain(native.definitions().take(candidate.prefix_definitions))
         {
             match d {
                 Def::DefineEnum(t, n) => {

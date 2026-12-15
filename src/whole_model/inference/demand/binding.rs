@@ -114,12 +114,15 @@ pub struct DemandStep<'a> {
     pub direction: Option<&'a MigrationStep>,
     pub cutoff: Option<&'a NativeCandidate>,
 }
-impl DemandStep<'_> {
-    pub fn definitions(&self) -> &[Def] {
-        let end = self
-            .cutoff
-            .map_or(self.native.definitions.len(), |c| c.prefix_definitions);
-        &self.native.definitions[..end]
+impl<'a> DemandStep<'a> {
+    pub fn definitions(&self) -> NativeDefinitions<'a> {
+        match self.cutoff {
+            Some(c) => self
+                .native
+                .definition_prefix(c.prefix_definitions)
+                .expect("demand outside its native definition path"),
+            None => self.native.definitions(),
+        }
     }
 }
 

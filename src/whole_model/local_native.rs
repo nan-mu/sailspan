@@ -17,6 +17,9 @@ mod trace;
 pub(in crate::whole_model) use formals::Formals;
 #[path = "local_native/compile.rs"]
 mod compile;
+#[path = "local_native/definitions.rs"]
+mod definitions;
+pub use definitions::NativeDefinitions;
 #[path = "local_native/execution.rs"]
 mod execution;
 pub use execution::NativeCut;
@@ -63,7 +66,8 @@ pub struct NativeExit {
     /// this alternative of this preparation, even on a reused model.
     pub(in crate::whole_model) scope: usize,
     pub origin: NativeCut,
-    pub definitions: Vec<Def>,
+    pool: Arc<Vec<Event<B129>>>,
+    definition_count: usize,
     /// Entry names referenced by this slice of replay equations. A name
     /// may be reused through multiple copies of a register.
     pub reads: BTreeMap<Slot, Sym>,
@@ -215,7 +219,7 @@ impl LocalRelation for NativeExit {
         &self.writes
     }
     fn definitions(&self) -> impl DoubleEndedIterator<Item = &Def> {
-        self.definitions.iter()
+        NativeExit::definitions(self)
     }
 }
 
@@ -296,7 +300,7 @@ pub struct NativeCase {
     pub exits: Vec<NativeExit>,
     pub lookup_operands: BTreeMap<Slot, LookupOperand>,
     register_names: BTreeMap<Name, String>,
-    events: Vec<Event<B129>>,
+    events: Arc<Vec<Event<B129>>>,
     shared_prefixes: BTreeSet<usize>,
     register_cuts: BTreeSet<usize>,
 }

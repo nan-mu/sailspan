@@ -580,7 +580,7 @@ fn free_inputs_and_values_on_every_normal_alu_branch() {
                 solver.add(Def::DeclareConst(e.reads[slot], Ty::BitVec(slot.width)));
             }
             let mut guard = Bool(true);
-            for def in &e.definitions {
+            for def in e.definitions() {
                 match def {
                     Def::Assert(g) => guard = both(guard, g.clone()),
                     _ => solver.add(def.clone()),

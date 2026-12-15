@@ -83,7 +83,7 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
             "{label} undeclared {field:?}"
         );
     }
-    for def in &exit.definitions {
+    for def in exit.definitions() {
         match def {
             Def::Assert(guard) => actual.push(guard.clone()),
             _ => solver.add(def.clone()),
@@ -314,8 +314,9 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
         // Both legal outcomes must still be possible at the request and
         // the key read. Only membership commits the lookup direction.
         for candidate in &exit.candidates {
-            let prefix = all(exit.definitions[..candidate.prefix_definitions]
-                .iter()
+            let prefix = all(exit
+                .definition_prefix(candidate.prefix_definitions)
+                .unwrap()
                 .filter_map(|def| match def {
                     Def::Assert(condition) => Some(condition.clone()),
                     _ => None,

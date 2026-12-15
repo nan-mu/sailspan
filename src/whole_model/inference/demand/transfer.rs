@@ -45,7 +45,7 @@ impl<'a> Operation<'a> {
             width.bind(id, ty(slot));
         }
         let mut has_condition = false;
-        for d in &exit.definitions {
+        for d in exit.definitions() {
             match d {
                 Def::DeclareConst(id, t) => width.bind(*id, t.clone()),
                 Def::DefineConst(id, e) => width.infer(*id, e),
@@ -64,7 +64,7 @@ impl<'a> Operation<'a> {
             condition: Requirements::default(),
             lookup: &case.lookup_operands,
         };
-        op.condition = op.guard(exit.definitions.len());
+        op.condition = op.guard(exit.definitions().len());
         op
     }
 
@@ -83,7 +83,7 @@ impl<'a> Operation<'a> {
         {
             payload |= bits;
         }
-        for d in self.exit.definitions.iter().rev() {
+        for d in self.exit.definitions().rev() {
             if need.is_empty() {
                 break;
             }
@@ -139,7 +139,7 @@ impl<'a> Operation<'a> {
     fn guard(&self, end: usize) -> Requirements {
         let mut r = Requirements::default();
         let mut need = HashMap::new();
-        for d in self.exit.definitions.iter().take(end) {
+        for d in self.exit.definitions().take(end) {
             if let Def::Assert(e) = d {
                 self.width.propagate(e, 1, &mut need);
             }
@@ -305,7 +305,12 @@ impl<'a> Operation<'a> {
                 }
             }
         }
-        for d in self.exit.definitions[..end].iter().rev() {
+        for d in self
+            .exit
+            .definition_prefix(end)
+            .expect("invalid definition cutoff")
+            .rev()
+        {
             match d {
                 Def::Assert(t) => free.extend(t.variables()),
                 Def::DefineConst(x, t) if free.remove(x) => free.extend(t.variables()),
@@ -399,8 +404,7 @@ impl<'a> Operation<'a> {
                 if self.exit.origin.parent.is_none()
                     || self
                         .exit
-                        .definitions
-                        .iter()
+                        .definitions()
                         .any(|d| matches!(d,Def::DeclareConst(x,_) if *x==sym))
                 {
                     *chosen

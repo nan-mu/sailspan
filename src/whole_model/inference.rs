@@ -60,8 +60,8 @@ mod relations;
 mod t01;
 pub use super::native::{
     FactorChoice, InputOperand, LookupField, LookupOperand, NativeCandidate, NativeCase, NativeCut,
-    NativeExit, NativeMemory, NativeRelation, NativeRequest, Phase, Profile, RegisterAccess,
-    RegisterUse, Slot, VectorItem,
+    NativeDefinitions, NativeExit, NativeMemory, NativeRelation, NativeRequest, Phase, Profile,
+    RegisterAccess, RegisterUse, Slot, VectorItem,
 };
 pub use crate::whole_model::helper::HelperRead;
 pub use graph::{
@@ -308,9 +308,11 @@ pub struct GuardedCandidate<'a> {
     pub observation: &'a NativeCandidate,
 }
 
-impl GuardedCandidate<'_> {
-    pub fn definitions(&self) -> &[isla_lib::smt::smtlib::Def] {
-        &self.native.definitions[..self.observation.prefix_definitions]
+impl<'a> GuardedCandidate<'a> {
+    pub fn definitions(&self) -> NativeDefinitions<'a> {
+        self.native
+            .definition_prefix(self.observation.prefix_definitions)
+            .expect("observation outside its native definition path")
     }
 }
 

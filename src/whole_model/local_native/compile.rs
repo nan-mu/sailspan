@@ -187,7 +187,7 @@ impl Projection {
             eval.abi
                 .projection(shared, frame, outcome.as_ref().ok().copied(), trace)?;
         let mut callbacks = trace::Callbacks::new(&trace);
-        let mut definitions = Vec::new();
+        let mut definition_count = 0;
         let mut written_gprs = BTreeSet::new();
         let mut executing = false;
         let mut uses = BTreeSet::new();
@@ -244,7 +244,7 @@ impl Projection {
                         }
                         _ => (),
                     }
-                    definitions.push(definition.clone());
+                    definition_count += 1;
                 }
                 Event::ReadReg(register, _, value) => {
                     if let Some(layout) = &layout {
@@ -302,7 +302,7 @@ impl Projection {
                 actions.record(
                     id,
                     &trace_events[id],
-                    definitions.len(),
+                    definition_count,
                     shared,
                     frame,
                     &access.ports,
@@ -412,7 +412,7 @@ impl Projection {
         for value in writes.values().chain(frame_writes.values()) {
             value.collect_symbolic_variables(&mut used_inputs);
         }
-        for definition in &definitions {
+        for definition in NativeDefinitions::new(trace_events, &events, definition_count) {
             if let Def::DefineConst(id, _) | Def::DeclareConst(id, _) = definition {
                 used_inputs.remove(id);
             }
@@ -477,7 +477,9 @@ impl Projection {
             scope: inference::fresh_scope()?,
             origin,
             profile,
-            definitions,
+            // The shared pool is frozen only after the last arm has been interned.
+            pool: Arc::default(),
+            definition_count,
             reads,
             operands,
             writes,
@@ -503,9 +505,13 @@ impl Projection {
     ) -> Result<NativeCase, String> {
         let Self {
             events: trace_events,
-            exits,
+            mut exits,
             ..
         } = self;
+        let trace_events = Arc::new(trace_events);
+        for exit in &mut exits {
+            exit.pool = Arc::clone(&trace_events);
+        }
         let gprs = access.bank;
         let inputs: BTreeSet<_> = exits
             .iter()
