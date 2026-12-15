@@ -414,9 +414,6 @@ impl Forest {
                 .filter(|s| s.unresolved.is_some())
                 .map(|s| s.instruction.pc),
         );
-        for &site in program.sites.keys() {
-            self.targets.register(site);
-        }
         self
     }
 }

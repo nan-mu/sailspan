@@ -22,7 +22,14 @@ fn local_symbols_do_not_reintroduce_other_fields_of_the_entry() {
     )
     .unwrap();
     assert!(run.pending.is_empty() && run.faults.is_empty());
-    assert_eq!(run.forest.query("finish").leaves.len(), 1);
+    assert_eq!(
+        run.forest
+            .query("finish")
+            .expect("confirmed observation")
+            .leaves
+            .len(),
+        1
+    );
     for node in &run.forest.instances {
         let expected: HashSet<_> = node
             .input
@@ -74,7 +81,14 @@ fn reads_reached_only_after_a_definite_write_are_not_live_on_entry() {
     assert!(!source.operands.inputs.iter().any(r4));
     let node = run.forest.instances.iter().find(|i| i.source == 0).unwrap();
     assert!(!node.input.operands.keys().any(r4));
-    assert_eq!(run.forest.query("finish").leaves.len(), 1);
+    assert_eq!(
+        run.forest
+            .query("finish")
+            .expect("confirmed observation")
+            .leaves
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -123,7 +137,10 @@ fn inherited_pointer_terms_still_explain_a_read_after_the_source_gpr_is_reused()
         if let Some(pending) = run.forest.pending.first() {
             panic!("unresolved access: {}", pending.detail);
         }
-        let read = run.forest.query("packet_read");
+        let read = run
+            .forest
+            .query("packet_read")
+            .expect("confirmed observation");
         assert!(!read.leaves.is_empty());
         let term = |v: &_| smt_value(v, SourceLoc::unknown()).unwrap();
         for r in read.references() {

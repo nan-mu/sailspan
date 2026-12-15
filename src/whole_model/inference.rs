@@ -84,8 +84,8 @@ pub type ArrivalId = usize;
 pub struct Inference {
     pub graph: SourceGraph,
     pub forest: Forest,
-    /// One tree per statically registered position. A zero-leaf tree may
-    /// have a pending suffix or may be absent for every admitted input.
+    /// One nonempty tree per position with a confirmed occurrence.
+    /// Static queries and open prefixes remain available independently.
     pub trees: BTreeMap<ObservationKey, ObservationTree>,
     /// Indices into Forest::pending, even when no observation was confirmed.
     pub pending: Vec<usize>,
@@ -196,8 +196,8 @@ pub enum PreparationEvent {
 
 #[derive(Default)]
 pub struct LocalProgram {
-    /// Static observation positions. A definite exit or a call can have
-    /// no enabled prefix. Its position is still part of the directory.
+    /// Potential observation positions, including unvisited operations.
+    /// This is the source of the static queries.
     pub sites: BTreeMap<ObservationKey, Vec<SiteAlternative>>,
     registered: bool,
     control: Option<&'static str>,
@@ -785,46 +785,36 @@ impl Forest {
         Some(history)
     }
 
-    /// Select one static role, preserving its exact pending obligations.
-    pub fn query_site(&self, site: ObservationKey) -> ObservationTree {
-        self.collect_trees(BTreeMap::new(), |_, event| {
-            (event.observation_key() == site).then_some(site)
-        })
-        .remove(&site)
-        .unwrap_or_else(|| {
-            self.targets.empty_at(
-                self.scope,
-                site,
-                &(0..self.pending.len()).collect::<Vec<_>>(),
-            )
-        })
+    /// No confirmed occurrence gives None. This alone says nothing about
+    /// whether an unexpanded path may reach the same operation.
+    pub fn query_site(&self, site: ObservationKey) -> Option<ObservationTree> {
+        self.query_where(|_, event| event.observation_key() == site)
     }
 
-    pub fn query(&self, kind: &str) -> ObservationTree {
-        self.query_where(|_, occurrence| occurrence.event.kind == kind)
+    pub fn pending_for(&self, site: ObservationKey) -> Vec<usize> {
+        self.targets.pending_for(site)
+    }
+
+    pub fn unclassified(&self) -> &[usize] {
+        &self.targets.unclassified
+    }
+
+    pub fn query(&self, kind: &str) -> Option<ObservationTree> {
+        self.query_where(|_, o| o.event.kind == kind)
     }
 
     pub fn query_where(
         &self,
         mut select: impl FnMut(&Instance, &Occurrence) -> bool,
-    ) -> ObservationTree {
-        self.collect_trees(BTreeMap::new(), |node, event| {
-            select(node, event).then_some(())
-        })
-        .remove(&())
-        .unwrap_or_else(|| self.empty_tree())
+    ) -> Option<ObservationTree> {
+        self.collect_trees(|n, o| select(n, o).then_some(()))
+            .remove(&())
     }
 
-    /// Build all input trees in one scan of the sealed forest. A shared
-    /// event appears only at its canonical slot, even if later exits copy it.
+    /// Only confirmed occurrences create trees, each with its first
+    /// logical leaf. A shared event belongs to its canonical slot.
     pub fn input_trees(&self) -> BTreeMap<ObservationKey, ObservationTree> {
-        self.collect_trees(self.targets.directory(self.scope), |_, event| {
-            Some(event.observation_key())
-        })
-    }
-
-    fn empty_tree(&self) -> ObservationTree {
-        ObservationTree::empty(self.scope, &(0..self.pending.len()).collect::<Vec<_>>())
+        self.collect_trees(|_, event| Some(event.observation_key()))
     }
 
     pub(crate) fn tree_predecessor(&self, id: InstanceId) -> (ArrivalId, Option<InstanceId>) {
@@ -837,7 +827,6 @@ impl Forest {
 
     fn collect_trees<K: Ord + Copy>(
         &self,
-        initial: BTreeMap<K, ObservationTree>,
         mut select: impl FnMut(&Instance, &Occurrence) -> Option<K>,
     ) -> BTreeMap<K, ObservationTree> {
         let canonical = self
@@ -850,8 +839,6 @@ impl Forest {
                 })
             });
         observation::index(
-            initial,
-            self.scope,
             &(0..self.pending.len()).collect::<Vec<_>>(),
             canonical.filter_map(|(instance, o)| {
                 Some((

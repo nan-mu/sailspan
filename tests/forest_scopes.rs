@@ -116,9 +116,9 @@ fn repeated_analyses_cannot_share_exit_definitions() {
 
 #[test]
 fn repeated_analyses_cannot_reuse_observation_references() {
-    let other = std::thread::spawn(|| run(None).query("finish"));
+    let other = std::thread::spawn(|| run(None).query("finish").expect("confirmed observation"));
     let forest = run(None);
-    let tree = forest.query("finish");
+    let tree = forest.query("finish").expect("confirmed observation");
     let previous = other.join().unwrap();
     let local = tree.leaves[0].cases[0];
     let foreign = previous.leaves[0].cases[0];

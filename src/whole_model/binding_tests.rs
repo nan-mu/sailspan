@@ -271,7 +271,7 @@ mod relocation {
         };
         let refused = analyze_xdp(&scalar, &limits, None).unwrap();
         for (kind, field, width) in [("rodata_read", "value", 8), ("finish", "action", 64)] {
-            let tree = loaded.forest.query(kind);
+            let tree = loaded.forest.query(kind).expect("confirmed observation");
             assert_eq!(tree.references().count(), 1);
             let event = loaded
                 .forest
@@ -282,14 +282,17 @@ mod relocation {
             assert_eq!(guard.check(&E::Bool(true)).unwrap(), SmtResult::Sat);
             let wrong = E::Not(E::Eq(value.into(), bits64(2, width).into()).into());
             assert_eq!(guard.check(&wrong).unwrap(), SmtResult::Unsat);
-            assert_eq!(refused.forest.query(kind).references().count(), 0);
-            let rows = refused
-                .trees
-                .iter()
-                .filter(|(s, _)| s.kind == kind)
+            assert!(refused.forest.query(kind).is_none());
+            let sites = refused
+                .forest
+                .program
+                .sites
+                .keys()
+                .filter(|k| k.kind == kind)
                 .collect::<Vec<_>>();
-            assert_eq!(rows.len(), 1);
-            assert!(rows[0].1.leaves.is_empty() && rows[0].1.pending == refused.pending);
+            assert_eq!(sites.len(), 1);
+            assert_eq!(refused.forest.pending_for(*sites[0]), refused.pending);
+            assert!(!refused.trees.contains_key(sites[0]));
         }
         assert!(
             refused

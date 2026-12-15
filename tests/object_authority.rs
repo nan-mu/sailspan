@@ -33,7 +33,7 @@ fn run(body: &str, len: u64) -> Inference {
 
 fn check_finish(inference: &Inference, expected: u64) {
     let forest = &inference.forest;
-    let returns = forest.query("finish");
+    let returns = forest.query("finish").expect("confirmed observation");
     let mut refs = returns.references();
     let finish = forest.occurrence(refs.next().unwrap()).unwrap();
     assert!(refs.next().is_none());
@@ -87,9 +87,25 @@ fn separate_checks_and_array_versions_for_repeated_uses() {
     }
     let short = run(code, 1);
     assert_eq!(short.faults.len(), 1);
-    assert_eq!(short.forest.query("packet_write").leaves.len(), 1);
-    assert_eq!(short.forest.query("packet_read").leaves.len(), 1);
-    assert!(short.forest.query("finish").leaves.is_empty());
+    assert_eq!(
+        short
+            .forest
+            .query("packet_write")
+            .expect("confirmed observation")
+            .leaves
+            .len(),
+        1
+    );
+    assert_eq!(
+        short
+            .forest
+            .query("packet_read")
+            .expect("confirmed observation")
+            .leaves
+            .len(),
+        1
+    );
+    assert!(short.forest.query("finish").is_none());
     let fault = short.forest.instances[short.faults[0]]
         .fault
         .as_ref()

@@ -1020,7 +1020,7 @@ fn shorter_revisit_reuses_only_the_certified_prefix() -> Result<(), String> {
                     ordinal: 0,
                     kind: "packet_write",
                 };
-                let tree = f.query_site(key);
+                let tree = f.query_site(key).unwrap();
                 assert_eq!(tree.leaves.len(), 5 + usize::from(j < k as u64));
                 assert_eq!(tree.pending, [0]);
                 for r in tree.references() {

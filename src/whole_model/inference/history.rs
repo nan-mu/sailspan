@@ -131,6 +131,26 @@ impl Paths<'_> {
 impl Inference {
     pub(crate) fn validate_histories(&self) -> Result<(), String> {
         let forest = &self.forest;
+        // Compare the submitted index with the confirmed references
+        // themselves. Pending sites and static candidates are not witnesses.
+        let mut issued = BTreeSet::new();
+        for (id, node) in forest.instances.iter().enumerate() {
+            for (slot, o) in node.observations.iter().enumerate() {
+                if o.reference.instance == id
+                    && (o.reference.event != slot || !issued.insert(o.reference))
+                {
+                    return Err("inconsistent canonical occurrence slot".into());
+                }
+            }
+        }
+        for r in self.trees.values().flat_map(|t| t.references()) {
+            if !issued.remove(&r) {
+                return Err("unissued or duplicate occurrence in tree".into());
+            }
+        }
+        if !issued.is_empty() {
+            return Err("confirmed occurrence missing from supplied trees".into());
+        }
         let mut paths = Paths {
             graph: &self.graph,
             histories: Histories::default(),

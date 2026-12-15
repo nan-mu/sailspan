@@ -94,6 +94,7 @@ fn compiled_relations_feed_forward_inference_and_all_input_trees() {
     );
     let shared = forest
         .query_where(|_, o| o.observation_key() == key(0, 0, "context_read"))
+        .expect("confirmed observation")
         .leaves;
     let result = without_execution(|| forward.finish());
     assert_eq!(shared, result.trees[&key(0, 0, "context_read")].leaves);
@@ -131,7 +132,9 @@ fn check_trees(result: &Inference) {
         assert!(tree.instances.contains(&root.instance));
         assert_eq!(
             *tree,
-            forest.query_where(|_, event| event.observation_key() == site)
+            forest
+                .query_where(|_, event| event.observation_key() == site)
+                .expect("confirmed observation")
         );
         for group in &tree.leaves {
             let leaf = group.cases[0];
@@ -237,19 +240,16 @@ fn check_stops() {
         assert_eq!(result.pending.len(), 1);
         let pending = &result.forest.pending[result.pending[0]];
         assert!(pending.detail.contains("step budget"));
-        let finish = &result.trees[&key(3, 0, "finish")];
-        assert!(finish.leaves.is_empty() && finish.instances.is_empty());
-        assert_eq!(finish.pending, result.pending);
-        let confirmed = result
-            .trees
-            .values()
-            .filter(|tree| !tree.leaves.is_empty())
-            .count();
+        let finish = key(3, 0, "finish");
+        assert!(result.forest.query_site(finish).is_none());
+        assert!(result.graph.demands.queries.contains_key(&finish));
+        assert_eq!(result.forest.pending_for(finish), result.pending);
+        let confirmed = result.trees.len();
         if max_steps == 0 {
             assert!(result.faults.is_empty());
             assert_eq!(confirmed, 0);
             for site in [key(0, 0, "context_read"), key(1, 0, "packet_read")] {
-                assert_eq!(result.trees[&site].pending, result.pending);
+                assert_eq!(result.forest.pending_for(site), result.pending);
             }
             continue;
         }

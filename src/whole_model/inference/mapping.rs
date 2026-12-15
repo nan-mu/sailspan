@@ -306,7 +306,13 @@ fn operand_value_preserves_joint_successor_inputs() {
     let f = run(OVERLAP, &[("packet_length", 1)]);
     assert!(f.pending.is_empty());
     assert_eq!(f.instances.len(), 7);
-    assert_eq!(f.query("finish").leaves.len(), 2);
+    assert_eq!(
+        f.query("finish")
+            .expect("confirmed observation")
+            .leaves
+            .len(),
+        2
+    );
     assert!(
         f.instances
             .iter()

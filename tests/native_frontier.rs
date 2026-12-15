@@ -62,10 +62,13 @@ fn one_straight_path_can_retire_multiple_native_instructions() {
             let row = side
                 .trees
                 .iter()
-                .find(|r| r.site.kind == "finish" && r.site.pc == pc)
-                .expect("a return behind the unresolved prefix still has a directory entry");
-            assert_eq!(row.cases == 0, blocked);
-            assert_eq!(row.leaves == 0, blocked);
+                .find(|r| r.site.kind == "finish" && r.site.pc == pc);
+            if blocked {
+                assert!(row.is_none() && side.trees.is_empty());
+            } else {
+                let row = row.expect("the completed return must appear");
+                assert_eq!((row.cases, row.leaves), (1, 1));
+            }
             assert_eq!(side.counts.complete, !blocked);
             assert_eq!(side.percentages.is_none(), blocked);
         }
@@ -122,8 +125,10 @@ fn inspect_fork<P: ObservationIndex>(inference: &P, limited: bool) {
         .trees()
         .filter(|(site, _)| site.kind == "finish")
         .collect::<Vec<_>>();
-    assert_eq!(returns.len(), 1, "same return site after a fork");
-    assert_eq!(inference.leaves(returns[0].1).next().is_none(), limited);
+    assert_eq!(returns.len(), usize::from(!limited));
+    if !limited {
+        assert!(inference.leaves(returns[0].1).next().is_some());
+    }
     assert_eq!(writes, [1; 256]);
     assert_eq!(stopped, [limited as usize; 256]);
     assert_eq!(finishes, [(!limited) as usize; 256]);
@@ -271,10 +276,12 @@ fn a_refused_fork_does_not_revoke_an_admitted_sibling() {
             assert_eq!(stopped.verdict, Unknown);
             for side in [&stopped.left, &stopped.right] {
                 assert!(!side.counts.complete);
+                assert!(side.percentages.is_none());
+                assert!(side.trees.iter().all(|row| row.leaves > 0 && row.cases > 0));
                 assert_eq!(
                     side.trees
                         .iter()
-                        .filter(|row| row.site.kind == "finish" && row.leaves == 0)
+                        .filter(|row| row.site.kind == "finish")
                         .count(),
                     1
                 );
@@ -296,31 +303,39 @@ fn closed_directions_filter_targets_without_manufacturing_occurrences() {
     };
     let mut result = analyze_xdp(&program, &limits, None).unwrap();
     result.validate().unwrap();
-    let targets = result
-        .trees
-        .keys()
-        .map(|site| (site.pc, site.kind))
-        .collect::<Vec<_>>();
-    assert_eq!(targets, [(32, "finish")]);
-    let site = *result.trees.keys().next().unwrap();
-    let tree = &result.trees[&site];
-    assert!(tree.leaves.is_empty() && tree.instances.is_empty() && tree.arrivals.is_empty());
-    assert_eq!(tree.pending, result.pending);
+    let exit = |pc| inference::ObservationKey {
+        pc,
+        ordinal: 0,
+        kind: "finish",
+    };
+    let site = exit(32);
+    assert!(result.trees.is_empty());
+    assert!(result.forest.input_trees().is_empty());
+    assert!(result.forest.query_site(site).is_none());
+    assert!(result.forest.query("finish").is_none());
+    assert_eq!(result.forest.pending_for(site), result.pending);
+    assert!(result.forest.pending_for(exit(16)).is_empty());
+    assert!(result.graph.demands.queries.contains_key(&exit(16)));
     assert_eq!(result.references().count(), 0);
-    assert_eq!(result.forest.input_trees(), result.trees);
-    let mut original = result.trees.remove(&site).unwrap();
-    assert!(result.validate().is_err(), "losing the only target");
-    let mut another = analyze_xdp(&program, &limits, None).unwrap();
-    result
-        .trees
-        .insert(site, another.trees.remove(&site).unwrap());
+    let pending = result.pending.pop().unwrap();
+    assert!(result.validate().is_err(), "lost frontier");
+    result.pending.push(pending);
+    let mut complete = analyze_xdp(&program, &Limits::default(), None).unwrap();
+    complete.validate().unwrap();
+    let mut tree = complete.trees.remove(&site).unwrap();
     assert!(
-        result.validate().is_err(),
-        "same pending number from another forest"
+        complete.validate().is_err(),
+        "missing a whole confirmed tree"
     );
-    original.pending.clear();
-    result.trees.insert(site, original);
-    assert!(result.validate().is_err(), "unjustified empty tree");
+    result.trees.insert(site, tree.clone());
+    assert!(result.validate().is_err(), "foreign occurrence");
+    tree.leaves.clear();
+    tree.pending.push(pending);
+    complete.trees.insert(site, tree);
+    assert!(
+        complete.validate().is_err(),
+        "a frontier cannot witness a leaf"
+    );
 }
 
 #[test]
@@ -337,28 +352,35 @@ fn an_out_of_image_direct_target_fails_before_the_frontier() {
         matches!(inference::infer(&machine, None, &binding, &limits, &pins),
         Err(e) if e.contains("taken target") && e.contains("not an instruction start"))
     );
-    // The valid counterpart still owns its pending migration and must
-    // reject another forest's tree even when both budgets are zero.
+    // The valid counterpart has a frontier but no confirmed occurrence.
     let machine = assemble(".option rvc\nc.beqz a0, 4\nli a0, 2\nc.jr ra");
     let binding = returns::leaf(&rv(), &limits, &machine, &[4]);
     let mut f = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
     f.validate().unwrap();
-    assert!(f.unclassified().is_empty());
+    assert!(f.forest.unclassified().is_empty());
     assert_eq!(f.pending.len(), 1);
-    let site = *f
-        .trees
-        .keys()
-        .find(|k| k.kind == "finish" && k.pc == rv().code_base + 4)
-        .unwrap();
-    let tree = &f.trees[&site];
-    assert_eq!(*tree, f.forest.query_site(site));
-    assert_eq!(tree.pending, f.pending);
-    assert!(tree.leaves.is_empty());
+    let site = inference::ObservationKey {
+        pc: rv().code_base + 4,
+        ordinal: 0,
+        kind: "finish",
+    };
+    assert!(f.trees.is_empty() && f.forest.query_site(site).is_none());
+    assert_eq!(f.forest.pending_for(site), f.pending);
     assert_eq!(f.references().count(), 0);
-    let mut other = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
-    f.trees.insert(site, other.trees.remove(&site).unwrap());
+    let mut full = inference::infer(
+        &machine,
+        None,
+        &binding,
+        &Limits {
+            max_steps: 5,
+            ..limits
+        },
+        &pins,
+    )
+    .unwrap();
+    f.trees.insert(site, full.trees.remove(&site).unwrap());
     assert!(
         f.validate().is_err(),
-        "a pending migration belongs to its own forest"
+        "unrelated confirmed tree on pending-only execution"
     );
 }

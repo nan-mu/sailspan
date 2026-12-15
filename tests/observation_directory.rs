@@ -40,24 +40,49 @@ fn directory(
                 assert!(action.prefix_definitions <= exit.definitions.len());
             }
         }
-        let expected = directory.keys().copied().collect::<Vec<_>>();
+        let stride = if binding.isa == Isa::Ebpf { 8 } else { 4 };
+        assert!(directory.keys().eq(plan.graph().demands.queries.keys()));
+        let static_sites = directory
+            .keys()
+            .map(|k| ((k.pc - binding.code_base) / stride, k.kind))
+            .collect::<Vec<_>>();
+        let expected = if limits.max_steps <= 5 {
+            vec![(0, "context_read"), (3, "packet_write"), (4, "finish")]
+        } else {
+            vec![
+                (0, "context_read"),
+                (1, "packet_read"),
+                (4, "packet_write"),
+                (5, "finish"),
+                (6, "finish"),
+            ]
+        };
+        assert_eq!(static_sites, expected);
         let inference = plan.infer()?.finish();
         assert_eq!(TaskId::fresh().as_usize(), b + 1);
-        assert_eq!(
-            expected,
-            inference.trees.keys().copied().collect::<Vec<_>>()
-        );
+        let occurrences = inference
+            .forest
+            .instances
+            .iter()
+            .flat_map(|n| n.observations.iter())
+            .map(|o| o.observation_key())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert!(inference.trees.keys().copied().eq(occurrences));
         assert_eq!(inference.pending.len(), usize::from(limits.max_steps < 5));
         assert!(inference.faults.is_empty());
-        let stride = if binding.isa == Isa::Ebpf { 8 } else { 4 };
+        for &k in inference.forest.program.sites.keys() {
+            if !inference.trees.contains_key(&k) {
+                assert!(inference.forest.query_site(k).is_none());
+                assert_eq!(inference.forest.pending_for(k), inference.pending);
+            }
+        }
         Ok(inference
             .trees
             .iter()
             .map(|(k, t)| {
-                assert_eq!(&inference.forest.query_site(*k), t);
-                if t.leaves.is_empty() {
-                    assert_eq!(t.pending, inference.pending);
-                }
+                assert_eq!(&inference.forest.query_site(*k).unwrap(), t);
+                assert!(!t.leaves.is_empty());
+                assert!(t.leaves.iter().all(|l| !l.cases.is_empty()));
                 (
                     ((k.pc - binding.code_base) / stride, k.ordinal, k.kind),
                     t.leaves.len(),
@@ -96,14 +121,14 @@ fn address_sources_determine_positions_before_any_execution_budget_or_byte_restr
                     ..Default::default()
                 };
                 let b = leaf(&code, &l, &[16]);
-                assert_eq!(
-                    directory(arch, &code, &b, &l, None),
-                    Rows::from([
-                        ((0, 0, "context_read"), 1),
-                        ((3, 0, "packet_write"), usize::from(max_steps >= 4)),
-                        ((4, 0, "finish"), usize::from(max_steps >= 5))
-                    ])
-                );
+                let mut actual = Rows::from([((0, 0, "context_read"), 1)]);
+                if max_steps >= 4 {
+                    actual.insert((3, 0, "packet_write"), 1);
+                }
+                if max_steps >= 5 {
+                    actual.insert((4, 0, "finish"), 1);
+                }
+                assert_eq!(directory(arch, &code, &b, &l, None), actual);
             }
 
             // The store writes back the same value. It is still an event.
@@ -122,18 +147,16 @@ fn address_sources_determine_positions_before_any_execution_budget_or_byte_restr
             };
             let b = leaf(&code, &l, &[20, 24]);
             for x in [Some(0), Some(23), None] {
-                let positive = usize::from(x != Some(0));
-                let zero = usize::from(x == Some(0) || x.is_none());
-                assert_eq!(
-                    directory(arch, &code, &b, &l, x),
-                    Rows::from([
-                        ((0, 0, "context_read"), 1),
-                        ((1, 0, "packet_read"), 1),
-                        ((4, 0, "packet_write"), positive),
-                        ((5, 0, "finish"), positive),
-                        ((6, 0, "finish"), zero),
-                    ])
-                );
+                let mut actual =
+                    Rows::from([((0, 0, "context_read"), 1), ((1, 0, "packet_read"), 1)]);
+                if x != Some(0) {
+                    actual.insert((4, 0, "packet_write"), 1);
+                    actual.insert((5, 0, "finish"), 1);
+                }
+                if x == Some(0) || x.is_none() {
+                    actual.insert((6, 0, "finish"), 1);
+                }
+                assert_eq!(directory(arch, &code, &b, &l, x), actual);
             }
             Ok(())
         })?;

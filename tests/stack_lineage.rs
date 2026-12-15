@@ -165,7 +165,10 @@ fn symbolic_displacement_survives_a_spill_and_cannot_alias_another_slot() {
             (13, "finish")
         ]
     );
-    let history = result.forest.query("packet_read");
+    let history = result
+        .forest
+        .query("packet_read")
+        .expect("confirmed observation");
     let r = history.references().next().unwrap();
     let read = result.forest.read_history(r).unwrap().pop().unwrap();
     let terms = read.byte_sources(0).unwrap();

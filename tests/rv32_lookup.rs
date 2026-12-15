@@ -274,7 +274,15 @@ fn invalid_data_cannot_commit_a_map_write() {
     source[8] = "sw t2, 0(a0)";
     let invalid = history(source, 9);
     stopped(&invalid, 8);
-    assert!(at(&invalid, 0x8020, 0, "map_write").leaves.is_empty());
+    assert!(
+        invalid
+            .query_site(inference::ObservationKey {
+                pc: 0x8020,
+                ordinal: 0,
+                kind: "map_write"
+            })
+            .is_none()
+    );
     assert!(
         invalid
             .instances
@@ -312,20 +320,34 @@ fn lookup_requires_live_inputs_and_respects_the_private_stack() {
         source[index] = instruction;
         let forest = history(source, REPEAT.len());
         stopped(&forest, failure);
-        let calls = at(&forest, 0x8034, 0, "helper_call");
+        let calls = forest.query_site(inference::ObservationKey {
+            pc: 0x8034,
+            ordinal: 0,
+            kind: "helper_call",
+        });
         if index == 9 || instruction == "li a1, 1025" || instruction.starts_with("addi a2") {
             // A rejected dispatch still has a request, but no key or result.
-            let call = forest.occurrence(calls.leaves[0].cases[0]).unwrap();
+            let call = forest
+                .occurrence(calls.unwrap().leaves[0].cases[0])
+                .unwrap();
             assert!(
                 forest
                     .helper_key_projections(call.reference)
                     .unwrap()
                     .is_empty()
             );
-            assert!(at(&forest, 0x8034, 2, "map_lookup").leaves.is_empty());
+            assert!(
+                forest
+                    .query_site(inference::ObservationKey {
+                        pc: 0x8034,
+                        ordinal: 2,
+                        kind: "map_lookup"
+                    })
+                    .is_none()
+            );
         } else if failure == 13 {
             // The adapter refuses a clobbered argument before dispatch.
-            assert!(calls.leaves.is_empty());
+            assert!(calls.is_none());
         }
     }
 }

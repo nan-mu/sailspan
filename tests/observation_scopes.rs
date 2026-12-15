@@ -31,7 +31,7 @@ fn run(initial: u64) -> Forest {
 }
 
 fn write(forest: &Forest, expected: u64) -> ObservationRef {
-    let tree = forest.query("map_write");
+    let tree = forest.query("map_write").expect("confirmed observation");
     let [leaf] = tree.references().collect::<Vec<_>>()[..] else {
         panic!("expected a single map write")
     };
@@ -81,11 +81,13 @@ fn equal_slots_in_different_forests_cannot_resolve_each_other() {
     rejects(&b, seven);
 
     // Every case and every element of its history carries the same origin.
-    let tree = a.query_where(|_, o| o.event.kind == "map_lookup");
+    let tree = a
+        .query_where(|_, o| o.event.kind == "map_lookup")
+        .expect("confirmed observation");
     let copy = tree.clone();
     assert_eq!(copy.leaves.len(), 1);
     let leaf = copy.leaves[0].cases[0];
-    let foreign = b.query("map_lookup");
+    let foreign = b.query("map_lookup").expect("confirmed observation");
     assert!(foreign.matching_cases(leaf).is_none());
     assert!(copy.matching_cases(foreign.leaves[0].cases[0]).is_none());
     let cases = copy.matching_cases(leaf).unwrap();
@@ -99,7 +101,7 @@ fn equal_slots_in_different_forests_cannot_resolve_each_other() {
         }
     }
 
-    let read = a.query("map_read").leaves[0].cases[0];
+    let read = a.query("map_read").expect("confirmed observation").leaves[0].cases[0];
     assert!(a.access_history(read.instance_ref(), 0).is_some());
     assert!(b.access_history(read.instance_ref(), 0).is_none());
     assert!(a.instance_ref(a.instances.len()).is_none());
@@ -107,7 +109,11 @@ fn equal_slots_in_different_forests_cannot_resolve_each_other() {
 
     // Copy the shared request into the other result's slot. Its identity
     // and key projections survive a separate allocation in the same forest.
-    let request = a.query("helper_call").leaves[0].cases[0];
+    let request = a
+        .query("helper_call")
+        .expect("confirmed observation")
+        .leaves[0]
+        .cases[0];
     let lookup = *cases
         .iter()
         .find(|r| r.instance != request.instance)

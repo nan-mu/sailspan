@@ -267,7 +267,7 @@ fn branch_prefixes_and_rejoining_reads() {
     prove(&fault.output.global, Exp::Not(Box::new(one)));
     assert_eq!(result.trees, forest.input_trees());
     for (site, tree) in &result.trees {
-        assert_eq!(tree, &forest.query_site(*site));
+        assert_eq!(tree, &forest.query_site(*site).unwrap());
     }
 }
 
@@ -298,9 +298,13 @@ fn incomplete_arms_keep_their_inputs_and_prior_observations() {
     let tree = at(&forest, binding.code_base + 20, 0, "packet_write");
     assert_eq!(tree.pending, [0]);
     assert_eq!(tree.leaves.len(), 1);
-    let absent = at(&forest, binding.code_base + 20, 0, "map_write");
-    assert_eq!(absent.pending, [0]);
-    assert!(absent.leaves.is_empty());
+    let absent = inference::ObservationKey {
+        pc: binding.code_base + 20,
+        ordinal: 0,
+        kind: "map_write",
+    };
+    assert!(forest.query_site(absent).is_none());
+    assert!(forest.pending_for(absent).is_empty());
     let result = at(&forest, binding.code_base + 28, 0, "finish");
     assert_eq!(result.leaves.len(), 1);
 
@@ -519,9 +523,13 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
     assert!(common::ends(&stopped).is_empty());
     assert_eq!(stopped.pending.len(), 3);
     assert!(
-        at(&stopped, binding.code_base + 32, 0, "finish")
-            .leaves
-            .is_empty()
+        stopped
+            .query_site(inference::ObservationKey {
+                pc: binding.code_base + 32,
+                ordinal: 0,
+                kind: "finish"
+            })
+            .is_none()
     );
     let calls = at(&stopped, binding.code_base + 20, 0, "helper_call");
     let [call] = calls.leaves[0].cases[..] else {
@@ -784,14 +792,22 @@ fn stack_keys_are_private_and_each_map_load_occurs_once() {
         1
     );
     assert!(
-        at(&forest, binding.code_base + 24, 1, "map_lookup")
-            .leaves
-            .is_empty()
+        forest
+            .query_site(inference::ObservationKey {
+                pc: binding.code_base + 24,
+                ordinal: 1,
+                kind: "map_lookup"
+            })
+            .is_none()
     );
     assert!(
-        at(&forest, binding.code_base + 24, 1, "packet_read")
-            .leaves
-            .is_empty()
+        forest
+            .query_site(inference::ObservationKey {
+                pc: binding.code_base + 24,
+                ordinal: 1,
+                kind: "packet_read"
+            })
+            .is_none()
     );
     let value = term(&forest.entry.as_ref().unwrap().inputs()["map_value_0"]);
     for (id, delta) in [(2, 0), (4, 1)] {
@@ -1034,9 +1050,13 @@ fn one_lookup_site_keeps_its_slot_across_public_and_private_keys() {
     assert_eq!(forest.helper_key_projections(call).unwrap().len(), 2);
     assert_eq!(reads.leaves.len(), 1);
     assert!(
-        at(forest, binding.code_base + 44, 1, "map_lookup")
-            .leaves
-            .is_empty()
+        forest
+            .query_site(inference::ObservationKey {
+                pc: binding.code_base + 44,
+                ordinal: 1,
+                kind: "map_lookup"
+            })
+            .is_none()
     );
     assert_eq!(lookups.leaves.len(), 1);
     assert_eq!(lookups.leaves[0].cases.len(), 2);

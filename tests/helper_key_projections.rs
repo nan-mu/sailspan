@@ -91,10 +91,10 @@ fn helper_key_projections_follow_the_shared_request() {
         let f = analyze_xdp(&lookup_elf(-4, pointer), &limits, None)
             .unwrap()
             .forest;
-        let calls = f.query("helper_call");
+        let calls = f.query("helper_call").expect("confirmed observation");
         assert_eq!(calls.leaves.len(), 2);
-        assert!(f.query("map_lookup").leaves.is_empty());
-        assert!(f.query("finish").leaves.is_empty());
+        assert!(f.query("map_lookup").is_none());
+        assert!(f.query("finish").is_none());
         for call in calls.references() {
             let node = &f.instances[call.instance];
             assert!(f.helper_key_projections(call).unwrap().is_empty());
@@ -119,9 +119,9 @@ fn helper_key_projections_follow_the_shared_request() {
 fn check_success(f: &Forest, buffer: i16) {
     let expr = |v: &_| smt_value(v, SourceLoc::unknown()).unwrap();
     assert!(f.pending.is_empty());
-    let requests = f.query("helper_call");
+    let requests = f.query("helper_call").expect("confirmed observation");
     assert_eq!(requests.leaves.len(), 2);
-    let lookups = f.query("map_lookup");
+    let lookups = f.query("map_lookup").expect("confirmed observation");
     assert_eq!(lookups.leaves.len(), 2);
     let mut keys = Vec::new();
     for leaf in lookups.leaves {
@@ -292,8 +292,8 @@ fn a_fork_inside_a_source_keeps_the_key_and_both_membership_results() {
     };
     let program = analyze_xdp(&lookup_elf(-4, -4), &limits, None).unwrap();
     let forest = &program.forest;
-    assert!(forest.query("finish").leaves.is_empty());
-    let calls = forest.query("helper_call");
+    assert!(forest.query("finish").is_none());
+    let calls = forest.query("helper_call").expect("confirmed observation");
     assert_eq!(calls.references().count(), 2);
     let mut keys = Vec::new();
     for call in calls.references() {
@@ -305,7 +305,7 @@ fn a_fork_inside_a_source_keeps_the_key_and_both_membership_results() {
     for expected in [0x1122_aa44, 0x5566_aa88] {
         assert!(keys.contains(&bits64(expected, 32)));
     }
-    let lookups = forest.query("map_lookup");
+    let lookups = forest.query("map_lookup").expect("confirmed observation");
     assert_eq!(lookups.leaves.len(), 2);
     for leaf in &lookups.leaves {
         let [a, b] = leaf.cases[..] else {
@@ -342,8 +342,11 @@ fn key_dependencies_use_the_read_cut_without_requiring_later_membership() {
         None,
     )
     .unwrap();
-    let request = g.forest.query("helper_call");
-    let result = g.forest.query("map_lookup");
+    let request = g
+        .forest
+        .query("helper_call")
+        .expect("confirmed observation");
+    let result = g.forest.query("map_lookup").expect("confirmed observation");
     assert_eq!(request.leaves.len(), 2);
     let mut requests = BTreeMap::new();
     for reference in request.references() {

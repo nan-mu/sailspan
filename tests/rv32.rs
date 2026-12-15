@@ -282,12 +282,7 @@ fn overlapping_fetch_and_unfinished_histories() {
             )
         };
         assert!(pending.detail.contains(cause), "{}", pending.detail);
-        assert!(
-            forest
-                .input_trees()
-                .values()
-                .all(|tree| tree.leaves.is_empty())
-        );
+        assert!(forest.input_trees().is_empty());
         prove(
             &pending.condition.global,
             eq(
@@ -471,14 +466,14 @@ fn an_unattempted_instruction_still_has_its_static_observation_obligation() {
     let result = inference::infer(&code, None, &binding, &limits, &BTreeMap::new()).unwrap();
     assert_eq!(result.forest.pending.len(), 1);
     assert!(ends(&result.forest).is_empty());
-    let tree = result
-        .trees
-        .iter()
-        .find(|(site, _)| site.kind == "finish" && site.pc == 0x8008)
-        .unwrap()
-        .1;
-    assert!(tree.leaves.is_empty());
-    assert!(!tree.pending.is_empty());
+    let site = inference::ObservationKey {
+        pc: 0x8008,
+        ordinal: 0,
+        kind: "finish",
+    };
+    assert!(result.graph.demands.queries.contains_key(&site));
+    assert!(result.trees.is_empty());
+    assert_eq!(result.forest.pending_for(site), [0]);
     assert!(result.graph.source_at(0x8004).is_some());
     let next = step(&result.forest.program, 0x8004);
     assert!(next.relation.is_some() && next.unresolved.is_none());

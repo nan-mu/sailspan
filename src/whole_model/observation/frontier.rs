@@ -1,6 +1,6 @@
 //! Structural suffixes rooted at unresolved *instruction* positions. This
 //! never creates events or asserts feasibility of a static alternative.
-use super::{ObservationKey, ObservationTree, Reference};
+use super::ObservationKey;
 #[cfg(test)]
 use crate::whole_model::control::Arm;
 use crate::whole_model::control::{Address, Edge};
@@ -96,35 +96,12 @@ impl Targets {
         targets
     }
 
-    /// Registration does not require a witness, or even a pending suffix.
-    /// Neither reachability nor the expansion budget can revoke a site.
-    pub(crate) fn register(&mut self, site: ObservationKey) {
-        self.sites.entry(site).or_default();
-    }
-
-    pub(crate) fn empty_at<R: Reference>(
-        &self,
-        scope: Option<R::Forest>,
-        site: ObservationKey,
-        fallback: &[usize],
-    ) -> ObservationTree<R> {
-        if let Some(ids) = self.sites.get(&site) {
-            let mut tree = ObservationTree::empty(scope, &[]);
-            tree.pending.extend(ids);
-            tree
-        } else {
-            ObservationTree::empty(scope, fallback)
-        }
-    }
-
-    /// The complete static directory, before adding any occurrences.
-    pub(crate) fn directory<R: Reference>(
-        &self,
-        scope: Option<R::Forest>,
-    ) -> BTreeMap<ObservationKey, ObservationTree<R>> {
+    pub(crate) fn pending_for(&self, site: ObservationKey) -> Vec<usize> {
         self.sites
-            .keys()
-            .map(|&site| (site, self.empty_at(scope, site, &[])))
+            .get(&site)
+            .into_iter()
+            .flatten()
+            .copied()
             .collect()
     }
 }

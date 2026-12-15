@@ -22,7 +22,9 @@ fn stage4_query_existing_forest() {
     let ctx = smt::Context::new(smt::Config::new());
     let (forest, mut independent) = fixture(&ctx);
     let query = |slot, kind| {
-        let selected = forest.query_where(|_, o| o.pc == pc(slot) && o.event.kind == kind);
+        let selected = forest
+            .query_where(|_, o| o.pc == pc(slot) && o.event.kind == kind)
+            .expect("confirmed observation");
         for r in selected.references() {
             let o = forest.occurrence(r).unwrap();
             assert_eq!((o.pc, o.event.kind), (pc(slot), kind), "#68 {r:?}");
@@ -61,16 +63,26 @@ fn stage4_query_existing_forest() {
         "#68 A after X"
     );
     assert_eq!(groups(&x), groups(&query(36, "finish")), "#68 X after A");
-    assert_eq!(groups(&forest.query("finish")), groups(&x));
     assert_eq!(
-        groups(&forest.query("map_lookup")),
+        groups(&forest.query("finish").expect("confirmed observation")),
+        groups(&x)
+    );
+    assert_eq!(
+        groups(&forest.query("map_lookup").expect("confirmed observation")),
         groups(&query(26, "map_lookup"))
     );
     assert_eq!(
-        groups(&forest.query("helper_call")),
+        groups(&forest.query("helper_call").expect("confirmed observation")),
         groups(&query(26, "helper_call"))
     );
-    assert_eq!(forest.query("packet_write").leaves.len(), 8);
+    assert_eq!(
+        forest
+            .query("packet_write")
+            .expect("confirmed observation")
+            .leaves
+            .len(),
+        8
+    );
     for (slot, tree, count) in [
         (36, x, 17),
         (8, a, 1),

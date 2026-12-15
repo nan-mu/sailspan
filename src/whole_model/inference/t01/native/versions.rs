@@ -640,7 +640,9 @@ fn lookup_reads_the_updated_value_through_an_alias() {
         "{:?}",
         f.pending.iter().map(|p| &p.detail).collect::<Vec<_>>()
     );
-    let calls = f.query_where(|_, o| o.pc == pc(34) && o.event.kind == "helper_call");
+    let calls = f
+        .query_where(|_, o| o.pc == pc(34) && o.event.kind == "helper_call")
+        .expect("confirmed observation");
     let [call] = calls.references().collect::<Vec<_>>()[..] else {
         panic!("second lookup requires a hit")
     };
@@ -673,7 +675,9 @@ fn lookup_reads_the_updated_value_through_an_alias() {
 
     // Only the original key is present. The second lookup hits exactly
     // when the updated contents of the buffer equal that key.
-    let results = f.query_where(|_, o| o.pc == pc(34) && o.event.kind == "map_lookup");
+    let results = f
+        .query_where(|_, o| o.pc == pc(34) && o.event.kind == "map_lookup")
+        .expect("confirmed observation");
     let mut outcomes = BTreeSet::new();
     for result in results.references() {
         let lookup = f.occurrence(result).unwrap();

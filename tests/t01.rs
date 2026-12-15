@@ -356,7 +356,7 @@ fn t01_end_to_end() {
         ("map_write", 8, 8),
         ("finish", 17, 17),
     ] {
-        let tree = f.query(kind);
+        let tree = f.query(kind).expect("confirmed observation");
         assert!(tree.pending.is_empty());
         let mut wanted = expected.remove(kind).unwrap();
         assert_eq!(tree.leaves.len(), count, "{kind}");

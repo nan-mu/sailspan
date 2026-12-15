@@ -173,16 +173,9 @@ fn incomplete_analysis_distinguishes_a_future_return_from_an_observed_one() {
         assert_eq!(result["percentages"], Value::Null);
         let infer = json!({"packet_length":1, "left":manifest[side], "max_steps":1});
         let single = report(run(dir, "infer", &infer, None));
+        assert_eq!(single["result"]["stops"].as_array().unwrap().len(), 1);
         for index in [&single["result"], result] {
-            let row = index["trees"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|t| t["site"]["kind"] == "finish")
-                .expect("report the target even before the return executes");
-            assert_eq!(row["cases"], 0);
-            assert_eq!(row["leaves"], 0);
-            assert_eq!(row["pending"].as_array().unwrap().len(), 1);
+            assert_eq!(index["trees"], json!([]));
         }
     }
 }

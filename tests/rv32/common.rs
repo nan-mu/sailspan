@@ -75,6 +75,7 @@ pub fn finished_history(f: &Forest) -> Vec<ObservationRef> {
 #[allow(dead_code)]
 pub fn at(f: &Forest, pc: u64, ordinal: usize, kind: &'static str) -> ObservationTree {
     f.query_site(ObservationKey { pc, ordinal, kind })
+        .expect("confirmed observation")
 }
 
 #[allow(dead_code)]

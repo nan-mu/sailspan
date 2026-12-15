@@ -45,12 +45,21 @@ fn skipped_source_and_exit_are_prepared_before_the_first_arrival() {
                 .trees
                 .iter()
                 .map(|(k, t)| {
-                    assert_eq!(t, &complete.forest.query_site(*k));
+                    assert_eq!(t, &complete.forest.query_site(*k).unwrap());
                     assert!(t.pending.is_empty());
                     ((k.pc - binding.code_base) / stride, k.kind, t.leaves.len())
                 })
                 .collect::<Vec<_>>();
-            assert_eq!(sites, [(3, "finish", 0), (4, "finish", 1)]);
+            assert_eq!(sites, [(4, "finish", 1)]);
+            let dead = inference::ObservationKey {
+                pc: binding.code_base + 3 * stride,
+                ordinal: 0,
+                kind: "finish",
+            };
+            assert!(complete.forest.program.sites.contains_key(&dead));
+            assert!(complete.graph.demands.queries.contains_key(&dead));
+            assert!(complete.forest.query_site(dead).is_none());
+            assert!(complete.forest.pending_for(dead).is_empty());
             Ok(())
         })
         .unwrap();

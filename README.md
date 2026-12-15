@@ -254,14 +254,17 @@ static role. The shared tree constructor groups cases on the original control
 history and retains all predecessor instances. The verifier reads only the
 completed indices, Isla definitions and native values.
 
-An empty tree with pending references is a possible future observation.
-It contributes no confirmed leaf, guard or payload. Starting at each cutoff,
-inference follows instruction positions through structural successors. A
-missing rule or open destination retains all known roles and records the
-local prefix ID in `unclassified`. Such an upper bound can include
-unreachable roles. A verifier may drop pending-only rows only after ruling
-out all unresolved guards in the common domain. Reachable cutoffs keep
-the result and its denominator uncertified.
+Each delivered tree contains at least one confirmed occurrence. The first
+occurrence creates its tree and first leaf together. A straight-line prefix
+with no branches has one control history. An execution with no confirmed
+observation has no trees.
+
+Static operations and their demand queries remain available in the plan.
+A lookup with no confirmed occurrence returns `None`. Use
+`forest.pending_for(site)` for unresolved prefixes that can still reach a
+position and `forest.unclassified()` for open destinations or missing
+rules. A later visit can remain pending after an earlier occurrence.
+Neither frontier creates a leaf.
 
 ## Interpret a report
 
