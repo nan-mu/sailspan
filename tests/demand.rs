@@ -353,3 +353,141 @@ fn arrival_bytes_keep_their_own_versions_and_do_not_import_other_lanes() {
         );
     }
 }
+
+#[test]
+fn whole_native_requests_give_the_same_byte_masks_across_jump_boundaries() {
+    let p = assembly::assemble(
+        "lw t2,0(a0)
+        jal zero,4
+        addi sp,sp,-16
+        sw t0,8(sp)
+        jal zero,4
+        sb t1,9(sp)
+        jal zero,4
+        lhu a0,8(sp)
+        jal zero,4
+        sh a0,0(t2)
+        jal zero,4
+        addi sp,sp,16
+        li a0,2
+        ret",
+    );
+    let mut b = Binding::rv32_raw("0".into(), Rv32Format::Im);
+    b.stack_top = 0x4000;
+    b.parameter_registers = BTreeMap::from([("from".into(), 5), ("overwrite".into(), 6)]);
+    let l = Limits {
+        packet_capacity: 2,
+        parameters: BTreeMap::from([("from".into(), 32), ("overwrite".into(), 32)]),
+        ..Default::default()
+    };
+    let b = returns::leaf(&b, &l, &p, &[52]);
+    let r = inference::infer(
+        &p,
+        None,
+        &b,
+        &l,
+        &BTreeMap::from([("packet_length".into(), 2)]),
+    )
+    .unwrap();
+    assert!(r.pending.is_empty() && r.faults.is_empty());
+    let site = key(36, "packet_write");
+    let q = &r.graph.demands.queries[&site];
+    let decl = &r.graph.decode.declarations;
+    let access = decl.access(decl.model()).unwrap();
+    let need = &q.nodes[&8].input;
+    assert_eq!(
+        regs(access, &need.value),
+        BTreeMap::from([(5, 255), (6, 255)])
+    );
+    assert!(need.address.slots.contains_key(&reg(&r.graph, 2)));
+    assert!(need.address.slots.contains_key(&reg(&r.graph, 7)));
+    let leaf = r.trees[&site].references().next().unwrap();
+    let obs = r.forest.occurrence(leaf).unwrap();
+    let g = &obs.relation.global;
+    let byte = |name: &str| {
+        Exp::Extract(
+            7,
+            0,
+            smt_value(&g.original[name], SourceLoc::unknown())
+                .unwrap()
+                .into(),
+        )
+    };
+    let expected = Exp::Concat(byte("arg_overwrite").into(), byte("arg_from").into());
+    let actual = smt_value(&obs.event.fields["value"], SourceLoc::unknown()).unwrap();
+    assert_eq!(g.check(&Exp::Bool(true)).unwrap(), SmtResult::Sat);
+    assert_eq!(
+        g.check(&Exp::Neq(
+            Exp::Extract(15, 0, actual.into()).into(),
+            expected.into()
+        ))
+        .unwrap(),
+        SmtResult::Unsat
+    );
+    let steps = r.forest.demand_history(leaf).unwrap();
+    let read = steps.iter().find(|x| x.choice.pc == 28).unwrap();
+    for (&at, binding) in &read.binding.bytes {
+        if at.object != whole_model::access::ObjectId::Stack {
+            continue;
+        }
+        let part = read.input.demanded_bytes(site, at).unwrap().next().unwrap();
+        assert_eq!(binding.mask, 255);
+        let name = match part.offset {
+            -8 => "arg_from",
+            -7 => "arg_overwrite",
+            other => panic!("unexpected stack offset {other}"),
+        };
+        assert_eq!(
+            read.input
+                .global
+                .check(&Exp::Neq(part.expression.into(), byte(name).into()))
+                .unwrap(),
+            SmtResult::Unsat
+        );
+    }
+}
+
+#[test]
+fn a_common_definition_can_carry_multiple_offsets_and_objects() {
+    let limits = Limits {
+        packet_capacity: 2,
+        ..Default::default()
+    };
+    for (alternative, expected) in [
+        ("r4=1", vec![("packet_read", 2)]),
+        ("r2=r1\nr4=8", vec![("context_read", 1), ("packet_read", 1)]),
+    ] {
+        let bytes = assembly::xdp(&format!(
+            "r2=*(u32 *)(r1+0)
+            r3=*(u8 *)(r1+8)
+            r4=0
+            if r3==0 goto merge
+            {alternative}
+        merge:
+            r2+=r4
+            r4=0
+            goto load
+        load:
+            r0=*(u8 *)(r2+0)
+            r0&=3
+            exit"
+        ));
+        let (b, _) = xdp_binding(&bytes).unwrap();
+        let r = whole_model::inference::infer(
+            &bytes,
+            None,
+            &b,
+            &limits,
+            &BTreeMap::from([("packet_length".into(), 2)]),
+        )
+        .unwrap();
+        assert!(r.pending.is_empty() && r.faults.is_empty());
+        let roles = r
+            .trees
+            .iter()
+            .filter(|(k, _)| k.pc > 8 && k.kind.ends_with("_read"))
+            .map(|(k, t)| (k.kind, t.leaves.len()))
+            .collect::<Vec<_>>();
+        assert_eq!(roles, expected);
+    }
+}

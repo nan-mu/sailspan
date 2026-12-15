@@ -62,6 +62,38 @@ impl Span {
         })
     }
 
+    /// Expand only at a feedback edge. Each moving endpoint either
+    /// crosses a fixed threshold or loses at least one more low bit of
+    /// precision. A threshold must enclose both inputs; in particular
+    /// this never intersects an unknown value with a reservation.
+    pub(super) fn widen(self, other: Self, thresholds: &[u128]) -> Option<Self> {
+        if self.width != other.width {
+            return None;
+        }
+        let differing = (self.lo.min(other.lo) ^ self.hi.max(other.hi)).leading_zeros();
+        let tail = u128::MAX.checked_shr(differing).unwrap_or(0);
+        let mut result = self;
+        if other.lo < self.lo {
+            let bound = thresholds
+                .iter()
+                .copied()
+                .filter(|x| *x <= other.lo)
+                .max()
+                .unwrap_or(0);
+            result.lo = (other.lo & !tail).max(bound);
+        }
+        if other.hi > self.hi {
+            let bound = thresholds
+                .iter()
+                .copied()
+                .filter(|x| *x >= other.hi)
+                .min()
+                .unwrap_or(u128::MAX);
+            result.hi = (other.hi | tail).min(bound);
+        }
+        Some(result)
+    }
+
     fn add(self, rhs: Self, sub: bool) -> Option<Self> {
         if self.width != rhs.width {
             return None;
@@ -227,5 +259,38 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod feedback {
+    use super::*;
+    #[test]
+    fn widening_contains_both_sides_and_never_clips_a_crossing() {
+        let boundaries = [7, 8, 11, 12];
+        for a in 0..16 {
+            for b in a..16 {
+                let x = Span::word(a, b, 4);
+                for c in 0..16 {
+                    for d in c..16 {
+                        let y = Span::word(c, d, 4);
+                        let z = x.widen(y, &boundaries).unwrap();
+                        assert!(z.lo <= x.lo.min(y.lo) && z.hi >= x.hi.max(y.hi) && z.hi <= 15);
+                        assert_eq!(z.widen(x, &boundaries), Some(z));
+                        assert_eq!(z.widen(y, &boundaries), Some(z));
+                    }
+                }
+            }
+        }
+        let mut x = Span::word(0, 0, 64);
+        for _ in 0..80 {
+            let Some(n) = x.hi.checked_add(1).and_then(|i| u64::try_from(i).ok()) else {
+                break;
+            };
+            x = x.widen(Span::word(n, n, 64), &boundaries).unwrap();
+        }
+        assert_eq!(x.hi, u128::from(u64::MAX));
+        let wrapping = Span::word(254, 255, 8).add(Span::word(1, 1, 8), false);
+        assert!(wrapping.is_none());
     }
 }

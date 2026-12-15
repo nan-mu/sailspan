@@ -136,6 +136,25 @@ impl<'a> Layout<'a> {
         }
     }
 
+    fn thresholds(&self) -> Vec<u128> {
+        let mut boundaries = Vec::new();
+        let mut range = |base: u64, len: u64| {
+            let start = u128::from(base);
+            let end = start + u128::from(len);
+            boundaries.extend([start.saturating_sub(1), start, end.saturating_sub(1), end]);
+        };
+        range(self.binding.ctx_base, 16);
+        range(self.binding.packet_base, self.limits.packet_extent());
+        range(self.binding.stack_top - 1024, 1024);
+        if let Some((base, bytes)) = &self.image.rodata {
+            range(*base, bytes.len() as u64);
+        }
+        if let (Some(map), Some(shape)) = (&self.binding.map, &self.limits.map) {
+            range(map.values_base, 8 * shape.entries as u64);
+        }
+        boundaries
+    }
+
     fn entry(&self) -> Cells {
         let mut result = Cells::new();
         let (context, stack) = self.binding.isa.entry_registers();
@@ -639,7 +658,9 @@ pub(super) fn register(
         }
     }
     let mut queue = VecDeque::from([(eval.image.entry, None, layout.entry())]);
-    let mut seen = BTreeMap::<Reach, Cells>::new();
+    let mut ordinary = BTreeSet::new();
+    let mut feedback = BTreeMap::<Reach, Cells>::new();
+    let thresholds = layout.thresholds();
     let mut visited = BTreeSet::new();
     let mut roots = program.sources.keys().chain(program.migrations.keys());
     loop {
@@ -652,22 +673,40 @@ pub(super) fn register(
             continue;
         };
         visited.insert(pc);
-        let identity = incoming
-            .iter()
-            .map(|(&s, w)| (s, w.definition))
-            .collect::<Vec<_>>();
-        let key = (pc, from, identity);
-        let cells = match seen.entry(key) {
-            std::collections::btree_map::Entry::Vacant(e) => e.insert(incoming),
-            std::collections::btree_map::Entry::Occupied(e) => {
-                let prior = e.into_mut();
-                let before = prior.len();
-                prior.retain(|slot, v| incoming.get(slot) == Some(v));
-                if before == prior.len() {
-                    continue;
+        // Every cycle in a finite, totally ordered position set has a
+        // non-increasing edge. Only these need widening. Other joins
+        // retain whole tuples, including correlated offsets with the
+        // same most recent writing instruction.
+        let cells = if from.is_some_and(|edge: Edge| edge.source >= pc) {
+            let identity = incoming.iter().map(|(&s, w)| (s, w.definition)).collect();
+            match feedback.entry((pc, from, identity)) {
+                std::collections::btree_map::Entry::Vacant(e) => e.insert(incoming),
+                std::collections::btree_map::Entry::Occupied(e) => {
+                    let prior = e.into_mut();
+                    let mut changed = false;
+                    prior.retain(|slot, word| {
+                        let Some(wider) = incoming
+                            .get(slot)
+                            .and_then(|w| word.value.widen(w.value, &thresholds))
+                        else {
+                            changed = true;
+                            return false;
+                        };
+                        changed |= wider != word.value;
+                        word.value = wider;
+                        true
+                    });
+                    if !changed {
+                        continue;
+                    }
+                    prior
                 }
-                prior
             }
+        } else {
+            if !ordinary.insert((pc, from, incoming.clone())) {
+                continue;
+            }
+            &incoming
         };
         let (steps, edges) = if let Some(s) = program.sources.get(&pc) {
             (s.factors.as_slice(), s.exits.as_slice())

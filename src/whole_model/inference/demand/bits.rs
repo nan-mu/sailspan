@@ -29,9 +29,19 @@ fn literal(v: &Exp<Sym>) -> Option<u128> {
     }
 }
 
+// A copy keeps the unsigned value of the same native declaration.
+// This table is local to one cut. It never unifies two different inputs
+// or follows a narrowing conversion.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Unsigned {
+    Zero,
+    Copy(Sym),
+}
+
 #[derive(Default)]
 pub(super) struct Widths {
     constants: HashMap<Sym, Ty>,
+    equal: HashMap<Sym, Unsigned>,
     functions: HashMap<Sym, (Vec<Ty>, Ty)>,
 }
 
@@ -43,6 +53,32 @@ impl Widths {
         if let Some(t) = e.infer(&self.constants, &self.functions) {
             self.bind(id, t);
         }
+        if let Some(v) = self.unsigned(e) {
+            self.equal.insert(id, v);
+        }
+    }
+
+    fn unsigned(&self, e: &Exp<Sym>) -> Option<Unsigned> {
+        use Exp::*;
+        use Unsigned::*;
+        let get = |x| self.unsigned(x);
+        match e {
+            Var(id) => Some(self.equal.get(id).copied().unwrap_or(Copy(*id))),
+            ZeroExtend(_, x) => get(x),
+            Extract(_, _, x) if get(x) == Some(Zero) => Some(Zero),
+            Extract(h, 0, x) if self.width(x) == h.checked_add(1) => get(x),
+            Bvadd(a, b) | Bvor(a, b) | Bvxor(a, b) if get(b) == Some(Zero) => get(a),
+            Bvadd(a, b) | Bvor(a, b) | Bvxor(a, b) if get(a) == Some(Zero) => get(b),
+            Bvsub(a, b) if get(b) == Some(Zero) => get(a),
+            Bvsub(a, b) if get(a).is_some() && get(a) == get(b) => Some(Zero),
+            Bvmul(a, b) | Bvand(a, b) if get(a) == Some(Zero) || get(b) == Some(Zero) => Some(Zero),
+            _ if literal(e) == Some(0) => Some(Zero),
+            _ => None,
+        }
+    }
+
+    fn amount(&self, e: &Exp<Sym>) -> Option<u128> {
+        literal(e).or_else(|| (self.unsigned(e) == Some(Unsigned::Zero)).then_some(0))
     }
 
     fn width(&self, e: &Exp<Sym>) -> Option<u32> {
@@ -99,8 +135,8 @@ impl Widths {
                 visit(b, used);
             }
             Bvneg(x) => visit(x, low(128 - mask.leading_zeros())),
-            Bvshl(x, k) | Bvlshr(x, k) if literal(k).is_some_and(|i| i < 128) => {
-                let k = literal(k).unwrap() as u32;
+            Bvshl(x, k) | Bvlshr(x, k) if self.amount(k).is_some_and(|i| i < 128) => {
+                let k = self.amount(k).unwrap() as u32;
                 let mask = mask & self.width(x).map_or(u128::MAX, low);
                 visit(
                     x,
@@ -120,6 +156,81 @@ impl Widths {
                 for v in e.variables() {
                     needs.insert(v, u128::MAX);
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use isla_lib::{
+        bitvector::b129::B129,
+        smt::{self, SmtResult, Solver, smtlib::bits64},
+        source_loc::SourceLoc,
+    };
+    #[test]
+    fn fragment_shift_is_an_identity_only_for_the_same_address() {
+        // For the same address, zext(x + 0) - zext(x) is identically
+        // zero. Different roots and truncation must not be identified.
+        let ctx = smt::Context::new(smt::Config::new());
+        let mut q = Solver::<B129>::new(&ctx);
+        let loc = SourceLoc::unknown();
+        let mut w = Widths::default();
+        let [x, y] = std::array::from_fn(|_| {
+            let id = q.declare_const(Ty::BitVec(34), loc);
+            w.bind(id, Ty::BitVec(34));
+            id
+        });
+        let value = q.declare_const(Ty::BitVec(64), loc);
+        w.bind(value, Ty::BitVec(64));
+        let copy = Exp::Bvadd(
+            Exp::Var(x).into(),
+            Exp::Extract(33, 0, bits64(0, 128).into()).into(),
+        );
+        let alias = q.define_const(copy.clone(), loc);
+        w.infer(alias, &copy);
+        for (address, equal) in [
+            (Exp::Var(alias), true),
+            (Exp::Var(y), false),
+            (
+                Exp::ZeroExtend(2, Exp::Extract(31, 0, Exp::Var(x).into()).into()),
+                false,
+            ),
+            (Exp::Bvadd(Exp::Var(x).into(), bits64(1, 34).into()), false),
+        ] {
+            let delta = Exp::Bvsub(
+                Exp::ZeroExtend(30, address.into()).into(),
+                Exp::ZeroExtend(30, Exp::Var(x).into()).into(),
+            );
+            let shift = Exp::Extract(
+                63,
+                0,
+                Exp::Bvmul(
+                    bits64(8, 128).into(),
+                    Exp::ZeroExtend(64, delta.into()).into(),
+                )
+                .into(),
+            );
+            assert_eq!(w.amount(&shift) == Some(0), equal);
+            for term in [
+                Exp::Bvshl(Exp::Var(value).into(), shift.clone().into()),
+                Exp::Bvlshr(Exp::Var(value).into(), shift.clone().into()),
+            ] {
+                let mut need = HashMap::new();
+                w.propagate(&term, 255, &mut need);
+                if equal {
+                    assert_eq!(need, HashMap::from([(value, 255)]));
+                }
+                let different = Exp::Neq(term.into(), Exp::Var(value).into());
+                assert_eq!(
+                    q.check_sat_with(&different, loc),
+                    if equal {
+                        SmtResult::Unsat
+                    } else {
+                        SmtResult::Sat
+                    }
+                );
             }
         }
     }
