@@ -11,7 +11,10 @@ use isla_lib::{
 };
 use std::sync::OnceLock;
 
-type PathResult<'ir> = (Result<Frame<'ir>, String>, Checkpoint<B129>);
+// compile_block reads the ordered checkpoints and reconstructs each
+// instruction state at its own cut. The terminal executor frame has no
+// consumer here and can be released before Isla explores the next arm.
+type PathResult = (Result<(), String>, Checkpoint<B129>);
 type Body = Vec<Instr<Name, B129>>;
 
 /// Bodies have to outlive all frames in an Isla invocation. They borrow no
@@ -185,7 +188,7 @@ impl<'ir> Evaluator<'ir, '_> {
         steps: &[SailInstruction],
         formals: &Formals<'ir>,
         selectors: &BTreeMap<u64, crate::whole_model::ebpf::AccessRule>,
-    ) -> Result<Vec<PathResult<'ir>>, String> {
+    ) -> Result<Vec<PathResult>, String> {
         let body = self.body(steps, selectors)?;
         let pc = steps[0].pc;
         let step = name(self.shared, "xdp_step")?;
@@ -204,9 +207,9 @@ impl<'ir> Evaluator<'ir, '_> {
             &self.task,
             formals.start.clone(),
             |result, solver| {
-                let exit = result.and_then(|(v, f)| {
+                let exit = result.and_then(|(v, _)| {
                     if matches!(v, Value::Unit) {
-                        Ok(f)
+                        Ok(())
                     } else {
                         Err("step returned non-unit".into())
                     }
