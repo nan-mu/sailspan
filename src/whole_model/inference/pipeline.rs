@@ -48,8 +48,17 @@ impl<'ir, 'run> XdpSources<'ir, 'run> {
     /// Materialize every eligible step, including statically unreachable ones.
     /// Both publication and graph construction do this automatically.
     pub fn compile_all(&mut self) {
-        self.program
-            .prepare_all(&self.nodes.migrations, &self.execution.evaluator);
+        self.compile_reporting(|_| {});
+    }
+
+    /// Receive per-segment boundaries and durations on this ordinary
+    /// preparation pass. Already prepared relations require no work.
+    pub fn compile_reporting(&mut self, mut notify: impl FnMut(PreparationEvent)) {
+        self.program.prepare_all(
+            &self.nodes.migrations,
+            &self.execution.evaluator,
+            &mut notify,
+        );
     }
 
     /// Keep the static artifacts without running forward inference.

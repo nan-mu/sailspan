@@ -19,7 +19,15 @@ impl NativeRelation {
         steps: &[SailInstruction],
         selectors: &BTreeMap<u64, ebpf::AccessRule>,
         conditional: bool,
+        notify: &mut dyn FnMut(inference::PreparationEvent),
     ) -> Result<Vec<Arc<Self>>, String> {
+        use inference::PreparationEvent::*;
+        use std::time::Instant;
+        let pc = steps.first().ok_or("empty native source")?.pc;
+        notify(Started {
+            pc,
+            instructions: steps.len(),
+        });
         let local;
         let formals = match &eval.abi {
             abi::Abi::Typed(template) => {
@@ -40,7 +48,14 @@ impl NativeRelation {
             }
             abi::Abi::Registers(machine) => &machine.formals,
         };
+        let start = Instant::now();
         let results = eval.run_block(steps, formals, selectors)?;
+        notify(Executed {
+            pc,
+            paths: results.len(),
+            elapsed: start.elapsed(),
+        });
+        let start = Instant::now();
         if results.is_empty() {
             return Err("empty native segment".into());
         }
@@ -97,7 +112,7 @@ impl NativeRelation {
                 parent = Some(choice);
             }
         }
-        steps
+        let relations = steps
             .iter()
             .zip(columns)
             .map(|(inst, col)| {
@@ -112,7 +127,18 @@ impl NativeRelation {
                     .collect::<Result<_, String>>()?;
                 Ok(Arc::new(Self { cases }))
             })
-            .collect()
+            .collect::<Result<Vec<_>, String>>()?;
+        let exits = relations
+            .iter()
+            .flat_map(|r| r.cases.values())
+            .map(|case| case.exits.len())
+            .sum();
+        notify(Extracted {
+            pc,
+            exits,
+            elapsed: start.elapsed(),
+        });
+        Ok(relations)
     }
 }
 impl Projection {
@@ -238,7 +264,13 @@ impl Projection {
                         if loaded && let Some(&index) = layout.gprs.get(register) {
                             written_gprs.insert(index);
                         }
-                        if !access.ports.retained.contains(register) || *register == gprs {
+                        // Both the GPR vector and its validity mask commit
+                        // at save. A refused operation can provisionally
+                        // clear a bit without ever reaching that transfer.
+                        if !access.ports.retained.contains(register)
+                            || *register == gprs
+                            || *register == layout.dirty
+                        {
                             continue;
                         }
                         if path.is_empty() {

@@ -295,9 +295,10 @@ impl NativeRelation {
         step: inference::SailInstruction,
         conditional: bool,
         selector: Option<ebpf::AccessRule>,
+        notify: &mut dyn FnMut(inference::PreparationEvent),
     ) -> Result<Arc<Self>, String> {
         let selectors = selector.map(|r| (step.pc, r)).into_iter().collect();
-        Self::compile_block(evaluator, &[step], &selectors, conditional)?
+        Self::compile_block(evaluator, &[step], &selectors, conditional, notify)?
             .pop()
             .ok_or("no native control result".into())
     }

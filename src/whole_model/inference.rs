@@ -161,6 +161,26 @@ pub struct LocalStep {
     pub operands: OperandInterface,
 }
 
+/// Timing events for one static segment or independent control transfer.
+/// These belong to preparation only. They are never inputs to a relation.
+#[derive(Debug, Clone, Copy)]
+pub enum PreparationEvent {
+    Started {
+        pc: Address,
+        instructions: usize,
+    },
+    Executed {
+        pc: Address,
+        paths: usize,
+        elapsed: std::time::Duration,
+    },
+    Extracted {
+        pc: Address,
+        exits: usize,
+        elapsed: std::time::Duration,
+    },
+}
+
 #[derive(Default)]
 pub struct LocalProgram {
     pub sources: BTreeMap<Address, SourceRelation>,
@@ -326,7 +346,7 @@ impl<'a> SourceProjection<'a> {
 }
 
 impl SourceRelation {
-    fn prepare(&mut self, evaluator: &Evaluator<'_, '_>) {
+    fn prepare(&mut self, evaluator: &Evaluator<'_, '_>, notify: &mut dyn FnMut(PreparationEvent)) {
         if self
             .factors
             .iter()
@@ -339,7 +359,13 @@ impl SourceRelation {
             .iter()
             .map(|s| s.instruction)
             .collect::<Vec<_>>();
-        match NativeRelation::compile_block(evaluator, &steps, &self.operands.selectors, false) {
+        match NativeRelation::compile_block(
+            evaluator,
+            &steps,
+            &self.operands.selectors,
+            false,
+            notify,
+        ) {
             Ok(relations) => {
                 for (step, relation) in self.factors.iter_mut().zip(relations) {
                     let instruction = step.instruction;
@@ -490,13 +516,19 @@ impl SourceRelation {
 
 impl LocalStep {
     /// Every migration specializes the original formal frame, without arrivals.
-    fn prepare(&mut self, conditional: bool, evaluator: &Evaluator<'_, '_>) {
+    fn prepare(
+        &mut self,
+        conditional: bool,
+        evaluator: &Evaluator<'_, '_>,
+        notify: &mut dyn FnMut(PreparationEvent),
+    ) {
         if self.relation.is_some() || self.unresolved.is_some() {
             return;
         }
         let pc = self.instruction.pc;
         let rule = self.operands.selectors.get(&pc).copied();
-        let result = NativeRelation::compile(evaluator, self.instruction, conditional, rule);
+        let result =
+            NativeRelation::compile(evaluator, self.instruction, conditional, rule, notify);
         match result {
             Ok(relation) => {
                 self.operands = OperandInterface::instruction(
@@ -547,20 +579,21 @@ impl LocalProgram {
         &mut self,
         migrations: &BTreeMap<Address, Migration>,
         evaluator: &Evaluator<'_, '_>,
+        notify: &mut dyn FnMut(PreparationEvent),
     ) {
         for source in self.sources.values_mut() {
-            source.prepare(evaluator);
+            source.prepare(evaluator, notify);
         }
         for (&pc, step) in &mut self.migrations {
             let conditional = migrations[&pc].edges.iter().any(|e| e.arm == Arm::Taken);
-            step.prepare(conditional, evaluator);
+            step.prepare(conditional, evaluator, notify);
         }
     }
 
     #[cfg(test)]
     fn compile(graph: &SourceGraph, evaluator: &Evaluator<'_, '_>) -> Result<Self, String> {
         let mut program = Self::compile_parts(&graph.sources, &graph.migrations, evaluator)?;
-        program.prepare_all(&graph.migrations, evaluator);
+        program.prepare_all(&graph.migrations, evaluator, &mut |_| {});
         Ok(program)
     }
 

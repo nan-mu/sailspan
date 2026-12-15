@@ -51,7 +51,13 @@ fn operation_identity_and_byte_transfer() {
     };
     with_xdp_sources(&program, &limits, None, |mut sources| {
         let before = TaskId::fresh().as_usize();
-        sources.compile_all();
+        let mut report = Vec::new();
+        sources.compile_reporting(|event| report.push(event));
+        sources.compile_reporting(|_| panic!("already prepared segment ran twice"));
+        use sailspan::whole_model::inference::PreparationEvent::*;
+        assert!(matches!(report.as_slice(),[
+            Started{pc:0,instructions:6},Executed{pc:0,paths,..},Extracted{pc:0,exits,..}
+        ] if *paths>0&&exits>=paths));
         sources.compile_all();
         assert_eq!(
             TaskId::fresh().as_usize() - before,
