@@ -8,10 +8,8 @@ use crate::whole_model::{
     local::{
         LocalHelperKey, LocalObservation, LocalRecord, MachineState, ObservationState,
         RelationState,
-        scopes::{Allocations, Choices, Scopes},
     },
 };
-use isla_lib::smt::Sym;
 
 #[derive(Default, Clone)]
 struct Action {
@@ -19,14 +17,12 @@ struct Action {
     request: Option<Arc<Access>>,
     access: Option<BoundAccess>,
     kind: Option<&'static str>,
-    allocations: Allocations,
 }
 
 #[derive(Default)]
 pub(in crate::whole_model) struct Capture {
     pub(in crate::whole_model) records: Vec<LocalRecord>,
     pub(in crate::whole_model) accesses: Vec<BoundAccess>,
-    pub(in crate::whole_model) allocations: Allocations,
     kinds: Vec<&'static str>,
     call: Option<Arc<LocalObservation>>,
     key: Option<Arc<LocalHelperKey>>,
@@ -37,7 +33,7 @@ pub(in crate::whole_model) struct Capture {
 
 #[derive(Default)]
 pub(in crate::whole_model) struct Markers {
-    seen: BTreeMap<(usize, Choices), Action>,
+    seen: BTreeMap<*const Event<B129>, Action>,
 }
 
 enum Marker<'a> {
@@ -73,7 +69,6 @@ impl Capture {
             }
         }
         self.accesses.extend(action.access);
-        self.allocations.extend(action.allocations);
         for record in action.records {
             match &record {
                 LocalRecord::Observation(o) if o.event.kind == "helper_call" => {
@@ -171,8 +166,8 @@ pub(in crate::whole_model) struct Cut<'a, 'ir> {
     pub input: &'a MachineState<'ir>,
     pub entities: &'a Entities,
     pub pc: u64,
-    pub next: Sym,
-    pub scopes: &'a mut Scopes,
+    pub checkpoints: &'a BTreeMap<usize, (Checkpoint<B129>, Value)>,
+    pub known_sat: bool,
 }
 
 impl Markers {
@@ -184,17 +179,12 @@ impl Markers {
     ) -> Result<(), String> {
         let shared = cut.engine.shared;
         let offset = cut.engine.image.instructions[&cut.pc].file_offset;
-        let mut choices = Vec::new();
         let mut load = false;
         let mut cleared = false;
         let mut dirty_read = false;
         let mut helper = false;
         for i in (0..trace.len()).rev() {
             let (id, value) = match trace[i] {
-                Event::Fork(fork, _, arm, _) => {
-                    choices.push((*fork, *arm));
-                    continue;
-                }
                 Event::WriteReg(id, _, value) => (*id, value),
                 _ => continue,
             };
@@ -259,18 +249,9 @@ impl Markers {
                 }
                 _ => continue,
             };
-            // A prior public MapValue read and the later key assignment
-            // share a logical ordinal, but only the latter attaches the
-            // read to the request. They are distinct Sail markers.
-            let key = (
-                if matches!(marker, Marker::Key(_)) {
-                    3
-                } else {
-                    marker.ordinal()
-                },
-                choices.clone(),
-            );
-
+            // Different native occurrences can have the same ordinal and
+            // branch choices. Only the actual common prefix is shared.
+            let key = std::ptr::from_ref(trace[i]);
             let action = if let Some(action) = self.seen.get(&key) {
                 action.clone()
             } else {
@@ -308,8 +289,6 @@ impl Cut<'_, '_> {
                 })
                 .ok_or_else(|| format!("missing RV32 write to {id}"))
         };
-        let ctx = smt::Context::new(smt::Config::new());
-        let mut solver = Solver::from_checkpoint(&ctx, self.input.checkpoint().clone());
         let mut entities = self.entities.snapshot(before);
         for raw in trace.iter().rev() {
             if let Event::WriteReg(reg, path, v) = raw
@@ -318,19 +297,23 @@ impl Cut<'_, '_> {
                 self.entities.apply_prefix_write(&mut entities, *reg, v);
             }
         }
-        checkpoint::append_with_roots(
-            shared,
-            &mut solver,
-            trace.to_vec(),
-            None,
-            engine.inputs,
-            self.next,
-            entities.values().map(Arc::as_ref),
-        );
-        if solver.check_sat(SourceLoc::unknown()) != SmtResult::Sat {
-            return Err("unconfirmed RV32 observation prefix".into());
+        let checkpoint = self
+            .checkpoints
+            .values()
+            .find_map(|(cp, _)| {
+                let all = crate::whole_model::fresh_domains::sat_prefix(cp);
+                all.first()
+                    .filter(|e| std::ptr::eq(**e, trace[0]))
+                    .map(|_| cp.clone())
+            })
+            .ok_or("RV32 marker lacks its original prefix")?;
+        if !self.known_sat {
+            let ctx = smt::Context::new(smt::Config::new());
+            let mut solver = Solver::from_checkpoint(&ctx, checkpoint.clone());
+            if solver.check_sat(SourceLoc::unknown()) != SmtResult::Sat {
+                return Err("unconfirmed RV32 observation prefix".into());
+            }
         }
-
         let mut action = Action::default();
         let ordinal = marker.ordinal();
         let mut key_value = None;
@@ -418,13 +401,6 @@ impl Cut<'_, '_> {
         } else {
             None
         };
-        let checkpoint = smt::checkpoint(&mut solver);
-        self.scopes.record(
-            self.input.checkpoint(),
-            trace,
-            &checkpoint,
-            &mut action.allocations,
-        )?;
         let snapshot = Arc::new(ObservationState {
             checkpoint,
             state: RelationState {

@@ -25,7 +25,7 @@ pub(super) mod blocks;
 mod decode;
 #[path = "inference.rs"]
 pub mod inference;
-mod live;
+use super::rv32;
 #[path = "local_native.rs"]
 mod native;
 mod operands;
@@ -336,9 +336,13 @@ impl<'a> Evaluator<'a, '_> {
             )]);
         }
         self.abi.select_site(address, &mut input.state.frame)?;
-        let mut exits = if let Some(compiled) =
-            compiled.filter(|r| self.abi.accepts(r, &input.state.frame))
-        {
+        let mut exits = if let Some(compiled) = compiled.filter(|r| {
+            self.abi.accepts(
+                r,
+                &input.state.frame,
+                reaching.and_then(|r| r.cursor.map(|c| c.choice)),
+            )
+        }) {
             let prepared = match &input.state.provenance {
                 Some(provenance) => {
                     let selector = match reaching {
@@ -369,6 +373,7 @@ impl<'a> Evaluator<'a, '_> {
             let prefix = fresh_domains::sat_prefix(&input.state.checkpoint);
             let mut observation_prefixes = ObservationPrefixes::default();
             let mut native_scopes = scopes::Scopes::default();
+            let mut markers = rv32::Markers::default();
             let mut consume = |outcome: Result<Box<Frame<'a>>, String>,
                                solver: &mut Solver<B129>,
                                (exit, checkpoints): (
@@ -381,7 +386,9 @@ impl<'a> Evaluator<'a, '_> {
                     return Ok(Vec::new());
                 }
                 let checkpoint = smt::checkpoint(solver);
-                let trace = self.record_observations(
+                let trace_events = inference::suffix(input.state.checkpoint(), &checkpoint)?;
+                let mut captured = rv32::Capture::default();
+                let mut trace = self.record_observations(
                     (address, location),
                     operands,
                     &input.state,
@@ -389,10 +396,33 @@ impl<'a> Evaluator<'a, '_> {
                     status == SmtResult::Sat,
                     &mut observation_prefixes,
                 )?;
+                let mut outcome = outcome;
+                if let abi::Abi::Registers(machine) = &self.abi {
+                    let cut = rv32::Cut {
+                        engine: &machine.engine,
+                        input: &input.state,
+                        entities: self.inference_interface,
+                        pc: address,
+                        checkpoints,
+                        known_sat: status == SmtResult::Sat,
+                    };
+                    if let Err(detail) = markers
+                        .capture(cut, &trace_events, &mut captured)
+                        .and_then(|_| match &outcome {
+                            Ok(frame) => captured.check_markers(&machine.engine, frame, address),
+                            Err(_) => Ok(()),
+                        })
+                    {
+                        outcome = Err(detail);
+                    }
+                    trace.records = std::mem::take(&mut captured.records);
+                }
                 let fail = |detail, checkpoint: Checkpoint<B129>, state: &MachineState<'a>| {
                     let mut output = fail(detail, checkpoint.clone(), state);
                     output.records = trace.records.clone();
                     output.accesses.extend(trace.access.iter().cloned());
+                    output.accesses.extend(captured.accesses.iter().cloned());
+
                     if let Transfer::Unresolved { prefix, .. } = &mut output.transfer {
                         let events = inference::suffix(state.checkpoint(), &checkpoint)?;
                         *prefix = Some(Box::new(self.relation_state(state, &events)));
@@ -418,16 +448,34 @@ impl<'a> Evaluator<'a, '_> {
                     Ok(d) => d,
                     Err(detail) => return fail(detail, checkpoint, &input.state),
                 };
+                if self.image.outer_exits.contains_key(&location) {
+                    let actual = reg(&frame, self.pc).ok_or("missing return target")?;
+                    if !super::outer_exit::agrees_with_return(actual, solver, location)? {
+                        return fail(
+                            format!("unconfirmed return contract at offset {location}"),
+                            checkpoint,
+                            &input.state,
+                        );
+                    }
+                    if !matches!(disposition, std::ops::ControlFlow::Break(None)) {
+                        return Err(format!(
+                            "outer exit contract conflict at offset {location}: no return"
+                        ));
+                    }
+                }
                 if Some(step::status(self.shared, &frame)?) != exit.disposition
-                    || exit.target != reg(&frame, self.pc).and_then(as_u64)
+                    || exit
+                        .target
+                        .is_some_and(|pc| Some(pc) != reg(&frame, self.pc).and_then(as_u64))
                     || (exit.taken.is_some()
                         && exit.taken != Some(step::direction(self.shared, &frame)?))
                 {
-                    return Err("local step disposition changed after binding".into());
+                    return Err(format!(
+                        "local step disposition changed after binding at {address:#x}"
+                    ));
                 }
-                self.abi.check_template_exit(&frame, location)?;
+
                 let mut allocations = Vec::new();
-                let trace_events = inference::suffix(input.state.checkpoint(), &checkpoint)?;
                 native_scopes.record(
                     input.state.checkpoint(),
                     &trace_events,
@@ -480,7 +528,12 @@ impl<'a> Evaluator<'a, '_> {
                         allocations: allocations.clone(),
                         transfer,
                         records: trace.records.clone(),
-                        accesses: trace.access.iter().cloned().collect(),
+                        accesses: trace
+                            .access
+                            .iter()
+                            .chain(&captured.accesses)
+                            .cloned()
+                            .collect(),
                         factors: Vec::new(),
                         attempted_factor: None,
                         consumed_steps: 1,
@@ -515,12 +568,10 @@ impl<'a> Evaluator<'a, '_> {
                         for output in &mut output {
                             if let Some(bindings) = &bindings {
                                 output.factors.push(factor);
-                                if self.abi.has_bindings() {
-                                    output.cursor = Some(native::Cursor {
-                                        choice: factor,
-                                        bindings: bindings.clone(),
-                                    });
-                                }
+                                output.cursor = Some(native::Cursor {
+                                    choice: factor,
+                                    bindings: bindings.clone(),
+                                });
                             } else {
                                 output.attempted_factor = Some(factor);
                             }
@@ -580,7 +631,11 @@ impl<'a> Evaluator<'a, '_> {
             }
             exits
         } else {
-            self.live(step.instruction, &input.state)?
+            return Ok(vec![fail(
+                format!("no applicable local relation at {address:#x}"),
+                input.state.checkpoint.clone(),
+                &input.state,
+            )]);
         };
         if exits.is_empty() {
             exits.push(fail(

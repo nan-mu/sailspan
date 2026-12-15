@@ -126,8 +126,7 @@ pub struct Instance {
     pub predecessor: Option<Incoming>,
     pub migrations: Option<Arc<MigrationStep>>,
     pub accesses: Vec<BoundAccess>,
-    /// Length of the executed prefix at this arrival, including live Sail
-    /// operations. A stopped attempt does not lengthen the prefix.
+    /// Number of completed steps before stopping at this arrival.
     pub steps: usize,
     pub factors: Vec<FactorChoice>,
     pub observations: Vec<Arc<Occurrence>>,
@@ -158,8 +157,6 @@ pub struct LocalStep {
     pub instruction: SailInstruction,
     /// Link or decode failure, including at instructions never reached.
     pub unresolved: Option<String>,
-    /// A live Sail step is required when there is no applicable template.
-    pub deferred: Option<String>,
     pub relation: Option<Arc<NativeRelation>>,
     pub operands: OperandInterface,
 }
@@ -185,8 +182,6 @@ pub struct SourceRelation {
 pub struct OperandInterface {
     pub inputs: BTreeSet<InputOperand>,
     pub selectors: BTreeMap<Address, access::AccessRule>,
-    /// Live steps read the current native frame without a fixed operand list.
-    pub live: bool,
 }
 
 impl OperandInterface {
@@ -199,34 +194,14 @@ impl OperandInterface {
         let inputs = relation
             .into_iter()
             .flat_map(|relation| relation.cases.values())
-            .flat_map(|case| {
-                case.inputs
-                    .iter()
-                    .filter(|slot| {
-                        !case
-                            .exits
-                            .iter()
-                            .any(|e| e.profile.lazy.contains(&slot.register))
-                    })
-                    .map(|&slot| case.input_operand(slot))
-            })
+            .flat_map(|case| case.inputs.iter().map(|&slot| case.input_operand(slot)))
             .chain(typed.then_some(InputOperand::Provenance))
             .collect();
         let selectors = selector
             .into_iter()
             .map(|rule| (instruction.pc, rule))
             .collect();
-        Self {
-            inputs,
-            selectors,
-            live: !typed
-                && relation.is_none_or(|r| {
-                    r.cases
-                        .values()
-                        .flat_map(|c| &c.exits)
-                        .any(|e| !e.profile.lazy.is_empty())
-                }),
-        }
+        Self { inputs, selectors }
     }
 
     fn source(factors: &[LocalStep]) -> Self {
@@ -238,7 +213,6 @@ impl OperandInterface {
         {
             operands.inputs.insert(InputOperand::Provenance);
         }
-        operands.live = factors.iter().any(|step| step.operands.live);
         for (index, factor) in factors.iter().enumerate() {
             operands.inputs.extend(
                 factor
@@ -352,49 +326,36 @@ impl<'a> SourceProjection<'a> {
 }
 
 impl SourceRelation {
-    fn prepare(
-        &mut self,
-        decode: &Decode,
-        evaluator: &Evaluator<'_, '_>,
-        start: usize,
-        remaining: usize,
-    ) {
-        if evaluator.abi.has_bindings() {
-            if self
-                .factors
-                .iter()
-                .any(|step| step.relation.is_some() || step.unresolved.is_some())
-            {
-                return;
-            }
-            let steps = self
-                .factors
-                .iter()
-                .map(|s| s.instruction)
-                .collect::<Vec<_>>();
-            match NativeRelation::compile_block(evaluator, &steps, &self.operands.selectors, false)
-            {
-                Ok(relations) => {
-                    for (step, relation) in self.factors.iter_mut().zip(relations) {
-                        let instruction = step.instruction;
-                        step.operands = OperandInterface::instruction(
-                            instruction,
-                            self.operands.selectors.get(&instruction.pc).copied(),
-                            Some(&relation),
-                            true,
-                        );
-                        step.relation = Some(relation);
-                    }
-                }
-                Err(detail) => {
-                    for step in &mut self.factors {
-                        step.unresolved = Some(detail.clone());
-                    }
+    fn prepare(&mut self, evaluator: &Evaluator<'_, '_>) {
+        if self
+            .factors
+            .iter()
+            .any(|step| step.relation.is_some() || step.unresolved.is_some())
+        {
+            return;
+        }
+        let steps = self
+            .factors
+            .iter()
+            .map(|s| s.instruction)
+            .collect::<Vec<_>>();
+        match NativeRelation::compile_block(evaluator, &steps, &self.operands.selectors, false) {
+            Ok(relations) => {
+                for (step, relation) in self.factors.iter_mut().zip(relations) {
+                    let instruction = step.instruction;
+                    step.operands = OperandInterface::instruction(
+                        instruction,
+                        self.operands.selectors.get(&instruction.pc).copied(),
+                        Some(&relation),
+                        evaluator.abi.has_bindings(),
+                    );
+                    step.relation = Some(relation);
                 }
             }
-        } else {
-            for step in self.factors.iter_mut().skip(start).take(remaining) {
-                step.prepare(decode, false, evaluator);
+            Err(detail) => {
+                for step in &mut self.factors {
+                    step.unresolved = Some(detail.clone());
+                }
             }
         }
         self.operands = OperandInterface::source(&self.factors);
@@ -463,7 +424,7 @@ impl SourceRelation {
             }
             let case = step.relation.as_ref()?.cases.get(&choice.case)?;
             let native = case.exits.get(choice.exit)?;
-            if native.origin.parent.is_some() && native.origin.parent != provenance_from {
+            if native.origin.parent != provenance_from {
                 return None;
             }
             if let Some(next) = path.get(index + 1)
@@ -528,21 +489,14 @@ impl SourceRelation {
 }
 
 impl LocalStep {
-    /// Specialize from the original formal frame only. Reachability may
-    /// trigger compilation but cannot contribute values or assertions.
-    fn prepare(&mut self, decode: &Decode, conditional: bool, evaluator: &Evaluator<'_, '_>) {
-        if self.relation.is_some() || self.unresolved.is_some() || self.deferred.is_some() {
+    /// Every migration specializes the original formal frame, without arrivals.
+    fn prepare(&mut self, conditional: bool, evaluator: &Evaluator<'_, '_>) {
+        if self.relation.is_some() || self.unresolved.is_some() {
             return;
         }
         let pc = self.instruction.pc;
         let rule = self.operands.selectors.get(&pc).copied();
-        let result = NativeRelation::compile(
-            evaluator,
-            self.instruction,
-            conditional,
-            rule,
-            decode.roles.contains_key(&pc),
-        );
+        let result = NativeRelation::compile(evaluator, self.instruction, conditional, rule);
         match result {
             Ok(relation) => {
                 self.operands = OperandInterface::instruction(
@@ -553,32 +507,60 @@ impl LocalStep {
                 );
                 self.relation = Some(relation);
             }
-            Err(detail) if evaluator.abi.has_bindings() => self.unresolved = Some(detail),
-            Err(detail) => self.deferred = Some(detail),
+            Err(detail) => self.unresolved = Some(detail),
         }
     }
 }
 
 impl LocalProgram {
+    /// Missing native results at any static position, including dead code,
+    /// prevent the transition from graph inspection to forward inference.
+    pub fn require_prepared(&self) -> Result<(), String> {
+        let missing = self
+            .sources
+            .values()
+            .flat_map(|s| &s.factors)
+            .chain(self.migrations.values())
+            .filter_map(|step| {
+                let detail = match (&step.relation, &step.unresolved) {
+                    (_, Some(detail)) => detail.as_str(),
+                    (None, None) => "native relation unavailable",
+                    (Some(_), None) => return None,
+                };
+                Some(format!(
+                    "offset {} (pc {:#x}): {detail}",
+                    step.instruction.file_offset, step.instruction.pc
+                ))
+            })
+            .collect::<Vec<_>>();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "incomplete local preparation:\n{}",
+                missing.join("\n")
+            ))
+        }
+    }
+
     fn prepare_all(
         &mut self,
-        decode: &Decode,
         migrations: &BTreeMap<Address, Migration>,
         evaluator: &Evaluator<'_, '_>,
     ) {
         for source in self.sources.values_mut() {
-            source.prepare(decode, evaluator, 0, usize::MAX);
+            source.prepare(evaluator);
         }
         for (&pc, step) in &mut self.migrations {
             let conditional = migrations[&pc].edges.iter().any(|e| e.arm == Arm::Taken);
-            step.prepare(decode, conditional, evaluator);
+            step.prepare(conditional, evaluator);
         }
     }
 
     #[cfg(test)]
     fn compile(graph: &SourceGraph, evaluator: &Evaluator<'_, '_>) -> Result<Self, String> {
         let mut program = Self::compile_parts(&graph.sources, &graph.migrations, evaluator)?;
-        program.prepare_all(&graph.decode, &graph.migrations, evaluator);
+        program.prepare_all(&graph.migrations, evaluator);
         Ok(program)
     }
 
@@ -598,7 +580,6 @@ impl LocalProgram {
             Ok(LocalStep {
                 instruction,
                 unresolved: None,
-                deferred: None,
                 relation: None,
                 operands: OperandInterface::instruction(
                     instruction,

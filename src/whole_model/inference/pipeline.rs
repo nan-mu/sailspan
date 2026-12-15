@@ -46,22 +46,21 @@ impl<'ir, 'run> XdpSources<'ir, 'run> {
     }
 
     /// Materialize every eligible step, including statically unreachable ones.
-    /// The ordinary execution requests the same templates as needed.
+    /// Both publication and graph construction do this automatically.
     pub fn compile_all(&mut self) {
-        self.program.prepare_all(
-            &self.nodes.decode,
-            &self.nodes.migrations,
-            &self.execution.evaluator,
-        );
+        self.program
+            .prepare_all(&self.nodes.migrations, &self.execution.evaluator);
     }
 
     /// Keep the static artifacts without running forward inference.
-    pub fn into_parts(self) -> (SourceNodes, LocalProgram) {
+    pub fn into_parts(mut self) -> (SourceNodes, LocalProgram) {
+        self.compile_all();
         (self.nodes, self.program)
     }
 
     /// Connect existing nodes and indexes their candidates.
-    pub fn build_graph(self) -> XdpPlan<'ir, 'run> {
+    pub fn build_graph(mut self) -> XdpPlan<'ir, 'run> {
+        self.compile_all();
         XdpPlan {
             graph: self.nodes.into_graph(),
             program: self.program,
@@ -81,6 +80,7 @@ impl XdpPlan<'_, '_> {
 
     /// Apply the compiled relations to each feasible arrival.
     pub fn infer(self) -> Result<ForwardInference, String> {
+        self.program.require_prepared()?;
         let forest = evaluate(&self.graph, self.program, self.execution)?;
         Ok(ForwardInference {
             graph: self.graph,
@@ -317,9 +317,6 @@ impl Forest {
     /// A pending location is a file offset, while the linked graph and
     /// the eBPF observation keys use section-relative instruction PCs.
     pub(super) fn with_targets(mut self, graph: &SourceGraph) -> Self {
-        if self.pending.is_empty() {
-            return self;
-        }
         let program = &self.program;
         let steps = program
             .sources
@@ -330,6 +327,16 @@ impl Forest {
             .clone()
             .map(|s| (s.instruction.file_offset, s.instruction.pc))
             .collect();
+        let exits = graph
+            .sources
+            .values()
+            .flat_map(|s| &s.candidates)
+            .filter(|c| c.finish)
+            .map(|c| ObservationKey {
+                pc: c.pc,
+                ordinal: 0,
+                kind: "finish",
+            });
         self.targets = observation::Targets::collect(
             self.pending.iter().enumerate().map(|(id, p)| {
                 let start = match p.edge {
@@ -346,33 +353,30 @@ impl Forest {
                 .migrations
                 .iter()
                 .map(|(&pc, m)| (pc, m.edges.as_slice())),
-            program
-                .sources
-                .values()
-                .flat_map(|s| s.observation_candidates())
-                .map(|c| {
-                    let pc = c.choice.pc;
-                    (
-                        pc,
-                        ObservationKey {
+            exits.clone().map(|c| (c.pc, c)).chain(
+                program
+                    .sources
+                    .values()
+                    .flat_map(|s| s.observation_candidates())
+                    .map(|c| {
+                        let pc = c.choice.pc;
+                        (
                             pc,
-                            ordinal: c.observation.ordinal,
-                            kind: c.observation.kind,
-                        },
-                    )
-                })
-                .chain(
-                    steps
-                        .clone()
-                        .filter(|s| s.relation.is_none())
-                        .filter_map(|s| graph.decode.roles.get(&s.instruction.pc))
-                        .flatten()
-                        .map(|&role| (role.pc, role)),
-                ),
+                            ObservationKey {
+                                pc,
+                                ordinal: c.observation.ordinal,
+                                kind: c.observation.kind,
+                            },
+                        )
+                    }),
+            ),
             steps
                 .filter(|s| s.unresolved.is_some())
                 .map(|s| s.instruction.pc),
         );
+        for site in exits {
+            self.targets.register(site);
+        }
         self
     }
 }

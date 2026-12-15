@@ -3,7 +3,6 @@
 //! from the same run. No arrival assertion enters this compiler.
 use super::*;
 use crate::whole_model::inference::SailInstruction;
-use isla_lib::smt::smtlib::Exp;
 
 use super::execution::{Run, Slice};
 
@@ -212,14 +211,6 @@ impl Projection {
                         Def::DeclareFun(..) => {
                             return Err("unexpected function in native step".into());
                         }
-                        Def::DeclareConst(..) if layout.is_none() => {
-                            return Err("private choice requires live execution".into());
-                        }
-                        Def::DefineConst(_, Exp::Select(..) | Exp::Store(..))
-                            if layout.is_none() =>
-                        {
-                            return Err("requires live storage".into());
-                        }
                         Def::Assert(term) | Def::DefineConst(_, term) => {
                             term.collect_variables(&mut used_inputs)
                         }
@@ -275,7 +266,9 @@ impl Projection {
                 id
             });
             events.push(id);
-            actions.record(id, &trace_events[id], definitions.len(), shared, frame)?;
+            if layout.is_some() {
+                actions.record(id, &trace_events[id], definitions.len(), shared, frame)?;
+            }
         }
         if let Some(memory) = &actions.memory
             && let LogicalObject::MapValue { business_key, .. } = &memory.key.object
@@ -319,7 +312,7 @@ impl Projection {
                             continue;
                         }
                         let value = slot.read(after)?;
-                        if layout.is_none() && value == &Value::Symbolic(symbol) {
+                        if layout.is_none() && value == slot.read(frame)? {
                             continue;
                         }
                         value
@@ -404,8 +397,20 @@ impl Projection {
             }
         }
         used_inputs.retain(|id| !carried.contains(id));
+        if layout.is_none() {
+            for &id in &profile.initialized {
+                let mut names = Default::default();
+                if let Some(value) = reg(frame, id) {
+                    value.collect_symbolic_variables(&mut names);
+                    used_inputs.retain(|x| !names.contains(x));
+                }
+            }
+        }
         if !used_inputs.is_empty() {
-            return Err("unbound local dependency in native step".into());
+            return Err(format!(
+                "unbound local dependency in native step at {}: {:?}",
+                origin.instruction.pc, used_inputs
+            ));
         }
         let trace::Actions {
             memory,
@@ -480,19 +485,37 @@ impl Projection {
             }
         }
         let mut shared_prefixes = BTreeSet::new();
-        for (index, exit) in exits.iter().enumerate() {
-            for sibling in &exits[..index] {
-                if let Some((&id, _)) = exit
-                    .events
-                    .iter()
-                    .zip(&sibling.events)
-                    .take_while(|(left, right)| left == right)
-                    .last()
+        // An event ID already includes the entire path to that event.
+        // Distinct successors (including an end) identify maximal forks.
+        let mut successor = HashMap::new();
+        for exit in &exits {
+            for (i, &id) in exit.events.iter().enumerate() {
+                let next = exit.events.get(i + 1).copied();
+                if let Some(other) = successor.insert(id, next)
+                    && (next != other || next.is_none())
                 {
                     shared_prefixes.insert(id);
                 }
             }
         }
+        let abi_cuts = [
+            "rv32_request_data",
+            "xdp_helper_site",
+            "xdp_helper_key",
+            "xdp_event",
+            "xdp_event2",
+        ]
+        .iter()
+        .filter_map(|n| name(shared, n).ok())
+        .collect::<BTreeSet<_>>();
+        let register_cuts = trace_events
+            .iter()
+            .enumerate()
+            .filter_map(|(i, raw)| match raw {
+                Event::WriteReg(r, _, _) if abi_cuts.contains(r) => Some(i),
+                _ => None,
+            })
+            .collect();
         Ok(NativeCase {
             inputs,
             exits,
@@ -500,6 +523,7 @@ impl Projection {
             register_names,
             events: trace_events,
             shared_prefixes,
+            register_cuts,
         })
     }
 }

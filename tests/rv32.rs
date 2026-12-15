@@ -161,7 +161,7 @@ fn failed_read_has_no_committed_data_or_write() {
             };
             term(address)
         };
-        assert_eq!(address(0), bits64(0x2000, 64));
+        prove(&terminal.output.global, eq(address(0), bits64(0x2000, 64)));
         assert_eq!(accesses[0].width, 4);
         let len = term(&forest.entry.as_ref().unwrap().original["packet_length"]);
         if let Some(fault) = &terminal.fault {
@@ -202,7 +202,7 @@ fn failed_read_has_no_committed_data_or_write() {
         );
         assert_eq!(accesses.len(), 4);
         assert_eq!(accesses[1].object, ObjectId::Packet);
-        assert_eq!(address(1), bits64(0x1000, 64));
+        prove(&terminal.output.global, eq(address(1), bits64(0x1000, 64)));
         assert!(accesses.iter().all(|a| a.data.is_some()));
         assert_eq!(accesses[2].direction, Direction::Write);
         let byte = term(&forest.entry.as_ref().unwrap().original["packet_0"]);
@@ -481,7 +481,7 @@ fn an_unattempted_instruction_still_has_its_static_observation_obligation() {
     assert!(!tree.pending.is_empty());
     assert!(result.graph.source_at(0x8004).is_some());
     let next = step(&result.forest.program, 0x8004);
-    assert!(next.relation.is_none() && next.deferred.is_none());
+    assert!(next.relation.is_some() && next.unresolved.is_none());
     let prior = retired_pcs(&result.forest, result.forest.pending[0].instance.unwrap());
     assert_eq!(prior, [0x8000]);
 }

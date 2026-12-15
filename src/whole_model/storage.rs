@@ -19,6 +19,7 @@ pub(super) fn consumers(symbols: &Symtab<'_>) -> Vec<Name> {
     [
         "zxdp_access",
         "zxdp_lookup",
+        "zxdp_lookup_hash",
         "zxdp_live_map_key",
         "zxdp_stack_can_read",
         "zxdp_commit_stack",

@@ -52,6 +52,7 @@ pub(super) static INTERFACE: SailInterface = SailInterface {
         "xdp_rodata_len",
         "xdp_rodata",
         "rv32_dirty_gprs",
+        "rv32_dirty_stack_top",
         "rv32_frame_known",
         "rv32_frame_top",
         "rv32_frame_return",
@@ -192,4 +193,39 @@ fn event_code(shared: &State, value: &Value) -> Result<u64, String> {
         .get(&name(shared, "kind")?)
         .and_then(as_u64)
         .ok_or_else(|| "symbolic Sail observation kind".into())
+}
+
+/// A symbolic address can give several legal fragment widths. Specialize
+/// only the exponent already computed by Sail, before pow2. In particular
+/// neither the address nor an alignment assumption is fixed by the host.
+/// Isla enumerates the domain on its own trace and asserts each choice.
+pub(super) fn specialize_fragments(
+    defs: &mut [isla_lib::ir::Def<isla_lib::ir::Name, B129>],
+    symbols: &isla_lib::ir::Symtab,
+) -> Result<(), String> {
+    use isla_lib::ir::{Def as Ir, Exp, Instr, Ty};
+    let split = symbols.get("zsplit_access").ok_or("no Sail split_access")?;
+    let power = symbols.get("zpow2").ok_or("no Sail pow2")?;
+    for d in defs {
+        let Ir::Fn(id, _, body) = d else { continue };
+        if *id != split {
+            continue;
+        }
+        if body
+            .iter()
+            .any(|i| matches!(i, Instr::Goto(..) | Instr::Jump(..)))
+        {
+            return Err("unexpected control flow in split_access".into());
+        }
+        for (at, i) in body.iter().enumerate() {
+            if let Instr::Call(_, _, f, args, location) = i
+                && *f == power
+                && let [Exp::Id(exponent)] = args.as_slice()
+            {
+                body.insert(at, Instr::Monomorphize(*exponent, Ty::I128, *location));
+                return Ok(());
+            }
+        }
+    }
+    Err("missing Sail fragment width computation".into())
 }

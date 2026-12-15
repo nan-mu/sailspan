@@ -1,5 +1,5 @@
 //! An outer exit is a precondition of the loaded program, supplied by a
-//! trusted verifier. Untrusted job files have no way to declare one.
+//! trusted generator or loader. Untrusted job files have no way to declare one.
 use super::{Binding, Isa, Limits, image::Image, validate_binding};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -17,10 +17,10 @@ pub struct ExitSubject<'a> {
     pub linked_sha256: String,
 }
 
-/// External trust boundary. For every reported offset, the verifier must
-/// establish that *every* legal arrival returns to the outer caller under
+/// External trust boundary. For every reported offset, the adapter must
+/// guarantee that *every* legal arrival returns to the outer caller under
 /// this exact image, model, configuration and entry convention. The value
-/// identifies the proof or states the external premise for audit. Checking
+/// identifies the generator version and its external premise or proof. Checking
 /// that the instruction uses the link register does not establish this.
 ///
 /// The library checks subject identity and the native return form. It cannot
@@ -131,4 +131,31 @@ pub(super) fn check(
         image.outer_exits.clone_from(&certificate.evidence);
     }
     Ok(())
+}
+
+/// A certificate permits structural decoding. It never substitutes the
+/// advertised target for the one actually computed by the loaded model.
+pub(super) fn agrees_with_return(
+    actual: &super::Value,
+    solver: &mut isla_lib::smt::Solver<isla_lib::bitvector::b129::B129>,
+    offset: u64,
+) -> Result<bool, String> {
+    use isla_lib::{
+        smt::{
+            SmtResult,
+            smtlib::{Exp, bits64},
+        },
+        source_loc::SourceLoc,
+    };
+    let mismatch = Exp::Neq(
+        crate::relation::value_smt(actual)?.into(),
+        bits64(0xffff_fffe, 64).into(),
+    );
+    match solver.check_sat_with(&mismatch, SourceLoc::unknown()) {
+        SmtResult::Unsat => Ok(true),
+        SmtResult::Unknown => Ok(false),
+        SmtResult::Sat => Err(format!(
+            "outer exit contract conflict at offset {offset}: native target can differ from 0xfffffffe"
+        )),
+    }
 }

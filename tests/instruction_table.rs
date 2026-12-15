@@ -269,3 +269,23 @@ fn a_short_final_halfword_does_not_hide_an_earlier_error() {
         "{err}"
     );
 }
+
+#[test]
+fn an_invalid_outer_return_premise_cannot_override_the_native_target() {
+    let machine = assemble("li ra,4\njalr zero,0(ra)");
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Default::default()
+    };
+    let binding = returns::bind(
+        &input(),
+        &limits,
+        &machine,
+        &[4],
+        "deliberately false test premise",
+    );
+    let result = inference::infer(&machine, None, &binding, &limits, &BTreeMap::new());
+    assert!(
+        matches!(result,Err(detail) if detail.contains("outer exit contract conflict at offset 4"))
+    );
+}

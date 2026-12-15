@@ -7,14 +7,29 @@ use std::collections::HashSet;
 
 /// Compact the initializer once. Register initialization is machine state,
 /// not a sequence of instruction accesses.
-pub(in crate::whole_model) fn entry(
-    shared: &State,
+pub(in crate::whole_model) fn entry<'ir>(
+    shared: &State<'ir>,
     inputs: &Inputs,
-    frame: &Frame,
+    frame: &mut Frame<'ir>,
     checkpoint: Checkpoint<B129>,
-) -> Checkpoint<B129> {
+) -> Result<Checkpoint<B129>, String> {
     let ctx = smt::Context::new(smt::Config::new());
     let mut solver = Solver::from_checkpoint(&ctx, checkpoint);
+    // Resolve model-defined lazy hardware state once in the entry scope.
+    // A first fetch and a later fault must see the same hardware, even when
+    // their templates were compiled independently.
+    for register in ["pmpaddr_n", "medeleg", "hedeleg"] {
+        frame
+            .regs_mut()
+            .get(
+                name(shared, register)?,
+                shared,
+                &mut solver,
+                SourceLoc::unknown(),
+            )
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("missing hardware state {register}"))?;
+    }
     let next = solver.fresh();
     // Replaying enum declarations requires a fresh Z3 namespace.
     let compact_ctx = smt::Context::new(smt::Config::new());
@@ -22,7 +37,7 @@ pub(in crate::whole_model) fn entry(
     let mut events = solver.trace().to_vec();
     events.retain(|e| matches!(e, Event::Smt(..)));
     append(shared, &mut reduced, events, Some(frame), inputs, next);
-    smt::checkpoint(&mut reduced)
+    Ok(smt::checkpoint(&mut reduced))
 }
 
 /// Newest first. At a marker only the preceding writes and assertions
@@ -57,7 +72,7 @@ pub(super) fn append_with_roots<'v>(
     next: Sym,
     roots: impl Iterator<Item = &'v Value>,
 ) {
-    for event in rooted(shared, events, frame, inputs, roots) {
+    for event in rooted(shared, events, frame, inputs, roots, false) {
         solver.add_event(event.clone());
     }
     // Replaying enum declarations consumes a subset of the original IDs.
@@ -73,7 +88,7 @@ pub(in crate::whole_model) fn live_events<'a>(
     frame: Option<&Frame>,
     inputs: &Inputs,
 ) -> Vec<&'a Event<B129>> {
-    rooted(shared, events, frame, inputs, std::iter::empty())
+    rooted(shared, events, frame, inputs, std::iter::empty(), true)
 }
 
 fn rooted<'a, 'v>(
@@ -82,6 +97,7 @@ fn rooted<'a, 'v>(
     frame: Option<&Frame>,
     inputs: &Inputs,
     roots: impl Iterator<Item = &'v Value>,
+    compiling: bool,
 ) -> Vec<&'a Event<B129>> {
     let mut live = Default::default();
     if let Some(frame) = frame {
@@ -116,6 +132,41 @@ fn rooted<'a, 'v>(
             Event::Smt(..) => (),
             Event::Fork(_, sym, ..) => {
                 live.insert(*sym);
+            }
+            Event::WriteReg(id, _, v)
+                if compiling
+                    && matches!(
+                        shared.symtab.to_str(*id),
+                        "zrv32_dirty_read"
+                            | "zrv32_data_seen"
+                            | "zrv32_request_kind_reg"
+                            | "zrv32_request_data"
+                            | "zrv32_request_address"
+                            | "zrv32_request_width"
+                            | "zrv32_request_mask"
+                            | "zxdp_event"
+                            | "zxdp_event2"
+                            | "zxdp_helper_site"
+                            | "zxdp_helper_key"
+                            | "zxdp_object"
+                            | "zxdp_object_offset"
+                            | "zxdp_packet"
+                            | "zxdp_ctx_extra"
+                            | "zxdp_stack"
+                            | "zxdp_stack_initialized"
+                            | "zxdp_map_values"
+                            | "zxdp_last_map_key"
+                            | "zxdp_last_map_ptr"
+                            | "zxdp_last_map_hit"
+                            | "zxdp_regs"
+                            | "zrv32_dirty_gprs"
+                            | "zrv32_dirty_stack_top"
+                            | "zrv32_frame_top"
+                            | "zrv32_frame_return"
+                            | "zrv32_frame_known"
+                    ) =>
+            {
+                v.collect_symbolic_variables(&mut live);
             }
             Event::WriteReg(id, _, Value::Bool(enabled))
                 if shared.symtab.to_str(*id) == "zrv32_observe_gprs" =>

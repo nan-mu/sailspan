@@ -13,20 +13,21 @@ use isla_lib::{
     executor::{freeze_frame, unfreeze_frame},
     smt::{
         self, Solver, Sym,
-        smtlib::{Def, Exp, Ty},
+        smtlib::{Def, Exp},
     },
 };
 
 // Add the original declarations and definitions to a fresh solver.
 // Never constrain the operands by the values at the program entry.
-fn prove(exit: &impl LocalRelation, claim: Exp<Sym>) {
+fn prove(exit: &NativeExit, claim: Exp<Sym>) {
     let ctx = smt::Context::new(smt::Config::new());
     let mut q = Solver::<B129>::new(&ctx);
-    for (&slot, &sym) in exit.inputs() {
-        q.add(Def::DeclareConst(sym, Ty::BitVec(slot.width)));
-    }
-    for def in exit.definitions() {
-        q.add(def.clone());
+    for def in exit.origin.definitions() {
+        if let Def::DefineEnum(id, size) = def {
+            q.get_enum(*id, *size);
+        } else {
+            q.add(def.clone());
+        }
     }
     let loc = SourceLoc::unknown();
     assert_eq!(q.check_sat(loc), SmtResult::Sat);
@@ -90,7 +91,7 @@ fn arithmetic_and_complementary_directions_hold_for_all_local_operands() {
         };
         let gpr = |i: u8| slot(&format!("x{i}"), 32);
         let eq = |a: Exp<Sym>, b: Exp<Sym>| Exp::Eq(a.into(), b.into());
-        let input = |e: &NativeExit, s| Exp::Var(e.inputs()[&s]);
+        let input = |e: &NativeExit, s| Exp::Var(e.origin.formal_inputs()[&s]);
         let check = |e: &NativeExit, dst, expected, operands: &[Slot]| {
             let result = e.output_expression(dst).unwrap();
             assert_eq!(
@@ -105,11 +106,36 @@ fn arithmetic_and_complementary_directions_hold_for_all_local_operands() {
                 continue;
             }
             for arm in arms {
+                // Invalid sources also occur in the full local domain.
+                // Their native guards must demand at least one dirty operand.
+                let dirty = slot("rv32_dirty_gprs", 32);
+                let reads = match pc - graph.entry {
+                    0 => 1 << 12,
+                    4 => (1 << 12) | (1 << 28),
+                    8 => (1 << 11) | (1 << 12),
+                    12 => 0,
+                    _ => unreachable!(),
+                };
+                if reads != 0 {
+                    let clean = eq(
+                        Exp::Bvand(input(arm, dirty).into(), bits64(reads, 32).into()),
+                        bits64(0, 32),
+                    );
+                    if arm.disposition != Some(0) {
+                        assert_eq!(arm.disposition, Some(5));
+                        prove(arm, Exp::Not(clean.into()));
+                        continue;
+                    }
+                    prove(arm, clean);
+                }
                 let counter = slot("minstret", 64);
                 check(
                     arm,
                     counter,
-                    Exp::Bvadd(input(arm, counter).into(), bits64(1, 64).into()),
+                    Exp::Bvadd(
+                        input(arm, counter).into(),
+                        bits64(if pc == graph.entry + 4 { 2 } else { 1 }, 64).into(),
+                    ),
                     &[counter],
                 );
                 match pc - graph.entry {
@@ -164,8 +190,8 @@ fn arithmetic_and_complementary_directions_hold_for_all_local_operands() {
             .regs_mut()
             .assign(name(shared, "rv32_dirty_gprs")?, bv(1 << 12, 32), shared);
         assert!(
-            !first.accepts(&base, &dirty),
-            "a clobbered source is outside the prepared domain"
+            first.accepts(&base, &dirty),
+            "a clobbered source has its own guarded exit"
         );
         let mut displaced = unfreeze_frame(&freeze_frame(&base));
         displaced
@@ -180,11 +206,12 @@ fn arithmetic_and_complementary_directions_hold_for_all_local_operands() {
         assert!(local_relation::check_partition(&arms[..1]).is_err());
         // A raw symbol number cannot stand for two distinct
         // architectural operands. Move just the second arm's source.
-        let x = arms[1].reads.remove(&gpr(11)).unwrap();
-        arms[1].reads.insert(gpr(7), x);
+        let normal = arms.iter().position(|a| a.taken == Some(true)).unwrap();
+        let x = arms[normal].reads.remove(&gpr(11)).unwrap();
+        arms[normal].reads.insert(gpr(7), x);
         assert!(local_relation::check_partition(&arms).is_err());
-        arms[1].reads.remove(&gpr(7));
-        arms[1].reads.insert(gpr(11), x);
+        arms[normal].reads.remove(&gpr(7));
+        arms[normal].reads.insert(gpr(11), x);
         assert!(local_relation::check_partition(&arms).is_ok());
         let guard = |def: &Def| matches!(def, Def::Assert(_));
         // Without one guard the other arm still exists, and the

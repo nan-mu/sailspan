@@ -36,7 +36,10 @@ impl Targets {
         if groups.is_empty() {
             return targets;
         }
-
+        let mut sites = BTreeMap::<_, BTreeSet<_>>::new();
+        for (pc, site) in roles {
+            sites.entry(pc).or_default().insert(site);
+        }
         let mut steps = BTreeMap::new();
         for (body, exits) in segments {
             let mut body = body.peekable();
@@ -54,10 +57,6 @@ impl Targets {
         // was present but lacked a supported local rule.
         for pc in incomplete {
             steps.remove(&pc);
-        }
-        let mut sites = BTreeMap::<_, BTreeSet<_>>::new();
-        for (pc, site) in roles {
-            sites.entry(pc).or_default().insert(site);
         }
         for (start, group) in groups {
             let mut visited = BTreeSet::new();
@@ -95,6 +94,12 @@ impl Targets {
             }
         }
         targets
+    }
+
+    /// Registration does not require a witness, or even a pending suffix.
+    /// Neither reachability nor the expansion budget can revoke a site.
+    pub(crate) fn register(&mut self, site: ObservationKey) {
+        self.sites.entry(site).or_default();
     }
 
     pub(crate) fn empty_at<R: Reference>(

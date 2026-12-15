@@ -36,15 +36,6 @@ impl<'ir> WorkItem<'ir> {
             state,
             remaining_steps: remaining,
         };
-        if queue.budget.begin(remaining, Ok(())).is_ok() {
-            let conditional = migration.edges.iter().any(|edge| edge.arm == Arm::Taken);
-            forest
-                .program
-                .migrations
-                .get_mut(&pc)
-                .ok_or("missing control step")?
-                .prepare(&graph.decode, conditional, evaluator);
-        }
         let operation = &forest.program.migrations[&pc];
         let mut input = InputRelation::bind_operands(global, &operation.operands, entities)?;
         local.state.install_bindings(&input)?;
@@ -283,14 +274,6 @@ impl<'ir> WorkItem<'ir> {
             }
         }
         let mut bindings = LocalBindings::default();
-        if queue.budget.begin(remaining, Ok(())).is_ok() {
-            forest
-                .program
-                .sources
-                .get_mut(&owner)
-                .ok_or("missing source relation")?
-                .prepare(&graph.decode, evaluator, start_index, remaining);
-        }
         let program = task
             .available(source.entry, &forest.program)
             .ok_or_else(|| format!("base task lacks the source relation at {pc:#x}"))?;

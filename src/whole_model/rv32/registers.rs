@@ -20,27 +20,38 @@ impl<'ir> Formals<'ir> {
         // Do not collide with any symbol carried in an unrelated part
         // of the initial frame. Copy the model's enum sorts before use.
         let initial_ctx = smt::Context::new(smt::Config::new());
-        let next = Solver::from_checkpoint(&initial_ctx, initial.clone()).fresh();
+        let mut initial_solver = Solver::from_checkpoint(&initial_ctx, initial.clone());
+        let next = initial_solver.fresh();
         while solver.fresh() != next {}
         for ev in fresh_domains::sat_prefix(initial).into_iter().rev() {
             if let Event::Smt(Def::DefineEnum(id, size), ..) = ev {
                 solver.get_enum(*id, *size);
             }
         }
-        // Fetch consults the PMP configuration produced by init_model.
-        // Keep only its native definition closure. Do not inherit any
-        // assertions or a concrete SMT model for its unspecified fields.
-        let config = name(shared, "pmpcfg_n")?;
+        // Preserve the declarations needed by the initialized hardware,
+        // including trap vectors on a rejected memory operation. A formal
+        // array, physical operand or entry assertion has no place here.
         let mut need = Default::default();
-        reg(&frame, config)
-            .ok_or("missing initialized PMP configuration")?
-            .collect_symbolic_variables(&mut need);
+        for (&id, register) in frame.regs().iter() {
+            let label = shared.symtab.to_str(id);
+            if label == "zpmpaddr_n"
+                || label.starts_with("zxdp_")
+                || label
+                    .strip_prefix("zx")
+                    .is_some_and(|n| n.parse::<u8>().is_ok())
+            {
+                continue;
+            }
+            if let Some(value) = register.read_last_if_initialized() {
+                value.collect_symbolic_variables(&mut need);
+            }
+        }
         let mut defs = vec![];
         for ev in fresh_domains::sat_prefix(initial) {
             match ev {
                 Event::Smt(Def::DeclareConst(x, _), ..) if need.remove(x) => {
                     if engine.inputs.values().any(|input| input == x) {
-                        return Err("input-dependent initialization".into());
+                        return Err("input-dependent hardware initialization".into());
                     }
                     defs.push(ev);
                 }
@@ -58,39 +69,6 @@ impl<'ir> Formals<'ir> {
             solver.add_event(ev.clone());
         }
         let mut slots = BTreeMap::new();
-        let mut lazy = BTreeSet::new();
-        // The pinned model lazily creates the PMP address vector on its
-        // first fetch. Ask Isla for its declared shape. Each application
-        // must read its own vector, initializing it only when required.
-        let pmp = name(shared, "pmpaddr_n")?;
-        if reg(&frame, pmp).is_none() {
-            lazy.insert(pmp);
-            let value = frame
-                .regs_mut()
-                .get(pmp, shared, &mut solver, SourceLoc::unknown())
-                .map_err(|e| e.to_string())?
-                .ok_or("missing upstream PMP state")?;
-            let Value::Vector(elements) = value else {
-                return Err("invalid upstream PMP state".into());
-            };
-            for (i, v) in elements.iter().enumerate() {
-                let Value::Symbolic(sym) = v else {
-                    return Err("unsupported PMP operand".into());
-                };
-                let Some(width) = solver.length(*sym) else {
-                    return Err("missing PMP operand type".into());
-                };
-                slots.insert(
-                    Slot {
-                        register: pmp,
-                        index: Some(i),
-                        width,
-                        array: false,
-                    },
-                    *sym,
-                );
-            }
-        }
         let mut parameter = |register, index, width| {
             let sym = solver.declare_const(Ty::BitVec(width), SourceLoc::unknown());
             slots.insert(
@@ -104,9 +82,43 @@ impl<'ir> Formals<'ir> {
             );
             Value::Symbolic(sym)
         };
+        let pmp = name(shared, "pmpaddr_n")?;
+        let Some(Value::Vector(elements)) = reg(&frame, pmp) else {
+            return Err("invalid upstream PMP state".into());
+        };
+        let parameters = elements
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let Value::Symbolic(sym) = v else {
+                    return Err("unsupported PMP operand".to_string());
+                };
+                let width = initial_solver
+                    .length(*sym)
+                    .ok_or("missing PMP operand type")?;
+                Ok(parameter(pmp, Some(i), width))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        frame
+            .regs_mut()
+            .assign(pmp, Value::Vector(parameters), shared);
         for i in 1..32 {
             let id = name(shared, &format!("x{i}"))?;
             frame.regs_mut().assign(id, parameter(id, None, 32), shared);
+        }
+        for (field, width) in [
+            ("xdp_len", 64),
+            ("rv32_dirty_gprs", 32),
+            ("rv32_dirty_stack_top", 64),
+            ("rv32_frame_return", 64),
+            ("rv32_frame_top", 64),
+            ("xdp_last_map_key", 32),
+            ("xdp_last_map_ptr", 64),
+        ] {
+            let register = name(shared, field)?;
+            frame
+                .regs_mut()
+                .assign(register, parameter(register, None, width), shared);
         }
         let counter = name(shared, "minstret")?;
         frame
@@ -120,11 +132,54 @@ impl<'ir> Formals<'ir> {
             .map(|i| parameter(bank, Some(i), 64))
             .collect();
         frame.regs_mut().assign(bank, Value::Vector(cells), shared);
+        for field in ["rv32_frame_known", "rv32_zero_helper_prepared"] {
+            let register = name(shared, field)?;
+            let sym = solver.declare_const(Ty::Bool, SourceLoc::unknown());
+            slots.insert(
+                Slot {
+                    register,
+                    index: None,
+                    width: 1,
+                    array: false,
+                },
+                sym,
+            );
+            frame
+                .regs_mut()
+                .assign(register, Value::Symbolic(sym), shared);
+        }
+        for (field, width) in [
+            ("xdp_packet", 8),
+            ("xdp_ctx_extra", 8),
+            ("xdp_stack", 8),
+            ("xdp_stack_initialized", 1),
+            ("xdp_map_values", 64),
+            ("xdp_map_keys", 32),
+            ("xdp_map_present", 1),
+            ("xdp_rodata", 8),
+        ] {
+            let register = name(shared, field)?;
+            let sym = solver.declare_const(
+                Ty::Array(Ty::BitVec(128).into(), Ty::BitVec(width).into()),
+                SourceLoc::unknown(),
+            );
+            slots.insert(
+                Slot {
+                    register,
+                    index: None,
+                    width,
+                    array: true,
+                },
+                sym,
+            );
+            frame
+                .regs_mut()
+                .assign(register, Value::Symbolic(sym), shared);
+        }
         Ok(Self {
             frame,
             start: smt::checkpoint(&mut solver),
             slots,
-            lazy,
         })
     }
 
@@ -141,7 +196,6 @@ impl<'ir> Formals<'ir> {
         {
             return Err("non-register local state".into());
         }
-        as_u64(field(shared, out, "xdp_pc")?).ok_or("dynamic local target")?;
         let mut before = BTreeSet::new();
         let mut writes = BTreeSet::new();
         for event in trace.iter().rev() {
@@ -149,22 +203,10 @@ impl<'ir> Formals<'ir> {
                 Event::ReadReg(id, ..) if !writes.contains(id) => {
                     before.insert(*id);
                 }
-                Event::WriteReg(id, path, value) => {
+                Event::WriteReg(id, path, _) => {
                     // A partial update implicitly reads the unmodified fields.
                     if !path.is_empty() && !writes.contains(id) {
                         before.insert(*id);
-                    }
-                    match shared.symtab.to_str(*id) {
-                        "zxdp_event" | "zxdp_event2" if event_code(shared, value)? != 0 => {
-                            return Err("emitting local step".into());
-                        }
-                        "zxdp_helper_site" | "zxdp_helper_key" => {
-                            return Err("live helper step".into());
-                        }
-                        "zrv32_data_seen" | "zrv32_dirty_read" if *value != Value::Bool(false) => {
-                            return Err("live operand check".into());
-                        }
-                        _ => {}
                     }
                     writes.insert(*id);
                 }
@@ -192,12 +234,15 @@ impl<'ir> Formals<'ir> {
             if self.slots.keys().any(|s| s.register == *id) {
                 continue;
             }
-            let v = reg(frame, *id).ok_or("uninitialized specialized read")?;
+            let v = reg(frame, *id).ok_or_else(|| {
+                format!(
+                    "uninitialized specialized read {}",
+                    shared.symtab.to_str(*id)
+                )
+            })?;
             let mut free = Default::default();
             v.collect_symbolic_variables(&mut free);
-            if reg(&self.frame, *id) == Some(v)
-                && (free.is_empty() || *id == name(shared, "pmpcfg_n")?)
-            {
+            if reg(&self.frame, *id) == Some(v) {
                 initialized.insert(*id);
             } else if free.is_empty() {
                 required.insert(*id, v.clone());
@@ -205,11 +250,9 @@ impl<'ir> Formals<'ir> {
                 return Err(format!("unspecialized input {}", shared.symtab.to_str(*id)));
             }
         }
-        let lazy = before.intersection(&self.lazy).copied().collect();
         Ok(Profile {
             required,
             initialized,
-            lazy,
         })
     }
 }

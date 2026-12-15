@@ -47,6 +47,7 @@ mod outer_exit;
 pub use outer_exit::{ExitSubject, TrustedOuterExits};
 mod pmp;
 mod portable;
+mod remainder;
 mod rv32;
 mod storage;
 pub mod tree_verification;
@@ -349,14 +350,17 @@ fn with_initial<T>(
     let storage = storage::consumers(&symbols);
     vector::install(
         &mut defs,
-        ebpf,
+        true,
         &storage,
         symbols.intern("zsailspan_vector_item"),
     );
     if ebpf {
         symbols.intern(&lookup_key);
+    } else {
+        rv32::specialize_fragments(&mut defs, &symbols)?;
     }
     pmp::install(&mut defs, &symbols);
+    remainder::install(&mut defs);
     let types = IRTypeInfo::new(&defs);
     let pc = symbols
         .get(&zencode::encode("xdp_pc"))

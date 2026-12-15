@@ -1,40 +1,7 @@
-//! The Sail call and the rules for committing its result. Both formal
-//! application and live execution use the disposition at the completed step.
+//! Rules for retiring a bound Sail operation.
 use super::*;
 use inference::SailInstruction;
 use std::ops::ControlFlow::{self, Break, Continue};
-
-pub(in crate::whole_model) fn invoke<'ir, T>(
-    shared: &State<'ir>,
-    frame: &Frame<'ir>,
-    task: &TaskState<B129>,
-    start: Checkpoint<B129>,
-    instruction: SailInstruction,
-    isa: u64,
-    mut consume: impl FnMut(Result<Frame<'ir>, String>, &mut Solver<B129>) -> T,
-) -> Result<Vec<T>, String> {
-    collect_model(
-        shared,
-        frame,
-        task,
-        start,
-        "xdp_step",
-        &[
-            bv(isa, 8),
-            bv(instruction.word, 64),
-            bv(instruction.extra, 64),
-        ],
-        |result, solver| {
-            consume(
-                result.and_then(|(value, frame)| match value {
-                    Value::Unit => Ok(frame),
-                    _ => Err("xdp_step did not return unit".into()),
-                }),
-                solver,
-            )
-        },
-    )
-}
 
 fn field<'a>(shared: &State, frame: &'a Frame, id: &str) -> Result<&'a Value, String> {
     reg(frame, name(shared, id)?).ok_or_else(|| format!("missing XDP step field {id}"))

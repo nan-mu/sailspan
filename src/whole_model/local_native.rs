@@ -74,7 +74,7 @@ pub struct NativeExit {
     pub(in crate::whole_model) events: Vec<usize>,
     pub(in crate::whole_model) frame_writes: BTreeMap<Name, Value>,
     /// Reads specialized to the native initialization and machine profile.
-    /// All exits must apply at the same arrival, or the live model is used.
+    /// The initialized hardware and bound site must agree at application.
     pub profile: Profile,
 }
 
@@ -84,7 +84,6 @@ pub struct NativeExit {
 pub struct Profile {
     pub required: BTreeMap<Name, Value>,
     pub initialized: BTreeSet<Name>,
-    pub lazy: BTreeSet<Name>,
 }
 
 pub struct NativeCandidate {
@@ -145,8 +144,10 @@ impl NativeExit {
             .iter()
             .all(|&id| reg(frame, id) == reg(initial, id))
             && self.reads.keys().all(|slot| {
-                profile.lazy.contains(&slot.register)
-                    || matches!(slot.read(frame), Ok(Value::Symbolic(_) | Value::Bits(_)))
+                matches!(
+                    slot.read(frame),
+                    Ok(Value::Symbolic(_) | Value::Bits(_) | Value::Bool(_) | Value::Vector(_))
+                )
             })
             && profile
                 .required
@@ -285,6 +286,7 @@ pub struct NativeCase {
     register_names: BTreeMap<Name, String>,
     events: Vec<Event<B129>>,
     shared_prefixes: BTreeSet<usize>,
+    register_cuts: BTreeSet<usize>,
 }
 
 impl NativeRelation {
@@ -293,11 +295,7 @@ impl NativeRelation {
         step: inference::SailInstruction,
         conditional: bool,
         selector: Option<ebpf::AccessRule>,
-        observes: bool,
     ) -> Result<Arc<Self>, String> {
-        if observes && evaluator.abi.requires_live_markers() {
-            return Err("requires live observation cutoffs".into());
-        }
         let selectors = selector.map(|r| (step.pc, r)).into_iter().collect();
         Self::compile_block(evaluator, &[step], &selectors, conditional)?
             .pop()
@@ -378,29 +376,8 @@ impl NativeCase {
         reaching: Option<ReachingInputs<'_>>,
         mut consume: impl FnMut(usize, ReplayedExit<'a>, &PrefixCheckpoints, &mut Solver<B129>) -> T,
     ) -> Result<(Vec<T>, PrefixCheckpoints), String> {
-        // A lazy read creates its declaration in this application only.
-        // Preserve the common allocation for all sibling alternatives.
-        let mut prepared = None;
-        if let Some(first) = self.exits.first()
-            && !first.profile.lazy.is_empty()
-        {
-            let mut frame = unfreeze_frame(&freeze_frame(&input.frame));
-            let ctx = smt::Context::new(smt::Config::new());
-            let mut solver = Solver::from_checkpoint(&ctx, input.checkpoint.clone());
-            for id in &first.profile.lazy {
-                frame
-                    .regs_mut()
-                    .get(*id, shared, &mut solver, SourceLoc::unknown())
-                    .map_err(|e| e.to_string())?
-                    .ok_or("missing lazy Sail register")?;
-            }
-            prepared = Some((frame, smt::checkpoint(&mut solver)));
-        }
-        let (frame, checkpoint) = prepared
-            .as_ref()
-            .map_or((&input.frame, input.checkpoint()), |(frame, checkpoint)| {
-                (frame, checkpoint)
-            });
+        let frame = &input.frame;
+        let checkpoint = input.checkpoint();
         let cursor = reaching.and_then(|r| r.cursor);
         let parent = cursor.map(|c| c.choice);
         let arms = self
@@ -409,16 +386,18 @@ impl NativeCase {
             .enumerate()
             .filter(|(_, arm)| arm.origin.parent == parent);
         let mut bindings = cursor.map(|c| (*c.bindings).clone()).unwrap_or_default();
+        for &id in arms.clone().flat_map(|(_, e)| &e.profile.initialized) {
+            let value = reg(frame, id).ok_or("missing model initialization")?;
+            for symbol in value.symbolic_variables() {
+                bindings.entry(symbol).or_insert(Value::Symbolic(symbol));
+            }
+        }
         for (&slot, &symbol) in arms.clone().flat_map(|(_, e)| &e.reads) {
             if let std::collections::hash_map::Entry::Vacant(place) = bindings.entry(symbol) {
                 let operand = self.input_operand(slot);
-                let value = if let Some(reaching) = reaching.filter(|reaching| {
-                    operand.inherited(reaching.written)
-                        && !self
-                            .exits
-                            .iter()
-                            .any(|e| e.profile.lazy.contains(&slot.register))
-                }) {
+                let value = if let Some(reaching) =
+                    reaching.filter(|reaching| operand.inherited(reaching.written))
+                {
                     reaching
                         .entry
                         .operand_value(operand)
@@ -466,6 +445,13 @@ impl NativeCase {
                     }
                     if self.shared_prefixes.contains(&id) {
                         prefixes.insert(id, (smt::checkpoint(&mut solver), values.clone()));
+                    }
+                    // Keep the actual bound prefix at a platform marker. Copying
+                    // a compact trace later would create different declarations.
+                    if self.register_cuts.contains(&id) {
+                        checkpoints
+                            .entry(id)
+                            .or_insert_with(|| (smt::checkpoint(&mut solver), Value::Unit));
                     }
                     if let Some(marker) = exit.markers.iter().find(|marker| marker.event == id) {
                         let payload = substitute_value(&marker.payload, &values)?;

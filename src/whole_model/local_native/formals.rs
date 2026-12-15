@@ -7,7 +7,6 @@ pub(in crate::whole_model) struct Formals<'ir> {
     pub(in crate::whole_model) frame: Frame<'ir>,
     pub(in crate::whole_model) start: Checkpoint<B129>,
     pub(in crate::whole_model) slots: BTreeMap<Slot, Sym>,
-    pub(in crate::whole_model) lazy: BTreeSet<Name>,
 }
 
 impl<'ir> Formals<'ir> {
@@ -100,7 +99,6 @@ impl<'ir> Formals<'ir> {
             frame,
             start,
             slots: inputs,
-            lazy: BTreeSet::new(),
         })
     }
 }

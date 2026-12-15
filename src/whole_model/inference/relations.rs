@@ -14,8 +14,8 @@ use isla_lib::{
 };
 
 use super::{
-    BoundAccess, Frame, InputOperand, LocalOutput, LocalRecord, MachineState, OperandInterface,
-    SailInterface, State, Transfer, Value,
+    BoundAccess, Frame, InputOperand, LocalOutput, MachineState, OperandInterface, SailInterface,
+    State, Transfer, Value,
     ebpf::{PointerOrigin, Registers, StackWrite},
     fresh_domains, reg,
 };
@@ -302,16 +302,12 @@ impl InputRelation {
     /// at this arrival, taking the union *across* its sibling results. Keep
     /// the whole incoming state and do not specialize using any later guard.
     pub(super) fn at_arrival(
-        mut self: Arc<Self>,
+        self: Arc<Self>,
         factors: &[super::LocalStep],
         interface: &OperandInterface,
         exits: &[LocalOutput<'_>],
         entities: &Entities,
     ) -> Result<Arc<Self>, String> {
-        if interface.live {
-            Self::complete_live(&mut self, exits, entities)?;
-            return Ok(self);
-        }
         if exits.is_empty()
             || exits
                 .iter()
@@ -338,102 +334,6 @@ impl InputRelation {
             return Err("arrival requires an unbound entry operand".into());
         }
         Self::bind_operands(Arc::clone(&self.global), &selected, entities)
-    }
-
-    /// Live steps have no prior template for every operand. Complete the
-    /// interface from all native alternatives before publishing this arrival.
-    /// Inherited frame components which merely pass through are not reads.
-    fn complete_live(
-        input: &mut Arc<Self>,
-        exits: &[LocalOutput<'_>],
-        entities: &Entities,
-    ) -> Result<(), String> {
-        let entry = Arc::get_mut(input).ok_or("published a live input before binding")?;
-        let mut used = Default::default();
-        let mut prefix = |checkpoint: &Checkpoint<B129>,
-                          state: &BTreeMap<&'static str, Arc<Value>>,
-                          fields: Vec<&Value>|
-         -> Result<(), String> {
-            for (&key, value) in state {
-                let prior = entry.global.state.get(key).map(Arc::as_ref);
-                changed(prior, value, |v| v.collect_symbolic_variables(&mut used));
-            }
-            for value in fields {
-                value.collect_symbolic_variables(&mut used);
-            }
-            // Walk backwards from the writes, observations and guards.
-            // A direct register-to-register copy may have no SMT definition.
-            for event in suffix(entry.global.checkpoint(), checkpoint)? {
-                match event {
-                    Event::ReadReg(_, _, v) => v.collect_symbolic_variables(&mut used),
-                    Event::Smt(Def::Assert(term), ..) => term.collect_variables(&mut used),
-                    Event::Smt(Def::DefineConst(k, term), ..) if used.contains(k) => {
-                        term.collect_variables(&mut used)
-                    }
-                    _ => (),
-                }
-            }
-            Ok(())
-        };
-        for exit in exits {
-            let frame;
-            let (checkpoint, state) = match &exit.transfer {
-                Transfer::Continue { state, .. } => {
-                    frame = entities.snapshot(&state.frame);
-                    (state.checkpoint(), &frame)
-                }
-                Transfer::Terminate {
-                    frame: out,
-                    checkpoint,
-                    ..
-                } => {
-                    frame = entities.snapshot(out);
-                    (checkpoint, &frame)
-                }
-                Transfer::Unresolved {
-                    checkpoint,
-                    prefix: Some(state),
-                    ..
-                } => (checkpoint, &state.entities),
-                Transfer::Unresolved {
-                    checkpoint,
-                    prefix: None,
-                    ..
-                } => (checkpoint, &entry.global.state),
-            };
-            let mut values: Vec<_> = exit.accesses.iter().flat_map(access_values).collect();
-            if let Transfer::Terminate {
-                fault: Some(fault), ..
-            } = &exit.transfer
-            {
-                values.extend(fault.fields.values());
-            }
-            prefix(checkpoint, state, values)?;
-            for record in &exit.records {
-                let (cut, fields) = match record {
-                    LocalRecord::Observation(o) => (&o.snapshot, o.event.fields.values().collect()),
-                    LocalRecord::HelperKey(k) => (
-                        &k.snapshot,
-                        vec![&k.read.value, &k.read.key.start, &k.map_id],
-                    ),
-                };
-                prefix(&cut.checkpoint, &cut.state.entities, fields)?;
-            }
-        }
-        if used
-            .iter()
-            .any(|id| entry.mapping.contains_key(id) && !entry.i.contains(id))
-        {
-            let mut available = Default::default();
-            for value in entry.global.state.values() {
-                value.collect_symbolic_variables(&mut available);
-            }
-            entry.i.extend(
-                used.into_iter()
-                    .filter(|id| available.contains(id) && entry.mapping.contains_key(id)),
-            );
-        }
-        Ok(())
     }
 
     fn with_operands(

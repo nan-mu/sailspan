@@ -37,8 +37,12 @@ impl<'ir, 'run> Abi<'ir, 'run> {
                 Self::Typed(Box::new(unfreeze_frame(&freeze_frame(&state.frame))))
             }
             Isa::Rv32 => {
-                state.checkpoint =
-                    rv32::checkpoint::entry(shared, inputs, &state.frame, state.checkpoint.clone());
+                state.checkpoint = rv32::checkpoint::entry(
+                    shared,
+                    inputs,
+                    &mut state.frame,
+                    state.checkpoint.clone(),
+                )?;
                 let engine = rv32::Engine {
                     shared,
                     image,
@@ -101,10 +105,6 @@ impl<'ir, 'run> Abi<'ir, 'run> {
         })
     }
 
-    pub fn requires_live_markers(&self) -> bool {
-        matches!(self, Self::Registers(_))
-    }
-
     pub fn bank(&self, shared: &State) -> Result<Option<RegisterBank>, String> {
         if !self.has_bindings() {
             return Ok(None);
@@ -122,9 +122,13 @@ impl<'ir, 'run> Abi<'ir, 'run> {
         matches!(self, Self::Typed(_))
     }
 
-    /// Specialization and lazy native initialization are model properties.
-    /// They never justify rejecting an arrival outside that profile.
-    pub fn accepts(&self, relation: &NativeRelation, frame: &Frame<'ir>) -> bool {
+    /// Check the initialized hardware only for the actual preceding cut.
+    pub fn accepts(
+        &self,
+        relation: &NativeRelation,
+        frame: &Frame<'ir>,
+        parent: Option<native::FactorChoice>,
+    ) -> bool {
         let Self::Registers(m) = self else {
             return true;
         };
@@ -140,6 +144,7 @@ impl<'ir, 'run> Abi<'ir, 'run> {
                 .cases
                 .values()
                 .flat_map(|case| &case.exits)
+                .filter(|exit| exit.origin.parent == parent)
                 .all(|exit| exit.accepts(&m.initial, frame))
     }
 
@@ -164,27 +169,10 @@ impl<'ir, 'run> Abi<'ir, 'run> {
             }
             Self::Registers(m) => {
                 let after = out.ok_or("incomplete native return")?;
-                if after.get_exception().is_some()
-                    || step::status(shared, after)? != 0
-                    || m.engine.check_markers(after, 0, &[], None)?.is_some()
-                {
-                    return Err("requires live action".into());
-                }
                 let profile = m.formals.register_profile(shared, frame, after, &events)?;
                 let events = rv32::checkpoint::live_events(shared, events, out, &Inputs::new());
                 Ok((profile, events))
             }
         }
-    }
-
-    pub fn check_template_exit(&self, frame: &Frame, location: u64) -> Result<(), String> {
-        if let Self::Registers(m) = self
-            && m.engine
-                .check_markers(frame, location, &[], None)?
-                .is_some()
-        {
-            return Err("unaccounted live request in native template".into());
-        }
-        Ok(())
     }
 }
