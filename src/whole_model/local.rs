@@ -84,6 +84,8 @@ struct LocalInput<'a> {
 
 #[derive(Clone, Copy)]
 struct ReachingInputs<'a> {
+    // Only present for a previously certified unique native prefix.
+    sole: Option<native::FactorChoice>,
     cursor: Option<&'a native::Cursor>,
     entry: &'a inference::InputRelation,
     interface: &'a inference::OperandInterface,
@@ -197,8 +199,10 @@ impl<'a> Evaluator<'a, '_> {
         budget: &mut Budget,
         steps: impl Iterator<Item = &'r inference::LocalStep>,
         input: LocalInput<'a>,
-        entry: Option<(&inference::InputRelation, &inference::OperandInterface)>,
-    ) -> Result<Vec<LocalOutput<'a>>, String> {
+        entry: (&inference::InputRelation, &inference::OperandInterface),
+        prefix: &[native::FactorChoice],
+    ) -> Result<(Vec<LocalOutput<'a>>, bool), String> {
+        let mut unique = true;
         let mut completed = Vec::new();
         let mut frontier = vec![(
             input,
@@ -218,16 +222,18 @@ impl<'a> Evaluator<'a, '_> {
             for (input, records, accesses, factors, allocations, written, cursor, steps) in frontier
             {
                 let remaining = input.remaining_steps;
-                let reaching =
-                    entry
-                        .filter(|_| steps == factors.len())
-                        .map(|(entry, interface)| ReachingInputs {
-                            entry,
-                            interface,
-                            written: &written,
-                            cursor: cursor.as_ref(),
-                        });
-                for mut output in self.instruction_step(budget, step, input, reaching)? {
+                let reaching = (steps == factors.len()).then(|| ReachingInputs {
+                    sole: prefix.get(steps).copied(),
+                    entry: entry.0,
+                    interface: entry.1,
+                    written: &written,
+                    cursor: cursor.as_ref(),
+                });
+                let arms = self.instruction_step(budget, step, input, reaching)?;
+                // Record uniqueness before looking at any successor. An
+                // arm dying later cannot justify excluding it here.
+                unique &= arms.len() == 1;
+                for mut output in arms {
                     let mut written = written.clone();
                     if let (Some(relation), Some(choice)) = (relation, output.factors.last()) {
                         written.extend(
@@ -271,7 +277,7 @@ impl<'a> Evaluator<'a, '_> {
             }
             frontier = next;
         }
-        Ok(completed)
+        Ok((completed, unique))
     }
 
     fn instruction_step(
@@ -545,6 +551,7 @@ impl<'a> Evaluator<'a, '_> {
                 Ok(results)
             };
             let native::NativeReplay {
+                sole,
                 outputs,
                 case,
                 checkpoints,
@@ -594,7 +601,10 @@ impl<'a> Evaluator<'a, '_> {
                     .flat_map(|exit| exit.records.iter().map(LocalRecord::identity))
                     .collect::<HashSet<_>>();
                 let mut seen_unknown = HashSet::new();
-                for native in &case.exits {
+                for (index, native) in case.exits.iter().enumerate() {
+                    if sole.is_some_and(|f| f.exit != index) {
+                        continue;
+                    }
                     if native.origin.parent != reaching.and_then(|r| r.cursor.map(|c| c.choice)) {
                         continue;
                     }

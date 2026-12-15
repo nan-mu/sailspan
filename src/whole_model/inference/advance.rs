@@ -80,6 +80,7 @@ impl<'ir> WorkItem<'ir> {
                 operation,
                 local,
                 Some(ReachingInputs {
+                    sole: None,
                     entry: &input,
                     interface: &operation.operands,
                     written: &written,
@@ -270,34 +271,48 @@ impl<'ir> WorkItem<'ir> {
         reuse.arrive(queue.incoming.as_ref());
         let eligible = queue.budget.capacity() != 0;
         let cached = if eligible {
-            forest.replay_source(reuse, &local, predecessor, &input, pc)
+            forest.replay_source(
+                reuse,
+                &local,
+                predecessor,
+                &input,
+                pc,
+                migrations.as_deref(),
+            )
         } else {
             None
         };
         let mut start = None;
         let mut via = None;
-        let exits = if let Some((frame, hit)) = cached {
+        let exits = if let Some(continuations::Reuse::Complete(pair)) = cached {
+            let (frame, hit) = *pair;
             via = Some(hit.next.clone());
             local.state.frame = frame;
             forest.reused.insert(forest.instances.len(), hit.result);
             vec![forest.apply_hit(hit, local, program, evaluator)?]
         } else {
-            if eligible {
+            let prefix = if let Some(continuations::Reuse::Prefix(id)) = cached {
+                forest.reused.insert(forest.instances.len(), id);
+                &forest.instances[id].factors[..remaining]
+            } else {
+                &[]
+            };
+            if eligible && prefix.is_empty() {
                 let join = graph
                     .predecessors
                     .get(&pc)
                     .is_some_and(|edges| edges.len() > 1);
                 start = reuse.begin(pc, join, &local.state.frame, local.state.checkpoint());
             }
-            let exits = program.apply(
-                evaluator,
+            local.state.install_bindings(&input)?;
+            let (exits, unique) = evaluator.node_steps(
                 &mut queue.budget,
+                program.factors.iter().skip(start_index),
                 local,
-                &input,
-                start_index,
-                operands,
+                (&input, operands),
+                prefix,
             )?;
-            if !program.can_share(&exits) {
+            if !unique || !program.can_share(&exits) {
                 start = None;
             }
             exits

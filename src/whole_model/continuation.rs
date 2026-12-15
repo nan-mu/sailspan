@@ -200,6 +200,34 @@ impl<'ir, R: Clone> Continuations<'ir, R> {
     }
 }
 
+impl Continuations<'_, usize> {
+    /// Source entries require a unique admitted continuation at *each*
+    /// instruction. A shorter arrival borrows just the proved choices.
+    /// Never attach the saved final checkpoint to a shorter prefix.
+    pub fn prefix(
+        &self,
+        pc: Address,
+        frame: &Frame,
+        checkpoint: &Checkpoint<B129>,
+        remaining: usize,
+        compatible: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        if remaining == 0 {
+            return None;
+        }
+        self.ready.get(&pc)?.iter().rev().find_map(|r| {
+            let [arm] = r.start.arms.as_slice() else {
+                return None;
+            };
+            (remaining < r.steps
+                && same_frame(frame, &unfreeze_frame(&r.start.frame))
+                && same_conditions(checkpoint, &r.start.checkpoint)
+                && compatible(arm.result))
+            .then_some(arm.result)
+        })
+    }
+}
+
 impl<'ir, R: Clone> Ready<'ir, R> {
     fn replay(
         &self,

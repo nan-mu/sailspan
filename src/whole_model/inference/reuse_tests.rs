@@ -945,3 +945,139 @@ fn no_replay_after_a_counter_change_missing_arm_or_fresh_choice() -> Result<(), 
         Ok(())
     })
 }
+
+#[test]
+fn shorter_revisit_reuses_only_the_certified_prefix() -> Result<(), String> {
+    use crate::whole_model::as_u64;
+    let bytes = xdp("r2=*(u32*)(r1+0)
+        r6=7
+        r7=8
+        goto again
+    again:
+        *(u8*)(r2+0)=r6
+        *(u8*)(r2+1)=r7
+        goto again");
+    fn run<const SHARE: bool>(bytes: &[u8], k: usize) -> Result<Forest, String> {
+        let limits = Limits {
+            packet_capacity: 2,
+            max_steps: 4 + 5 * 3 + k,
+            ..Default::default()
+        };
+        let pins = BTreeMap::from([("packet_length".into(), 2u64)]);
+        with_xdp_sources(bytes, &limits, Some(&pins), |s| {
+            let XdpPlan {
+                graph,
+                program,
+                execution,
+            } = s.build_graph();
+            program.require_prepared()?;
+            traverse::<SHARE>(&graph, program, execution)
+        })
+    }
+    for k in 0..=2 {
+        let full = run::<false>(&bytes, k)?;
+        let reused = run::<true>(&bytes, k)?;
+        assert!(full.reused.is_empty());
+        assert!(!reused.reused.is_empty());
+        assert_eq!(full.instances.len(), reused.instances.len());
+        let last = reused.instances.len() - 1;
+        if k != 0 {
+            assert!(
+                reused.reused.contains_key(&last),
+                "k={k}, origins={:?}",
+                reused.reused
+            );
+        }
+        for f in [&full, &reused] {
+            let [pending] = f.pending.as_slice() else {
+                panic!("one frontier")
+            };
+            assert!(pending.detail.contains("step"));
+            assert_eq!(
+                pending.condition.global.check(&Exp::Bool(true))?,
+                SmtResult::Sat
+            );
+            assert_eq!(f.instances[last].steps, k);
+            assert_eq!(f.instances[last].accesses.len(), k);
+            assert_eq!(f.instances[last].observations.len(), k);
+            assert_eq!(f.instances[last].factors.len(), k);
+            let next = f
+                .program
+                .sources
+                .get(&32)
+                .unwrap()
+                .factors
+                .get(k)
+                .unwrap_or(&f.program.migrations[&48]);
+            assert_eq!(pending.location, next.instruction.file_offset);
+            assert_eq!(
+                as_u64(&pending.condition.global.state["xdp_pc"]),
+                Some(32 + 8 * (k as u64))
+            );
+            for j in 0..2 {
+                let key = ObservationKey {
+                    pc: 32 + 8 * j,
+                    ordinal: 0,
+                    kind: "packet_write",
+                };
+                let tree = f.query_site(key);
+                assert_eq!(tree.leaves.len(), 5 + usize::from(j < k as u64));
+                assert_eq!(tree.pending, [0]);
+                for r in tree.references() {
+                    let occurrence = f.occurrence(r).unwrap();
+                    assert_eq!(as_u64(&occurrence.event.fields["value"]), Some(7 + j));
+                    assert_eq!(as_u64(&occurrence.event.fields["offset"]), Some(j));
+                    let selected = f.demand_history(r).unwrap();
+                    let cut = selected.last().unwrap();
+                    assert_eq!(cut.instance, r.instance_ref());
+                    assert_eq!(cut.choice.pc, key.pc);
+                    assert!(cut.selected.observation);
+                    assert!(cut.cutoff.is_some());
+                }
+            }
+        }
+        for (a, b) in full.instances.iter().zip(&reused.instances) {
+            assert_eq!(a.steps, b.steps);
+            assert!(
+                a.factors
+                    .iter()
+                    .map(|f| f.pc)
+                    .eq(b.factors.iter().map(|f| f.pc))
+            );
+            assert_eq!(a.observations.len(), b.observations.len());
+            assert_eq!(a.accesses.len(), b.accesses.len());
+            for (l, r) in a.accesses.iter().zip(&b.accesses) {
+                assert_eq!(
+                    (l.instruction, l.direction, l.width, &l.data, &l.offset),
+                    (r.instruction, r.direction, r.width, &r.data, &r.offset)
+                );
+            }
+            for (l, r) in a.observations.iter().zip(&b.observations) {
+                for step in [l, r] {
+                    assert_eq!(
+                        step.relation.global.check(&Exp::Bool(true))?,
+                        SmtResult::Sat
+                    );
+                }
+                let left = full.migration_history(l.reference).unwrap();
+                let right = reused.migration_history(r.reference).unwrap();
+                assert!(left.iter().map(|s| s.edge).eq(right.iter().map(|s| s.edge)));
+                let selected = |f: &Forest, r| {
+                    f.demand_history(r)
+                        .unwrap()
+                        .into_iter()
+                        .map(|s| {
+                            (
+                                s.choice.pc,
+                                s.direction.map(|m| m.edge),
+                                s.cutoff.map(|c| c.ordinal),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(selected(&full, l.reference), selected(&reused, r.reference));
+            }
+        }
+    }
+    Ok(())
+}

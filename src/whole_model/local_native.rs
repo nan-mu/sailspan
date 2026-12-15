@@ -112,6 +112,7 @@ pub(in crate::whole_model) struct NativeMarker {
 pub(super) type PrefixCheckpoints = BTreeMap<usize, (Checkpoint<B129>, Value)>;
 
 pub(super) struct NativeReplay<'a, T> {
+    pub sole: Option<FactorChoice>,
     pub outputs: Vec<T>,
     pub case: &'a NativeCase,
     pub checkpoints: PrefixCheckpoints,
@@ -333,6 +334,17 @@ impl NativeRelation {
             .cases
             .get(&tag)
             .ok_or("prepared XDP object has no fixed Isla relation")?;
+        let reaching = reaching.map(|mut r| {
+            r.sole = r.sole.filter(|f| {
+                f.pc == pc
+                    && f.case == tag
+                    && case
+                        .exits
+                        .get(f.exit)
+                        .is_some_and(|e| e.origin.parent == r.cursor.map(|c| c.choice))
+            });
+            r
+        });
         let (outputs, checkpoints) = case.apply(
             shared,
             input,
@@ -352,6 +364,7 @@ impl NativeRelation {
             },
         )?;
         Ok(NativeReplay {
+            sole: reaching.and_then(|r| r.sole),
             outputs,
             case,
             checkpoints,
@@ -386,11 +399,10 @@ impl NativeCase {
         let checkpoint = input.checkpoint();
         let cursor = reaching.and_then(|r| r.cursor);
         let parent = cursor.map(|c| c.choice);
-        let arms = self
-            .exits
-            .iter()
-            .enumerate()
-            .filter(|(_, arm)| arm.origin.parent == parent);
+        let arms = self.exits.iter().enumerate().filter(|(i, arm)| {
+            arm.origin.parent == parent
+                && reaching.and_then(|r| r.sole).is_none_or(|f| f.exit == *i)
+        });
         let mut bindings = cursor.map(|c| (*c.bindings).clone()).unwrap_or_default();
         for &id in arms.clone().flat_map(|(_, e)| &e.profile.initialized) {
             let value = reg(frame, id).ok_or("missing model initialization")?;

@@ -23,6 +23,11 @@ impl SourceRelation {
     }
 }
 
+pub(super) enum Reuse<'ir> {
+    Complete(Box<(Frame<'ir>, Hit)>),
+    Prefix(InstanceId),
+}
+
 pub(super) type Direction = (Option<InstanceId>, Arc<MigrationStep>);
 
 impl Forest {
@@ -47,45 +52,157 @@ impl Forest {
         )
     }
 
-    // Equal incoming states plus an identical preceding factor selection
-    // and identical scoped outputs suffice. In particular an overwritten
-    // difference at the predecessor must not be hidden by a later jump.
     pub(super) fn same_previous(
         &self,
         current: Option<InstanceId>,
         cached: Option<InstanceId>,
     ) -> bool {
+        self.previous_outputs(current, cached, None)
+    }
+
+    // Either compare the identical evaluation or prove equality by
+    // projection of two aligned, deterministic, pure predecessor outputs.
+    // The caller separately checks the complete joint input at the join.
+    fn previous_outputs(
+        &self,
+        current: Option<InstanceId>,
+        cached: Option<InstanceId>,
+        via: Option<(Address, &MigrationStep, &MigrationStep)>,
+    ) -> bool {
         let (a, b) = match (current, cached) {
-            // The very same immutable predecessor result also preserves
-            // private declarations. A syntactic comparison between two
-            // different results cannot generally rebind those choices.
             (Some(a), Some(b)) if a == b => return self.instances.get(a).is_some(),
             (Some(a), Some(b)) => (&self.instances[a], &self.instances[b]),
             (None, None) => return true,
             _ => return false,
         };
-        a.source == b.source
-            && a.steps == b.steps
-            && a.factors == b.factors
-            && a.output.o == b.output.o
-            && a.output.p == b.output.p
-            && a.output.global.symbols == a.output.mapping
-            && b.output.global.symbols == b.output.mapping
-            && same_block(&b.output.definitions, &a.output.definitions)
-            && [&a.output, &b.output].into_iter().all(|out| {
+        let (x, y) = (&a.output, &b.output);
+        if x.o != y.o
+            || x.p != y.p
+            || x.global.symbols != x.mapping
+            || y.global.symbols != y.mapping
+            || !same_block(&y.definitions, &x.definitions)
+            || ![x, y].into_iter().all(|out| {
                 out.definitions
                     .iter()
                     .filter_map(|d| match d {
-                        isla_lib::smt::smtlib::Def::Assert(guard) => Some(guard),
+                        isla_lib::smt::smtlib::Def::Assert(g) => Some(g),
                         _ => None,
                     })
                     .eq(&out.guards)
             })
-            && a.output.updates == b.output.updates
-            && a.output.global.retains_state(&b.output.global)
+            || !same_conditions(x.global.checkpoint(), y.global.checkpoint())
+        {
+            return false;
+        }
+        if a.source == b.source
+            && a.steps == b.steps
+            && a.factors == b.factors
+            && x.updates == y.updates
+            && x.global.retains_state(&y.global)
             && a.input.global.retains_state(&b.input.global)
             && same_conditions(a.input.global.checkpoint(), b.input.global.checkpoint())
-            && same_conditions(a.output.global.checkpoint(), b.output.global.checkpoint())
+        {
+            return true;
+        }
+        // Updates only describe changes in value. Check actual committed
+        // output locations too, so an additional equal-value write cannot
+        // disappear when forming the output tuple.
+        let (Some(left), Some(right)) = (self.pure_outputs(a), self.pure_outputs(b)) else {
+            return false;
+        };
+        if left != right || !x.global.retains_environment(&y.global) {
+            return false;
+        }
+        let coordinate = if a.source == b.source {
+            None
+        } else {
+            let (Some(control), Some((join, ma, mb))) = (self.program.control, via) else {
+                return false;
+            };
+            // Align only the proven outgoing coordinates. Data, links,
+            // conditions and the complete later entry retain their values.
+            if !self.exits_via(a, ma, join, control) || !self.exits_via(b, mb, join, control) {
+                return false;
+            }
+            Some(control)
+        };
+        // A delta omits an equal-value write. Compare the resulting
+        // components at the actual output locations, interpreting an
+        // omitted component by its incoming value on that same side.
+        x.global.state.len() == y.global.state.len()
+            && x.global.state.iter().all(|(key, value)| {
+                Some(*key) == coordinate || y.global.state.get(key) == Some(value)
+            })
+            && x.updates.keys().chain(y.updates.keys()).all(|key| {
+                Some(*key) == coordinate
+                    || x.updates.get(key).or_else(|| a.input.global.state.get(key))
+                        == y.updates.get(key).or_else(|| b.input.global.state.get(key))
+            })
+    }
+
+    fn pure_outputs(&self, n: &Instance) -> Option<BTreeSet<Slot>> {
+        let source = self.program.sources.get(&n.source)?;
+        if n.terminated
+            || n.fault.is_some()
+            || !n.accesses.is_empty()
+            || !n.observations.is_empty()
+            || n.factors.len() != source.factors.len()
+        {
+            return None;
+        }
+        let projection = source.project(&n.factors)?;
+        if projection.p.iter().any(|f| {
+            let e = f.native;
+            e.fault.is_some()
+                || e.disposition != Some(0)
+                || e.memory.is_some()
+                || !e.candidates.is_empty()
+        }) {
+            return None;
+        }
+        Some(projection.o.into_keys().collect())
+    }
+
+    fn exits_via(&self, n: &Instance, jump: &MigrationStep, join: Address, control: &str) -> bool {
+        let Some(s) = self.program.sources.get(&n.source) else {
+            return false;
+        };
+        let [
+            Edge {
+                arm: Arm::Sequential,
+                target: Some(end),
+                ..
+            },
+        ] = s.exits.as_slice()
+        else {
+            return false;
+        };
+        let Some(choice) = jump.factor else {
+            return false;
+        };
+        let Some(leg) = jump
+            .relation
+            .as_ref()
+            .and_then(|r| r.cases.get(&choice.case))
+            .and_then(|c| c.exits.get(choice.exit))
+        else {
+            return false;
+        };
+        let here = |g: &GlobalRelation| g.state.get(control).and_then(|v| as_u64(v));
+        jump.edge
+            == Edge {
+                source: *end,
+                arm: Arm::Jump,
+                target: Some(join),
+            }
+            && choice.pc == *end
+            && leg.disposition == Some(0)
+            && leg.taken.is_none()
+            && leg.target == Some(join)
+            && here(&n.output.global) == Some(*end)
+            && n.output.updates.get(control).and_then(|v| as_u64(v)) == Some(*end)
+            && here(&jump.input.global) == Some(*end)
+            && here(&jump.output.global) == Some(join)
     }
 
     pub(super) fn replay_source<'ir>(
@@ -95,7 +212,27 @@ impl Forest {
         predecessor: Option<InstanceId>,
         input: &InputRelation,
         pc: Address,
-    ) -> Option<(Frame<'ir>, Hit)> {
+        via: Option<&MigrationStep>,
+    ) -> Option<Reuse<'ir>> {
+        let compatible = |id: usize| {
+            let earlier = &self.instances[id];
+            input.global.retains_state(&earlier.input.global)
+                && self.previous_outputs(
+                    predecessor,
+                    earlier.predecessor.as_ref().map(|p| p.predecessor),
+                    via.zip(earlier.migrations.as_deref())
+                        .map(|(a, b)| (pc, a, b)),
+                )
+        };
+        if let Some(origin) = reuse.prefix(
+            pc,
+            &local.state.frame,
+            local.state.checkpoint(),
+            local.remaining_steps,
+            compatible,
+        ) {
+            return Some(Reuse::Prefix(origin));
+        }
         let [one]: [_; 1] = reuse
             .find(
                 pc,
@@ -107,16 +244,12 @@ impl Forest {
                     (!shifted
                         || (earlier.output.o.is_empty()
                             && earlier.observations.iter().all(|o| o.relation.o.is_empty())))
-                        && input.global.retains_state(&earlier.input.global)
-                        && self.same_previous(
-                            predecessor,
-                            earlier.predecessor.as_ref().map(|p| p.predecessor),
-                        )
+                        && compatible(id)
                 },
             )?
             .try_into()
             .ok()?;
-        Some(one)
+        Some(Reuse::Complete(Box::new(one)))
     }
 
     pub(super) fn apply_hit<'ir>(

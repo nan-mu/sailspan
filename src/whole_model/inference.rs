@@ -200,6 +200,7 @@ pub struct LocalProgram {
     /// no enabled prefix. Its position is still part of the directory.
     pub sites: BTreeMap<ObservationKey, Vec<SiteAlternative>>,
     registered: bool,
+    control: Option<&'static str>,
     positions: BTreeMap<FactorChoice, BytePosition>,
     pub demands: Arc<Demands>,
     pub sources: BTreeMap<Address, SourceRelation>,
@@ -509,24 +510,6 @@ impl SourceRelation {
         }
         Some(SourceProjection { i, o, p })
     }
-
-    fn apply<'a>(
-        &self,
-        evaluator: &mut Evaluator<'a, '_>,
-        budget: &mut forward::Budget,
-        mut input: LocalInput<'a>,
-        bound: &InputRelation,
-        start: usize,
-        operands: &OperandInterface,
-    ) -> Result<Vec<LocalOutput<'a>>, String> {
-        input.state.install_bindings(bound)?;
-        evaluator.node_steps(
-            budget,
-            self.factors.iter().skip(start),
-            input,
-            Some((bound, operands)),
-        )
-    }
 }
 
 impl LocalStep {
@@ -605,6 +588,7 @@ impl LocalProgram {
         }
         if !self.registered && self.require_prepared().is_ok() {
             (self.sites, self.positions) = sites::register(self, migrations, evaluator);
+            self.control = evaluator.inference_interface.coordinate(evaluator.pc);
             self.registered = true;
         }
     }
@@ -1271,6 +1255,14 @@ fn evaluate(
     program: LocalProgram,
     execution: pipeline::Execution<'_, '_>,
 ) -> Result<Forest, String> {
+    traverse::<true>(graph, program, execution)
+}
+
+fn traverse<const SHARE: bool>(
+    graph: &SourceGraph,
+    program: LocalProgram,
+    execution: pipeline::Execution<'_, '_>,
+) -> Result<Forest, String> {
     let pipeline::Execution {
         mut evaluator,
         initial,
@@ -1317,6 +1309,10 @@ fn evaluate(
         migrations: None,
     };
     forward::explore(root, limits.max_paths, |mut item, queue| {
+        if !SHARE {
+            reuse = Continuations::default();
+            directions = Continuations::default();
+        }
         entities.install(&mut item.state, &item.global, evaluator.shared)?;
         if let Some(migration) = graph.migrations.get(&item.pc) {
             item.migrate(
