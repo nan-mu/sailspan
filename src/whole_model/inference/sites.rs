@@ -3,7 +3,7 @@
 //! guarded expressions remain in the native program.
 use super::*;
 use crate::whole_model::{
-    AccessTable, Transport,
+    AccessTable,
     access::{Direction, LogicalObject},
     as_u64, local_relation,
 };
@@ -58,6 +58,7 @@ enum Cell {
 }
 type Cells = BTreeMap<Cell, Word>;
 type Sites = BTreeMap<ObservationKey, BTreeSet<SiteAlternative>>;
+type Positions = BTreeMap<FactorChoice, BytePosition>;
 type Reach = (Address, Option<Edge>, Vec<(Cell, Option<FactorChoice>)>);
 
 /// One correlated environment. A loop can revisit a definition with a
@@ -122,23 +123,7 @@ impl<'a> Layout<'a> {
         let slots = access
             .gprs()
             .iter()
-            .filter_map(|r| {
-                let root = r.root?;
-                let (register, index) = if r.transfer == Some(Transport::LoadSave) {
-                    (access.bank, Some(r.index))
-                } else {
-                    (root, None)
-                };
-                Some((
-                    r.index,
-                    Slot {
-                        register,
-                        index,
-                        width: r.width,
-                        array: false,
-                    },
-                ))
-            })
+            .filter_map(|r| Some((r.index, access.live_slot(r.index)?)))
             .collect::<BTreeMap<_, _>>();
         Self {
             binding: eval.binding,
@@ -203,6 +188,37 @@ impl<'a> Layout<'a> {
         n <= len
             && address
                 .is_none_or(|x| x.hi >= base as u128 && x.lo <= base as u128 + (len - n) as u128)
+    }
+
+    /// Save the address fact from this exact predecessor and native
+    /// choice. Offsets are relative to the bound object, independent of
+    /// the architecture's memory operation or byte-array representation.
+    fn position(&self, m: &NativeMemory, local: &Local) -> BytePosition {
+        let mut at = BytePosition::unknown(m);
+        at.entry_frame = matches!(m.key.object, LogicalObject::Stack)
+            && local.cells.contains_key(&Cell::ActiveFrame);
+        let base = match &m.key.object {
+            LogicalObject::Context => Some(self.binding.ctx_base),
+            LogicalObject::Stack => Some(self.binding.stack_top),
+            LogicalObject::Packet => Some(self.binding.packet_base),
+            LogicalObject::ReadOnly => self.image.rodata.as_ref().map(|(p, _)| *p),
+            LogicalObject::MapValue { business_key, .. } => {
+                at.map_key = local.span(business_key).and_then(Span::number);
+                None
+            }
+        };
+        at.offsets = if let Some(base) = base {
+            local.span(&m.address).and_then(|s| {
+                let relative =
+                    |x: u128| i64::try_from(i128::try_from(x).ok()? - i128::from(base)).ok();
+                Some((relative(s.lo)?, relative(s.hi)?))
+            })
+        } else {
+            local
+                .span(&m.key.start)
+                .and_then(|s| Some((s.lo.try_into().ok()?, s.hi.try_into().ok()?)))
+        };
+        at
     }
 
     fn key_outside_contract(&self, native: &NativeExit) -> bool {
@@ -536,6 +552,7 @@ fn collect(
     from: Option<Edge>,
     cells: &Cells,
     sites: &mut Sites,
+    positions: &mut Positions,
 ) -> BTreeSet<Cells> {
     let entry = Local {
         cells: cells.clone(),
@@ -564,6 +581,13 @@ fn collect(
                 };
                 let choice = FactorChoice { pc, case, exit };
                 let state = layout.step(previous, native, choice);
+                if let (Some(m), Some(local)) = (&native.memory, &state) {
+                    let at = layout.position(m, local);
+                    positions
+                        .entry(choice)
+                        .and_modify(|p| p.include(at))
+                        .or_insert(at);
+                }
                 for (index, action) in native.candidates.iter().enumerate() {
                     // A request precedes the checked memory operand. Its
                     // occurrence cannot be refuted by a later invalid key.
@@ -598,8 +622,9 @@ pub(super) fn register(
     program: &LocalProgram,
     migrations: &BTreeMap<Address, Migration>,
     eval: &Evaluator,
-) -> BTreeMap<ObservationKey, Vec<SiteAlternative>> {
+) -> (BTreeMap<ObservationKey, Vec<SiteAlternative>>, Positions) {
     let mut sites = Sites::new();
+    let mut positions = Positions::new();
     let access = eval.declarations.checked().expect("checked architecture");
     let layout = Layout::new(eval, access);
     for c in program.sources.values().flat_map(|s| &s.candidates) {
@@ -657,7 +682,7 @@ pub(super) fn register(
         // An incompatible binding has no normal outgoing value. Do not
         // invent an unconstrained successor beside a different, valid one.
         // Components with no supplied entry are handled separately above.
-        let results = collect(&layout, steps, pc, from, cells, &mut sites);
+        let results = collect(&layout, steps, pc, from, cells, &mut sites, &mut positions);
         for output in results {
             for &edge in edges {
                 if let Some(target) = edge.target {
@@ -666,8 +691,11 @@ pub(super) fn register(
             }
         }
     }
-    sites
-        .into_iter()
-        .map(|(k, choices)| (k, choices.into_iter().collect()))
-        .collect()
+    (
+        sites
+            .into_iter()
+            .map(|(k, choices)| (k, choices.into_iter().collect()))
+            .collect(),
+        positions,
+    )
 }

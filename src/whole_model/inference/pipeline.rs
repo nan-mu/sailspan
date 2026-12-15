@@ -70,8 +70,12 @@ impl<'ir, 'run> XdpSources<'ir, 'run> {
     /// Connect existing nodes and indexes their candidates.
     pub fn build_graph(mut self) -> XdpPlan<'ir, 'run> {
         self.compile_all();
+        let mut graph = self.nodes.into_graph();
+        self.program
+            .index_demands(&graph, &self.execution.evaluator);
+        graph.demands = Arc::clone(&self.program.demands);
         XdpPlan {
-            graph: self.nodes.into_graph(),
+            graph,
             program: self.program,
             execution: self.execution,
         }

@@ -87,12 +87,14 @@ impl<'ir> WorkItem<'ir> {
                 }),
             )?
         };
-        input = input.at_arrival(
-            std::slice::from_ref(operation),
-            &operation.operands,
-            &exits,
-            entities,
-        )?;
+        input = input
+            .at_arrival(
+                std::slice::from_ref(operation),
+                &operation.operands,
+                &exits,
+                entities,
+            )?
+            .select_demands(pc, &forest.program.demands, entities, &exits);
         let expected = exits.len();
         for (arm, exit) in exits.into_iter().enumerate() {
             let reusable = exit.consumed_steps == 1
@@ -256,24 +258,6 @@ impl<'ir> WorkItem<'ir> {
             .ok_or_else(|| format!("missing source at {pc:#x}"))?;
         let source = &graph.sources[&owner];
         let task = &graph.tasks[&owner];
-        let prior = incoming
-            .as_ref()
-            .map(|inlet| forest.instances[inlet.predecessor].source);
-        for from in [
-            Some(graph.entry),
-            prior,
-            migrations.as_ref().map(|s| s.edge.source),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let from = graph.owners.get(&from).map_or(from, |p| p.0);
-            if !task.ancestors.contains(&from) {
-                return Err(format!(
-                    "arrival history disagrees with the base task at {pc:#x} from {from:#x}"
-                ));
-            }
-        }
         let mut bindings = LocalBindings::default();
         let program = task
             .available(source.entry, &forest.program)
@@ -318,7 +302,9 @@ impl<'ir> WorkItem<'ir> {
             }
             exits
         };
-        input = input.at_arrival(&program.factors[start_index..], operands, &exits, entities)?;
+        input = input
+            .at_arrival(&program.factors[start_index..], operands, &exits, entities)?
+            .select_demands(owner, &forest.program.demands, entities, &exits);
         let (arrival, arrival_case) = histories.arrive(
             &mut forest.arrivals,
             &mut forest.first_arrivals,
@@ -352,6 +338,7 @@ impl<'ir> WorkItem<'ir> {
                 observations,
                 accesses,
                 factors,
+                attempted_factor,
                 remaining,
                 location,
                 ..
@@ -381,6 +368,9 @@ impl<'ir> WorkItem<'ir> {
             forest.arrivals[arrival].cases[arrival_case]
                 .results
                 .push(id);
+            if let Some(attempted) = attempted_factor {
+                forest.attempted.insert(id, attempted);
+            }
             forest.instances.push(Instance {
                 arrival,
                 arrival_case,

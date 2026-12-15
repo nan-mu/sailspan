@@ -14,6 +14,7 @@ use sailspan::whole_model::{
     ebpf::{LogicalObject, ObjectId, PointerOrigin, Register},
     inference::{Arm, ByteSource, Expression as E, Forest, ReadHistory, analyze_xdp},
 };
+use std::collections::BTreeMap;
 
 fn lookup_elf(buffer: i16, pointer: i16) -> Vec<u8> {
     // Two paths reach the same call. A partial store at the join and a full
@@ -327,5 +328,56 @@ fn a_fork_inside_a_source_keeps_the_key_and_both_membership_results() {
             );
             assert!(forest.instances[lookup.instance].successors.is_empty());
         }
+    }
+}
+
+#[test]
+fn key_dependencies_use_the_read_cut_without_requiring_later_membership() {
+    let g = analyze_xdp(
+        &lookup_elf(-4, -4),
+        &Limits {
+            packet_capacity: 0,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    let request = g.forest.query("helper_call");
+    let result = g.forest.query("map_lookup");
+    assert_eq!(request.leaves.len(), 2);
+    let mut requests = BTreeMap::new();
+    for reference in request.references() {
+        let steps = g.forest.demand_history(reference).unwrap();
+        let last = steps.last().unwrap();
+        let candidate = last.cutoff.unwrap();
+        assert_eq!(
+            (last.choice.pc, candidate.ordinal, candidate.kind),
+            (72, 0, "helper_call")
+        );
+        let mut whole = false;
+        let mut part = false;
+        for step in &steps {
+            match step.choice.pc / 8 {
+                1 | 3 if step.selected.written != 0 => {
+                    assert_eq!(step.selected.written, 0xffff00ff);
+                    whole = true;
+                }
+                4 => {
+                    assert_eq!(step.selected.written, 0xff);
+                    part = true;
+                }
+                10.. => panic!("included a write after the request"),
+                _ => (),
+            }
+        }
+        assert!(whole && part);
+        requests.insert(last.arrival, last.definitions().len());
+    }
+    for reference in result.references() {
+        let steps = g.forest.demand_history(reference).unwrap();
+        let last = steps.last().unwrap();
+        assert_eq!(last.cutoff.unwrap().ordinal, 2);
+        assert!(requests[&last.arrival] < last.definitions().len());
+        assert_eq!(last.selected.read, 0xffff_ffff);
     }
 }

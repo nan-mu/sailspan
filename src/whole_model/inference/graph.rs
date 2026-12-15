@@ -100,6 +100,9 @@ pub struct SourceGraph {
     pub migrations: BTreeMap<Address, Migration>,
     pub predecessors: BTreeMap<Address, Vec<Edge>>,
     pub tasks: BTreeMap<Address, BaseTask>,
+    /// The raw decoding graph has no operand semantics yet.
+    #[serde(skip)]
+    pub demands: Arc<super::Demands>,
 }
 
 impl SourceNodes {
@@ -235,6 +238,7 @@ impl SourceGraph {
             migrations,
             predecessors,
             tasks,
+            demands: Arc::default(),
         }
     }
 }

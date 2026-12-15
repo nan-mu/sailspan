@@ -23,6 +23,12 @@ use crate::whole_model::{
     inputs, panic_detail, reg, with_initial,
 };
 
+#[path = "inference/demand.rs"]
+mod demand;
+pub use demand::{
+    AppliedDemand, ByteBinding, BytePosition, ByteTerm, Demand, DemandQuery, DemandStep, Demands,
+    MapCell, NodeDemand, Requirements, Selected,
+};
 #[path = "inference/sites.rs"]
 mod sites;
 pub use sites::SiteAlternative;
@@ -98,6 +104,7 @@ pub struct Forest {
     pub arrivals: Vec<Arrival>,
     pub instances: Vec<Instance>,
     reused: BTreeMap<InstanceId, InstanceId>,
+    attempted: BTreeMap<InstanceId, FactorChoice>,
     pub pending: Vec<Pending>,
     pub(in crate::whole_model) targets: observation::Targets,
     /// Indexed by the shared request's [`Occurrence::reference`].
@@ -193,6 +200,8 @@ pub struct LocalProgram {
     /// no enabled prefix. Its position is still part of the directory.
     pub sites: BTreeMap<ObservationKey, Vec<SiteAlternative>>,
     registered: bool,
+    positions: BTreeMap<FactorChoice, BytePosition>,
+    pub demands: Arc<Demands>,
     pub sources: BTreeMap<Address, SourceRelation>,
     pub migrations: BTreeMap<Address, LocalStep>,
 }
@@ -595,7 +604,7 @@ impl LocalProgram {
             step.prepare(conditional, evaluator, notify);
         }
         if !self.registered && self.require_prepared().is_ok() {
-            self.sites = sites::register(self, migrations, evaluator);
+            (self.sites, self.positions) = sites::register(self, migrations, evaluator);
             self.registered = true;
         }
     }
@@ -604,6 +613,7 @@ impl LocalProgram {
     fn compile(graph: &SourceGraph, evaluator: &Evaluator<'_, '_>) -> Result<Self, String> {
         let mut program = Self::compile_parts(&graph.sources, &graph.migrations, evaluator)?;
         program.prepare_all(&graph.migrations, evaluator, &mut |_| {});
+        program.index_demands(graph, evaluator);
         Ok(program)
     }
 

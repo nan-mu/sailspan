@@ -15,7 +15,7 @@ use isla_lib::{
 
 use super::{
     BoundAccess, Frame, InputOperand, LocalOutput, MachineState, OperandInterface, SailInterface,
-    State, Transfer, Value,
+    Slot, State, Transfer, Value,
     ebpf::{PointerOrigin, Registers, StackWrite},
     fresh_domains, reg,
 };
@@ -206,6 +206,7 @@ impl GlobalRelation {
 }
 
 /// Values and authority are jointly bound under one global checkpoint.
+#[derive(Clone)]
 pub enum BoundOperand {
     Value(Arc<Value>),
     Provenance(Arc<Registers>),
@@ -215,6 +216,7 @@ pub enum BoundOperand {
 
 /// One input interface is shared by all exits from the same evaluation. In
 /// particular a source and an observation do not allocate independent inputs.
+#[derive(Clone)]
 pub struct InputRelation {
     /// Free native symbols of the bound operand values, before choosing an
     /// exit. The global checkpoint and mapping still retain older names.
@@ -222,6 +224,7 @@ pub struct InputRelation {
     pub global: Arc<GlobalRelation>,
     pub mapping: HashMap<Sym, GlobalSymbol>,
     pub operands: BTreeMap<InputOperand, BoundOperand>,
+    pub demands: Arc<BTreeMap<super::ObservationKey, super::AppliedDemand>>,
 }
 
 impl InputRelation {
@@ -383,6 +386,7 @@ impl InputRelation {
             global,
             mapping,
             operands,
+            demands: Default::default(),
         })
     }
 }
@@ -594,9 +598,19 @@ pub(in crate::whole_model::local) use crate::whole_model::fresh_domains::suffix;
 
 pub(in crate::whole_model) struct Entities {
     registers: Vec<(&'static str, Name)>,
+    storage: BTreeMap<u64, Slot>,
 }
 
 impl Entities {
+    pub(super) fn storage(&self, object: crate::whole_model::access::ObjectId) -> Slot {
+        self.storage[&object.tag()]
+    }
+    pub(super) fn coordinate(&self, id: Name) -> Option<&'static str> {
+        self.registers
+            .iter()
+            .find_map(|&(label, key)| (key == id).then_some(label))
+    }
+
     pub(super) fn new(
         shared: &State<'_>,
         interface: &'static SailInterface,
@@ -620,7 +634,25 @@ impl Entities {
                 ));
             }
         }
-        Ok(Self { registers })
+        let mut storage = BTreeMap::new();
+        for tag in 1..=5 {
+            let (key, width) =
+                crate::model::memory::xdp_array(tag)?.ok_or("absent XDP storage binding")?;
+            let register = name(shared, key)?;
+            if !registers.iter().any(|&(_, id)| id == register) {
+                return Err("storage register outside retained ABI".into());
+            }
+            storage.insert(
+                tag,
+                Slot {
+                    register,
+                    index: None,
+                    width,
+                    array: true,
+                },
+            );
+        }
+        Ok(Self { registers, storage })
     }
 
     fn read<'f>(&self, frame: &'f Frame<'_>) -> impl Iterator<Item = (&'static str, &'f Value)> {

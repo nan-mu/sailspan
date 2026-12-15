@@ -60,6 +60,22 @@ impl AccessTable {
     pub fn gprs(&self) -> &[Gpr] {
         &self.registers
     }
+    /// The cell carrying the value across a native instruction boundary.
+    /// A constant register has no such cell.
+    pub fn live_slot(&self, index: usize) -> Option<inference::Slot> {
+        let gpr = self.gpr(index)?;
+        let (register, index) = if gpr.transfer == Some(Transport::LoadSave) {
+            (self.bank, Some(index))
+        } else {
+            (gpr.root?, None)
+        };
+        Some(inference::Slot {
+            register,
+            index,
+            width: gpr.width,
+            array: false,
+        })
+    }
     pub fn gpr(&self, index: usize) -> Option<&Gpr> {
         self.registers.get(index)
     }

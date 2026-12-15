@@ -69,6 +69,13 @@ impl Isa {
             Self::Rv32 => 10,
         }
     }
+    // (optional ID register, bound map handle, address of key).
+    fn lookup_registers(self) -> (Option<usize>, usize, usize) {
+        match self {
+            Self::Ebpf => (None, 1, 2),
+            Self::Rv32 => (Some(10), 11, 12),
+        }
+    }
     fn entry_registers(self) -> (usize, usize) {
         match self {
             Self::Ebpf => (1, 10),
