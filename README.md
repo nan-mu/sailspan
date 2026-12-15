@@ -161,14 +161,15 @@ and migrations. A decoded candidate alone establishes no reachable event.
 
 Use `inference::with_sources` to inspect the decoded program before
 exploration. Inside its callback, `sources.nodes()` exposes straight-line
-segments, independent migrations and observation candidates.
-`sources.build_graph()` prepares all static relations before attaching
-structural predecessors and reverse tasks. Call `plan.infer()` to explore feasible arrivals, then
+segments, directed edges, predecessors and independent migrations.
+`sources.build_graph()` prepares all static relations, registers observations
+and computes one backward query per site. Call `plan.infer()` to explore
+feasible arrivals, then
 `forward.finish()` to index all observation trees from that forest.
 The final query needs no machine or Sail executor.
 
 Call `sources.compile_all()` to inspect every local relation, including
-unreachable positions, before graph construction. The call is idempotent.
+unreachable positions, before the demand queries. The call is idempotent.
 `sources.into_parts()` also prepares every relation and returns owned nodes
 and a local program. Use `nodes.into_graph()` to build the
 graph without executing the program. `graph.source_at(pc)` returns the owning
@@ -248,6 +249,46 @@ the update pass through unchanged. A specialized template applies only
 when its machine preconditions hold. Incompatible bindings leave
 an unresolved prefix. `Instance.steps` counts retired operations.
 `Instance.factors` identifies applied template directions.
+
+## Inspect direct and transitive inputs
+
+`source.observations` follows native instruction and marker order. Use a
+site's entries in `program.sites` to recover the alternative incoming edges.
+Each `FactorChoice` selects one `DirectDemand`. The `at` field names the
+operation's own native prefix. `at.free` opens definitions inside this
+instruction, while `at.inputs` identifies input cells, bit ranges and bytes.
+Both `definitions(exit)` and `storage(exit)` require the original alternative.
+A successful helper dereference has a separate `KeyRead::Read` point.
+A failed request, an excluded object and missing evidence remain distinct.
+
+The arguments of a lookup include its handle and the address used at the
+request. The key comes from the later read. The membership condition and
+returned pointer belong to the result. Memory actions retain their actual
+request, including the read version or the versions on either side of a
+commit. A context pointer field can instead be derived directly from the
+packet binding. The exit action uses the low 32 result bits.
+
+`plan.graph().demands.queries` gives the backward closure. It tracks values,
+addresses and conditions separately. A selected constant assignment still
+has a position even if its expression has no free variable. A possible
+alias adds dependencies. Only a definite overwrite in the same object
+can remove an earlier byte. The worklist revisits predecessors when new
+input facts arrive. Every control direction stays in the graph.
+
+`forest.demand_history(reference)` resolves the selected steps for that
+actual occurrence. Inspect `step.input.demanded_bytes(site, position)`
+under `step.input.global`. A symbolic interval can have multiple possible
+sources. Keyed storage exposes the candidate key and membership alongside
+the value. The original access and path conditions determine which one
+applies. Use `forest.locate_access(instance, index)` for individual requests,
+including private loads and stores.
+
+This coverage argument requires complete native marker and access records,
+sound location bounds and correct boundary bindings. The transfer keeps
+all variables of an unsupported bit operation. The full original relation
+is still executed, even when the demand for one result is empty.
+These are implementation invariants with regression tests. Proving the
+correspondence for all model operations remains separate work.
 
 Each program indexes observations by its own instruction coordinates and
 static role. The shared tree constructor groups cases on the original control

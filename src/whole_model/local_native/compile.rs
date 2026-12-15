@@ -472,6 +472,7 @@ impl Projection {
             ..
         } = actions;
         Ok(NativeExit {
+            scope: inference::fresh_scope()?,
             origin,
             profile,
             definitions,

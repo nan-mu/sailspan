@@ -97,6 +97,23 @@ fn helper_key_projections_follow_the_shared_request() {
         assert!(f.query("finish").is_none());
         for call in calls.references() {
             let node = &f.instances[call.instance];
+            let story = f
+                .demand_history(call)
+                .expect("the request has its own prefix");
+            let last = story.last().unwrap();
+            let root = f
+                .program
+                .observations()
+                .find(|root| root.site.kind == "helper_call")
+                .unwrap();
+            let key = &root.direct[&last.choice].key_read;
+            assert!(
+                matches!(
+                    key,
+                    sailspan::whole_model::inference::KeyRead::StoppedBeforeRead { .. }
+                ),
+                "{key:?}"
+            );
             assert!(f.helper_key_projections(call).unwrap().is_empty());
             assert!(f.read_history(call).unwrap().is_empty());
             assert!(node.accesses.iter().all(|a| a.instruction != 9 * 8));
@@ -383,4 +400,76 @@ fn key_dependencies_use_the_read_cut_without_requiring_later_membership() {
         assert!(requests[&last.arrival] < last.definitions().len());
         assert_eq!(last.selected.read, 0xffff_ffff);
     }
+}
+
+#[test]
+fn request_key_and_membership_are_distinct_native_points() {
+    let r = analyze_xdp(
+        &lookup_elf(-4, -4),
+        &Limits {
+            packet_capacity: 0,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    let program = &r.forest.program;
+    let mut roots = program.observations().filter(|x| x.site.pc == 72);
+    let request = roots.next().unwrap();
+    let lookup = roots.next().unwrap();
+    assert!(roots.next().is_none());
+    assert_eq!(
+        (request.site.ordinal, request.site.kind),
+        (0, "helper_call")
+    );
+    assert_eq!((lookup.site.ordinal, lookup.site.kind), (2, "map_lookup"));
+    let mut alternatives = 0;
+    for a in &program.sites[&lookup.site] {
+        let (e, result) = program.site_prefix(a).unwrap();
+        let call = &request.direct[&a.choice];
+        assert_eq!(call.at.read, 0);
+        assert!(call.at.inputs.value.bytes.is_empty());
+        assert!(
+            call.at
+                .inputs
+                .address
+                .slots
+                .keys()
+                .any(|s| s.index == Some(2))
+        );
+        assert!(
+            call.at
+                .inputs
+                .value
+                .slots
+                .keys()
+                .any(|s| s.index == Some(1))
+        );
+        assert!(
+            call.at
+                .inputs
+                .value
+                .slots
+                .keys()
+                .all(|s| !matches!(s.index, Some(3..=5)))
+        );
+        use sailspan::whole_model::inference::KeyRead;
+        let KeyRead::Read(key) = &call.key_read else {
+            panic!("missing successful dereference")
+        };
+        let KeyRead::Read(result_key) = &lookup.direct[&a.choice].key_read else {
+            panic!("missing lookup key")
+        };
+        let data = key.storage(e).unwrap();
+        assert_eq!(data.before, data.version);
+        assert!(key.free.contains(&data.before));
+        assert!(!call.at.free.contains(&data.before));
+        assert!(call.at.prefix_definitions <= key.prefix_definitions);
+        assert!(key.prefix_definitions < result.prefix_definitions);
+        assert_eq!(key.read, 0xffff_ffff);
+        assert_eq!(key.inputs.value.bytes.len(), 4);
+        assert_eq!(result_key.request, key.request);
+        alternatives += 1;
+    }
+    assert!(alternatives > 0);
 }

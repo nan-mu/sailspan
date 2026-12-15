@@ -55,6 +55,9 @@ pub struct SourceNodes {
     pub interface: &'static SailInterface,
     pub decode: Decode,
     pub entry: Address,
+    /// Complete directed connections, available before the first
+    /// native template is inspected for observations.
+    pub predecessors: BTreeMap<Address, Vec<Edge>>,
     pub sources: BTreeMap<Address, Source>,
     pub migrations: BTreeMap<Address, Migration>,
 }
@@ -103,6 +106,18 @@ pub struct SourceGraph {
     /// The raw decoding graph has no operand semantics yet.
     #[serde(skip)]
     pub demands: Arc<super::Demands>,
+}
+
+fn predecessor_index(
+    sources: &BTreeMap<Address, Source>,
+    migrations: &BTreeMap<Address, Migration>,
+) -> BTreeMap<Address, Vec<Edge>> {
+    control::predecessors(
+        sources
+            .values()
+            .flat_map(|s| &s.exits)
+            .chain(migrations.values().flat_map(|m| &m.edges)),
+    )
 }
 
 impl SourceNodes {
@@ -162,17 +177,19 @@ impl SourceNodes {
             interface,
             decode,
             entry: image.entry,
+            predecessors: predecessor_index(&sources, &migrations),
             sources,
             migrations,
         }
     }
 
-    /// Build reverse edges and base tasks without executing instructions.
+    /// Reuse the structural edges when deriving the base tasks.
     pub fn into_graph(self) -> SourceGraph {
         SourceGraph::connect(
             self.entry,
             self.interface,
             self.decode,
+            self.predecessors,
             self.sources,
             self.migrations,
         )
@@ -197,6 +214,7 @@ impl SourceGraph {
             entry,
             &crate::whole_model::ebpf::INTERFACE,
             Decode::new(Declarations::no_model()),
+            predecessor_index(&sources, &migrations),
             sources,
             migrations,
         )
@@ -206,6 +224,7 @@ impl SourceGraph {
         entry: Address,
         interface: &'static SailInterface,
         decode: Decode,
+        predecessors: BTreeMap<Address, Vec<Edge>>,
         sources: BTreeMap<Address, Source>,
         migrations: BTreeMap<Address, Migration>,
     ) -> Self {
@@ -217,12 +236,6 @@ impl SourceGraph {
                     .map(move |(index, i)| (i.pc, (owner, index)))
             })
             .collect();
-        let predecessors = control::predecessors(
-            sources
-                .values()
-                .flat_map(|s| &s.exits)
-                .chain(migrations.values().flat_map(|m| &m.edges)),
-        );
         let tasks = control::base_tasks(
             &predecessors,
             sources

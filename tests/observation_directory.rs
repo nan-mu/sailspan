@@ -27,10 +27,35 @@ fn directory(
     arch.with_sources(bytes, None, binding, limits, Some(&pins), |sources| {
         let tasks = sources.nodes().sources.len() + sources.nodes().migrations.len();
         let a = TaskId::fresh().as_usize();
+        let edges = sources.nodes().predecessors.clone();
         let plan = sources.build_graph();
+        assert_eq!(edges, plan.graph().predecessors);
         let b = TaskId::fresh().as_usize();
         assert_eq!(b - a - 1, tasks);
         let directory = &plan.program().sites;
+        assert!(
+            plan.program()
+                .observations()
+                .map(|s| s.site)
+                .eq(directory.keys().copied())
+        );
+        for s in plan.program().observations() {
+            for a in &directory[&s.site] {
+                let d = &s.direct[&a.choice];
+                let (exit, action) = plan.program().site_prefix(a).unwrap();
+                assert_eq!(
+                    d.at.definitions(exit).unwrap().len(),
+                    action.prefix_definitions
+                );
+                assert_eq!(d.at.event, action.event);
+                if s.site.kind == "packet_write" {
+                    let req = d.at.storage(exit).unwrap();
+                    assert!(req.write);
+                    assert_ne!(req.before, req.version);
+                    assert_eq!(d.at.written, 255);
+                }
+            }
+        }
         for (site, alternatives) in directory {
             assert!(!alternatives.is_empty());
             for arm in alternatives {

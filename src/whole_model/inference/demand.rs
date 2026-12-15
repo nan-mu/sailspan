@@ -5,6 +5,9 @@ use crate::whole_model::{AccessTable, access::Direction};
 use isla_lib::smt::{Sym, smtlib::Def};
 use std::collections::VecDeque;
 
+#[path = "demand/roots.rs"]
+mod roots;
+pub use roots::{DirectDemand, KeyRead, OperationDemand, SourceObservation};
 #[path = "demand/bytes.rs"]
 mod bytes;
 pub use bytes::{ByteBinding, ByteTerm, MapCell};
@@ -167,7 +170,7 @@ impl Block<'_> {
     fn reverse(
         &self,
         site: ObservationKey,
-        seeds: &BTreeMap<FactorChoice, usize>,
+        seeds: &BTreeMap<FactorChoice, DirectDemand>,
         revisited: bool,
         node: &mut NodeDemand,
     ) -> Demand {
@@ -185,7 +188,7 @@ impl Block<'_> {
             selected.condition |= self.migration;
             selected.observation |= col.pc == site.pc;
             for op in &col.alternatives {
-                let seed = seeds.get(&op.choice).map(|&k| &op.exit.candidates[k]);
+                let seed = seeds.get(&op.choice);
                 if cut && seed.is_none() && !op.exit.candidates.is_empty() {
                     // Avoid importing a different event's post-conditions
                     // as if they were a guard at this event.
@@ -245,12 +248,10 @@ impl<'a> Network<'a> {
         }
     }
 
-    fn solve(&self, site: ObservationKey, roots: &[SiteAlternative], lifo: bool) -> DemandQuery {
+    fn solve(&self, root: &SourceObservation, lifo: bool) -> DemandQuery {
+        let site = root.site;
         let owner = self.graph.owners.get(&site.pc).map_or(site.pc, |o| o.0);
-        let seeds = roots
-            .iter()
-            .map(|a| (a.choice, a.candidate))
-            .collect::<BTreeMap<_, _>>();
+        let seeds = &root.direct;
         let mut queued = if let Some(task) = self.graph.tasks.get(&owner) {
             task.ancestors.clone()
         } else {
@@ -303,7 +304,7 @@ impl<'a> Network<'a> {
             }
             let node = nodes.get_mut(&n).unwrap();
             node.output.join(&output);
-            let incoming = block.reverse(site, &seeds, revisited, node);
+            let incoming = block.reverse(site, seeds, revisited, node);
             if node.input.join(&incoming) {
                 for edge in self.graph.predecessors.get(&n).into_iter().flatten() {
                     if nodes.contains_key(&edge.source) && queued.insert(edge.source) {
@@ -315,10 +316,11 @@ impl<'a> Network<'a> {
         DemandQuery { site, owner, nodes }
     }
 
-    fn run(&self, sites: &BTreeMap<ObservationKey, Vec<SiteAlternative>>, lifo: bool) -> Demands {
+    fn run(&self, program: &LocalProgram, lifo: bool) -> Demands {
         let mut result = Demands::default();
-        for (&key, roots) in sites {
-            let q = self.solve(key, roots, lifo);
+        for root in program.observations() {
+            let key = root.site;
+            let q = self.solve(root, lifo);
             for &n in q.nodes.keys() {
                 result.by_node.entry(n).or_default().push(key);
             }
@@ -340,7 +342,7 @@ impl LocalProgram {
             self,
             eval.declarations.checked().expect("checked architecture"),
         );
-        self.demands = Arc::new(net.run(&self.sites, false));
+        self.demands = Arc::new(net.run(self, false));
     }
 }
 
@@ -373,7 +375,7 @@ mod tests {
             let graph = plan.graph();
             let access = graph.decode.declarations.checked()?;
             let network = Network::new(graph, program, access);
-            let reversed = network.run(&program.sites, true);
+            let reversed = network.run(program, true);
             assert_eq!(reversed, *graph.demands);
             let site = ObservationKey {
                 pc: 96,

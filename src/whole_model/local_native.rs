@@ -57,6 +57,9 @@ pub(super) fn refusal_reason(status: u64) -> Option<&'static str> {
 /// A direction of a fixed Isla relation. Expressions refer to formal inputs
 /// and to definitions in this exit, in definition order.
 pub struct NativeExit {
+    /// Local declarations and event positions are only meaningful in
+    /// this alternative of this preparation, even on a reused model.
+    pub(in crate::whole_model) scope: usize,
     pub origin: NativeCut,
     pub definitions: Vec<Def>,
     /// Entry names referenced by this slice of replay equations. A name
@@ -379,6 +382,26 @@ impl NativeCase {
 
     pub fn entity(&self, slot: Slot) -> Option<&str> {
         self.register_names.get(&slot.register).map(String::as_str)
+    }
+
+    /// A request is emitted before its successful key read. Locate that
+    /// read by the callback or by the model's actual key publication.
+    pub(in crate::whole_model) fn key_marker(&self, exit: &NativeExit) -> Option<(usize, usize)> {
+        let ports = &exit.origin.declarations.checked().ok()?.ports;
+        let read = exit.markers.iter().find(|m| m.helper_key).map(|m| m.event);
+        let mut defs = 0;
+        for &id in &exit.events {
+            let e = &self.events[id];
+            if let Event::Smt(..) = e {
+                defs += 1;
+            }
+            if Some(id) == read
+                || matches!(e,Event::WriteReg(r,_,_) if ports.role(*r)==Some(crate::whole_model::architecture::Port::Key))
+            {
+                return Some((id, defs));
+            }
+        }
+        None
     }
 
     pub fn input_operand(&self, slot: Slot) -> InputOperand {

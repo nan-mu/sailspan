@@ -491,3 +491,83 @@ fn a_common_definition_can_carry_multiple_offsets_and_objects() {
         assert_eq!(roles, expected);
     }
 }
+
+#[test]
+fn direct_operands_are_local_to_the_marker_and_not_the_entry_closure() {
+    let code = assembly::xdp("r0=r6\nr5=r7\nexit");
+    let (b, _) = xdp_binding(&code).unwrap();
+    inference::with_sources(&code, None, &b, &Limits::default(), None, |mut sources| {
+        // Materializing a source already exposes its observation roots.
+        // The backward closure is computed on the graph only afterwards.
+        sources.compile_all();
+        let source = &sources.program().sources[&0];
+        let [exit] = source.observations.as_slice() else {
+            panic!("one exit root")
+        };
+        assert_eq!(exit.site, key(16, "finish"));
+        assert!(exit.missing.is_none() && !exit.direct.is_empty());
+        let decl = &sources.nodes().decode.declarations;
+        let access = decl.access(decl.model()).unwrap();
+        for (&choice, d) in &exit.direct {
+            let step = source.factors.last().unwrap();
+            let e = &step.relation.as_ref().unwrap().cases[&choice.case].exits[choice.exit];
+            let c = &e.candidates[d.candidate];
+            assert_eq!(
+                (d.at.event, d.at.prefix_definitions),
+                (c.event, c.prefix_definitions)
+            );
+            assert_eq!(
+                regs(access, &d.at.inputs.value),
+                BTreeMap::from([(0, 0xffff_ffff)])
+            );
+            assert!(matches!(d.key_read, inference::KeyRead::NotApplicable));
+            assert!(!d.at.free.is_empty());
+        }
+        let marker = exit.site;
+        let plan = sources.build_graph();
+        let decl = &plan.graph().decode.declarations;
+        let access = decl.access(decl.model()).unwrap();
+        let q = &plan.graph().demands.queries[&marker].nodes[&0];
+        assert_eq!(
+            regs(access, &q.input.value),
+            BTreeMap::from([(6, 0xffff_ffff)])
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn direct_operations_are_scoped_even_when_the_model_is_reused() {
+    use inference::{DirectDemand, LocalProgram, NativeExit};
+    fn select(p: &LocalProgram) -> (&DirectDemand, &NativeExit) {
+        let seed = p
+            .observations()
+            .find(|x| x.site.kind == "context_read")
+            .unwrap();
+        let arm = &p.sites[&seed.site][0];
+        (&seed.direct[&arm.choice], p.site_prefix(arm).unwrap().0)
+    }
+    let make = |n| assembly::xdp(&format!("r2=*(u8 *)(r1+8)\nr0={n}\nexit"));
+    let compile = |a: &whole_model::Architecture, bytes: &[u8]| {
+        let (b, _) = xdp_binding(bytes).unwrap();
+        a.with_sources(bytes, None, &b, &Limits::default(), None, |s| {
+            Ok(s.into_parts().1)
+        })
+    };
+    let (p, q) = whole_model::with_architecture(Isa::Ebpf, |a| {
+        Ok((compile(a, &make(2))?, compile(a, &make(3))?))
+    })
+    .unwrap();
+    let r = whole_model::with_architecture(Isa::Ebpf, |a| compile(a, &make(2))).unwrap();
+    let (seed, own) = select(&p);
+    let op = seed.at.storage(own).unwrap();
+    assert!(seed.at.definitions(own).is_some());
+    for other in [&q, &r] {
+        let (next, foreign) = select(other);
+        assert_eq!(op.at, next.at.storage(foreign).unwrap().at);
+        assert!(seed.at.storage(foreign).is_none());
+        assert!(seed.at.definitions(foreign).is_none());
+        assert!(next.at.storage(own).is_none());
+    }
+}

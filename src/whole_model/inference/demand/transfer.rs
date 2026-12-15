@@ -191,36 +191,137 @@ impl<'a> Operation<'a> {
         }
     }
 
-    fn observation(&self, c: &NativeCandidate, r: &mut Demand, selected: &mut Selected) {
-        selected.observation = true;
+    pub(super) fn direct(&self, case: &NativeCase, candidate: usize) -> DirectDemand {
+        let c = &self.exit.candidates[candidate];
+        let lookup = matches!(c.kind, "helper_call" | "map_lookup");
+        let mut current = Demand::default();
+        let mut symbols = c
+            .payload
+            .symbolic_variables()
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>();
         if c.kind == "finish" {
-            if let Some(s) = self.access.live_slot(self.access.isa.result_register()) {
-                // Both adapters publish zext64(result[31:0]). The
-                // instruction still has to supply those bits even when
-                // a prior constant assignment has folded the payload.
-                r.value.insert(s, low(32));
+            if let Some(slot) = self.access.live_slot(self.access.isa.result_register()) {
+                // Only the low 32 bits feed the published XDP action.
+                current.value.insert(slot, low(32));
             }
-            return;
+        } else {
+            if lookup {
+                self.arguments(&mut current);
+            }
+            self.expression(&mut current.value, &c.payload, u128::MAX);
         }
-        if matches!(c.kind, "helper_call" | "map_lookup") {
-            self.arguments(r);
+        for v in case.fields_at(self.exit, c.event, c.kind == "map_lookup", self.access) {
+            symbols.extend(v.symbolic_variables());
+            // The register marker can include a handle, offset and key.
+            // Keep the pointer result at membership even when it is
+            // delivered separately from the marker's payload.
+            if c.kind == "map_lookup" && !matches!(v, Value::Struct(_)) {
+                self.expression(&mut current.value, v, u128::MAX);
+            }
         }
-        if let Some(m) = &self.exit.memory
-            && let Some(at) = self.position
+        let at = self.point(
+            c.event,
+            c.prefix_definitions,
+            current,
+            symbols,
+            !lookup && c.kind != "finish",
+        );
+        let key_read = if !lookup {
+            KeyRead::NotApplicable
+        } else if let Some(m) = &self.exit.memory
+            && m.direction == Direction::LookupKey
         {
-            let mask = low(8 * u32::from(m.key.width));
-            // Keep the successful key read as a dependency of the call
-            // without pulling the later membership test into its guard.
-            self.address(&mut r.address, m);
-            if m.direction == Direction::Write {
-                selected.written |= mask;
-                self.expression(&mut r.value, &m.value, mask);
+            if self.position.is_none() {
+                KeyRead::OutsideContract
+            } else if let Some((event, end)) = case.key_marker(self.exit) {
+                let fields = case
+                    .fields_at(self.exit, event, false, self.access)
+                    .flat_map(Value::symbolic_variables)
+                    .collect();
+                KeyRead::Read(Box::new(self.point(
+                    event,
+                    end,
+                    Demand::default(),
+                    fields,
+                    true,
+                )))
             } else {
-                selected.read |= mask;
-                r.value.read(at, m.key.width, mask);
+                KeyRead::Missing("missing native key-read marker")
+            }
+        } else if c.kind == "helper_call"
+            && case.key_marker(self.exit).is_none()
+            && let Some(disposition @ 2..) = self.exit.disposition
+        {
+            KeyRead::StoppedBeforeRead { disposition }
+        } else {
+            KeyRead::Missing("lookup has no bound native dereference")
+        };
+        DirectDemand {
+            candidate,
+            at,
+            key_read,
+        }
+    }
+
+    fn point(
+        &self,
+        event: usize,
+        end: usize,
+        mut inputs: Demand,
+        mut free: std::collections::HashSet<Sym>,
+        memory: bool,
+    ) -> OperationDemand {
+        inputs.condition.join(&self.guard(end));
+        let mut read = 0;
+        let mut written = 0;
+        let mut request = None;
+        if memory && let (Some(m), Some(at)) = (&self.exit.memory, self.position) {
+            let mask = low(8 * u32::from(m.key.width));
+            self.address(&mut inputs.address, m);
+            self.address(&mut inputs.condition, m);
+            if m.direction == Direction::Write {
+                written = mask;
+                self.expression(&mut inputs.value, &m.value, mask);
+            } else {
+                read = mask;
+                inputs.value.read(at, m.key.width, mask);
+            }
+            for v in [&m.address, &m.key.start, &m.value] {
+                free.extend(v.symbolic_variables());
+            }
+            if let LogicalObject::MapValue { business_key, .. } = &m.key.object {
+                free.extend(business_key.symbolic_variables());
+            }
+            if let Some(r) = self.exit.origin.memory_requests().next() {
+                free.insert(r.before);
+                request = Some(r.at);
             }
         }
-        self.expression(&mut r.value, &c.payload, u128::MAX);
+        for channel in [&inputs.value, &inputs.address, &inputs.condition] {
+            for slot in channel.slots.keys() {
+                if let Some(v) = self.exit.operands.get(slot) {
+                    free.extend(v.symbolic_variables());
+                }
+            }
+        }
+        for d in self.exit.definitions[..end].iter().rev() {
+            match d {
+                Def::Assert(t) => free.extend(t.variables()),
+                Def::DefineConst(x, t) if free.remove(x) => free.extend(t.variables()),
+                _ => (),
+            }
+        }
+        OperationDemand {
+            scope: self.exit.scope,
+            event,
+            prefix_definitions: end,
+            free,
+            inputs,
+            read,
+            written,
+            request,
+        }
     }
 
     /// Kill all demanded results before adding any simultaneous input.
@@ -257,7 +358,7 @@ impl<'a> Operation<'a> {
     pub(super) fn reverse(
         &self,
         mut incoming: Demand,
-        root: Option<&NativeCandidate>,
+        root: Option<&DirectDemand>,
         last_cut: bool,
         chosen: &mut Selected,
     ) -> Demand {
@@ -270,27 +371,22 @@ impl<'a> Operation<'a> {
         {
             self.address(&mut incoming.address, m);
         }
-        if let Some(c) = root {
-            self.observation(c, &mut incoming, chosen);
-        }
-        let end = root
-            .filter(|_| last_cut)
-            .map_or(self.exit.definitions.len(), |c| c.prefix_definitions);
-        if self.has_condition {
-            chosen.condition = true;
-            if end == self.exit.definitions.len() {
-                incoming.condition.join(&self.condition);
-            } else {
-                incoming.condition.join(&self.guard(end));
+        if let Some(seed) = root {
+            chosen.observation = true;
+            seed.at.inject(&mut incoming, chosen);
+            if let KeyRead::Read(read) = &seed.key_read {
+                // A second seed at the dereference. This is a union of
+                // static requirements, not a conjunction of the guards.
+                read.inject(&mut incoming, chosen);
             }
         }
-        if let Some(m) = m
-            && !(last_cut && root.is_some_and(|c| c.kind == "helper_call"))
-        {
-            // The legality of an earlier request is relevant even if
-            // its result has already gone dead.
-            self.address(&mut incoming.condition, m);
-            chosen.condition = true;
+        if !last_cut || root.is_none() {
+            chosen.condition |= self.has_condition;
+            incoming.condition.join(&self.condition);
+            if let Some(m) = m {
+                self.address(&mut incoming.condition, m);
+                chosen.condition = true;
+            }
         }
         for d in [
             &mut incoming.value,

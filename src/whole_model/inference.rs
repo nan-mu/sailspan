@@ -27,7 +27,8 @@ use crate::whole_model::{
 mod demand;
 pub use demand::{
     AppliedDemand, ByteBinding, BytePosition, ByteTerm, Demand, DemandQuery, DemandStep, Demands,
-    MapCell, NodeDemand, Requirements, Selected,
+    DirectDemand, KeyRead, MapCell, NodeDemand, OperationDemand, Requirements, Selected,
+    SourceObservation,
 };
 #[path = "inference/sites.rs"]
 mod sites;
@@ -203,6 +204,7 @@ pub struct LocalProgram {
     control: Option<&'static str>,
     positions: BTreeMap<FactorChoice, BytePosition>,
     pub demands: Arc<Demands>,
+    pub control_observations: Vec<SourceObservation>,
     pub sources: BTreeMap<Address, SourceRelation>,
     pub migrations: BTreeMap<Address, LocalStep>,
 }
@@ -210,6 +212,9 @@ pub struct LocalProgram {
 /// A sequential composition of fixed Isla factors. The output of each
 /// factor is the input state of the next, including inherited byte values.
 pub struct SourceRelation {
+    /// Registered in instruction and intra-instruction order before
+    /// backward propagation. Each native alternative owns its own cut.
+    pub observations: Vec<SourceObservation>,
     pub factors: Vec<LocalStep>,
     pub candidates: Vec<Candidate>,
     pub exits: Vec<Edge>,
@@ -588,6 +593,12 @@ impl LocalProgram {
         }
         if !self.registered && self.require_prepared().is_ok() {
             (self.sites, self.positions) = sites::register(self, migrations, evaluator);
+            self.register_observations(
+                evaluator
+                    .declarations
+                    .checked()
+                    .expect("checked architecture"),
+            );
             self.control = evaluator.inference_interface.coordinate(evaluator.pc);
             self.registered = true;
         }
@@ -638,6 +649,7 @@ impl LocalProgram {
                 Ok((
                     entry,
                     SourceRelation {
+                        observations: Vec::new(),
                         factors,
                         candidates: source.candidates.clone(),
                         exits: source.exits.clone(),
