@@ -1,41 +1,54 @@
 # Sailspan
 
-Sailspan is a research tool for reasoning about the observable behavior of XDP machine programs. It uses Sail models, Isla symbolic execution, and SMT solving to connect program inputs to the operations that occur and the state in which they occur.
+Sailspan traces the observable behavior of XDP machine programs back to their inputs. A result can explain which packet bytes, context fields, or map entries led to a read, a write, a helper call, or a return. It can also help investigate whether two machine artifacts handle the same logical inputs differently under a stated contract.
 
-## Use cases
-
-- **Explain a packet-processing decision.** Find the packet fields and earlier writes that lead to a selected observation, such as a map lookup, a packet write, or an XDP return action.
-- **Inspect an AOT or JIT translation.** Compare supported eBPF and RV32IMC machine artifacts on the same logical inputs. Each artifact has its own entry ABI and physical addresses. The shared input contract and observation profile specify what the comparison means.
-- **Investigate a difference.** Use a concrete input and the ordered observations on both sides to locate a divergence. Equal return actions alone do not imply that the program writes the same packet or has the same external effects.
-
-The Rust inference API on `main` builds execution forests and observation trees for linked eBPF XDP programs. The separate `verify` entry point accepts supported eBPF and RV32IMC artifacts for contract-based comparison. The four stages below describe the inference design, not a claim that every stage or architecture is supported by every public entry point.
-
-## Inference algorithm
-
-| Stage | Input | Output |
-| --- | --- | --- |
-| **1. Prepare the source graph and local relations** | A loaded image, instruction identities, and a bound Sail model. | Straight-line source regions and explicit transfers, guarded local relations, and candidate observation sites. Isla runs the model on local symbolic inputs, without a particular arrival from the program entry. A candidate site is not evidence that an observation has occurred. |
-| **2. Propagate demands backwards** | Candidate observations, branch conditions, and existing local relations on the source graph. | The input and intermediate definitions needed for each observation or condition, traced through predecessor regions. A demand can follow a value to its last write. This stage does not decide which routes are feasible. |
-| **3. Expand feasible histories** | The legal entry relation and the prepared local relations. | An execution forest of guarded arrivals, successors, and observations. Bind each local relation to the actual incoming symbolic state. Keep distinct feasible arms, and retain unresolved constraints and state in an analysis frontier. |
-| **4. Build observation trees** | Confirmed observation occurrences and their predecessor references in the forest. | Trees for selected observations, with leaves referring to occurrences and their histories. Constructing a tree does not rerun Sail or ask the solver to rediscover those histories. |
-
-A conditional transfer with guard `g` is checked in both directions: the current arrival constraints together with `g`, and the same constraints together with `¬g`. For example, if a byte ranges from 0 to 255 and both arms of `x < 3` go to `L`, the two feasible histories at `L` still carry different conditions. A solver result of `UNKNOWN` for an arm leaves that arm unresolved. It is neither a confirmed successor nor a proof that the arm is impossible.
-
-## Mathematical objects
-
-- **Logical inputs and state.** `U` is the legal input domain, and `Σ` is the space of symbolic machine states. An entry binding relates a logical input to an initial machine state. A storage value is tied to a typed location and a version. A memory location identifies its object, byte offset, and access width; a numeric address is not enough to recover that identity or its write history.
-- **Local input, output, and relation `(I, O, P)`.** `I` is the set of typed input operands, including incoming values or storage versions required by a region. `O` identifies the resulting definitions and storage versions. `P` preserves the ordered, scoped definitions, applicability guards, and origins of the operations that connect them. Equivalently, the region can be described as `R_b ⊆ Σ × E* × Ω`: an entry state, an ordered sequence of operations from `E`, and an outcome in `Ω` such as a continuation with its target and successor state, a normal return, or a modeled fault. A solver or resource frontier is not a machine outcome in `Ω`.
-- **Arrival relation and history.** An arrival relation `A_h ⊆ U × Σ` keeps the original logical input correlated with the state reached along history `h`. Applying a local relation binds that state's values and versions without losing the correlation. Even when histories share evidence, they retain distinct predecessor identities.
-- **Occurrence, forest, and tree.** An occurrence identifies an observation at a particular position in a particular execution history, together with the conditions at that position. The forest stores histories and their evidence. An observation tree selects occurrence references and follows their predecessors; it does not replace the forest or identify occurrences solely by program counter or value.
-
-## What comparison establishes
-
-A comparison is relative to the loaded models, a satisfiable common input contract, and a chosen observation profile. A profile may compare ordered observations or the terminal packet, action, and specified external effects. In the ordinary path comparison, the verifier checks coverage of legal inputs and determinism of the chosen projection before ruling out a difference. A reported difference can be replayed on a shared input. Reachable unsupported operations, incomplete coverage, or solver uncertainty can leave the comparison undecided. This is separate from Linux BPF load-time acceptance or behavior on an unmodeled device.
-
-## Results and progress · 2026-12-16
-
-- **Public regression on `main`.** The [linked eBPF regression](tests/t01.rs) checks a single XDP program with symbolic packet inputs and a 32-byte capacity. It expects 17 terminating histories and eight map-lookup leaves, each with a hit case and a miss case. It also checks the order and provenance of selected observations.
-- **Development experiments.** Under a one-byte packet contract, the drop-only example produced forests and observation trees for eBPF, RV32 LLVM AOT, and RV32 JIT. Under an 82-byte packet contract, the firewall example produced them for eBPF and RV32 LLVM AOT, and the transmit example for eBPF. In each case the packet bytes remained symbolic. The remaining native cases are not reported as completed here. These runs are separate from `main` and are single-program inference results, not proofs of cross-architecture equivalence.
+The project brings its own observation model to the [Sail and Isla toolchain](model/upstream/README.md). Sail defines the machine semantics; Isla supplies symbolic executions. Sailspan connects the resulting operations to XDP objects and records the conditions and histories that produced them.
 
 <a name="run-the-t01-checks"></a>
-[Model and ABI assumptions](model/upstream/README.md) · [Packet observation profiles](docs/xdp-packet-delivery.md) · [eBPF load-time checker scope](model/checker.md)
+
+## Run the linked eBPF example
+
+From a checkout, use Rust and Cargo with Edition 2024 support and the native Z3 library available to the linker. The repository includes the eBPF model IR and the test builds its own ELF fixture, so this example does not require a board, an eBPF compiler, or a Sail rebuild. Cargo may need network access to fetch the locked dependencies.
+
+```sh
+cargo test --locked --test t01 -- --nocapture
+```
+
+[T01](tests/t01.rs) analyzes a linked eBPF XDP program with symbolic packet inputs and a 32-byte packet capacity. The test expects 17 terminating histories and eight map-lookup leaves, each with a hit and a miss case. It checks which write supplied selected read bytes and verifies the order and source positions of observations. See [the fixture](tests/common/mod.rs) and [the model build and ABI notes](model/upstream/README.md) to inspect the two inputs to the analysis.
+
+## What you can ask
+
+- **Why did this observation occur?** Inspect the conditions at a packet write, map lookup, or return, along with the relevant earlier reads and writes.
+- **What did a translation change?** Compare supported eBPF and RV32IMC artifacts using the same logical inputs. The artifacts can have different physical addresses and entry ABIs.
+- **Does the difference matter for the chosen contract?** Two artifacts can return the same XDP action and still deliver different packet bytes or perform different external operations. The [observation profile](docs/xdp-packet-delivery.md) states which differences are included.
+
+The Rust inference API on `main` exposes execution forests and observation trees for linked eBPF XDP programs. The separate `verify` entry point handles supported eBPF and RV32IMC artifacts. The inference design below is broader than any one public entry point.
+
+## How inference works
+
+| Stage | Input | Result |
+| --- | --- | --- |
+| **1. Prepare** | A machine image, trusted entries, and a bound Sail model | Split instructions into straight-line regions and explicit transfers. Run Isla on each region's symbolic inputs, independently of any particular arrival. Record local relations and candidate observation sites. |
+| **2. Trace demands back** | Candidate observations, branch conditions, and local relations | Find the earlier definitions needed for each observation or condition. This identifies dependencies, not feasible routes. |
+| **3. Follow feasible arrivals** | The legal entry relation and prepared local relations | Apply each relation to the actual incoming symbolic state. Record feasible successors and observations; retain unresolved cases in a frontier. |
+| **4. Query observations** | Confirmed occurrences and their predecessor references | Build observation trees by following references into the forest. This does not rerun Sail or solve for the paths again. |
+
+For a branch with guard `g`, the two tests are the arrival constraints with `g` and with `¬g`. Consider `x < 3` for an unconstrained byte, with both arms reaching the same destination. Both histories remain feasible, with different conditions. `UNKNOWN` leaves an arm open; only an infeasibility result justifies excluding it.
+
+## What the analysis stores
+
+- **Typed state.** A value belongs to a typed register or a versioned memory object. Object identity, offset, width, and version distinguish reads and writes even when numeric addresses coincide.
+- **Local inputs, outputs, and relation `(I, O, P)`.** `I` names the typed incoming values and versions supplied to the region; `O` names the resulting definitions and versions. `P` binds the two through scoped definitions, guards, and ordered operations with source identities. A region can be viewed as a relation `R_b ⊆ Σ × E* × Ω` between an input state, an ordered event word, and a machine outcome such as a continuation, return, or modeled fault.
+- **Arrival relations and observations.** An arrival relates an original legal input to the state reached along a history. The execution forest stores these histories and their evidence; an observation tree indexes confirmed occurrences. Shared evidence does not erase the identities of the different arrivals. Unresolved analyses are recorded separately from machine outcomes.
+
+## Evidence and limits
+
+The ordinary comparison path checks the satisfiability of the common input contract, path coverage, and determinism of the chosen projection before ruling out a difference. A reported difference can be replayed on its shared input. Unsupported semantics, unfinished paths, or solver uncertainty can leave a result undecided. The tool does not certify Linux BPF load-time acceptance or replace testing on a target device.
+
+In separate development experiments as of 2026-12-16, the drop-only example produced forests and observation trees for eBPF, RV32 LLVM AOT, and RV32 JIT with a fixed packet length of one byte. With a fixed length of 82 bytes, the firewall did so for eBPF and LLVM AOT, and the transmit example for eBPF. Packet contents stayed symbolic. These are single-program inference results outside `main`, not cross-architecture equivalence results.
+
+## Report a reproducible finding
+
+Start from T01 or another small, non-sensitive program. Include the artifact and model revisions, entry and input constraints, the observation or source position at issue, and what you expected. State whether the run returned a difference, a modeled fault, or an undecided result. A focused regression that preserves the original event and history identities is easier to review than a full experiment log.
+
+[Model and ABI assumptions](model/upstream/README.md) · [Packet observation profiles](docs/xdp-packet-delivery.md) · [Load-time checker scope](model/checker.md)
