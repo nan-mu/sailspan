@@ -24,7 +24,7 @@ pub use execution::NativeCut;
 mod ground;
 #[path = "local_native/replay.rs"]
 mod replay;
-pub(super) use replay::Replay;
+pub(super) use replay::{Contexts, Replay};
 #[path = "local_native/locations.rs"]
 mod locations;
 #[path = "local_native/request.rs"]
@@ -79,6 +79,8 @@ pub struct NativeExit {
     pub fault: Option<String>,
     pub disposition: Option<u8>,
     pub memory: Option<NativeMemory>,
+    /// Map instance in scope for a flat access. The object itself is unknown.
+    pub deferred: Option<u64>,
     pub candidates: Vec<NativeCandidate>,
     pub(in crate::whole_model) markers: Vec<NativeMarker>,
     first_marker: Option<usize>,
@@ -332,6 +334,7 @@ impl NativeRelation {
             &PrefixCheckpoints,
             &mut Solver<B129>,
             &mut Option<Checkpoint<B129>>,
+            &mut Replay<'_>,
         ) -> T,
     ) -> Result<NativeReplay<'_, T>, String> {
         let tag = if self.cases.len() == 1 && self.cases.contains_key(&0) {
@@ -361,7 +364,7 @@ impl NativeRelation {
             shared,
             input,
             reaching,
-            |exit, outcome, checkpoints, solver, cut| {
+            |exit, outcome, checkpoints, solver, cut, replay| {
                 consume(
                     FactorChoice {
                         pc,
@@ -373,6 +376,7 @@ impl NativeRelation {
                     checkpoints,
                     solver,
                     cut,
+                    replay,
                 )
             },
         )?;
@@ -433,6 +437,7 @@ impl NativeCase {
             &PrefixCheckpoints,
             &mut Solver<B129>,
             &mut Option<Checkpoint<B129>>,
+            &mut Replay<'_>,
         ) -> T,
     ) -> Result<(Vec<T>, PrefixCheckpoints), String> {
         let frame = &input.frame;
@@ -504,6 +509,15 @@ impl NativeCase {
                 })
                 .unwrap_or_else(|| (0, checkpoint.clone(), bindings.clone()));
             let mut solver = replay.resume(start);
+            if let Some(id) = shared.symtab.get("zrv32_helper_result") {
+                for (slot, symbol) in &exit.reads {
+                    if slot.register == id {
+                        let fresh =
+                            solver.declare_const(smt::smtlib::Ty::BitVec(32), SourceLoc::unknown());
+                        values.insert(*symbol, Value::Symbolic(fresh));
+                    }
+                }
+            }
             let mut frame = unfreeze_frame(&input);
             let outcome = (|| -> Result<Option<ReplayedExit<'a>>, String> {
                 for &id in &exit.events[skip..] {
@@ -561,6 +575,7 @@ impl NativeCase {
                 &checkpoints,
                 &mut solver,
                 &mut cut,
+                replay,
             ));
             if let Some(cut) = cut {
                 replay.save(cut, solver);

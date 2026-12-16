@@ -13,7 +13,6 @@ pub(in crate::whole_model) enum Port {
     Hit,
     Pointer,
     ObjectPointer,
-    Event,
     Request,
     Key,
     Kind,
@@ -118,9 +117,6 @@ impl Ports {
         self.roles.get(&n).copied()
     }
     pub fn cut(&self, n: Name) -> bool {
-        matches!(
-            self.role(n),
-            Some(Port::Request | Port::Key | Port::Event | Port::Data)
-        )
+        matches!(self.role(n), Some(Port::Request | Port::Key | Port::Data))
     }
 }

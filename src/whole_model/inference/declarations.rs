@@ -24,6 +24,7 @@ impl ModelId {
 pub struct Declarations {
     model: ModelId,
     roots: HashMap<Name, Ty<Name>>,
+    environment: HashMap<Name, Ty<Name>>,
     access: Option<crate::whole_model::architecture::AccessTable>,
     types: IRTypeInfo,
     names: HashMap<Name, (String, String)>,
@@ -48,7 +49,23 @@ impl Declarations {
         if access.model != model {
             return Err("access table belongs to another loaded model".into());
         }
-        if state.registers.len() != declared.len()
+        let mut environment = HashMap::new();
+        if matches!(access.isa, crate::whole_model::Isa::Rv32) {
+            crate::whole_model::rv32::environment::schema(|label, ty| {
+                let id = state
+                    .symtab
+                    .get(label)
+                    .ok_or("missing environment register")?;
+                if declared.contains_key(&id)
+                    || state.registers.get(&id).is_none_or(|v| !same_type(&ty, v))
+                    || environment.insert(id, ty).is_some()
+                {
+                    return Err(format!("invalid environment slot {label}"));
+                }
+                Ok(())
+            })?;
+        }
+        if state.registers.len() != declared.len() + environment.len()
             || declared
                 .iter()
                 .any(|(name, ty)| state.registers.get(name).is_none_or(|v| !same_type(ty, v)))
@@ -74,7 +91,8 @@ impl Declarations {
         }
         Ok(Arc::new(Self {
             model,
-            roots: state.registers.clone(),
+            roots: declared.clone(),
+            environment,
             access: Some(access),
             types: types.clone(),
             names,
@@ -95,6 +113,9 @@ impl Declarations {
         self.model
     }
 
+    pub fn environment(&self) -> &HashMap<Name, Ty<Name>> {
+        &self.environment
+    }
     /// All register declarations, including model-internal storage.
     pub fn registers(&self) -> &HashMap<Name, Ty<Name>> {
         &self.roots
@@ -126,6 +147,7 @@ impl Declarations {
         Arc::new(Self {
             model: ModelId(fresh_scope().unwrap()),
             roots: HashMap::new(),
+            environment: HashMap::new(),
             access: None,
             types: IRTypeInfo::new::<isla_lib::bitvector::b129::B129>(&[]),
             names: HashMap::new(),

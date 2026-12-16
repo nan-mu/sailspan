@@ -2,15 +2,29 @@
 //! trace allocation. Holding the checkpoint prevents identity reuse.
 use super::*;
 
+// Immutable arena scoped to one arrival. No Context is reused for a
+// second restoration: Isla's enumeration cache belongs to its Solver.
+#[derive(Default)]
+pub(in crate::whole_model::local) struct Contexts {
+    next: std::cell::OnceCell<(smt::Context, Box<Contexts>)>,
+}
+impl Contexts {
+    fn fresh(&self) -> (&smt::Context, &Contexts) {
+        let (ctx, tail) = self
+            .next
+            .get_or_init(|| (smt::Context::new(smt::Config::new()), Box::default()));
+        (ctx, tail)
+    }
+}
 pub(in crate::whole_model::local) struct Replay<'ctx> {
-    context: &'ctx smt::Context,
+    context: &'ctx Contexts,
     live: Option<(Checkpoint<B129>, Solver<'ctx, B129>)>,
     #[cfg(test)]
     restores: usize,
 }
 
 impl<'ctx> Replay<'ctx> {
-    pub(in crate::whole_model::local) fn new(context: &'ctx smt::Context) -> Self {
+    pub(in crate::whole_model::local) fn new(context: &'ctx Contexts) -> Self {
         Self {
             context,
             live: None,
@@ -19,7 +33,10 @@ impl<'ctx> Replay<'ctx> {
         }
     }
 
-    pub(super) fn resume(&mut self, start: Checkpoint<B129>) -> Solver<'ctx, B129> {
+    pub(in crate::whole_model::local) fn resume(
+        &mut self,
+        start: Checkpoint<B129>,
+    ) -> Solver<'ctx, B129> {
         if let Some((cut, solver)) = self.live.take()
             && std::ptr::eq(cut.trace(), start.trace())
         {
@@ -29,7 +46,9 @@ impl<'ctx> Replay<'ctx> {
         {
             self.restores += 1;
         }
-        Solver::from_checkpoint(self.context, start)
+        let (ctx, tail) = self.context.fresh();
+        self.context = tail;
+        Solver::from_checkpoint(ctx, start)
     }
 
     pub(super) fn save(&mut self, cut: Checkpoint<B129>, solver: Solver<'ctx, B129>) {
@@ -44,9 +63,12 @@ mod tests {
 
     fn chain(n: usize, reuse: bool) -> (usize, Vec<(SmtResult, SmtResult)>) {
         let ctx = smt::Context::new(smt::Config::new());
-        let mut replay = Replay::new(&ctx);
+        let contexts = Contexts::default();
+        let mut replay = Replay::new(&contexts);
         let mut seed = Solver::<B129>::new(&ctx);
         let loc = SourceLoc::unknown();
+        let mut symbols = isla_lib::ir::Symtab::new();
+        seed.get_enum(symbols.intern("zReplayArm"), 3);
         let mut v = seed.declare_const(Ty::BitVec(32), loc);
         seed.assert_eq(Exp::Var(v), bits64(0, 32));
         let mut cut = smt::checkpoint(&mut seed);
@@ -88,9 +110,12 @@ mod tests {
     #[test]
     fn sibling_cannot_inherit_the_other_arms_assertion() {
         let ctx = smt::Context::new(smt::Config::new());
-        let mut replay = Replay::new(&ctx);
+        let contexts = Contexts::default();
+        let mut replay = Replay::new(&contexts);
         let mut seed = Solver::<B129>::new(&ctx);
         let loc = SourceLoc::unknown();
+        let mut symbols = isla_lib::ir::Symtab::new();
+        seed.get_enum(symbols.intern("zReplayArm"), 3);
         let x = Exp::Var(seed.declare_const(Ty::Bool, loc));
         let root = smt::checkpoint(&mut seed);
         let mut left = replay.resume(root.clone());

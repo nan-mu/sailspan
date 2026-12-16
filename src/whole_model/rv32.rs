@@ -7,9 +7,7 @@ use isla_lib::{
     source_loc::SourceLoc,
 };
 
-use super::{
-    Frame, NativeObservation, State, Value, as_u64, bv, image::Image, name, observation, reg,
-};
+use super::{Frame, NativeObservation, State, Value, as_u64, bv, image::Image, name, reg};
 use crate::relation::Inputs;
 
 pub(super) mod checkpoint;
@@ -18,7 +16,8 @@ mod markers;
 mod memory;
 mod registers;
 use super::inference::SailInterface;
-pub(super) use markers::{Capture, Cut, Markers, index};
+pub(super) use markers::{Capture, index};
+pub(super) mod runtime;
 use memory::{Access, Object};
 
 pub(super) static INTERFACE: SailInterface = SailInterface {
@@ -52,6 +51,7 @@ pub(super) static INTERFACE: SailInterface = SailInterface {
         "xdp_rodata_base",
         "xdp_rodata_len",
         "xdp_rodata",
+        "rv32_helper_result",
         "rv32_dirty_gprs",
         "rv32_dirty_stack_top",
         "rv32_frame_known",
@@ -85,12 +85,6 @@ fn field<'a>(shared: &State, frame: &'a Frame, id: &str) -> Result<&'a Value, St
     reg(frame, name(shared, id)?).ok_or_else(|| format!("missing RV32 register {id}"))
 }
 
-pub(super) fn dirty_gprs(shared: &State, frame: &Frame) -> Result<u32, String> {
-    as_u64(field(shared, frame, "rv32_dirty_gprs")?)
-        .and_then(|mask| u32::try_from(mask).ok())
-        .ok_or_else(|| "invalid RV32 caller-save mask".into())
-}
-
 impl<'ir> Engine<'_, 'ir> {
     pub(super) fn prepare_site(&self, pc: u64, frame: &mut Frame<'ir>) -> Result<(), String> {
         let shared = self.shared;
@@ -108,68 +102,8 @@ impl<'ir> Engine<'_, 'ir> {
         }
         Ok(())
     }
-
-    /// Check the marker sequence against Sail's final disposition. No field
-    /// or condition is copied back from retirement into an earlier marker.
-    pub(super) fn check_markers(
-        &self,
-        next: &Frame,
-        pc: u64,
-        events: &[&'static str],
-        key_source: Option<&Access>,
-    ) -> Result<Option<Access>, String> {
-        let shared = self.shared;
-        let get = |id: &str| field(shared, next, id);
-        let mut expected = Vec::new();
-        for id in ["xdp_event", "xdp_event2"] {
-            let value = get(id)?;
-            if event_code(shared, value)? == 5 {
-                return Err("unsupported Sail operation".into());
-            }
-            if let Some((event, _)) = observation(shared, Some(value), pc)? {
-                expected.push(event.kind);
-            }
-        }
-        let request = memory::request(shared, get, expected.first().copied())?;
-        if let Some(kind) = request.as_ref().and_then(Access::read_kind) {
-            expected.insert(0, kind);
-        }
-        if expected == ["helper_call", "map_lookup"] {
-            // The source map pointer has already been replaced by this
-            // lookup's result. Use the earlier, keyed access in the trace.
-            let map_read = events.get(1) == Some(&"map_read");
-            let read = memory::lookup_key(shared, get, map_read)?;
-            if key_source != Some(&read) {
-                return Err("key source disagrees with current lookup".into());
-            }
-            if map_read {
-                expected.insert(1, "map_read");
-            } else if let Some(kind) = read.read_kind() {
-                expected.insert(1, kind);
-            }
-        }
-        if events != expected {
-            return Err("RV32 observation markers disagree with completed step".into());
-        }
-        dirty_gprs(shared, next)?;
-        Ok(request)
-    }
 }
 
-fn event_code(shared: &State, value: &Value) -> Result<u64, String> {
-    let Value::Struct(fields) = value else {
-        return Err("invalid Sail observation".into());
-    };
-    fields
-        .get(&name(shared, "kind")?)
-        .and_then(as_u64)
-        .ok_or_else(|| "symbolic Sail observation kind".into())
-}
-
-/// A symbolic address can give several legal fragment widths. Specialize
-/// only the exponent already computed by Sail, before pow2. In particular
-/// neither the address nor an alignment assumption is fixed by the host.
-/// Isla enumerates the domain on its own trace and asserts each choice.
 pub(super) fn specialize_fragments(
     defs: &mut [isla_lib::ir::Def<isla_lib::ir::Name, B129>],
     symbols: &isla_lib::ir::Symtab,

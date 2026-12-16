@@ -108,6 +108,7 @@ impl<'ir> Formals<'ir> {
             }
         }
         for (field, width) in [
+            ("xdp_len", 64),
             ("rv32_helper_result", 32),
             ("rv32_dirty_gprs", 32),
             ("rv32_dirty_stack_top", 64),

@@ -53,6 +53,20 @@ impl<'ir, 'run> XdpSources<'ir, 'run> {
 
     /// Receive per-segment boundaries and durations on this ordinary
     /// preparation pass. Already prepared relations require no work.
+    /// Compile independent relations in up to four scoped workers.
+    pub fn compile_with_workers(
+        &mut self,
+        workers: usize,
+        mut notify: impl FnMut(PreparationEvent),
+    ) {
+        self.program.prepare_workers(
+            &self.nodes.migrations,
+            &self.execution.evaluator,
+            workers,
+            &mut notify,
+        );
+    }
+
     pub fn compile_reporting(&mut self, mut notify: impl FnMut(PreparationEvent)) {
         self.program.prepare_all(
             &self.nodes.migrations,
@@ -417,3 +431,7 @@ impl Forest {
         self
     }
 }
+
+#[cfg(test)]
+#[path="rv32_stack_tests.rs"]
+mod rv32_stack_tests;

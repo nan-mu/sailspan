@@ -33,6 +33,7 @@ pub fn with_architecture<T>(
     let mut defs = IrParser::new()
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
+    let declared = inventory(&defs)?;
     if !ebpf {
         rv32::environment::declare(&mut defs, &mut symbols)?;
     }
@@ -66,7 +67,7 @@ pub fn with_architecture<T>(
     }
     let cut = symbols.intern("zsailspan_step_cut");
     let selector = symbols.intern("zsailspan_object_selector");
-    let declared = inventory(&defs)?;
+
     let arch = initialize_architecture(
         &mut defs,
         symbols,

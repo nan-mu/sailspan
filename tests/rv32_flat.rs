@@ -103,3 +103,162 @@ fn four() -> Result<(), String> {
 fn five() -> Result<(), String> {
     prepare(5)
 }
+
+#[path = "common/assembly.rs"]
+mod assembly;
+#[test]
+fn deterministic_workers() -> Result<(), String> {
+    let code = assembly::assemble(
+        ".option norvc\nlw t0,0(a0)\nbeq t0,zero,other\nlbu t1,0(t0)\nj done\nother: addi t1,zero,3\ndone: jal zero,0",
+    );
+    let binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
+    let limits = Limits {
+        packet_capacity: 2,
+        ..Default::default()
+    };
+    let prepare = |workers| {
+        inference::with_sources(&code, None, &binding, &limits, None, |mut x| {
+            let mut rows = Vec::new();
+            x.compile_with_workers(workers, |ev| {
+                rows.push(match ev {
+                    PreparationEvent::Started { pc, instructions } => {
+                        format!("start {pc} {instructions}")
+                    }
+                    PreparationEvent::Executed { pc, paths, .. } => format!("run {pc} {paths}"),
+                    PreparationEvent::Extracted { pc, exits, .. } => format!("end {pc} {exits}"),
+                })
+            });
+            let (_, p) = x.into_parts();
+            assert!(p.sources.len() + p.migrations.len() >= 4);
+            for step in p
+                .sources
+                .values()
+                .flat_map(|s| s.factors.iter())
+                .chain(p.migrations.values())
+            {
+                let rel = step
+                    .relation
+                    .as_ref()
+                    .ok_or_else(|| format!("{:?}", step.unresolved))?;
+                for (case, branch) in &rel.cases {
+                    for e in &branch.exits {
+                        rows.push(format!(
+                            "{} {case} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                            step.instruction.pc,
+                            e.origin.parent,
+                            e.target,
+                            e.taken,
+                            e.fault,
+                            e.disposition,
+                            e.reads,
+                            e.writes
+                        ));
+                        for d in &e.definitions {
+                            rows.push(format!("{d:?}"));
+                        }
+                        for c in &e.candidates {
+                            rows.push(format!(
+                                "{} {} {} {} {:?} {:?}",
+                                c.event, c.kind, c.ordinal, c.prefix_definitions, c.payload, c.key
+                            ));
+                        }
+                    }
+                }
+            }
+            for (site, alts) in &p.sites {
+                for a in alts {
+                    assert!(p.site_prefix(a).is_some());
+                    rows.push(format!(
+                        "{site:?} {} {:?} {:?} {}",
+                        a.source, a.from, a.choice, a.candidate
+                    ));
+                }
+            }
+            Ok(rows)
+        })
+    };
+    let one = prepare(1)?;
+    let four = prepare(4)?;
+    assert_eq!(one.len(), four.len());
+    for (i, (a, b)) in one.iter().zip(&four).enumerate() {
+        assert_eq!(a, b, "row {i}");
+    }
+    Ok(())
+}
+
+#[test]
+fn rv32_environment_is_disjoint_from_the_complete_ir_inventory() -> Result<(), String> {
+    use isla_lib::{
+        bitvector::b129::B129,
+        ir::{Def, Name, Symtab, Ty},
+        ir_lexer::new_ir_lexer,
+        ir_parser::IrParser,
+    };
+    use sailspan::whole_model::{Isa, with_architecture};
+    use std::collections::BTreeSet;
+    let mut symbols = Symtab::new();
+    let defs: Vec<Def<Name, B129>> = IrParser::new()
+        .parse(
+            &mut symbols,
+            new_ir_lexer(include_str!("../model/rv32-xdp.ir")),
+        )
+        .map_err(|e| e.to_string())?;
+    let declared = defs
+        .iter()
+        .filter_map(|d| match d {
+            Def::Register(id, ..) => Some(symbols.to_str(*id)),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    for name in [
+        "zxdp_access",
+        "zxdp_lookup",
+        "zxdp_lookup_hash",
+        "zxdp_packet",
+        "zxdp_stack",
+        "zxdp_ctx_extra",
+        "zxdp_map_values",
+    ] {
+        assert!(
+            symbols.get(name).is_none(),
+            "{name} survived in the ISA model"
+        );
+    }
+    with_architecture(Isa::Rv32, |a| {
+        let d = a.declarations();
+        assert_eq!(
+            declared,
+            d.registers()
+                .keys()
+                .map(|id| d.names(d.model(), *id).unwrap().0)
+                .collect()
+        );
+        assert!(
+            d.environment()
+                .keys()
+                .all(|id| !d.registers().contains_key(id))
+        );
+        for (label, n, w) in [
+            ("xdp_stack", 1024, 8),
+            ("xdp_stack_initialized", 1024, 1),
+            ("xdp_ctx_extra", 16, 8),
+            ("xdp_packet", 8258, 8),
+            ("xdp_rodata", 512, 8),
+            ("xdp_map_values", 256, 64),
+            ("xdp_map_present", 256, 1),
+            ("xdp_map_keys", 256, 32),
+        ] {
+            let ty = d
+                .environment()
+                .iter()
+                .find(|(id, _)| d.names(d.model(), **id).unwrap().1 == label)
+                .unwrap()
+                .1;
+            assert!(
+                matches!(ty,Ty::FixedVector(size,elem) if *size==n && matches!(**elem,Ty::Bits(width) if width==w)),
+                "{label}"
+            );
+        }
+        Ok(())
+    })
+}

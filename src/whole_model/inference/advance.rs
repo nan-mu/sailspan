@@ -3,7 +3,6 @@
 use super::super::native;
 use super::*;
 use forward::Frontier;
-use isla_lib::smt;
 
 impl Forest {
     fn next_instance(&self) -> Result<InstanceRef, String> {
@@ -77,7 +76,7 @@ impl<'ir> WorkItem<'ir> {
                 let join = graph.predecessors.get(&pc).is_some_and(|v| v.len() > 1);
                 start = reuse.begin(pc, join, &local.state.frame, local.state.checkpoint());
             }
-            let ctx = smt::Context::new(smt::Config::new());
+            let ctx = native::Contexts::default();
             evaluator.instruction_step(
                 &mut native::Replay::new(&ctx),
                 &mut queue.budget,
@@ -309,7 +308,7 @@ impl<'ir> WorkItem<'ir> {
                 start = reuse.begin(pc, join, &local.state.frame, local.state.checkpoint());
             }
             local.state.install_bindings(&input)?;
-            let ctx = smt::Context::new(smt::Config::new());
+            let ctx = native::Contexts::default();
             let (exits, unique) = evaluator.node_steps(
                 &mut native::Replay::new(&ctx),
                 &mut queue.budget,

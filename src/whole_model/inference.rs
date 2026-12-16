@@ -584,12 +584,64 @@ impl LocalProgram {
         evaluator: &Evaluator<'_, '_>,
         notify: &mut dyn FnMut(PreparationEvent),
     ) {
-        for source in self.sources.values_mut() {
-            source.prepare(evaluator, notify);
+        let workers = std::env::var("SAILSPAN_L2_WORKERS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(1);
+        self.prepare_workers(migrations, evaluator, workers, notify)
+    }
+    fn prepare_workers(
+        &mut self,
+        migrations: &BTreeMap<Address, Migration>,
+        evaluator: &Evaluator<'_, '_>,
+        workers: usize,
+        notify: &mut dyn FnMut(PreparationEvent),
+    ) {
+        if self.registered {
+            return;
         }
-        for (&pc, step) in &mut self.migrations {
-            let conditional = migrations[&pc].edges.iter().any(|e| e.arm == Arm::Taken);
-            step.prepare(conditional, evaluator, notify);
+        let count = self.sources.len() + self.migrations.len();
+        let workers = workers.clamp(1, 4).min(count.max(1));
+        if workers == 1 {
+            for source in self.sources.values_mut() {
+                source.prepare(evaluator, notify);
+            }
+            for (&pc, step) in &mut self.migrations {
+                let conditional = migrations[&pc].edges.iter().any(|e| e.arm == Arm::Taken);
+                step.prepare(conditional, evaluator, notify);
+            }
+        } else {
+            enum Job<'a> {
+                Source(&'a mut SourceRelation),
+                Migration(&'a mut LocalStep, bool),
+            }
+            let jobs =
+                self.sources
+                    .values_mut()
+                    .map(Job::Source)
+                    .chain(self.migrations.iter_mut().map(|(pc, s)| {
+                        Job::Migration(s, migrations[pc].edges.iter().any(|e| e.arm == Arm::Taken))
+                    }));
+            let mut reports: Vec<Vec<_>> = (0..count).map(|_| Vec::new()).collect();
+            let queue = std::sync::Mutex::new(jobs.zip(&mut reports));
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| {
+                        loop {
+                            let job = queue.lock().unwrap().next();
+                            let Some((job, report)) = job else { break };
+                            let mut push = |event| report.push(event);
+                            match job {
+                                Job::Source(s) => s.prepare(evaluator, &mut push),
+                                Job::Migration(s, conditional) => {
+                                    s.prepare(conditional, evaluator, &mut push)
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            reports.into_iter().flatten().for_each(notify);
         }
         if !self.registered && self.require_prepared().is_ok() {
             (self.sites, self.positions) = sites::register(self, migrations, evaluator);

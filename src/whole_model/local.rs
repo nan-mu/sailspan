@@ -383,9 +383,10 @@ impl<'a> Evaluator<'a, '_> {
             let prefix = fresh_domains::sat_prefix(&input.state.checkpoint);
             let mut observation_prefixes = ObservationPrefixes::default();
             let mut native_scopes = scopes::Scopes::default();
-            let mut markers = rv32::Markers::default();
+
             let mut consume = |cut: &mut Option<Checkpoint<B129>>,
                                outcome: Result<Box<Frame<'a>>, String>,
+                               mut captured: rv32::Capture,
                                solver: &mut Solver<B129>,
                                (exit, checkpoints): (
                 &native::NativeExit,
@@ -399,7 +400,7 @@ impl<'a> Evaluator<'a, '_> {
                 let checkpoint = smt::checkpoint(solver);
                 *cut = Some(checkpoint.clone());
                 let trace_events = inference::suffix(input.state.checkpoint(), &checkpoint)?;
-                let mut captured = rv32::Capture::default();
+
                 let mut trace = self.record_observations(
                     (address, location),
                     operands,
@@ -408,25 +409,7 @@ impl<'a> Evaluator<'a, '_> {
                     status == SmtResult::Sat,
                     &mut observation_prefixes,
                 )?;
-                let mut outcome = outcome;
-                if let abi::Abi::Registers(machine) = &self.abi {
-                    let cut = rv32::Cut {
-                        engine: &machine.engine,
-                        input: &input.state,
-                        entities: self.inference_interface,
-                        pc: address,
-                        checkpoints,
-                        known_sat: status == SmtResult::Sat,
-                    };
-                    if let Err(detail) = markers
-                        .capture(cut, &trace_events, &mut captured)
-                        .and_then(|_| match &outcome {
-                            Ok(frame) => captured.check_markers(&machine.engine, frame, address),
-                            Err(_) => Ok(()),
-                        })
-                    {
-                        outcome = Err(detail);
-                    }
+                if matches!(self.abi, abi::Abi::Registers(_)) {
                     trace.records = std::mem::take(&mut captured.records);
                 }
                 let fail = |detail, checkpoint: Checkpoint<B129>, state: &MachineState<'a>| {
@@ -475,12 +458,13 @@ impl<'a> Evaluator<'a, '_> {
                         ));
                     }
                 }
-                if Some(step::status(self.shared, &frame)?) != exit.disposition
-                    || exit
-                        .target
-                        .is_some_and(|pc| Some(pc) != reg(&frame, self.pc).and_then(as_u64))
-                    || (exit.taken.is_some()
-                        && exit.taken != Some(step::direction(self.shared, &frame)?))
+                if !matches!(disposition, std::ops::ControlFlow::Break(Some(_)))
+                    && (Some(step::status(self.shared, &frame)?) != exit.disposition
+                        || exit
+                            .target
+                            .is_some_and(|pc| Some(pc) != reg(&frame, self.pc).and_then(as_u64))
+                        || (exit.taken.is_some()
+                            && exit.taken != Some(step::direction(self.shared, &frame)?)))
                 {
                     return Err(format!(
                         "local step disposition changed after binding at {address:#x}"
@@ -565,7 +549,7 @@ impl<'a> Evaluator<'a, '_> {
                 self.shared,
                 &input.state,
                 reaching,
-                |factor, outcome, exit, checkpoints, solver, cut| {
+                |factor, outcome, exit, checkpoints, solver, cut, replay| {
                     let (outcome, bindings) = match outcome {
                         native::ReplayedExit::Finished(outcome, bindings) => {
                             (outcome, Some(bindings))
@@ -578,7 +562,69 @@ impl<'a> Evaluator<'a, '_> {
                             None,
                         ),
                     };
-                    consume(cut, outcome, solver, (exit, checkpoints)).map(|mut output| {
+                    let mut alternatives = Vec::new();
+                    let mut output = Vec::new();
+                    let mut run = |outcome: Result<Box<Frame<'a>>, String>,
+                                   solver: &mut Solver<B129>,
+                                   cut: &mut Option<Checkpoint<B129>>,
+                                   alternatives: &mut Vec<_>,
+                                   prior: Vec<LocalRecord>|
+                     -> Result<(), String> {
+                        let mut captured = rv32::Capture {
+                            records: prior,
+                            ..Default::default()
+                        };
+                        let outcome = match (&self.abi, outcome) {
+                            (abi::Abi::Registers(machine), Ok(mut frame))
+                                if matches!(exit.disposition, Some(0 | 1)) =>
+                            {
+                                match fresh_domains::check_extension(Some(&prefix), solver) {
+                                    SmtResult::Unsat => return Ok(()),
+                                    SmtResult::Unknown => Err("unresolved RV32 prefix".to_string()),
+                                    SmtResult::Sat => {
+                                        let raw = smt::checkpoint(solver);
+                                        let events =
+                                            inference::suffix(input.state.checkpoint(), &raw)?;
+                                        rv32::runtime::resolve(
+                                            &machine.engine,
+                                            address,
+                                            &input.state,
+                                            &mut frame,
+                                            solver,
+                                            self.inference_interface,
+                                            &mut captured,
+                                            alternatives,
+                                            &events,
+                                        )
+                                        .map(|_| frame)
+                                    }
+                                }
+                            }
+                            (_, other) => other,
+                        };
+                        output.extend(consume(
+                            cut,
+                            outcome,
+                            captured,
+                            solver,
+                            (exit, checkpoints),
+                        )?);
+                        Ok(())
+                    };
+                    let template = outcome.as_ref().ok().map(|f| freeze_frame(f));
+                    run(outcome, solver, cut, &mut alternatives, vec![])?;
+                    while let Some((checkpoint, guard, prior)) = alternatives.pop() {
+                        let mut sibling = replay.resume(checkpoint);
+                        sibling.add(smt::smtlib::Def::Assert(guard));
+                        run(
+                            Ok(Box::new(unfreeze_frame(template.as_ref().unwrap()))),
+                            &mut sibling,
+                            &mut None,
+                            &mut alternatives,
+                            prior,
+                        )?;
+                    }
+                    {
                         for output in &mut output {
                             if let Some(bindings) = &bindings {
                                 output.factors.push(factor);
@@ -590,8 +636,8 @@ impl<'a> Evaluator<'a, '_> {
                                 output.attempted_factor = Some(factor);
                             }
                         }
-                        output
-                    })
+                        Ok::<_, String>(output)
+                    }
                 },
             )?;
             let mut exits = outputs

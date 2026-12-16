@@ -423,6 +423,16 @@ impl Projection {
             .iter()
             .filter_map(|(&slot, &sym)| used_inputs.remove(&sym).then_some((slot, sym)))
             .collect();
+        let deferred = if layout.is_none() && actions.candidates.iter().any(|c| c.kind != "finish")
+        {
+            Some(
+                reg(frame, name(shared, "xdp_map_id")?)
+                    .and_then(as_u64)
+                    .ok_or("missing map identity")?,
+            )
+        } else {
+            None
+        };
         let buffer = crate::model::memory::xdp_array(tag)?
             .map(|(n, _)| name(shared, n))
             .transpose()?;
@@ -444,6 +454,16 @@ impl Projection {
                     operands.insert(slot, slot.read(frame)?.clone());
                 }
             } else if entry
+                || (deferred.is_some()
+                    && (slot.array
+                        || [
+                            "xdp_len",
+                            "rv32_dirty_stack_top",
+                            "xdp_last_map_ptr",
+                            "xdp_last_map_key",
+                        ]
+                        .into_iter()
+                        .any(|key| name(shared, key) == Ok(slot.register))))
                 || (physical
                     && (slot.array || layout.as_ref().is_some_and(|l| l.dirty == slot.register)))
                 || (buffer == Some(slot.register) && actions.memory.is_some())
@@ -485,6 +505,7 @@ impl Projection {
             taken,
             fault,
             disposition,
+            deferred,
             memory,
             candidates,
             markers,

@@ -517,6 +517,14 @@ fn initialize_image<'ir, T>(
         Val::Vector(vec![bv(0, 1); STACK_SIZE]),
         shared,
     );
+    if let Some(id) = shared.symtab.get("zrv32_helper_result") {
+        frame.regs_mut().assign(id, bv(0, 32), shared);
+        frame.regs_mut().assign(
+            name(shared, "xdp_check_stack_initialization")?,
+            Val::Bool(false),
+            shared,
+        );
+    }
     if !image.zero_helper_calls.is_empty() {
         for (register, value) in [
             ("rv32_zero_helper_enabled", true),
@@ -652,80 +660,4 @@ pub struct NativeObservation {
     pub kind: &'static str,
     pub file_offset: u64,
     pub fields: BTreeMap<String, Value>,
-}
-
-fn observation(
-    shared: &State,
-    value: Option<&Value>,
-    pc: u64,
-) -> Result<Option<(NativeObservation, bool)>, String> {
-    let Some(Val::Struct(fields)) = value else {
-        return Err("missing xdp_event record".into());
-    };
-    let field = |ident| {
-        fields
-            .get(&name(shared, ident)?)
-            .ok_or_else(|| format!("xdp_event lacks {ident}"))
-    };
-    let code = as_u64(field("kind")?).ok_or("xdp_event kind is symbolic")?;
-    let (kind, terminal, members): (_, _, &[(&str, &str)]) = match code {
-        0 => return Ok(None),
-        1 => ("finish", true, &[("action", "value")]),
-        2 => (
-            "packet_write",
-            false,
-            &[("offset", "offset"), ("width", "width"), ("value", "value")],
-        ),
-        3 => (
-            "context_write",
-            false,
-            &[("offset", "offset"), ("width", "width"), ("value", "value")],
-        ),
-        4 => (
-            "runtime_packet_bounds",
-            true,
-            &[("offset", "offset"), ("width", "width")],
-        ),
-        5 => {
-            return Err(format!(
-                "unsupported Sail operation {}",
-                field("value")?.to_string(shared)
-            ));
-        }
-        6 => ("helper_call", false, &[("helper_id", "value")]),
-        7 => (
-            "map_lookup",
-            false,
-            &[("map_id", "map_id"), ("key", "key"), ("hit", "width")],
-        ),
-        8 | 9 => (
-            if code == 8 { "map_read" } else { "map_write" },
-            false,
-            &[
-                ("map_id", "map_id"),
-                ("key", "key"),
-                ("offset", "offset"),
-                ("width", "width"),
-                ("value", "value"),
-            ],
-        ),
-        10 => (
-            "runtime_uninitialized_stack",
-            true,
-            &[("offset", "offset"), ("width", "width")],
-        ),
-        _ => return Err(format!("unrecognized Sail event kind {code}")),
-    };
-    let fields = members
-        .iter()
-        .map(|&(key, ident)| Ok((key.into(), field(ident)?.clone())))
-        .collect::<Result<_, String>>()?;
-    Ok(Some((
-        NativeObservation {
-            kind,
-            file_offset: pc,
-            fields,
-        },
-        terminal,
-    )))
 }

@@ -229,6 +229,16 @@ impl<'a> Operation<'a> {
         );
         let key_read = if !lookup {
             KeyRead::NotApplicable
+        } else if self.exit.deferred.is_some() {
+            // A potential dereference is retained at the ABI boundary.
+            // Its byte interval becomes known only on the arriving arm.
+            KeyRead::Read(Box::new(self.point(
+                c.event,
+                c.prefix_definitions,
+                Demand::default(),
+                c.payload.symbolic_variables().into_iter().collect(),
+                true,
+            )))
         } else if let Some(m) = &self.exit.memory
             && m.direction == Direction::LookupKey
         {
@@ -370,6 +380,30 @@ impl<'a> Operation<'a> {
             && let Some(m) = m
         {
             self.address(&mut incoming.address, m);
+        }
+        if let Some(map) = self.exit.deferred {
+            use crate::whole_model::access::ObjectId::*;
+            for req in [
+                &mut incoming.value,
+                &mut incoming.address,
+                &mut incoming.condition,
+            ] {
+                for &slot in self.exit.operands.keys() {
+                    self.operand(req, slot, low(slot.width));
+                }
+                for object in [Packet, Context, Stack, ReadOnly, MapValue(map)] {
+                    req.bytes.insert(
+                        BytePosition {
+                            object,
+                            offsets: None,
+                            entry_frame: false,
+                            map_key: None,
+                        },
+                        255,
+                    );
+                }
+            }
+            chosen.condition = true;
         }
         if let Some(seed) = root {
             chosen.observation = true;

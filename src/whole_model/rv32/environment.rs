@@ -9,7 +9,7 @@ pub(in crate::whole_model) fn declare<'a>(
     defs: &mut Vec<Def<Name, B129>>,
     symbols: &mut Symtab<'a>,
 ) -> Result<(), String> {
-    let mut add = |id: &'static str, ty| -> Result<(), String> {
+    schema(|id: &'static str, ty| -> Result<(), String> {
         let encoded = id;
         if symbols.get(encoded).is_some() {
             return Err(format!("RV32 environment name collision: {id}"));
@@ -17,7 +17,12 @@ pub(in crate::whole_model) fn declare<'a>(
         let key = symbols.intern(encoded);
         defs.push(Def::Register(key, ty, Vec::new()));
         Ok(())
-    };
+    })
+}
+
+pub(in crate::whole_model) fn schema(
+    mut add: impl FnMut(&'static str, Ty<Name>) -> Result<(), String>,
+) -> Result<(), String> {
     for (name, width) in [
         ("zxdp_len", 64),
         ("zxdp_packet_base", 64),
