@@ -33,6 +33,9 @@ pub fn with_architecture<T>(
     let mut defs = IrParser::new()
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
+    if !ebpf {
+        rv32::environment::declare(&mut defs, &mut symbols)?;
+    }
     let storage = storage::consumers(&symbols);
     vector::install(
         &mut defs,

@@ -13,6 +13,7 @@ use super::{
 use crate::relation::Inputs;
 
 pub(super) mod checkpoint;
+pub(super) mod environment;
 mod markers;
 mod memory;
 mod registers;

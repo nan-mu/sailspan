@@ -81,6 +81,11 @@ fn delimit(
             Event::Abstract { name, .. } if name == cut => break,
             // The memory callback has no mutable register-file handle.
             // Its WriteReg is the committed vector version of this request.
+            // Unit is the flat RV32 bridge kind. Its commit is an arrival obligation.
+            Event::WriteMem {
+                write_kind: Value::Unit,
+                ..
+            } => continue,
             Event::WriteMem { .. } => {
                 let Some(Event::WriteReg(id, path, value @ Value::Symbolic(_))) = trace.peek()
                 else {

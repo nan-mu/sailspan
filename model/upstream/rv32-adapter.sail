@@ -38,7 +38,7 @@ function rv32_dispatch_helper(link : bits(64), word : bits(64)) -> unit = {
 
   // The only supported helper is lookup. It consumes a0 (ID), a1 (handle)
   // and a2 (key pointer).
-  if not(rv32_frame_known) | sp[3..0] != 0x0 | unsigned(frame_base) < unsigned(rv32_dirty_stack_top) |
+  if not(rv32_frame_known) | sp[3..0] != 0x0 |
      rv32_dirty_gprs[12..10] != 0b000 |
      (xdp_jit_frame & (frame_top != sub_bits(xdp_stack_top,0x0000000000000050) | frame_base != sp)) then {
     xdp_unsupported(word);
@@ -47,8 +47,8 @@ function rv32_dispatch_helper(link : bits(64), word : bits(64)) -> unit = {
   let id : bits(64) = zero_extend(X(Regno(10)));
   let handle : bits(64) = zero_extend(X(Regno(11)));
   let key_addr : bits(64) = zero_extend(X(Regno(12)));
-  let result = invoke_helper(id,handle,key_addr,frame_base,frame_top,word);
-  X(Regno(10)) = trunc(result);
+  rv32_call_boundary = struct {id = id, handle = handle, key_addr = key_addr, frame_base = frame_base, frame_top = frame_top};
+  X(Regno(10)) = zero_extend(rv32_helper_result);
   xdp_regs[10] = zero_extend(X(Regno(10)));
   // x1, t0–t6, and a1–a7 are caller-saved. x10 carries the helper return.
   rv32_dirty_gprs = 0xf003f8e2;
@@ -58,7 +58,7 @@ function rv32_dispatch_helper(link : bits(64), word : bits(64)) -> unit = {
 }
 
 function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
-  begin_xdp_step();
+  xdp_status = 0x00;
   if isa != 0x01 | base_E_enabled then { xdp_unsupported(word); return(()) };
   rv32_code_address = xdp_pc;
   rv32_code_word = word;
@@ -78,7 +78,7 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
   rv32_observe_gprs = false;
   if waiting | rv32_dirty_read then xdp_unsupported(word);
 
-  if xdp_event.kind == 0x00 then {
+  if xdp_status == 0x00 then {
     let link : bits(64) = zero_extend(X(Regno(1)));
     let target : bits(64) = zero_extend(PC);
     let called = rv32_wrote_link & xdp_redirected & (link == xdp_pc + extra);
@@ -90,7 +90,7 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
     if target == 0x00000000fffffffe then {
       if rv32_return_edge & xdp_redirected
          & (link & 0x00000000fffffffe) == target then
-        xdp_emit(0x01,sail_zeros(64),0,zero_extend(X(Regno(10))))
+        { xdp_action = zero_extend(X(Regno(10))); xdp_status = 0x01 }
       else xdp_unsupported(word)
     } else if rv32_zero_helper_site |
               (target == xdp_lookup_target & xdp_lookup_target != sail_zeros(64)) then {

@@ -422,9 +422,9 @@ fn describe(
 /// the final result as evidence for an earlier observation.
 pub(in crate::whole_model) fn index(
     engine: &Engine,
-    pc: u64,
-    before: &Frame,
-    after: &Frame,
+    _pc: u64,
+    _before: &Frame,
+    _after: &Frame,
     ids: &[usize],
     events: &[Event<B129>],
     first_marker: &mut Option<usize>,
@@ -435,95 +435,80 @@ pub(in crate::whole_model) fn index(
     ),
     String,
 > {
-    use crate::whole_model::inference::{NativeCandidate, NativeMemory};
-    let trace = ids.iter().rev().map(|&i| &events[i]).collect::<Vec<_>>();
-    let mut in_call = false;
-    let mut map_read = None;
-    let mut key = None;
-    let mut memory = None;
+    use crate::whole_model::inference::NativeCandidate;
+    let shared = engine.shared;
+    let call = name(shared, "rv32_call_boundary")?;
+    let finish = name(shared, "xdp_action")?;
     let mut candidates = vec![];
-    let bind = |bound: &BoundAccess| -> Result<NativeMemory, String> {
-        let PointerOrigin::Native { address, .. } = bound.origin.as_ref() else {
-            return Err("non-native request".into());
-        };
-        Ok(NativeMemory {
-            rule: None,
-            direction: bound.direction,
-            key: bound.memory_key().ok_or("unclassified data request")?,
-            address: address.clone(),
-            value: bound.data.clone().ok_or("request lacks data")?,
-            lookup_map: if bound.direction == Direction::LookupKey {
-                as_u64(field(engine.shared, before, "xdp_map_id")?)
-            } else {
-                None
-            },
-        })
-    };
-    visit(engine, pc, &trace, |i, marker| {
-        first_marker.get_or_insert(ids[ids.len() - 1 - i]);
-        let d = describe(
-            engine,
-            pc,
-            before,
-            &trace[i..],
-            marker,
-            in_call,
-            map_read.as_ref(),
-            key.clone(),
-        )?;
-        if let Some(bound) = &d.action.access
-            && memory.replace(bind(bound)?).is_some()
-        {
-            return Err("multiple data requests on a single instruction".into());
+    let mut defs = 0;
+    for &event in ids {
+        let raw = &events[event];
+        if matches!(raw, Event::Smt(..)) {
+            defs += 1;
         }
-        if let Some(event) = d.event {
-            in_call |= event.kind == "helper_call";
-            if in_call && event.kind == "map_read" {
-                map_read = d.action.request;
-                key = d.key.clone();
-            }
-            let payload = match event.kind {
-                "helper_call" => "helper_id",
-                "finish" => "action",
-                "map_lookup" => "key",
-                _ => "value",
-            };
-            let Event::WriteReg(register, ..) = trace[i] else {
-                return Err("no register marker".into());
+        let (kinds, marker, payload): (&[&'static str], _, _) = match raw {
+            Event::ReadMem { value, .. } => (
+                &[
+                    "packet_read",
+                    "context_read",
+                    "rodata_read",
+                    "map_read",
+                    "runtime_packet_bounds",
+                    "runtime_uninitialized_stack",
+                ],
+                None,
+                value,
+            ),
+            Event::WriteMem { data, .. } => (
+                &[
+                    "packet_write",
+                    "context_write",
+                    "map_write",
+                    "runtime_packet_bounds",
+                ],
+                None,
+                data,
+            ),
+            Event::WriteReg(r, _, value) if *r == call => (
+                &[
+                    "helper_call",
+                    "packet_read",
+                    "rodata_read",
+                    "map_read",
+                    "map_lookup",
+                    "runtime_packet_bounds",
+                    "runtime_uninitialized_stack",
+                ],
+                Some(*r),
+                value,
+            ),
+            Event::WriteReg(r, _, value) if *r == finish => (&["finish"], Some(*r), value),
+            _ => continue,
+        };
+        first_marker.get_or_insert(event);
+        for &kind in kinds {
+            let ordinal = if marker == Some(call) {
+                match kind {
+                    "helper_call" => 0,
+                    "map_lookup" => 2,
+                    _ => 1,
+                }
+            } else {
+                0
             };
             candidates.push(NativeCandidate {
-                event: ids[ids.len() - 1 - i],
-                kind: event.kind,
-                ordinal: d.ordinal,
-                prefix_definitions: trace[i..]
-                    .iter()
-                    .filter(|e| matches!(e, Event::Smt(..)))
-                    .count(),
-                payload: event
-                    .fields
-                    .get(payload)
-                    .ok_or("no native payload")?
-                    .clone(),
-                marker: Some(*register),
-                key: d.key,
-                hit: event.fields.get("hit").and_then(as_u64).map(|x| x != 0),
+                event,
+                kind,
+                ordinal,
+                prefix_definitions: defs,
+                payload: payload.clone(),
+                marker,
+                key: None,
+                hit: None,
             });
         }
-        Ok(())
-    })?;
-    // Successful private writes have no external marker. They still
-    // supply a new array version to any following operation.
-    let get = |n: &str| field(engine.shared, after, n);
-    if memory.is_none()
-        && as_u64(get("xdp_status")?) == Some(0)
-        && let Some(request) = memory::request(engine.shared, get, None)?
-        && request.write
-        && request.object == Object::Stack
-    {
-        let data = field(engine.shared, after, "rv32_request_data")?;
-        memory = Some(bind(&request.bind(engine, after, pc, None, data, false)?)?);
     }
-    Ok((candidates, memory))
+    Ok((candidates, None))
 }
 
 impl Cut<'_, '_> {

@@ -186,7 +186,7 @@ impl Projection {
         let (profile, trace) =
             eval.abi
                 .projection(shared, frame, outcome.as_ref().ok().copied(), trace)?;
-        let mut callbacks = trace::Callbacks::new(&trace);
+        let mut callbacks = trace::Callbacks::new(if layout.is_some() { &trace } else { &[] });
         let mut definitions = Vec::new();
         let mut written_gprs = BTreeSet::new();
         let mut executing = false;

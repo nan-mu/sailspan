@@ -107,6 +107,9 @@ fn rooted<'a>(
                 exp.collect_variables(&mut live);
             }
             Event::Smt(..) => (),
+            Event::ReadMem { .. } | Event::WriteMem { .. } => {
+                event.collect_memory_symbolic_variables(&mut live);
+            }
             Event::Fork(_, sym, ..) => {
                 live.insert(*sym);
             }

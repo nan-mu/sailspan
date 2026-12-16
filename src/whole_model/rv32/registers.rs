@@ -15,6 +15,7 @@ impl<'ir> Formals<'ir> {
     ) -> Result<Self, String> {
         let shared = engine.shared;
         let mut frame = unfreeze_frame(&freeze_frame(entry));
+        crate::model::memory::install_flat(&mut frame);
         let ctx = smt::Context::new(smt::Config::new());
         let mut solver = Solver::<B129>::new(&ctx);
         // Do not collide with any symbol carried in an unrelated part
@@ -107,7 +108,7 @@ impl<'ir> Formals<'ir> {
             }
         }
         for (field, width) in [
-            ("xdp_len", 64),
+            ("rv32_helper_result", 32),
             ("rv32_dirty_gprs", 32),
             ("rv32_dirty_stack_top", 64),
             ("rv32_frame_return", 64),
@@ -213,6 +214,8 @@ impl<'ir> Formals<'ir> {
                 }
                 Event::ReadReg(..)
                 | Event::Smt(..)
+                | Event::ReadMem { .. }
+                | Event::WriteMem { .. }
                 | Event::Branch { .. }
                 | Event::Instr(..)
                 | Event::Fork(..)

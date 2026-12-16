@@ -249,3 +249,52 @@ impl MemoryCallbacks<B129> for Sequential {
         unreachable!("eBPF has no tag writes")
     }
 }
+
+/// The native primop already declares a result and appends the ordered
+/// ReadMem/WriteMem event after the callback. The pair is a deferred
+/// obligation. Neither a value nor a successful store is assumed here.
+#[derive(Clone, Debug)]
+struct Flat;
+pub(crate) fn install_flat(frame: &mut Frame) {
+    frame.memory_mut().set_client_info(Box::new(Flat));
+}
+impl MemoryCallbacks<B129> for Flat {
+    fn symbolic_read(
+        &self,
+        _: &[Region<B129>],
+        _: &mut Solver<B129>,
+        value: &Value,
+        _: &Value,
+        _: &Value,
+        bytes: u32,
+        tag: &Option<Value>,
+        _: &ReadOpts,
+    ) {
+        assert!(tag.is_none() && matches!(value, Value::Symbolic(_)) && (1..=8).contains(&bytes));
+    }
+    fn symbolic_write(
+        &mut self,
+        _: &[Region<B129>],
+        _: &mut Solver<B129>,
+        _: Sym,
+        _: &Value,
+        _: &Value,
+        _: &Value,
+        bytes: u32,
+        tag: &Option<Value>,
+        _: &WriteOpts,
+    ) {
+        assert!(tag.is_none() && (1..=8).contains(&bytes));
+    }
+    fn symbolic_write_tag(
+        &mut self,
+        _: &[Region<B129>],
+        _: &mut Solver<B129>,
+        _: Sym,
+        _: &Value,
+        _: &Value,
+        _: &Value,
+    ) {
+        unreachable!("RV32 has no tagged writes")
+    }
+}

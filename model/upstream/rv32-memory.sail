@@ -60,7 +60,7 @@ function rv32_end_request(expected : bits(64)) -> unit = {
     let width = rv32_request_width;
     if width < 1 then rv32_abort_request()
     else {
-      let _ = xdp_access(rv32_request_address,width,true,rv32_request_data,rv32_code_word);
+      rv32_write_commit = rv32_flat_write((),64,rv32_request_address,width,truncate(rv32_request_data,8 * width));
       ()
     }
   }
@@ -90,19 +90,12 @@ function rv32_read_ram(fetch, plain, addr, width) = {
         fragment
       } else {
         if first then {
-          let stack_base = sub_bits(xdp_stack_top,0x0000000000000400);
-          if unsigned(rv32_request_address) >= unsigned(stack_base)
-             & unsigned(rv32_request_address) < unsigned(rv32_dirty_stack_top) then {
-            rv32_abort_request();
-            return(sail_zeros(8 * width))
-          };
           let original_width = rv32_request_width;
           if original_width < 1 then {
             rv32_abort_request();
             return(sail_zeros(8 * width))
           };
-          rv32_request_data = xdp_access(rv32_request_address,original_width,false,
-                                          sail_zeros(64),rv32_code_word)
+          rv32_request_data = zero_extend(rv32_flat_read((),64,rv32_request_address,original_width))
         };
         truncate(rv32_request_data >> (8 * offset),8 * width)
       }

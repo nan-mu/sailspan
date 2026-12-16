@@ -84,9 +84,7 @@ impl Ports {
             }
             Isa::Rv32 => {
                 for (key, role) in [
-                    ("xdp_event", Event),
-                    ("xdp_event2", Event),
-                    ("xdp_helper_site", Request),
+                    ("rv32_call_boundary", Request),
                     ("xdp_helper_key", Key),
                     ("rv32_request_kind_reg", Kind),
                     ("rv32_request_data", Data),
