@@ -386,7 +386,7 @@ impl<'a> Evaluator<'a, '_> {
 
             let mut consume = |cut: &mut Option<Checkpoint<B129>>,
                                outcome: Result<Box<Frame<'a>>, String>,
-                               mut captured: rv32::Capture,
+                               mut captured: super::xdp::Capture,
                                solver: &mut Solver<B129>,
                                (exit, checkpoints): (
                 &native::NativeExit,
@@ -570,7 +570,7 @@ impl<'a> Evaluator<'a, '_> {
                                    alternatives: &mut Vec<_>,
                                    prior: Vec<LocalRecord>|
                      -> Result<(), String> {
-                        let mut captured = rv32::Capture {
+                        let mut captured = super::xdp::Capture {
                             records: prior,
                             ..Default::default()
                         };

@@ -50,7 +50,7 @@ impl<'ir> Formals<'ir> {
         frame.regs_mut().assign(dirty, formal_dirty, shared);
         let mut arrays = vec![];
         for &t in tags {
-            arrays.extend(crate::model::memory::xdp_array(t)?);
+            arrays.extend(crate::whole_model::ebpf::storage::array(t)?);
         }
         if tags.contains(&3) {
             arrays.push(("xdp_stack_initialized", 1));

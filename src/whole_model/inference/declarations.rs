@@ -51,7 +51,7 @@ impl Declarations {
         }
         let mut environment = HashMap::new();
         if matches!(access.isa, crate::whole_model::Isa::Rv32) {
-            crate::whole_model::rv32::environment::schema(|label, ty| {
+            crate::whole_model::xdp::isla::schema(|label, ty| {
                 let id = state
                     .symtab
                     .get(label)

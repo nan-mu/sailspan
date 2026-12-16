@@ -112,6 +112,13 @@ impl NativeRelation {
                 parent = Some(choice);
             }
         }
+        // Event addresses are only interning keys during extraction.
+        // Each retained NativeCut owns its checkpoint and trace independently.
+        drop(shared_cuts);
+        for projection in columns.iter_mut().flat_map(|col| col.values_mut()) {
+            drop(std::mem::take(&mut projection.ids));
+        }
+        drop(results);
         let relations = steps
             .iter()
             .zip(columns)
@@ -433,7 +440,7 @@ impl Projection {
         } else {
             None
         };
-        let buffer = crate::model::memory::xdp_array(tag)?
+        let buffer = crate::whole_model::ebpf::storage::array(tag)?
             .map(|(n, _)| name(shared, n))
             .transpose()?;
         for (&slot, &sym) in &origin.arguments {

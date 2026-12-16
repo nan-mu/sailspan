@@ -16,25 +16,6 @@ use isla_lib::{
 use super::{Frame, Value};
 use crate::relation::value_smt;
 
-type Array = (&'static str, u32);
-
-pub(crate) fn xdp_storage(tag: u64) -> Result<Option<(Array, &'static str)>, String> {
-    Ok(match tag {
-        0 => None,
-        1 => Some((("xdp_packet", 8), "xdp_packet_base")),
-        2 => Some((("xdp_ctx_extra", 8), "xdp_ctx_base")),
-        3 => Some((("xdp_stack", 8), "xdp_stack_top")),
-        4 => Some((("xdp_rodata", 8), "xdp_rodata_base")),
-        5 => Some((("xdp_map_values", 64), "xdp_map_values_base")),
-        _ => return Err(format!("unknown XDP memory object {tag}")),
-    })
-}
-
-/// Formal storage register and element width for the selected object.
-pub(crate) fn xdp_array(tag: u64) -> Result<Option<Array>, String> {
-    Ok(xdp_storage(tag)?.map(|(array, _)| array))
-}
-
 /// Each formal XDP case binds the operand's object before Sail computes
 /// the address and checks the access. A fault before the primop has no effect.
 pub(crate) fn install_version(

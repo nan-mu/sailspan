@@ -640,7 +640,7 @@ impl Entities {
         let mut storage = BTreeMap::new();
         for tag in 1..=5 {
             let (key, width) =
-                crate::model::memory::xdp_array(tag)?.ok_or("absent XDP storage binding")?;
+                crate::whole_model::ebpf::storage::array(tag)?.ok_or("absent XDP storage binding")?;
             let register = name(shared, key)?;
             if !registers.iter().any(|&(_, id)| id == register) {
                 return Err("storage register outside retained ABI".into());

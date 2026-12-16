@@ -139,6 +139,7 @@ fn rooted<'a>(
 
 #[cfg(test)]
 mod tests {
+    use isla_lib::smt::SmtResult;
     use super::*;
     use isla_lib::smt::smtlib::Exp;
     use isla_lib::{

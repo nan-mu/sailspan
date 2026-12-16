@@ -140,7 +140,7 @@ fn install(
     assign(frame, *object, choice.clone(), loc)?;
     let mut record = vec![choice.clone()];
     if let Some(((_, width), _)) =
-        memory::xdp_storage(tag).map_err(|why| ExecError::Type(why, loc))?
+        crate::whole_model::ebpf::storage::binding(tag).map_err(|why| ExecError::Type(why, loc))?
     {
         let Some([Value::Ref(array), Value::Ref(base)]) =
             arrays.as_chunks::<2>().0.get(tag as usize - 1)
@@ -211,7 +211,7 @@ pub(super) fn prepare(
                 Exp::Ref(name(ev.shared, "xdp_ebpf_map_pointer")?),
             ]);
             for t in 1..=5 {
-                let ((array, _), base) = memory::xdp_storage(t)?.ok_or("missing object")?;
+                let ((array, _), base) = crate::whole_model::ebpf::storage::binding(t)?.ok_or("missing object")?;
                 args.extend([
                     Exp::Ref(name(ev.shared, array)?),
                     Exp::Ref(name(ev.shared, base)?),

@@ -14,6 +14,7 @@ use super::{
 use crate::program;
 
 mod bindings;
+pub(crate) mod storage;
 
 /// Formal name for the business key carried by a lookup reference. It has
 /// no address in the ISA register file and is never written by Sail.

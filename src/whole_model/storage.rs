@@ -4,7 +4,7 @@ use isla_lib::{
     bitvector::{BV, b129::B129},
     error::ExecError,
     executor::LocalFrame,
-    ir::{Name, Symtab, Val},
+    ir::Val,
     primop::vector_update,
     smt::{
         Model, ModelVal, SmtResult, Solver,
@@ -14,22 +14,6 @@ use isla_lib::{
 };
 
 use super::{Value, vector};
-
-pub(super) fn consumers(symbols: &Symtab<'_>) -> Vec<Name> {
-    [
-        "zxdp_access",
-        "zxdp_lookup",
-        "zxdp_lookup_hash",
-        "zxdp_live_map_key",
-        "zxdp_stack_can_read",
-        "zxdp_commit_stack",
-        "zaccess",
-        "zlookup",
-    ]
-    .into_iter()
-    .filter_map(|name| symbols.get(name))
-    .collect()
-}
 
 pub(super) fn register(solver: &mut Solver<B129>, index: &Value, len: usize) -> Option<usize> {
     // Jib uses a full 128-bit vector index. Check the

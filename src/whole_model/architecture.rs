@@ -35,9 +35,9 @@ pub fn with_architecture<T>(
         .map_err(|e| e.to_string())?;
     let declared = inventory(&defs)?;
     if !ebpf {
-        rv32::environment::declare(&mut defs, &mut symbols)?;
+        xdp::isla::declare(&mut defs, &mut symbols)?;
     }
-    let storage = storage::consumers(&symbols);
+    let storage = xdp::isla::consumers(&symbols);
     vector::install(
         &mut defs,
         true,

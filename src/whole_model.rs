@@ -51,6 +51,7 @@ mod pmp;
 mod portable;
 mod remainder;
 mod rv32;
+mod xdp;
 mod storage;
 pub mod tree_verification;
 mod vector;

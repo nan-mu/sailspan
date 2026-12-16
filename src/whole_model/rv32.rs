@@ -1,24 +1,24 @@
 //! Physical register bindings and native markers for the upstream RV32 Sail model.
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 use isla_lib::{
     bitvector::b129::B129,
-    smt::{self, Checkpoint, Event, SmtResult, Solver, smtlib::Def},
+    smt::{self, Checkpoint, Event, Solver, smtlib::Def},
     source_loc::SourceLoc,
 };
 
-use super::{Frame, NativeObservation, State, Value, as_u64, bv, image::Image, name, reg};
+use super::{Frame, State, Value, image::Image, name, reg};
 use crate::relation::Inputs;
 
 pub(super) mod checkpoint;
-pub(super) mod environment;
+
 mod markers;
-mod memory;
+
 mod registers;
 use super::inference::SailInterface;
-pub(super) use markers::{Capture, index};
+pub(super) use markers::index;
 pub(super) mod runtime;
-use memory::{Access, Object};
+
 
 pub(super) static INTERFACE: SailInterface = SailInterface {
     alignment: 2,
