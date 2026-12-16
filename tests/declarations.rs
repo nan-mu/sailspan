@@ -60,7 +60,18 @@ fn check_inventory(d: &Declarations, ir: &str) {
         panic!("missing vector bounds");
     };
     assert!(matches!(**element, Ty::Bits(64)));
-    let Ty::FixedVector(1024, byte) = root(d, "xdp_stack") else {
+    // RV32 delegates storage to the Rust environment. Keep the parsed
+    // register inventory exact and require a disjoint backing stack.
+    let stack = if d.environment().is_empty() {
+        root(d, "xdp_stack")
+    } else {
+        assert!(!expected.contains("zxdp_stack"));
+        let mut matches = d.environment().iter().filter(|(name, _)| d.names(model, **name).unwrap().1 == "xdp_stack");
+        let (&id, ty) = matches.next().expect("missing Rust stack");
+        assert!(matches.next().is_none() && !d.registers().contains_key(&id));
+        ty
+    };
+    let Ty::FixedVector(1024, byte) = stack else {
         panic!("missing stack bounds");
     };
     assert!(matches!(**byte, Ty::Bits(8)));
