@@ -76,7 +76,7 @@ impl<'ir> WorkItem<'ir> {
                 let join = graph.predecessors.get(&pc).is_some_and(|v| v.len() > 1);
                 start = reuse.begin(pc, join, &local.state.frame, local.state.checkpoint());
             }
-            let ctx = native::Contexts::default();
+            let ctx = isla_lib::smt::Context::new(isla_lib::smt::Config::new());
             evaluator.instruction_step(
                 &mut native::Replay::new(&ctx),
                 &mut queue.budget,
@@ -308,7 +308,7 @@ impl<'ir> WorkItem<'ir> {
                 start = reuse.begin(pc, join, &local.state.frame, local.state.checkpoint());
             }
             local.state.install_bindings(&input)?;
-            let ctx = native::Contexts::default();
+            let ctx = isla_lib::smt::Context::new(isla_lib::smt::Config::new());
             let (exits, unique) = evaluator.node_steps(
                 &mut native::Replay::new(&ctx),
                 &mut queue.budget,

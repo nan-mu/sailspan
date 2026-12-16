@@ -24,7 +24,7 @@ pub use execution::NativeCut;
 mod ground;
 #[path = "local_native/replay.rs"]
 mod replay;
-pub(super) use replay::{Contexts, Replay};
+pub(super) use replay::Replay;
 #[path = "local_native/locations.rs"]
 mod locations;
 #[path = "local_native/request.rs"]
@@ -334,7 +334,6 @@ impl NativeRelation {
             &PrefixCheckpoints,
             &mut Solver<B129>,
             &mut Option<Checkpoint<B129>>,
-            &mut Replay<'_>,
         ) -> T,
     ) -> Result<NativeReplay<'_, T>, String> {
         let tag = if self.cases.len() == 1 && self.cases.contains_key(&0) {
@@ -364,7 +363,7 @@ impl NativeRelation {
             shared,
             input,
             reaching,
-            |exit, outcome, checkpoints, solver, cut, replay| {
+            |exit, outcome, checkpoints, solver, cut| {
                 consume(
                     FactorChoice {
                         pc,
@@ -376,7 +375,6 @@ impl NativeRelation {
                     checkpoints,
                     solver,
                     cut,
-                    replay,
                 )
             },
         )?;
@@ -437,7 +435,6 @@ impl NativeCase {
             &PrefixCheckpoints,
             &mut Solver<B129>,
             &mut Option<Checkpoint<B129>>,
-            &mut Replay<'_>,
         ) -> T,
     ) -> Result<(Vec<T>, PrefixCheckpoints), String> {
         let frame = &input.frame;
@@ -508,78 +505,71 @@ impl NativeCase {
                     )
                 })
                 .unwrap_or_else(|| (0, checkpoint.clone(), bindings.clone()));
-            let mut solver = replay.resume(start);
-            if let Some(id) = shared.symtab.get("zrv32_helper_result") {
-                for (slot, symbol) in &exit.reads {
-                    if slot.register == id {
-                        let fresh =
-                            solver.declare_const(smt::smtlib::Ty::BitVec(32), SourceLoc::unknown());
-                        values.insert(*symbol, Value::Symbolic(fresh));
+            replay.apply(start, |solver, cut| {
+                if let Some(id) = shared.symtab.get("zrv32_helper_result") {
+                    for (slot, symbol) in &exit.reads {
+                        if slot.register == id {
+                            let fresh = solver
+                                .declare_const(smt::smtlib::Ty::BitVec(32), SourceLoc::unknown());
+                            values.insert(*symbol, Value::Symbolic(fresh));
+                        }
                     }
                 }
-            }
-            let mut frame = unfreeze_frame(&input);
-            let outcome = (|| -> Result<Option<ReplayedExit<'a>>, String> {
-                for &id in &exit.events[skip..] {
-                    let event = &self.events[id];
-                    if !local_relation::replay_event(event, &mut values, &mut solver, &mut frame)? {
-                        return Ok(None);
+                let mut frame = unfreeze_frame(&input);
+                let outcome = (|| -> Result<Option<ReplayedExit<'a>>, String> {
+                    for &id in &exit.events[skip..] {
+                        let event = &self.events[id];
+                        if !local_relation::replay_event(event, &mut values, solver, &mut frame)? {
+                            return Ok(None);
+                        }
+                        if self.shared_prefixes.contains(&id) {
+                            prefixes.insert(id, (smt::checkpoint(solver), values.clone()));
+                        }
+                        // Keep the actual bound prefix at a platform marker. Copying
+                        // a compact trace later would create different declarations.
+                        if self.register_cuts.contains(&id) {
+                            checkpoints
+                                .entry(id)
+                                .or_insert_with(|| (smt::checkpoint(solver), Value::Unit));
+                        }
+                        if let Some(marker) = exit.markers.iter().find(|marker| marker.event == id)
+                        {
+                            let payload = substitute_value(&marker.payload, &values)?;
+                            checkpoints
+                                .entry(id)
+                                .or_insert_with(|| (smt::checkpoint(solver), payload));
+                        }
                     }
-                    if self.shared_prefixes.contains(&id) {
-                        prefixes.insert(id, (smt::checkpoint(&mut solver), values.clone()));
+                    if let Some(detail) = &exit.fault {
+                        return Ok(Some(ReplayedExit::Finished(
+                            Err(detail.clone()),
+                            Arc::new(values),
+                        )));
                     }
-                    // Keep the actual bound prefix at a platform marker. Copying
-                    // a compact trace later would create different declarations.
-                    if self.register_cuts.contains(&id) {
-                        checkpoints
-                            .entry(id)
-                            .or_insert_with(|| (smt::checkpoint(&mut solver), Value::Unit));
+                    for (&register, value) in &exit.frame_writes {
+                        frame.regs_mut().assign(
+                            register,
+                            substitute_value(value, &values)?,
+                            shared,
+                        );
                     }
-                    if let Some(marker) = exit.markers.iter().find(|marker| marker.event == id) {
-                        let payload = substitute_value(&marker.payload, &values)?;
-                        checkpoints
-                            .entry(id)
-                            .or_insert_with(|| (smt::checkpoint(&mut solver), payload));
+                    for (&slot, value) in &exit.writes {
+                        if slot.index.is_some() || !exit.frame_writes.contains_key(&slot.register) {
+                            slot.commit(&mut frame, shared, substitute_value(value, &values)?)?;
+                        }
                     }
-                }
-                if let Some(detail) = &exit.fault {
-                    return Ok(Some(ReplayedExit::Finished(
-                        Err(detail.clone()),
+                    Ok(Some(ReplayedExit::Finished(
+                        Ok(Box::new(frame)),
                         Arc::new(values),
-                    )));
-                }
-                for (&register, value) in &exit.frame_writes {
-                    frame
-                        .regs_mut()
-                        .assign(register, substitute_value(value, &values)?, shared);
-                }
-                for (&slot, value) in &exit.writes {
-                    if slot.index.is_some() || !exit.frame_writes.contains_key(&slot.register) {
-                        slot.commit(&mut frame, shared, substitute_value(value, &values)?)?;
-                    }
-                }
-                Ok(Some(ReplayedExit::Finished(
-                    Ok(Box::new(frame)),
-                    Arc::new(values),
-                )))
-            })();
-            let outcome = match outcome {
-                Ok(Some(outcome)) => outcome,
-                Ok(None) => continue,
-                Err(detail) => ReplayedExit::Incomplete(detail),
-            };
-            let mut cut = None;
-            results.push(consume(
-                exit_index,
-                outcome,
-                &checkpoints,
-                &mut solver,
-                &mut cut,
-                replay,
-            ));
-            if let Some(cut) = cut {
-                replay.save(cut, solver);
-            }
+                    )))
+                })();
+                let outcome = match outcome {
+                    Ok(Some(outcome)) => outcome,
+                    Ok(None) => return,
+                    Err(detail) => ReplayedExit::Incomplete(detail),
+                };
+                results.push(consume(exit_index, outcome, &checkpoints, solver, cut));
+            });
         }
         Ok((results, checkpoints))
     }

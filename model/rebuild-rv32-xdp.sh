@@ -26,6 +26,7 @@ fi
 tar -xzf "$scratch/source.tar.gz" -C "$scratch" --strip-components=1
 stage=$scratch/model
 patch -s -d "$stage" -p1 < "$model_dir/upstream/rv32-platform.patch"
+patch -s -d "$stage" -p1 < "$model_dir/upstream/rv32-mcu.patch"
 cp "$model_dir/upstream/rv32-bridge.sail" "$stage/rv32_bridge.sail"
 cp "$model_dir/upstream/rv32-memory.sail" "$stage/core/rv32_xdp_memory.sail"
 cat "$model_dir/upstream/xdp-decode.sail" "$model_dir/upstream/rv32-adapter.sail" > "$stage/postlude/rv32_xdp_adapter.sail"

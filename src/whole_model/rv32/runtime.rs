@@ -246,6 +246,15 @@ impl Arrival<'_, '_, '_, '_> {
             let slot = E::Bvlshr(m.clone().into(), c(3).into());
             let off = E::Bvand(m.into(), c(7).into());
             let ptr = term(&self.get("xdp_last_map_ptr")?)?;
+            // A helper dereference needs the live slot, even when the
+            // addressed slot independently permits an ordinary load.
+            if helper {
+                let relative = sub(ptr.clone(), c(self.num("xdp_map_values_base")?));
+                let aligned = eq(low(ptr.clone(), 3), bits64(0, 3));
+                if !self.decide(and(aligned, lt(relative, c(2048))))? {
+                    return Err("stale map key".into());
+                }
+            }
             let recent = self.decide(and(
                 not(eq(ptr.clone(), c(0))),
                 lt(sub(a.clone(), ptr.clone()), c(8)),

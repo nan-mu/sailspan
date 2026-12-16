@@ -549,7 +549,7 @@ impl<'a> Evaluator<'a, '_> {
                 self.shared,
                 &input.state,
                 reaching,
-                |factor, outcome, exit, checkpoints, solver, cut, replay| {
+                |factor, outcome, exit, checkpoints, solver, cut| {
                     let (outcome, bindings) = match outcome {
                         native::ReplayedExit::Finished(outcome, bindings) => {
                             (outcome, Some(bindings))
@@ -614,15 +614,16 @@ impl<'a> Evaluator<'a, '_> {
                     let template = outcome.as_ref().ok().map(|f| freeze_frame(f));
                     run(outcome, solver, cut, &mut alternatives, vec![])?;
                     while let Some((checkpoint, guard, prior)) = alternatives.pop() {
-                        let mut sibling = replay.resume(checkpoint);
-                        sibling.add(smt::smtlib::Def::Assert(guard));
-                        run(
-                            Ok(Box::new(unfreeze_frame(template.as_ref().unwrap()))),
-                            &mut sibling,
-                            &mut None,
-                            &mut alternatives,
-                            prior,
-                        )?;
+                        native::Replay::sibling(checkpoint, |sibling| {
+                            sibling.add(smt::smtlib::Def::Assert(guard));
+                            run(
+                                Ok(Box::new(unfreeze_frame(template.as_ref().unwrap()))),
+                                sibling,
+                                &mut None,
+                                &mut alternatives,
+                                prior,
+                            )
+                        })?;
                     }
                     {
                         for output in &mut output {
