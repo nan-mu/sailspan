@@ -196,6 +196,7 @@ struct Evaluator<'a, 'b> {
 impl<'a> Evaluator<'a, '_> {
     fn node_steps<'r>(
         &mut self,
+        replay: &mut native::Replay<'_>,
         budget: &mut Budget,
         steps: impl Iterator<Item = &'r inference::LocalStep>,
         input: LocalInput<'a>,
@@ -229,7 +230,7 @@ impl<'a> Evaluator<'a, '_> {
                     written: &written,
                     cursor: cursor.as_ref(),
                 });
-                let arms = self.instruction_step(budget, step, input, reaching)?;
+                let arms = self.instruction_step(replay, budget, step, input, reaching)?;
                 // Record uniqueness before looking at any successor. An
                 // arm dying later cannot justify excluding it here.
                 unique &= arms.len() == 1;
@@ -282,6 +283,7 @@ impl<'a> Evaluator<'a, '_> {
 
     fn instruction_step(
         &mut self,
+        replay: &mut native::Replay<'_>,
         budget: &mut Budget,
         step: &inference::LocalStep,
         mut input: LocalInput<'a>,
@@ -382,7 +384,8 @@ impl<'a> Evaluator<'a, '_> {
             let mut observation_prefixes = ObservationPrefixes::default();
             let mut native_scopes = scopes::Scopes::default();
             let mut markers = rv32::Markers::default();
-            let mut consume = |outcome: Result<Box<Frame<'a>>, String>,
+            let mut consume = |cut: &mut Option<Checkpoint<B129>>,
+                               outcome: Result<Box<Frame<'a>>, String>,
                                solver: &mut Solver<B129>,
                                (exit, checkpoints): (
                 &native::NativeExit,
@@ -394,6 +397,7 @@ impl<'a> Evaluator<'a, '_> {
                     return Ok(Vec::new());
                 }
                 let checkpoint = smt::checkpoint(solver);
+                *cut = Some(checkpoint.clone());
                 let trace_events = inference::suffix(input.state.checkpoint(), &checkpoint)?;
                 let mut captured = rv32::Capture::default();
                 let mut trace = self.record_observations(
@@ -557,10 +561,11 @@ impl<'a> Evaluator<'a, '_> {
                 checkpoints,
             } = compiled.apply(
                 address,
+                replay,
                 self.shared,
                 &input.state,
                 reaching,
-                |factor, outcome, exit, checkpoints, solver| {
+                |factor, outcome, exit, checkpoints, solver, cut| {
                     let (outcome, bindings) = match outcome {
                         native::ReplayedExit::Finished(outcome, bindings) => {
                             (outcome, Some(bindings))
@@ -573,7 +578,7 @@ impl<'a> Evaluator<'a, '_> {
                             None,
                         ),
                     };
-                    consume(outcome, solver, (exit, checkpoints)).map(|mut output| {
+                    consume(cut, outcome, solver, (exit, checkpoints)).map(|mut output| {
                         for output in &mut output {
                             if let Some(bindings) = &bindings {
                                 output.factors.push(factor);

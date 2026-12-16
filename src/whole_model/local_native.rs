@@ -22,6 +22,9 @@ mod execution;
 pub use execution::NativeCut;
 #[path = "local_native/ground.rs"]
 mod ground;
+#[path = "local_native/replay.rs"]
+mod replay;
+pub(super) use replay::Replay;
 #[path = "local_native/locations.rs"]
 mod locations;
 #[path = "local_native/request.rs"]
@@ -318,6 +321,7 @@ impl NativeRelation {
     pub(super) fn apply<'a, T>(
         &self,
         pc: u64,
+        replay: &mut Replay<'_>,
         shared: &State<'a>,
         input: &MachineState<'a>,
         reaching: Option<ReachingInputs<'_>>,
@@ -327,6 +331,7 @@ impl NativeRelation {
             &NativeExit,
             &PrefixCheckpoints,
             &mut Solver<B129>,
+            &mut Option<Checkpoint<B129>>,
         ) -> T,
     ) -> Result<NativeReplay<'_, T>, String> {
         let tag = if self.cases.len() == 1 && self.cases.contains_key(&0) {
@@ -352,10 +357,11 @@ impl NativeRelation {
             r
         });
         let (outputs, checkpoints) = case.apply(
+            replay,
             shared,
             input,
             reaching,
-            |exit, outcome, checkpoints, solver| {
+            |exit, outcome, checkpoints, solver, cut| {
                 consume(
                     FactorChoice {
                         pc,
@@ -366,6 +372,7 @@ impl NativeRelation {
                     &case.exits[exit],
                     checkpoints,
                     solver,
+                    cut,
                 )
             },
         )?;
@@ -416,10 +423,17 @@ impl NativeCase {
 
     pub(super) fn apply<'a, T>(
         &self,
+        replay: &mut Replay<'_>,
         shared: &State<'a>,
         input: &MachineState<'a>,
         reaching: Option<ReachingInputs<'_>>,
-        mut consume: impl FnMut(usize, ReplayedExit<'a>, &PrefixCheckpoints, &mut Solver<B129>) -> T,
+        mut consume: impl FnMut(
+            usize,
+            ReplayedExit<'a>,
+            &PrefixCheckpoints,
+            &mut Solver<B129>,
+            &mut Option<Checkpoint<B129>>,
+        ) -> T,
     ) -> Result<(Vec<T>, PrefixCheckpoints), String> {
         let frame = &input.frame;
         let checkpoint = input.checkpoint();
@@ -489,8 +503,7 @@ impl NativeCase {
                     )
                 })
                 .unwrap_or_else(|| (0, checkpoint.clone(), bindings.clone()));
-            let ctx = smt::Context::new(smt::Config::new());
-            let mut solver = Solver::from_checkpoint(&ctx, start);
+            let mut solver = replay.resume(start);
             let mut frame = unfreeze_frame(&input);
             let outcome = (|| -> Result<Option<ReplayedExit<'a>>, String> {
                 for &id in &exit.events[skip..] {
@@ -541,7 +554,17 @@ impl NativeCase {
                 Ok(None) => continue,
                 Err(detail) => ReplayedExit::Incomplete(detail),
             };
-            results.push(consume(exit_index, outcome, &checkpoints, &mut solver));
+            let mut cut = None;
+            results.push(consume(
+                exit_index,
+                outcome,
+                &checkpoints,
+                &mut solver,
+                &mut cut,
+            ));
+            if let Some(cut) = cut {
+                replay.save(cut, solver);
+            }
         }
         Ok((results, checkpoints))
     }
