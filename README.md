@@ -52,3 +52,11 @@ In separate development experiments as of 2026-12-16, the drop-only example prod
 Start from T01 or another small, non-sensitive program. Include the artifact and model revisions, entry and input constraints, the observation or source position at issue, and what you expected. State whether the run returned a difference, a modeled fault, or an undecided result. A focused regression that preserves the original event and history identities is easier to review than a full experiment log.
 
 [Model and ABI assumptions](model/upstream/README.md) · [Packet observation profiles](docs/xdp-packet-delivery.md) · [Load-time checker scope](model/checker.md)
+
+## License
+
+Copyright (c) 2026 nan-mu.
+
+Original Sailspan material in `src/`, `tests/`, `examples/`, `docs/`, `proof/`, `README.md`, and the standalone model sources `model/checker.sail` and `model/xdp.sail` is available, at your option, under the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE). SPDX expression for this material: `MIT OR Apache-2.0`.
+
+Third-party material, `proof/diagnostics/grouped-tuples.patch`, `proof/diagnostics/rv32-elaboration.patch`, all generated model IR files, and the upstream model adaptations in `model/upstream/` are outside this grant. See [Third-party notices](THIRD_PARTY_NOTICES.md) for their origins and applicable notices.
