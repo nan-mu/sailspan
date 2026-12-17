@@ -27,22 +27,32 @@ impl Arrival<'_, '_, '_, '_> {
     }
     pub(super) fn decide(&mut self, g: E) -> Result<bool, String> {
         let other = not(g.clone());
-        match (
-            self.solver.check_sat_with(&g, loc()),
-            self.solver.check_sat_with(&other, loc()),
-        ) {
-            (SmtResult::Sat, SmtResult::Sat) => {
-                let mut alternate = self.capture.clone();
-                alternate.decisions.push(false);
-                self.capture.decisions.push(true);
-                self.pending
-                    .push((smt::checkpoint(self.solver), other, alternate));
-                self.solver.add(Def::Assert(g));
-                Ok(true)
+        match self.solver.check_sat_with(&g, loc()) {
+            SmtResult::Unsat => {
+                if self.sat || self.solver.check_sat_with(&other, loc()) == SmtResult::Sat {
+                    self.sat = true;
+                    Ok(false)
+                } else {
+                    Err("unresolved XDP environment decision".into())
+                }
             }
-            (SmtResult::Sat, SmtResult::Unsat) => Ok(true),
-            (SmtResult::Unsat, SmtResult::Sat) => Ok(false),
-            _ => Err("unresolved XDP environment decision".into()),
+            SmtResult::Sat => {
+                self.sat = true;
+                match self.solver.check_sat_with(&other, loc()) {
+                    SmtResult::Sat => {
+                        let mut alternate = self.capture.clone();
+                        alternate.decisions.push(false);
+                        self.capture.decisions.push(true);
+                        self.pending
+                            .push((smt::checkpoint(self.solver), other, alternate));
+                        self.solver.add(Def::Assert(g));
+                        Ok(true)
+                    }
+                    SmtResult::Unsat => Ok(true),
+                    SmtResult::Unknown => Err("unresolved XDP environment decision".into()),
+                }
+            }
+            SmtResult::Unknown => Err("unresolved XDP environment decision".into()),
         }
     }
     pub(super) fn snapshot(&mut self) -> Arc<ObservationState> {
@@ -350,6 +360,7 @@ pub(in crate::whole_model) fn resolve<'ir>(
         entities,
         capture,
         pending,
+        sat: false,
     };
 
     match request {

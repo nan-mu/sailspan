@@ -128,8 +128,36 @@ impl SourceNodes {
         decode: Decode,
         mut candidates: BTreeMap<Address, Candidate>,
     ) -> Self {
-        let entries = std::iter::once(image.entry).chain(image.additional_entries.keys().copied());
-        let partition = control::partition(entries, &positions);
+        let mut entries: Vec<Address> = std::iter::once(image.entry)
+            .chain(image.additional_entries.keys().copied())
+            .collect();
+        let mut partition = control::partition(entries.iter().copied(), &positions);
+        // Keep RV32 Isla compilation traces bounded so non-incremental Z3
+        // tactic queries stay linear in program size rather than cubic in
+        // single straight-line block length. Never split a linked pair.
+        const MAX_RV32_SEGMENT: usize = 16;
+        if interface.architectural_pc.is_some() {
+            let mut extra = Vec::new();
+            for segment in partition.sources.values() {
+                if segment.instructions.len() > MAX_RV32_SEGMENT {
+                    let mut since_cut = 0usize;
+                    for &pc in &segment.instructions {
+                        if since_cut >= MAX_RV32_SEGMENT
+                            && !image.pairs.contains_key(&pc)
+                            && !image.zero_helper_calls.contains(&pc)
+                        {
+                            extra.push(pc);
+                            since_cut = 0;
+                        }
+                        since_cut += 1;
+                    }
+                }
+            }
+            if !extra.is_empty() {
+                entries.extend(extra);
+                partition = control::partition(entries, &positions);
+            }
+        }
         let linked = |pc| {
             let instruction = &image.instructions[&pc];
             SailInstruction {

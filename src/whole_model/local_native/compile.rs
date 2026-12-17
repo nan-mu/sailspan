@@ -13,6 +13,197 @@ struct Projection {
     exits: Vec<NativeExit>,
 }
 
+fn aligned_stack_frame_regs(eval: &Evaluator<'_, '_>, steps: &[SailInstruction]) -> BTreeSet<Name> {
+    if steps.len() < 2 || !matches!(eval.abi, abi::Abi::Registers(_)) {
+        return BTreeSet::new();
+    }
+    let mut regs = BTreeSet::new();
+    let mut count = 0usize;
+    for step in steps {
+        let w = step.word as u32;
+        let rs1 = if (w & 0x3) == 0x3 {
+            let op = w & 0x7f;
+            let funct3 = (w >> 12) & 0x7;
+            if (op == 0x03 || op == 0x23) && funct3 == 0x2 {
+                Some((w >> 15) & 0x1f)
+            } else {
+                None
+            }
+        } else {
+            let q = w & 0x3;
+            let f3 = (w >> 13) & 0x7;
+            match (q, f3) {
+                (2, 2 | 6) => Some(2),
+                (0, 2 | 6) => Some(8 + ((w >> 7) & 0x7)),
+                _ => None,
+            }
+        };
+        if let Some(r @ (2 | 8 | 21)) = rs1 {
+            count += 1;
+            let key = match r {
+                2 => "x2",
+                8 => "x8",
+                21 => "x21",
+                _ => unreachable!(),
+            };
+            if let Ok(id) = name(eval.shared, key) {
+                regs.insert(id);
+            }
+        }
+    }
+    if count >= 2 { regs } else { BTreeSet::new() }
+}
+
+fn live_in_dirty_mask(eval: &Evaluator<'_, '_>, steps: &[SailInstruction]) -> u32 {
+    if steps.len() < 2 || !matches!(eval.abi, abi::Abi::Registers(_)) {
+        return 0;
+    }
+    let mut written: u32 = 1; // x0 is never dirty
+    let mut live_in: u32 = 0;
+    let use_reg = |r: u32, written: u32, live_in: &mut u32| {
+        if r != 0 && (written & (1u32 << r)) == 0 {
+            *live_in |= 1u32 << r;
+        }
+    };
+    for step in steps {
+        let w = step.word as u32;
+        if (w & 0x3) == 0x3 {
+            let op = w & 0x7f;
+            let rd = (w >> 7) & 0x1f;
+            let rs1 = (w >> 15) & 0x1f;
+            let rs2 = (w >> 20) & 0x1f;
+            match op {
+                0x03 | 0x13 | 0x67 => {
+                    use_reg(rs1, written, &mut live_in);
+                    if rd != 0 {
+                        written |= 1u32 << rd;
+                    }
+                }
+                0x23 | 0x63 => {
+                    use_reg(rs1, written, &mut live_in);
+                    use_reg(rs2, written, &mut live_in);
+                }
+                0x33 => {
+                    use_reg(rs1, written, &mut live_in);
+                    use_reg(rs2, written, &mut live_in);
+                    if rd != 0 {
+                        written |= 1u32 << rd;
+                    }
+                }
+                0x37 | 0x17 | 0x6f => {
+                    if rd != 0 {
+                        written |= 1u32 << rd;
+                    }
+                }
+                0x0f => {}
+                _ => {
+                    live_in |= !written;
+                    break;
+                }
+            }
+        } else {
+            let q = w & 0x3;
+            let f3 = (w >> 13) & 0x7;
+            let rd_full = (w >> 7) & 0x1f;
+            let rs2_full = (w >> 2) & 0x1f;
+            let rd_c = 8 + ((w >> 2) & 0x7);
+            let rs1_c = 8 + ((w >> 7) & 0x7);
+            match (q, f3) {
+                (0, 0) => {
+                    use_reg(2, written, &mut live_in);
+                    written |= 1u32 << rd_c;
+                }
+                (0, 2) => {
+                    use_reg(rs1_c, written, &mut live_in);
+                    written |= 1u32 << rd_c;
+                }
+                (0, 6) => {
+                    use_reg(rs1_c, written, &mut live_in);
+                    use_reg(rd_c, written, &mut live_in);
+                }
+                (1, 0) => {
+                    use_reg(rd_full, written, &mut live_in);
+                    if rd_full != 0 {
+                        written |= 1u32 << rd_full;
+                    }
+                }
+                (1, 1) => {
+                    written |= 1u32 << 1;
+                }
+                (1, 2) => {
+                    if rd_full != 0 {
+                        written |= 1u32 << rd_full;
+                    }
+                }
+                (1, 3) => {
+                    if rd_full == 2 {
+                        use_reg(2, written, &mut live_in);
+                    }
+                    if rd_full != 0 {
+                        written |= 1u32 << rd_full;
+                    }
+                }
+                (1, 4) => {
+                    use_reg(rs1_c, written, &mut live_in);
+                    if ((w >> 10) & 0x3) == 0x3 {
+                        use_reg(rd_c, written, &mut live_in);
+                    }
+                    written |= 1u32 << rs1_c;
+                }
+                (1, 5) => {}
+                (1, 6 | 7) => {
+                    use_reg(rs1_c, written, &mut live_in);
+                }
+                (2, 0) => {
+                    use_reg(rd_full, written, &mut live_in);
+                    if rd_full != 0 {
+                        written |= 1u32 << rd_full;
+                    }
+                }
+                (2, 2) => {
+                    use_reg(2, written, &mut live_in);
+                    if rd_full != 0 {
+                        written |= 1u32 << rd_full;
+                    }
+                }
+                (2, 4) => {
+                    let bit12 = (w >> 12) & 1;
+                    match (bit12, rs2_full == 0) {
+                        (0, true) => use_reg(rd_full, written, &mut live_in),
+                        (0, false) => {
+                            use_reg(rs2_full, written, &mut live_in);
+                            if rd_full != 0 {
+                                written |= 1u32 << rd_full;
+                            }
+                        }
+                        (1, true) => {
+                            use_reg(rd_full, written, &mut live_in);
+                            written |= 1u32 << 1;
+                        }
+                        (1, false) => {
+                            use_reg(rd_full, written, &mut live_in);
+                            use_reg(rs2_full, written, &mut live_in);
+                            if rd_full != 0 {
+                                written |= 1u32 << rd_full;
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                (2, 6) => {
+                    use_reg(2, written, &mut live_in);
+                    use_reg(rs2_full, written, &mut live_in);
+                }
+                _ => {
+                    live_in |= !written;
+                    break;
+                }
+            }
+        }
+    }
+    live_in & !1u32
+}
+
 impl NativeRelation {
     pub(in crate::whole_model::local) fn compile_block(
         eval: &Evaluator<'_, '_>,
@@ -29,6 +220,8 @@ impl NativeRelation {
             instructions: steps.len(),
         });
         let local;
+        let aligned_regs = aligned_stack_frame_regs(eval, steps);
+        let clean_dirty_mask = live_in_dirty_mask(eval, steps);
         let formals = match &eval.abi {
             abi::Abi::Typed(template) => {
                 let tags = if selectors.is_empty() {
@@ -46,7 +239,46 @@ impl NativeRelation {
                 )?;
                 &local
             }
-            abi::Abi::Registers(machine) => &machine.formals,
+            abi::Abi::Registers(machine) => {
+                if aligned_regs.is_empty() && clean_dirty_mask == 0 {
+                    &machine.formals
+                } else {
+                    let ctx = smt::Context::new(smt::Config::new());
+                    let mut solver =
+                        Solver::from_checkpoint(&ctx, machine.formals.start.clone());
+                    for &reg_id in &aligned_regs {
+                        if let Some(Value::Symbolic(sym)) = reg(&machine.formals.frame, reg_id) {
+                            solver.assert(smt::smtlib::Exp::Eq(
+                                Box::new(smt::smtlib::Exp::Extract(
+                                    1,
+                                    0,
+                                    Box::new(smt::smtlib::Exp::Var(*sym)),
+                                )),
+                                Box::new(smt::smtlib::bits64(0, 2)),
+                            ));
+                        }
+                    }
+                    let frame = unfreeze_frame(&freeze_frame(&machine.formals.frame));
+                    if clean_dirty_mask != 0
+                        && let Ok(dirty_id) = name(eval.shared, "rv32_dirty_gprs")
+                        && let Some(Value::Symbolic(sym)) = reg(&machine.formals.frame, dirty_id)
+                    {
+                        solver.assert(smt::smtlib::Exp::Eq(
+                            Box::new(smt::smtlib::Exp::Bvand(
+                                Box::new(smt::smtlib::Exp::Var(*sym)),
+                                Box::new(smt::smtlib::bits64(u64::from(clean_dirty_mask), 32)),
+                            )),
+                            Box::new(smt::smtlib::bits64(0, 32)),
+                        ));
+                    }
+                    local = Formals {
+                        frame,
+                        start: smt::checkpoint(&mut solver),
+                        slots: machine.formals.slots.clone(),
+                    };
+                    &local
+                }
+            }
         };
         let start = Instant::now();
         let results = eval.run_block(steps, formals, selectors)?;
@@ -167,7 +399,8 @@ impl NativeRelation {
         let relations = steps
             .iter()
             .zip(columns)
-            .map(|(inst, col)| {
+            .enumerate()
+            .map(|(idx, (inst, col))| {
                 let cases = col
                     .into_iter()
                     .map(|(tag, c)| {
@@ -177,7 +410,15 @@ impl NativeRelation {
                         ))
                     })
                     .collect::<Result<_, String>>()?;
-                Ok(Arc::new(Self { cases }))
+                Ok(Arc::new(Self {
+                    cases,
+                    aligned_regs: if idx == 0 {
+                        aligned_regs.clone()
+                    } else {
+                        BTreeSet::new()
+                    },
+                    clean_dirty_mask: if idx == 0 { clean_dirty_mask } else { 0 },
+                }))
             })
             .collect::<Result<Vec<_>, String>>()?;
         let exits = relations

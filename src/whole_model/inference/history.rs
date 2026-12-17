@@ -78,7 +78,17 @@ impl Paths<'_> {
                         && exit.fault.is_none()
                         && exit.disposition == Some(0)
                         && exit.taken == taken
-                        && exit.target == edge.target
+                        && exit.target.map_or_else(
+                            || {
+                                step.output
+                                    .global
+                                    .state
+                                    .get("xdp_pc")
+                                    .and_then(|v| crate::whole_model::as_u64(v))
+                                    == Some(target)
+                            },
+                            |t| Some(t) == edge.target,
+                        )
                 }
                 (None, None) => {
                     // A specialized template was unavailable. Check the

@@ -756,9 +756,12 @@ pub(super) fn register(
     let mut queue = VecDeque::from([(eval.image.entry, None, layout.entry())]);
     let mut ordinary = BTreeSet::new();
     let mut feedback = BTreeMap::<Reach, Cells>::new();
+    let mut edge_hits = BTreeMap::<(Address, Option<Edge>), usize>::new();
+    let mut widened = BTreeMap::<(Address, Option<Edge>), Cells>::new();
     let thresholds = layout.thresholds();
     let mut visited = BTreeSet::new();
     let mut roots = program.sources.keys().chain(program.migrations.keys());
+    const MAX_EXACT_PER_EDGE: usize = 8;
     loop {
         let Some((pc, from, incoming)) = queue.pop_front() else {
             // A component with no incoming edge still has local semantics.
@@ -769,14 +772,46 @@ pub(super) fn register(
             continue;
         };
         visited.insert(pc);
+        let hits = edge_hits.entry((pc, from)).or_insert(0);
         // Every cycle in a finite, totally ordered position set has a
         // non-increasing edge. Only these need widening. Other joins
-        // retain whole tuples, including correlated offsets with the
-        // same most recent writing instruction.
-        let cells = if from.is_some_and(|edge: Edge| edge.source >= pc) {
+        // retain whole tuples up to a small per-edge budget before widening
+        // into a single sound over-approximation per (pc, from) edge.
+        let cells = if *hits >= MAX_EXACT_PER_EDGE {
+            match widened.entry((pc, from)) {
+                std::collections::btree_map::Entry::Vacant(e) => e.insert(incoming),
+                std::collections::btree_map::Entry::Occupied(e) => {
+                    let prior = e.into_mut();
+                    let mut changed = false;
+                    prior.retain(|slot, word| {
+                        let Some(other) = incoming.get(slot) else {
+                            changed = true;
+                            return false;
+                        };
+                        let Some(wider) = word.value.widen(other.value, &thresholds) else {
+                            changed = true;
+                            return false;
+                        };
+                        if word.definition != other.definition {
+                            word.definition = None;
+                        }
+                        changed |= wider != word.value;
+                        word.value = wider;
+                        true
+                    });
+                    if !changed {
+                        continue;
+                    }
+                    prior
+                }
+            }
+        } else if from.is_some_and(|edge: Edge| edge.source >= pc) {
             let identity = incoming.iter().map(|(&s, w)| (s, w.definition)).collect();
             match feedback.entry((pc, from, identity)) {
-                std::collections::btree_map::Entry::Vacant(e) => e.insert(incoming),
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    *hits += 1;
+                    e.insert(incoming)
+                }
                 std::collections::btree_map::Entry::Occupied(e) => {
                     let prior = e.into_mut();
                     let mut changed = false;
@@ -802,6 +837,7 @@ pub(super) fn register(
             if !ordinary.insert((pc, from, incoming.clone())) {
                 continue;
             }
+            *hits += 1;
             &incoming
         };
         let (steps, edges) = if let Some(s) = program.sources.get(&pc) {

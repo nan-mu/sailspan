@@ -22,6 +22,8 @@ type Body = Vec<Instr<Name, B129>>;
 pub(in crate::whole_model) struct Bodies {
     pub(super) declarations: Arc<inference::Declarations>,
     code: BTreeMap<u64, OnceLock<Body>>,
+    single: BTreeMap<u64, OnceLock<Body>>,
+    pub(super) fallback: BTreeMap<u64, OnceLock<Arc<native::NativeRelation>>>,
     pub(super) cut: Name,
     pub(super) selector: Name,
 }
@@ -35,6 +37,16 @@ impl Bodies {
     ) -> Self {
         Self {
             code: image
+                .instructions
+                .keys()
+                .map(|&pc| (pc, OnceLock::new()))
+                .collect(),
+            single: image
+                .instructions
+                .keys()
+                .map(|&pc| (pc, OnceLock::new()))
+                .collect(),
+            fallback: image
                 .instructions
                 .keys()
                 .map(|&pc| (pc, OnceLock::new()))
@@ -135,9 +147,12 @@ impl<'ir> Evaluator<'ir, '_> {
         selectors: &BTreeMap<u64, crate::whole_model::ebpf::AccessRule>,
     ) -> Result<&'ir [Instr<Name, B129>], String> {
         let first = steps.first().ok_or("empty native source")?;
-        let cell = self
-            .bodies
-            .code
+        let table = if steps.len() == 1 {
+            &self.bodies.single
+        } else {
+            &self.bodies.code
+        };
+        let cell = table
             .get(&first.pc)
             .ok_or("no native body for source")?;
         let step = name(self.shared, "xdp_step")?;

@@ -344,3 +344,65 @@ fn reduction_profile_rejects_changed_hardware_and_lets() -> Result<(), String> {
         },
     )
 }
+
+#[test]
+fn specialized_block_falls_back_on_misaligned_sp() -> Result<(), String> {
+    use crate::whole_model::{TrustedOuterExits, ExitSubject};
+    struct Cert;
+    impl TrustedOuterExits for Cert {
+        fn certify(&self, _: &ExitSubject<'_>) -> Result<BTreeMap<u64, String>, String> {
+            Ok(BTreeMap::from([(20, "test outer exit".into())]))
+        }
+    }
+    for (sp_delta_insn, expect_aligned_finish) in [
+        (0xff010113u32, true),  // addi x2, x2, -16 (4-byte aligned)
+        (0xff310113u32, false), // addi x2, x2, -13 (misaligned -> triggers lazy fallback)
+    ] {
+        // 0x00: addi x2, x2, delta
+        // 0x04: jal x0, 4          (starts a new Source block at 0x08)
+        // 0x08: sw x10, 0(x2)      (4-byte store on x2)
+        // 0x0c: lw x10, 0(x2)      (4-byte load on x2 -> triggers aligned_regs={x2})
+        // 0x10: addi x10, x0, 1
+        // 0x14: jalr x0, 0(x1)     (ret)
+        let code = [
+            sp_delta_insn,
+            0x0040006f,
+            0x00a12023,
+            0x00012503,
+            0x00100513,
+            0x00008067,
+        ]
+        .map(u32::to_le_bytes)
+        .concat();
+        let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
+        let limits = Limits::default();
+        binding.bind_outer_exits(&code, None, &limits, &Cert)?;
+        // Confirm block 0x08 compiled with aligned_regs={x2} and non-zero clean_dirty_mask.
+        with_sources(&code, None, &binding, &limits, None, |mut src| {
+            let x2 = name(src.execution.evaluator.shared, "x2")?;
+            src.compile_all();
+            let rel = src.program.sources[&8].factors[0]
+                .relation
+                .as_ref()
+                .expect("compiled block at 0x08");
+            assert!(rel.aligned_regs.contains(&x2));
+            assert_ne!(rel.clean_dirty_mask, 0);
+            Ok(())
+        })?;
+        let inf = infer(&code, None, &binding, &limits, &BTreeMap::new())?;
+        assert!(
+            inf.pending.is_empty(),
+            "unexpected pending on sp_delta={sp_delta_insn:#x}: {:?}",
+            inf.forest
+                .pending
+                .iter()
+                .map(|p| &p.detail)
+                .collect::<Vec<_>>()
+        );
+        if expect_aligned_finish {
+            assert!(inf.faults.is_empty());
+            assert!(!inf.trees.is_empty());
+        }
+    }
+    Ok(())
+}

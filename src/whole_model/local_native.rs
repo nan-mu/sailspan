@@ -310,6 +310,14 @@ impl InputOperand {
 pub struct NativeRelation {
     /// The provenanced object tag selects a disjoint operand interface.
     pub cases: BTreeMap<u64, NativeCase>,
+    /// Optional 4-byte alignment preconditions on block-entry RV32 registers.
+    /// Reused only when UNSAT(reg[1..0] != 0) holds on the incoming arrival;
+    /// otherwise arrival falls back lazily to an unspecialized single step.
+    pub aligned_regs: BTreeSet<Name>,
+    /// Optional block-entry precondition that `(rv32_dirty_gprs & mask) == 0`.
+    /// Reused only when incoming `rv32_dirty_gprs` satisfies the mask check;
+    /// otherwise arrival falls back lazily to an unspecialized single step.
+    pub clean_dirty_mask: u32,
 }
 
 pub struct NativeCase {

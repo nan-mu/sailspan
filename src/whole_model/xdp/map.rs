@@ -46,19 +46,52 @@ pub(super) fn lookup(r: &mut Arrival, key: &Value) -> Result<Option<E>, String> 
     let slot = if matches!(r.get(Field::MapIsArray)?, Value::Bool(true)) {
         let key = ext(term(key)?, 32);
         r.decide(lt(key.clone(), c(entries)))?.then_some(key)
+    } else if entries == 0 {
+        None
     } else {
-        let mut found = None;
+        // Distinct live keys are enforced by the initial hash_ownership
+        // invariant (maps.rs). Build a single balanced disjunction for
+        // membership and a narrow w-bit Ite expression zero-extended to 64 bits
+        // so Z3 immediately sees the upper zero bits without unfolding the Ite.
+        let target = term(key)?;
+        let w = if entries <= 1 {
+            1
+        } else {
+            (entries - 1).ilog2() + 1
+        };
+        let mut hits = Vec::with_capacity(entries as usize);
+        let mut slot_w = bits64(0, w);
+        let mut first = true;
         for i in 0..entries {
             let member = term(&r.read(Field::MapPresent, c(i))?)?;
             let entry = term(&r.read(Field::MapKeys, c(i))?)?;
-            if r.decide(and(eq(member, bits64(1, 1)), eq(entry, term(key)?)))? {
-                if found.is_some() {
-                    return Err("duplicate hash key".into());
-                }
-                found = Some(c(i));
+            let hit_val = r.value(and(
+                eq(member, bits64(1, 1)),
+                eq(entry, target.clone()),
+            ));
+            if matches!(hit_val, Value::Bool(false)) {
+                continue;
+            }
+            let hit = term(&hit_val)?;
+            if first {
+                slot_w = bits64(i, w);
+                first = false;
+            } else {
+                slot_w = E::Ite(hit.clone().into(), bits64(i, w).into(), slot_w.into());
+            }
+            hits.push(hit);
+        }
+        if hits.is_empty() {
+            None
+        } else {
+            let any = crate::relation::combine(hits, false);
+            if r.decide(any)? {
+                let narrow = term(&r.value(slot_w))?;
+                Some(ext(narrow, 64 - w))
+            } else {
+                None
             }
         }
-        found
     };
     Ok(slot)
 }

@@ -12,12 +12,13 @@ use isla_lib::{
     source_loc::SourceLoc,
 };
 type ResultV = Result<V, ExecError>;
-const RULES: [(&str, &str); 5] = [
+const RULES: [(&str, &str); 6] = [
     ("zsplit_on_page_boundary", "zsailspan_bare_split"),
     ("zpmpCheck", "zsailspan_off_pmp"),
     ("zmatching_pma_region", "zsailspan_first_pma"),
     ("zmag_pma_check", "zsailspan_aligned_mag"),
     ("zis_aligned_vaddr", "zsailspan_byte_aligned"),
+    ("zrv32_record_fragment", "zsailspan_first_fragment"),
 ];
 pub(in crate::whole_model) fn evidence(sym: &Symtab, n: Name) -> bool {
     RULES.iter().any(|&(_, key)| sym.get(key) == Some(n))
@@ -138,9 +139,37 @@ fn covered(a: &[V], s: &mut Solver<B129>, info: SourceLoc) -> bool {
         _ => false,
     }
 }
-fn aligned(p: &V, w: &V) -> bool {
-    matches!(width(w), Some(1))
-        || width(w).is_some_and(|n| matches!(n, 2 | 4 | 8) && as_u64(p).is_some_and(|v| v % n == 0))
+fn aligned(p: &V, w: &V, s: &mut Solver<B129>, info: SourceLoc) -> bool {
+    match width(w) {
+        Some(1) => true,
+        Some(2) => zero(p, 0, 0, s, info),
+        Some(4) => zero(p, 1, 0, s, info),
+        Some(8) => zero(p, 2, 0, s, info),
+        _ => false,
+    }
+}
+fn same_bits(x: &V, y: &V, s: &mut Solver<B129>, info: SourceLoc) -> bool {
+    if x == y {
+        return true;
+    }
+    let mut exp = |v: &V| match v {
+        V::Bits(b) if b.len() == 64 => Some(bits64(b.lower_u64(), 64)),
+        V::Symbolic(id) if s.length(*id) == Some(64) => Some(E::Var(*id)),
+        _ => None,
+    };
+    let (Some(a), Some(b)) = (exp(x), exp(y)) else {
+        return false;
+    };
+    s.check_sat_with(&E::Not(Box::new(E::Eq(Box::new(a), Box::new(b)))), info) == SmtResult::Unsat
+}
+fn zero_fragment(a: &[V], s: &mut Solver<B129>, info: SourceLoc) -> bool {
+    let [addr, w, req_addr, req_w, mask] = a else {
+        return false;
+    };
+    let (Some(w @ 1..=8), Some(rw @ 1..=8)) = (width(w), width(req_w)) else {
+        return false;
+    };
+    w <= rw && as_u64(mask) == Some(0) && same_bits(addr, req_addr, s, info)
 }
 fn guard<const K: usize>(
     mut a: Vec<V>,
@@ -153,8 +182,9 @@ fn guard<const K: usize>(
         0 => bare(&a, s, info),
         1 => disabled(&a, f, s, info),
         2 => covered(&a, s, info),
-        3 => aligned(&a[2], &a[3]),
-        4 => width(&a[1]) == Some(1),
+        3 => aligned(&a[2], &a[3], s, info),
+        4 => aligned(&a[0], &a[1], s, info),
+        5 => zero_fragment(&a, s, info),
         _ => unreachable!(),
     };
     if ok {
@@ -170,6 +200,7 @@ fn guard<const K: usize>(
             }
             2 => vec![a[1].clone(), a[2].clone(), V::I64(0), V::I64(1 << 32)],
             3 => a[2..].to_vec(),
+            5 => vec![a[0].clone(), a[1].clone(), a[3].clone()],
             _ => a,
         };
         s.add_event(Event::Abstract {
@@ -180,6 +211,10 @@ fn guard<const K: usize>(
         });
     }
     Ok(V::Bool(ok))
+}
+fn fragment_mask(a: Vec<V>, _: &mut Solver<B129>, _: &mut Frame, _: SourceLoc) -> ResultV {
+    let w = width(&a[0]).unwrap();
+    Ok(V::Bits(B129::new(((1u64 << w) - 1) & 0xff, 8)))
 }
 fn result<const K: usize>(a: Vec<V>, _: &mut Solver<B129>, _: &mut Frame, _: SourceLoc) -> ResultV {
     Ok(match K {
@@ -204,6 +239,7 @@ fn result<const K: usize>(a: Vec<V>, _: &mut Solver<B129>, _: &mut Frame, _: Sou
             )),
         ),
         4 => V::Bool(true),
+        5 => V::Ctor(reference(&a[0]), Box::new(V::I128(0))),
         _ => unreachable!(),
     })
 }
@@ -318,15 +354,31 @@ pub(in crate::whole_model) fn install<'a>(
                 Ref(id("ztuplez3z5enumz0zzSplittability_z5i1")?),
                 Id(id("zCannotSplit")?),
             ],
-            _ => vec![],
+            4 => vec![],
+            5 => {
+                args.extend([
+                    Id(id("zrv32_request_address")?),
+                    Id(id("zrv32_request_width")?),
+                    Id(id("zrv32_request_mask")?),
+                ]);
+                vec![Ref(id("zSomezIizK")?)]
+            }
+            _ => unreachable!(),
         };
         args.push(Ref(wrapper));
-        let slow = Call(Loc::Id(RETURN), false, original, plain, info);
+        let slow = Call(Loc::Id(RETURN), false, original, plain.clone(), info);
         let mut body = vec![
             Decl(flag, Ty::Bool, info),
             PrimopVariadic(
                 Loc::Id(flag),
-                [guard::<0>, guard::<1>, guard::<2>, guard::<3>, guard::<4>][k],
+                [
+                    guard::<0>,
+                    guard::<1>,
+                    guard::<2>,
+                    guard::<3>,
+                    guard::<4>,
+                    guard::<5>,
+                ][k],
                 args,
                 info,
             ),
@@ -352,6 +404,17 @@ pub(in crate::whole_model) fn install<'a>(
                 ),
                 End,
             ]);
+        } else if k == 5 {
+            body.extend([
+                PrimopVariadic(
+                    Loc::Id(id("zrv32_request_mask")?),
+                    fragment_mask,
+                    vec![plain[1].clone()],
+                    info,
+                ),
+                PrimopVariadic(Loc::Id(RETURN), result::<5>, output, info),
+                End,
+            ]);
         } else {
             body.extend([
                 PrimopVariadic(
@@ -362,6 +425,7 @@ pub(in crate::whole_model) fn install<'a>(
                         result::<2>,
                         result::<3>,
                         result::<4>,
+                        result::<5>,
                     ][k],
                     output,
                     info,

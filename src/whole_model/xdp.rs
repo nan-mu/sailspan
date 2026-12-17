@@ -85,6 +85,7 @@ struct Arrival<'a, 's, 'ir, 'ctx> {
     entities: &'a Entities,
     capture: &'a mut Capture,
     pending: &'a mut Branches,
+    sat: bool,
 }
 
 #[derive(Default, Clone)]

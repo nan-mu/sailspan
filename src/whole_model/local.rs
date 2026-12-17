@@ -346,13 +346,70 @@ impl<'a> Evaluator<'a, '_> {
             )]);
         }
         self.abi.select_site(address, &mut input.state.frame)?;
-        let mut exits = if let Some(compiled) = compiled.filter(|r| {
-            self.abi.accepts(
-                r,
-                &input.state.frame,
-                reaching.and_then(|r| r.cursor.map(|c| c.choice)),
-            )
-        }) {
+        let parent = reaching.and_then(|r| r.cursor.map(|c| c.choice));
+        let fallback;
+        let mut used_fallback = false;
+        let mut active_reaching = reaching;
+        let compiled = match compiled {
+            Some(r) => {
+                let has_parent = r
+                    .cases
+                    .values()
+                    .flat_map(|c| &c.exits)
+                    .any(|e| e.origin.parent == parent);
+                let aligned_ok = parent.is_some()
+                    || (alignment_holds(&r.aligned_regs, &input.state.frame, &input.state.checkpoint)
+                        && dirty_mask_holds(
+                            r.clean_dirty_mask,
+                            self.shared,
+                            &input.state.frame,
+                            &input.state.checkpoint,
+                        ));
+                if has_parent
+                    && aligned_ok
+                    && self.abi.accepts(r, &input.state.frame, parent)
+                {
+                    Some(r)
+                } else if (!aligned_ok || !has_parent) && matches!(self.abi, abi::Abi::Registers(_))
+                {
+                    // Lazy unspecialized single-step fallback when an arrival does not
+                    // satisfy the block's entry guards (or follows an earlier fallback).
+                    used_fallback = true;
+                    fallback = if let Some(cached) = self
+                        .bodies
+                        .fallback
+                        .get(&address)
+                        .and_then(|cell| cell.get())
+                    {
+                        Arc::clone(cached)
+                    } else {
+                        let built = native::NativeRelation::compile(
+                            self,
+                            step.instruction,
+                            false,
+                            None,
+                            &mut |_| {},
+                        )?;
+                        if let Some(cell) = self.bodies.fallback.get(&address) {
+                            Arc::clone(cell.get_or_init(|| built))
+                        } else {
+                            built
+                        }
+                    };
+                    if let Some(ref mut r_in) = active_reaching {
+                        r_in.cursor = None;
+                    }
+                    self.abi
+                        .accepts(&fallback, &input.state.frame, None)
+                        .then_some(fallback.as_ref())
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        let reaching = active_reaching;
+        let mut exits = if let Some(compiled) = compiled {
             let prepared = match &input.state.provenance {
                 Some(provenance) => {
                     let selector = match reaching {
@@ -573,12 +630,14 @@ impl<'a> Evaluator<'a, '_> {
                     {
                         for output in &mut output {
                             if let Some(bindings) = &bindings {
-                                output.factors.push(factor);
-                                output.cursor = Some(native::Cursor {
-                                    choice: factor,
-                                    bindings: bindings.clone(),
-                                });
-                            } else {
+                                if !used_fallback {
+                                    output.factors.push(factor);
+                                    output.cursor = Some(native::Cursor {
+                                        choice: factor,
+                                        bindings: bindings.clone(),
+                                    });
+                                }
+                            } else if !used_fallback {
                                 output.attempted_factor = Some(factor);
                             }
                         }
@@ -858,4 +917,74 @@ impl<'a> Evaluator<'a, '_> {
         }
         Ok(trace)
     }
+}
+
+fn dirty_mask_holds(
+    mask: u32,
+    shared: &State<'_>,
+    frame: &Frame<'_>,
+    checkpoint: &Checkpoint<B129>,
+) -> bool {
+    if mask == 0 {
+        return true;
+    }
+    let Ok(dirty_id) = name(shared, "rv32_dirty_gprs") else {
+        return false;
+    };
+    match reg(frame, dirty_id) {
+        Some(Value::Symbolic(sym)) => {
+            let ctx = smt::Context::new(smt::Config::new());
+            let mut solver = Solver::from_checkpoint(&ctx, checkpoint.clone());
+            if solver.length(*sym) != Some(32) {
+                return false;
+            }
+            let bad = smt::smtlib::Exp::Not(Box::new(smt::smtlib::Exp::Eq(
+                Box::new(smt::smtlib::Exp::Bvand(
+                    Box::new(smt::smtlib::Exp::Var(*sym)),
+                    Box::new(smt::smtlib::bits64(u64::from(mask), 32)),
+                )),
+                Box::new(smt::smtlib::bits64(0, 32)),
+            )));
+            solver.check_sat_with(&bad, SourceLoc::unknown()) == SmtResult::Unsat
+        }
+        Some(v) => as_u64(v).is_some_and(|bits| (bits & u64::from(mask)) == 0),
+        None => false,
+    }
+}
+
+fn alignment_holds(
+    aligned_regs: &BTreeSet<Name>,
+    frame: &Frame<'_>,
+    checkpoint: &Checkpoint<B129>,
+) -> bool {
+    use isla_lib::bitvector::BV;
+    if aligned_regs.is_empty() {
+        return true;
+    }
+    let mut ctx = None;
+    for &reg_id in aligned_regs {
+        match reg(frame, reg_id) {
+            Some(Value::Bits(b)) if b.len() >= 2 && (b.lower_u64() & 3) == 0 => {}
+            Some(Value::Symbolic(sym)) => {
+                let c = ctx.get_or_insert_with(|| smt::Context::new(smt::Config::new()));
+                let mut solver = Solver::from_checkpoint(c, checkpoint.clone());
+                if solver.length(*sym).is_none_or(|n| n < 2) {
+                    return false;
+                }
+                let bad = smt::smtlib::Exp::Not(Box::new(smt::smtlib::Exp::Eq(
+                    Box::new(smt::smtlib::Exp::Extract(
+                        1,
+                        0,
+                        Box::new(smt::smtlib::Exp::Var(*sym)),
+                    )),
+                    Box::new(smt::smtlib::bits64(0, 2)),
+                )));
+                if solver.check_sat_with(&bad, SourceLoc::unknown()) != SmtResult::Unsat {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
 }

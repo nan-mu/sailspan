@@ -188,7 +188,7 @@ fn unaligned_word_preserves_mag_policy() -> Result<(), String> {
                 &[pma.clone(), load(s), bv(address, 34), V::I64(n)],
                 hit,
             )?;
-            compare(s, f, cp, 4, &[bv(address, 32), V::I128(n as i128)], n == 1)?;
+            compare(s, f, cp, 4, &[bv(address, 32), V::I128(n as i128)], hit)?;
         }
         Ok(())
     })
@@ -424,6 +424,28 @@ fn crossing_cases<'a>(
         }
     }
     Ok(cases)
+}
+#[test]
+fn zero_fragment_matches_upstream() -> Result<(), String> {
+    run(|s, f, cp| {
+        for (req_addr, req_w, req_mask, addr, w, hit) in [
+            (0x1000u64, 4i64, 0u64, 0x1000u64, 4i128, true),
+            (0x1000, 4, 0, 0x1000, 1, true),
+            (0x1000, 8, 0, 0x1000, 8, true),
+            (0x1000, 4, 0, 0x1001, 1, false),
+            (0x1000, 4, 1, 0x1000, 1, false),
+            (0x1000, 4, 0, 0x1000, 8, false),
+        ] {
+            f.regs_mut()
+                .assign(id(s, "zrv32_request_address"), bv(req_addr, 64), s);
+            f.regs_mut()
+                .assign(id(s, "zrv32_request_width"), V::I64(req_w), s);
+            f.regs_mut()
+                .assign(id(s, "zrv32_request_mask"), bv(req_mask, 8), s);
+            compare(s, f, cp, 5, &[bv(addr, 64), V::I128(w)], hit)?;
+        }
+        Ok(())
+    })
 }
 #[test]
 fn crossing_bare_reads_writes_and_faults_match_upstream() -> Result<(), String> {
