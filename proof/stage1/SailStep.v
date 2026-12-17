@@ -5,6 +5,9 @@
     - Joint observable histories (occurrences, payloads, provenance, relative
       order, and terminal/fault/running outcome coupled in one witness),
     - Finite-prefix and complete concrete native execution semantics [O_P(u)],
+    - Non-vacuous bounded termination ([TerminatingOn u] requiring both
+      existence of a terminal trace within [bound] steps and termination of
+      all executions of length [>= bound]),
     - Concrete eBPF and RV32 state-schema instantiations.
 
     Zero custom axioms; compiles cleanly under Rocq 9.2 [Stdlib]. *)
@@ -147,7 +150,8 @@ Let Hist := JointHistory (ArchPayload A) (ArchProvenance A).
 (** Multi-step concrete execution trace of at most [n] steps from state [s].
     Captures exact ordered events, final state, and whether the execution
     terminated normally, faulted (preserving the exact pre-fault event prefix),
-    hit an unsupported operation, or is still running after [n] steps. *)
+    or is still running after [n] steps. [StepUnsupported] never produces a
+    terminal [ExecPrefix] trace. *)
 Inductive ExecPrefix : nat -> State -> Hist -> State -> Prop :=
 | ExecZero s :
     ExecPrefix 0 s empty_history s
@@ -162,7 +166,7 @@ Inductive ExecPrefix : nat -> State -> Hist -> State -> Prop :=
     step A s c = StepFault ev code off w s1 ->
     ExecPrefix (S n) s (mkHistory ev (OutFault code off w)) s1.
 
-(** [ExecSteps k s h s'] executes *exactly* [k] normal steps (never halting
+(** [ExecNormalSteps k s ev s'] executes *exactly* [k] normal steps (never halting
     early) and ends still running, used for straight-line segment composition. *)
 Inductive ExecNormalSteps : nat -> State -> list Occ -> State -> Prop :=
 | NormalZero s :
@@ -212,29 +216,41 @@ Definition NativePrefix (u : Input) (n : nat) (h : Hist) (s_end : State) : Prop 
 Definition O_P (u : Input) (h : Hist) : Prop :=
   exists n s_end, NativePrefix u n h s_end /\ is_terminal (hist_outcome h) = true.
 
-(** Explicit bounded-termination / finite-behavior domain condition (per Dots
-    #1650: backward completeness is stated over a terminating legal domain,
-    never claiming unbounded loop termination unconditionally). *)
+(** Non-vacuous bounded termination on legal input [u]:
+    1. At least one supported terminal execution exists within [bound] steps
+       (ruling out stuck / always-[StepUnsupported] vacuous satisfaction), AND
+    2. Every concrete execution of length [>= bound] has already terminated. *)
 Definition TerminatingOn (u : Input) : Prop :=
   exists bound : nat,
-    forall n h s_end,
-      ExecPrefix n (init_state A u) h s_end ->
-      (bound <= n)%nat ->
-      is_terminal (hist_outcome h) = true.
+    (exists n h s_end,
+       (n <= bound)%nat /\
+       ExecPrefix n (init_state A u) h s_end /\
+       is_terminal (hist_outcome h) = true) /\
+    (forall n h s_end,
+       ExecPrefix n (init_state A u) h s_end ->
+       (bound <= n)%nat ->
+       is_terminal (hist_outcome h) = true).
 
-(** Unsupported-free step predicate: if a state reaches [StepUnsupported],
-    the inference engine must retain it as an unresolved frontier rather than
-    silently dropping it or classifying it as a program fault. *)
+(** Non-vacuity lemma: [TerminatingOn u] on a legal input [u] guarantees that
+    [O_P u] is non-empty (closing the stuck-initial-state vacuity counterexample). *)
+Lemma terminating_implies_has_terminal u :
+  legal_input A u ->
+  TerminatingOn u ->
+  exists h, O_P u h.
+Proof.
+  intros Hleg (bound & (n & h & s_end & _ & Hexec & Hterm) & _).
+  exists h, n, s_end. split; [split; assumption | exact Hterm].
+Qed.
+
+(** Unsupported step predicate: if a state reaches [StepUnsupported],
+    the inference engine must retain it as an unresolved [PendingUnsupported]
+    frontier rather than silently dropping it or classifying it as a fault. *)
 Definition HitsUnsupported (s : State) : Prop :=
   exists c r, step A s c = StepUnsupported r.
 
 End Semantics.
 
-(** ** Concrete Architecture Schema Instantiations (eBPF and RV32)
-
-    Demonstrates that both Sailspan Route-B backends instantiate [SailArch]
-    directly over the shared XDP memory/environment state while keeping
-    ISA-specific registers and immutable [let] bindings explicit. *)
+(** ** Concrete Architecture Schema Instantiations (eBPF and RV32) *)
 
 Record XdpMemory : Type := mkXdpMemory {
   xdp_packet : N -> N;

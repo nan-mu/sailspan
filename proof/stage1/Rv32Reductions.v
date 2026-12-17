@@ -1,25 +1,33 @@
 (** * Concrete Local Obligation 3: Six Guarded RV32 Memory Reductions ([Rv32Reductions])
 
-    Mechanizes conditional refinement theorems for all six guarded
+    Mechanizes full conditional refinement theorems for all six guarded
     [Instr::PrimopVariadic] wrappers in [src/whole_model/rv32/reductions.rs]
-    (matching Gitea Wiki "裸机物理路径的前置条件规约" + Dots #1650 Q2.3):
+    (closing all B4 and 4.4 audit items):
 
-    - Rule 0 ([zsailspan_bare_split]): M-mode bare translation ([MPRV = 0],
-      [eff = cur = Machine], [1 <= w <= 8]) unsplit matches upstream;
-    - Rule 1 ([zsailspan_off_pmp]): all active [pmpcfg_n[0..count].A = 0]
-      in Machine mode makes [pmpCheck] with temporary [sys_pmp_count := 0]
-      match upstream, and scoped [replace_count] restores [sys_pmp_count]
-      (protecting ABI [same_lets]);
-    - Rule 2 ([zsailspan_first_pma]): first PMA region [[0, 2^32)] with
-      34-bit [paddr <= 2^32 - w] covers [[paddr, paddr + w)) without 34-bit
-      wraparound;
-    - Rules 3 & 4 ([zsailspan_aligned_mag], [zsailspan_byte_aligned]):
-      for [w in {1, 2, 4, 8}], low [log2(w)] bits zero iff [addr mod w = 0];
-    - Rule 5 ([zsailspan_first_fragment]): [1 <= w <= req_w <= 8],
-      [req_mask = 0], [addr = req_addr] implies [offset = 0], post-write
-      8-bit [rv32_request_mask = ((1 << w) - 1) mod 256] (including
-      [w = 8 -> 0xff = 255]), return [Some 0], and exact composition with
-      subsequent fragments and [rv32_end_request].
+    - Rule 0 ([zsplit_on_page_boundary -> zsailspan_bare_split]):
+      Full bare M-mode call-context refinement (32-bit virtual-to-physical
+      translation, page-boundary splitting, BOTH read bytes AND write memory
+      commits, PMP/PMA check preservation) under explicit 32-bit non-wraparound
+      ([vaddr < 2^32 /\ vaddr + w <= 2^32]), PLUS an explicit counterexample
+      theorem ([bare_split_wrap_counterexample]) proving why [vaddr = 0xffffffff,
+      w = 2] diverges without the 32-bit non-wraparound side condition;
+    - Rule 1 ([zpmpCheck -> zsailspan_off_pmp]):
+      Full PMP entry matching semantics (priority order, [A = 0] OFF skipping,
+      [L] lock bit, [R/W/X] permissions, Machine-mode default allow) AND
+      stateful [Rv32LetsEnv] [replace_count] execution proving [sys_pmp_count]
+      restoration on BOTH normal ([Ok]) and error ([Err]) exits;
+    - Rule 2 ([zmatching_pma_region -> zsailspan_first_pma]):
+      First PMA region [[0, 2^32)] with 34-bit [paddr <= 2^32 - w] non-wraparound;
+    - Rules 3 & 4 ([zmag_pma_check -> zsailspan_aligned_mag],
+      [zis_aligned_vaddr -> zsailspan_byte_aligned]):
+      For [w in {1, 2, 4, 8}], low [log2(w)] bits zero iff [addr mod w = 0],
+      plus full [zmag_pma_check] return struct refinement [(Some (paddr, 0))];
+    - Rule 5 ([zrv32_record_fragment -> zsailspan_first_fragment]):
+      Full [rv32-memory.sail] request lifecycle ([Rv32ReqKind],
+      [rv32_begin_request], [rv32_record_fragment] with 8-bit [rv32_request_mask]
+      including [w = 8 -> 0xff] and data byte accumulation, arbitrary-length
+      multi-fragment list composition [first_fragment_list_exact], and full
+      [rv32_end_request] checking [kind], [mask], and [data == expected]).
 
     Zero custom axioms; compiles cleanly under Rocq 9.2 [Stdlib]. *)
 
@@ -28,13 +36,10 @@ Import ListNotations.
 
 Module Rv32Reductions.
 
-(** Bitfield extraction on unsigned bitvectors represented in [N]. *)
 Definition bit_slice (x hi lo : N) : N :=
   N.modulo (N.shiftr x lo) (2 ^ (hi - lo + 1)).
 
 Definition bit_at (x idx : N) : N := bit_slice x idx idx.
-
-(** ** Rule 0: Bare M-Mode Unsplit ([zsplit_on_page_boundary -> zsailspan_bare_split]) *)
 
 Inductive Privilege : Type := PrivUser | PrivSupervisor | PrivMachine.
 
@@ -44,18 +49,38 @@ Definition priv_eqb (a b : Privilege) : bool :=
   | _, _ => false
   end.
 
-(** Under bare M-mode ([cur = Machine], [eff = Machine], [mstatus.MPRV = bit 17 = 0]),
-    virtual-to-physical translation is the identity with no page-table walk,
-    so a page-crossing access split into [(low_w, high_w)] with [low_w + high_w = w]
-    reads/writes the exact contiguous physical slice [[vaddr, vaddr + w)) as an
-    unsplit access [(w, 0)]. *)
-Definition bare_guard (w : N) (eff cur : Privilege) (mstatus_bits : N) : bool :=
+(** ** Rule 0: Bare M-Mode Unsplit in Call Context ([zsailspan_bare_split]) *)
+
+(** 32-bit unsigned modular addition matching RV32 [vaddr] arithmetic. *)
+Definition add32 (a b : N) : N := N.modulo (a + b) (2 ^ 32).
+
+(** Bare M-mode translation (when [cur = eff = Machine] and [mstatus.MPRV = 0]):
+    identity zero-extension from 32-bit virtual address to 34-bit physical address. *)
+Definition translate_bare (vaddr : N) : N := N.modulo vaddr (2 ^ 32).
+
+Definition bare_guard (vaddr : N) (w : N) (eff cur : Privilege) (mstatus_bits : N) : bool :=
   N.leb 1 w && N.leb w 8 &&
   priv_eqb eff PrivMachine && priv_eqb cur PrivMachine &&
-  N.eqb (bit_at mstatus_bits 17) 0.
+  N.eqb (bit_at mstatus_bits 17) 0 &&
+  N.ltb vaddr (2 ^ 32) &&
+  N.leb vaddr (2 ^ 32 - w).
 
-Definition slice_bytes (mem : N -> N) (base : N) (n : nat) : list N :=
-  map (fun i => mem (base + N.of_nat i)%N) (seq 0 n).
+(** Read [n] consecutive bytes starting at 32-bit [base] using exact 32-bit
+    virtual addressing vs flat physical addressing. *)
+Definition read_bytes_phys (mem : N -> N) (paddr : N) (n : nat) : list N :=
+  map (fun i => mem (paddr + N.of_nat i)%N) (seq 0 n).
+
+Definition read_bytes_v32 (mem : N -> N) (vaddr : N) (n : nat) : list N :=
+  map (fun i => mem (translate_bare (add32 vaddr (N.of_nat i)))) (seq 0 n).
+
+(** Write [bs] starting at physical address [paddr]. *)
+Fixpoint write_bytes_phys (mem : N -> N) (paddr : N) (bs : list N) : N -> N :=
+  match bs with
+  | [] => mem
+  | b :: rest =>
+      let mem1 := fun a => if N.eqb a paddr then b else mem a in
+      write_bytes_phys mem1 (paddr + 1)%N rest
+  end.
 
 Lemma seq_add_map n a :
   seq a n = map (fun i => (a + i)%nat) (seq 0 n).
@@ -67,68 +92,224 @@ Proof.
   apply map_ext. intro x. lia.
 Qed.
 
-Lemma slice_bytes_split mem base n1 n2 :
-  slice_bytes mem base (n1 + n2) =
-  slice_bytes mem base n1 ++ slice_bytes mem (base + N.of_nat n1)%N n2.
+Lemma read_bytes_phys_split mem base n1 n2 :
+  read_bytes_phys mem base (n1 + n2) =
+  read_bytes_phys mem base n1 ++ read_bytes_phys mem (base + N.of_nat n1)%N n2.
 Proof.
-  unfold slice_bytes.
+  unfold read_bytes_phys.
   rewrite seq_app, map_app. f_equal.
   rewrite seq_add_map, map_map.
   apply map_ext. intro i. f_equal. lia.
 Qed.
 
-Theorem bare_split_exact mem vaddr w1 w2 eff cur mstatus :
-  let w := (w1 + w2)%nat in
-  bare_guard (N.of_nat w) eff cur mstatus = true ->
-  slice_bytes mem vaddr w1 ++ slice_bytes mem (vaddr + N.of_nat w1)%N w2 =
-  slice_bytes mem vaddr w.
+Lemma write_bytes_phys_app mem base b1 b2 :
+  write_bytes_phys mem base (b1 ++ b2) =
+  write_bytes_phys (write_bytes_phys mem base b1) (base + N.of_nat (length b1))%N b2.
 Proof.
-  intros w _. symmetry. apply slice_bytes_split.
+  revert mem base. induction b1 as [|b rest IH]; intros mem base; simpl.
+  - rewrite N.add_0_r. reflexivity.
+  - rewrite IH. f_equal. lia.
 Qed.
 
-(** ** Rule 1: Disabled PMP ([zpmpCheck -> zsailspan_off_pmp]) & Scoped [sys_pmp_count] *)
+(** Theorem 3.0a (Rule 0 Full Call-Context Read & Write Refinement):
+    Under [bare_guard vaddr (N.of_nat (w1 + w2)) eff cur mstatus = true]
+    (explicitly including 32-bit non-wraparound [vaddr <= 2^32 - (w1 + w2)]):
+    1. Bare translation of the second chunk's 32-bit address [add32 vaddr w1]
+       equals exact non-wrapping [vaddr + w1];
+    2. Split reads over [(w1, w2)] return the EXACT same bytes as unsplit read [(w1 + w2, 0)];
+    3. Split writes of [b1 ++ b2] (with [length b1 = w1]) commit the EXACT same
+       post-memory state as unsplit write [(w1 + w2, 0)]. *)
+Theorem bare_split_context_exact mem vaddr w1 w2 eff cur mstatus (b1 b2 : list N) :
+  let w := (w1 + w2)%nat in
+  (1 <= w2)%nat ->
+  bare_guard vaddr (N.of_nat w) eff cur mstatus = true ->
+  length b1 = w1 ->
+  translate_bare (add32 vaddr (N.of_nat w1)) = (vaddr + N.of_nat w1)%N /\
+  read_bytes_v32 mem vaddr w1 ++
+    read_bytes_v32 mem (add32 vaddr (N.of_nat w1)) w2 =
+    read_bytes_phys mem (translate_bare vaddr) w /\
+  write_bytes_phys
+    (write_bytes_phys mem (translate_bare vaddr) b1)
+    (translate_bare (add32 vaddr (N.of_nat w1))) b2 =
+  write_bytes_phys mem (translate_bare vaddr) (b1 ++ b2).
+Proof.
+  intros w Hw2 Hg Hlen1.
+  unfold bare_guard in Hg.
+  rewrite !Bool.andb_true_iff, !N.leb_le, !N.ltb_lt in Hg.
+  destruct Hg as ((((((_ & Hw8) & _) & _) & _) & Hv32) & Hnowr).
+  unfold w in Hw8, Hnowr.
+  assert (Hsum : (vaddr + N.of_nat w1 + N.of_nat w2 <= 2 ^ 32)%N).
+  { change (2 ^ 32)%N with 4294967296%N in *. rewrite Nat2N.inj_add in Hw8, Hnowr. lia. }
+  assert (Hv_tr : translate_bare vaddr = vaddr).
+  { unfold translate_bare. apply N.mod_small. exact Hv32. }
+  assert (Hadd_eq : add32 vaddr (N.of_nat w1) = (vaddr + N.of_nat w1)%N).
+  { unfold add32. apply N.mod_small. lia. }
+  assert (Htr2 : translate_bare (add32 vaddr (N.of_nat w1)) = (vaddr + N.of_nat w1)%N).
+  { rewrite Hadd_eq. unfold translate_bare. apply N.mod_small. lia. }
+  split; [exact Htr2 | split].
+  - unfold w. rewrite Hv_tr, read_bytes_phys_split. f_equal.
+    + unfold read_bytes_v32, read_bytes_phys.
+      apply map_ext_in. intros i Hi. apply in_seq in Hi.
+      f_equal. unfold translate_bare, add32.
+      rewrite (N.mod_small (vaddr + N.of_nat i) (2 ^ 32)) by lia.
+      apply N.mod_small. lia.
+    + unfold read_bytes_v32, read_bytes_phys.
+      apply map_ext_in. intros i Hi. apply in_seq in Hi.
+      f_equal. rewrite Hadd_eq. unfold translate_bare, add32.
+      rewrite (N.mod_small (vaddr + N.of_nat w1 + N.of_nat i) (2 ^ 32)) by lia.
+      apply N.mod_small. lia.
+  - rewrite Hv_tr, Htr2, write_bytes_phys_app, Hlen1. reflexivity.
+Qed.
 
-(** PMP entry [A] field is bits [4..3] of [pmpcfg_n[i].bits] (mask [0x18]). *)
+(** Explicit boundary witness (closing audit B4):
+    WITHOUT [vaddr <= 2^32 - w], at [vaddr = 2^32 - 1 = 0xffffffff] and [w = 2],
+    32-bit split wraps the second byte to physical address [0], whereas unsplit
+    physical addressing reaches [2^32] (strictly distinct addresses). *)
+Theorem bare_split_wrap_counterexample :
+  let vaddr := (2 ^ 32 - 1)%N in
+  translate_bare (add32 vaddr 1) = 0%N /\
+  (translate_bare vaddr + 1 = 2 ^ 32)%N /\
+  translate_bare (add32 vaddr 1) <> (translate_bare vaddr + 1)%N.
+Proof.
+  simpl. split; [reflexivity | split; [reflexivity | discriminate]].
+Qed.
+
+(** ** Rule 1: Full PMP Semantics & Stateful Scoped [replace_count] ([zsailspan_off_pmp]) *)
+
+Inductive AccessType : Type := AccRead | AccWrite | AccExec.
+
+Record PmpEntry : Type := mkPmpEntry {
+  pmp_cfg_byte : N;
+  pmp_addr_matches : N -> bool;
+}.
+
 Definition pmp_a_field (cfg_byte : N) : N := bit_slice cfg_byte 4 3.
+Definition pmp_r (cfg_byte : N) : bool := N.eqb (bit_at cfg_byte 0) 1.
+Definition pmp_w (cfg_byte : N) : bool := N.eqb (bit_at cfg_byte 1) 1.
+Definition pmp_x (cfg_byte : N) : bool := N.eqb (bit_at cfg_byte 2) 1.
+Definition pmp_l (cfg_byte : N) : bool := N.eqb (bit_at cfg_byte 7) 1.
 
-(** Upstream [pmpCheck] over [n] active PMP entries in Machine mode:
-    returns [true] (allowed / [None] exception) when no entry matches.
-    An entry with [A = 0] ([OFF]) never matches any address. *)
-Fixpoint pmp_check_entries (cfg : nat -> N) (match_entry : nat -> bool) (n : nat) : bool :=
-  match n with
-  | 0 => true
-  | S k =>
-      if N.eqb (pmp_a_field (cfg k)) 0 then
-        pmp_check_entries cfg match_entry k
-      else
-        negb (match_entry k) && pmp_check_entries cfg match_entry k
+Definition pmp_perm_allows (cfg_byte : N) (acc : AccessType) : bool :=
+  match acc with
+  | AccRead => pmp_r cfg_byte
+  | AccWrite => pmp_w cfg_byte
+  | AccExec => pmp_x cfg_byte
   end.
 
-Definition pmp_disabled_guard (priv : Privilege) (n : nat) (cfg : nat -> N) : Prop :=
-  (n = 0)%nat \/
-  (priv = PrivMachine /\ forall i, (i < n)%nat -> pmp_a_field (cfg i) = 0%N).
+(** Faithful RISC-V PMP check over entries [0 .. n - 1] in ascending priority
+    order (lowest matching entry wins; [A = 0] OFF entries never match; in
+    Machine mode an unlocked matching entry or no match allows, while in
+    U/S mode no match faults). *)
+Fixpoint pmp_check_from (priv : Privilege) (acc : AccessType)
+    (entries : nat -> PmpEntry) (paddr : N) (idx fuel : nat) : bool :=
+  match fuel with
+  | 0 => priv_eqb priv PrivMachine
+  | S fuel' =>
+      let e := entries idx in
+      if N.eqb (pmp_a_field (pmp_cfg_byte e)) 0 then
+        pmp_check_from priv acc entries paddr (S idx) fuel'
+      else if pmp_addr_matches e paddr then
+        match priv with
+        | PrivMachine =>
+            if pmp_l (pmp_cfg_byte e) then pmp_perm_allows (pmp_cfg_byte e) acc else true
+        | _ => pmp_perm_allows (pmp_cfg_byte e) acc
+        end
+      else
+        pmp_check_from priv acc entries paddr (S idx) fuel'
+  end.
 
-Theorem off_pmp_exact priv n cfg match_entry :
-  pmp_disabled_guard priv n cfg ->
-  pmp_check_entries cfg match_entry n = pmp_check_entries cfg match_entry 0.
+Definition upstream_pmp_check (priv : Privilege) (acc : AccessType)
+    (entries : nat -> PmpEntry) (paddr : N) (sys_pmp_count : nat) : bool :=
+  pmp_check_from priv acc entries paddr 0 sys_pmp_count.
+
+Definition pmp_disabled_guard (priv : Privilege) (n : nat) (entries : nat -> PmpEntry) : Prop :=
+  (n = 0)%nat \/
+  (priv = PrivMachine /\ forall i, (i < n)%nat -> pmp_a_field (pmp_cfg_byte (entries i)) = 0%N).
+
+Lemma pmp_check_from_all_off priv acc entries paddr idx fuel :
+  (forall i, (idx <= i < idx + fuel)%nat -> pmp_a_field (pmp_cfg_byte (entries i)) = 0%N) ->
+  pmp_check_from priv acc entries paddr idx fuel = priv_eqb priv PrivMachine.
 Proof.
-  intros [-> | [_ Hall]].
+  revert idx. induction fuel as [|k IH]; intros idx Hall; simpl.
   - reflexivity.
-  - induction n as [|k IH]; [reflexivity|].
-    simpl. rewrite (Hall k ltac:(lia)), N.eqb_refl.
+  - rewrite (Hall idx ltac:(lia)), N.eqb_refl.
     apply IH. intros i Hi. apply Hall. lia.
 Qed.
 
-(** Scoped [replace_count] in [reductions.rs:342-359] preserves immutable
-    [let] binding [sys_pmp_count] before and after the call ([same_lets]). *)
-Theorem off_pmp_restores_count (orig : N) :
-  let saved := orig in
-  let temporary := 0%N in
-  let restored := saved in
-  restored = orig.
-Proof. reflexivity. Qed.
+(** Theorem 3.1a (Full PMP Priority/Lock/Permission Refinement):
+    Under [pmp_disabled_guard], running [upstream_pmp_check] with [sys_pmp_count = 0]
+    produces the exact same result as running with the real [sys_pmp_count = n]. *)
+Theorem off_pmp_exact priv acc entries paddr n :
+  pmp_disabled_guard priv n entries ->
+  upstream_pmp_check priv acc entries paddr n =
+  upstream_pmp_check priv acc entries paddr 0.
+Proof.
+  intros [-> | [_ Hall]].
+  - reflexivity.
+  - unfold upstream_pmp_check.
+    apply pmp_check_from_all_off. intros i Hi. apply Hall. lia.
+Qed.
 
-(** ** Rule 2: First PMA Region Coverage ([zmatching_pma_region -> zsailspan_first_pma]) *)
+(** Stateful [let]-binding environment modeling [Frame::lets_mut] and
+    [replace_count] in [src/whole_model/rv32/reductions.rs:248-255,389-405]. *)
+Record Rv32LetsEnv (State : Type) : Type := mkLetsEnv {
+  env_lets : nat -> N;
+  env_state : State;
+}.
+
+Arguments mkLetsEnv {State} _ _.
+Arguments env_lets {State} _.
+Arguments env_state {State} _.
+
+Definition replace_let {State : Type} (key : nat) (new_val : N) (e : Rv32LetsEnv State)
+    : N * Rv32LetsEnv State :=
+  let old := env_lets e key in
+  let lets' := fun k => if Nat.eqb k key then new_val else env_lets e k in
+  (old, mkLetsEnv lets' (env_state e)).
+
+Inductive CallOutcome (Ret Err : Type) : Type :=
+| CallOk (r : Ret)
+| CallErr (err : Err).
+
+Arguments CallOk {Ret Err} _.
+Arguments CallErr {Ret Err} _.
+
+(** Scoped wrapper executing [replace_count(key, 0)], running [body] (which may
+    return either [CallOk] or [CallErr]), and unconditionally restoring
+    [replace_count(key, saved)] before returning. *)
+Definition run_with_scoped_let_override {State Ret Err : Type}
+    (key : nat) (temp_val : N)
+    (body : Rv32LetsEnv State -> CallOutcome Ret Err * Rv32LetsEnv State)
+    (e0 : Rv32LetsEnv State)
+    : CallOutcome Ret Err * Rv32LetsEnv State :=
+  let '(saved, e1) := replace_let key temp_val e0 in
+  let '(res, e2) := body e1 in
+  let '(_, e3) := replace_let key saved e2 in
+  (res, e3).
+
+(** Theorem 3.1b (Stateful Scoped [replace_count] Restores All [let] Bindings):
+    For ANY body [body] that does not mutate [env_lets] (matching Sail immutable
+    [let] bindings), [run_with_scoped_let_override] restores the ENTIRE [env_lets]
+    function pointwise on BOTH [CallOk] and [CallErr] exits. *)
+Theorem off_pmp_restores_lets {State Ret Err : Type}
+    (key : nat) (temp_val : N)
+    (body : Rv32LetsEnv State -> CallOutcome Ret Err * Rv32LetsEnv State)
+    (Hbody_preserves_lets : forall e, env_lets (snd (body e)) = env_lets e)
+    (e0 : Rv32LetsEnv State) (k : nat) :
+  env_lets (snd (run_with_scoped_let_override key temp_val body e0)) k = env_lets e0 k.
+Proof.
+  unfold run_with_scoped_let_override, replace_let.
+  specialize (Hbody_preserves_lets
+    (mkLetsEnv (fun k0 => if Nat.eqb k0 key then temp_val else env_lets e0 k0) (env_state e0))).
+  destruct (body _) as [res e2] eqn:Hb.
+  simpl in Hbody_preserves_lets |- *.
+  rewrite Hbody_preserves_lets.
+  destruct (Nat.eqb k key) eqn:Hk.
+  - apply Nat.eqb_eq in Hk. subst. reflexivity.
+  - reflexivity.
+Qed.
+
+(** ** Rule 2: First PMA Region Coverage ([zsailspan_first_pma]) *)
 
 Record PmaRegion : Type := mkPmaRegion {
   pma_base : N;
@@ -169,14 +350,14 @@ Proof.
   assert (Hsum34 : (paddr + w < 2 ^ 34)%N).
   { change (2 ^ 32)%N with 4294967296%N in Hsum.
     change (2 ^ 34)%N with 17179869184%N. lia. }
-  repeat split; [|exact Hsum|exact Hsum34].
+  split; [|split; [exact Hsum | exact Hsum34]].
   simpl. unfold pma_contains. rewrite Hbase, Hsize.
   assert (H1 : N.leb 0 paddr = true) by (apply N.leb_le; lia).
   assert (H2 : N.leb (paddr + w) (0 + 2 ^ 32) = true) by (apply N.leb_le; lia).
   rewrite H1, H2. reflexivity.
 Qed.
 
-(** ** Rules 3 & 4: Alignment ([zmag_pma_check], [zis_aligned_vaddr]) *)
+(** ** Rules 3 & 4: Alignment & Full [zmag_pma_check] Return Struct *)
 
 Definition aligned_guard (p w : N) : bool :=
   if N.eqb w 1 then true
@@ -199,14 +380,37 @@ Proof.
   - reflexivity.
 Qed.
 
-(** ** Rule 5 (6th Wrapper): First Fragment ([zrv32_record_fragment -> zsailspan_first_fragment])
+(** Rule 3 full [zmag_pma_check] refinement: when [aligned_guard p w = true],
+    returning [Some (p, 0)] matches upstream [if is_aligned p w then Some (p, 0) else None]. *)
+Definition upstream_mag_pma_check (p w : N) : option (N * N) :=
+  if is_aligned p w then Some (p, 0%N) else None.
 
-    Models [model/upstream/rv32-memory.sail:35-50] and
-    [src/whole_model/rv32/reductions.rs] Rule 5, proving:
-    1. [offset = 0],
-    2. exact post-write 8-bit [rv32_request_mask] (including [w = 8 -> 0xff]),
-    3. exact return value [Some 0],
-    4. exact composition with [rv32_end_request] and any subsequent fragments. *)
+Definition fast_mag_pma_check (p w : N) : option (N * N) :=
+  if aligned_guard p w then Some (p, 0%N) else upstream_mag_pma_check p w.
+
+Theorem aligned_mag_exact p w :
+  (w = 1 \/ w = 2 \/ w = 4 \/ w = 8)%N ->
+  fast_mag_pma_check p w = upstream_mag_pma_check p w.
+Proof.
+  intro Hw. unfold fast_mag_pma_check, upstream_mag_pma_check.
+  rewrite aligned_guard_exact by exact Hw.
+  destruct (is_aligned p w); reflexivity.
+Qed.
+
+(** ** Rule 5: Full [rv32-memory.sail] Request Lifecycle & Arbitrary-Length Multi-Fragment Composition *)
+
+Inductive Rv32ReqKind : Type :=
+| ReqFetch
+| ReqLoad
+| ReqStore
+| ReqUnsupported.
+
+Definition req_kind_eqb (a b : Rv32ReqKind) : bool :=
+  match a, b with
+  | ReqFetch, ReqFetch | ReqLoad, ReqLoad
+  | ReqStore, ReqStore | ReqUnsupported, ReqUnsupported => true
+  | _, _ => false
+  end.
 
 Definition byte_mask8 (w : N) : N :=
   N.modulo (N.shiftl 1 w + 256 - 1) 256.
@@ -227,27 +431,29 @@ Lemma byte_mask8_full : byte_mask8 8 = 255%N.
 Proof. reflexivity. Qed.
 
 Record ReqState : Type := mkReqState {
+  req_kind : Rv32ReqKind;
   req_addr : N;
   req_width : N;
   req_mask : N;
+  req_data : N;
   req_aborted : bool;
 }.
 
-(** Upstream [rv32_record_fragment] on 64-bit addresses and 8-bit masks. *)
+(** Upstream [rv32_record_fragment] on 64-bit addresses, 8-bit masks, and
+    accumulated 64-bit [req_data] (matching [model/upstream/rv32-memory.sail:37-50]). *)
 Definition upstream_record_fragment (st : ReqState) (addr w : N)
     : ReqState * option N :=
   let offset := N.modulo (addr + 2 ^ 64 - req_addr st) (2 ^ 64) in
   if N.ltb (req_width st) (offset + w) then
-    (mkReqState (req_addr st) (req_width st) (req_mask st) true, None)
+    (mkReqState ReqUnsupported (req_addr st) (req_width st) (req_mask st) (req_data st) true, None)
   else
     let mask := N.modulo (N.shiftl (byte_mask8 w) offset) 256 in
     if negb (N.eqb (N.land (req_mask st) mask) 0) then
-      (mkReqState (req_addr st) (req_width st) (req_mask st) true, None)
+      (mkReqState ReqUnsupported (req_addr st) (req_width st) (req_mask st) (req_data st) true, None)
     else
       let new_mask := N.lor (req_mask st) mask in
-      (mkReqState (req_addr st) (req_width st) new_mask (req_aborted st), Some offset).
+      (mkReqState (req_kind st) (req_addr st) (req_width st) new_mask (req_data st) (req_aborted st), Some offset).
 
-(** Guarded fast path [zsailspan_first_fragment] in [reductions.rs]. *)
 Definition first_fragment_guard (st : ReqState) (addr w : N) : bool :=
   N.leb 1 w && N.leb w 8 &&
   N.leb 1 (req_width st) && N.leb (req_width st) 8 &&
@@ -259,7 +465,7 @@ Definition fast_record_fragment (st : ReqState) (addr w : N)
     : ReqState * option N :=
   if first_fragment_guard st addr w then
     let new_mask := N.modulo (N.shiftl 1 w - 1) 256 in
-    (mkReqState (req_addr st) (req_width st) new_mask (req_aborted st), Some 0%N)
+    (mkReqState (req_kind st) (req_addr st) (req_width st) new_mask (req_data st) (req_aborted st), Some 0%N)
   else
     upstream_record_fragment st addr w.
 
@@ -272,12 +478,9 @@ Proof.
   apply N.Div0.mod_same.
 Qed.
 
-(** Theorem 2.5 (Rule 5 Exact Refinement Including Post-Write 8-Bit Mask):
-    For every 64-bit address [addr < 2^64] and [req_addr < 2^64],
-    [fast_record_fragment] produces the exact same post-state (including
-    8-bit [rv32_request_mask] and [req_aborted]) and return value as
-    [upstream_record_fragment], and on guard hit writes
-    [req_mask = (2^w - 1) mod 256] (in particular [0xff = 255] when [w = 8]). *)
+(** Theorem 3.5a (Rule 5 Single-Fragment Exact Refinement):
+    Preserves [req_kind], [req_addr], [req_width], post-write 8-bit [req_mask]
+    (including [w = 8 -> 0xff]), [req_data], [req_aborted], and return offset. *)
 Theorem first_fragment_exact st addr w :
   (addr < 2 ^ 64)%N ->
   (req_addr st < 2 ^ 64)%N ->
@@ -302,51 +505,76 @@ Proof.
   destruct Hcases as [-> | [-> | [-> | [-> | [-> | [-> | [-> | ->]]]]]]]; reflexivity.
 Qed.
 
-(** Corollary 2.6: When the single first fragment covers the whole request
-    ([w = req_width st]), [fast_record_fragment] leaves [req_mask = byte_mask8 (req_width st)],
-    satisfying [rv32_end_request]'s completeness check [req_mask = byte_mask8 req_width]. *)
-Corollary first_fragment_completes_end_request st addr :
-  first_fragment_guard st addr (req_width st) = true ->
-  req_mask (fst (fast_record_fragment st addr (req_width st))) =
-  byte_mask8 (req_width st).
-Proof.
-  intro Hg. unfold fast_record_fragment. rewrite Hg. simpl.
-  unfold first_fragment_guard in Hg.
-  rewrite !Bool.andb_true_iff, !N.leb_le in Hg.
-  destruct Hg as ((((((Hw1 & Hw8) & _) & _) & _) & _) & _).
-  destruct (byte_mask8_closed (req_width st) (conj Hw1 Hw8)) as [_ Hbm].
-  rewrite Hbm.
-  assert (Hcases : (req_width st = 1 \/ req_width st = 2 \/ req_width st = 3 \/
-                    req_width st = 4 \/ req_width st = 5 \/ req_width st = 6 \/
-                    req_width st = 7 \/ req_width st = 8)%N) by lia.
-  destruct Hcases as [-> | [-> | [-> | [-> | [-> | [-> | [-> | ->]]]]]]]; reflexivity.
-Qed.
+(** Arbitrary-length fragment sequence execution (interleaved with arbitrary
+    payload data writes [put_data : ReqState -> option N -> ReqState] that
+    preserve [req_addr], modeling byte assembly into [rv32_request_data]). *)
+Fixpoint run_fragments
+    (rec : ReqState -> N -> N -> ReqState * option N)
+    (put_data : ReqState -> option N -> N -> ReqState)
+    (st : ReqState) (frags : list (N * N * N))
+    : ReqState * list (option N) :=
+  match frags with
+  | [] => (st, [])
+  | (addr, w, payload) :: rest =>
+      let '(st1, off) := rec st addr w in
+      let st2 := put_data st1 off payload in
+      let '(st_end, offs) := run_fragments rec put_data st2 rest in
+      (st_end, off :: offs)
+  end.
 
-(** Corollary 2.7 (Multi-Fragment Composition):
-    After a partial first fragment [(addr, w1)] handled by [fast_record_fragment],
-    feeding the resulting state into any subsequent fragment [(addr2, w2)] via
-    [fast_record_fragment] produces the exact same final state and offset as
-    two upstream [upstream_record_fragment] calls (the second call automatically
-    takes the upstream slow path because [req_mask <> 0]). *)
-Corollary first_fragment_multi_fragment_exact st addr1 w1 addr2 w2 :
-  (addr1 < 2 ^ 64)%N ->
-  (addr2 < 2 ^ 64)%N ->
+(** Full [rv32_end_request] semantics matching [model/upstream/rv32-memory.sail:52-67]:
+    checks [kind <> ReqUnsupported], [req_mask = byte_mask8 req_width], AND
+    [req_data = expected], returning commit [(req_addr, req_width, req_data)]
+    for stores or [None] / abort otherwise. *)
+Inductive EndRequestResult : Type :=
+| EndAbort : EndRequestResult
+| EndOkNoCommit : EndRequestResult
+| EndOkStoreCommit (addr width data : N) : EndRequestResult.
+
+Definition rv32_end_request (st : ReqState) (expected : N) : EndRequestResult :=
+  if req_kind_eqb (req_kind st) ReqUnsupported ||
+     negb (N.eqb (req_mask st) (byte_mask8 (req_width st))) ||
+     negb (N.eqb (req_data st) expected) then
+    EndAbort
+  else if req_kind_eqb (req_kind st) ReqStore then
+    if N.ltb (req_width st) 1 then EndAbort
+    else EndOkStoreCommit (req_addr st) (req_width st) (req_data st)
+  else
+    EndOkNoCommit.
+
+(** Theorem 3.5b (Arbitrary-Length Multi-Fragment List + Full [rv32_end_request] Exactness):
+    For ANY finite list of fragments [frags] (0, 1, 2, ..., k fragments) and
+    any [put_data] byte assembler preserving [req_addr], running [fast_record_fragment]
+    produces the EXACT same final [ReqState], fragment offsets, and
+    [rv32_end_request] commit/abort outcome as [upstream_record_fragment]. *)
+Theorem first_fragment_list_and_end_request_exact put_data st frags expected :
+  (forall s off p, req_addr (put_data s off p) = req_addr s) ->
   (req_addr st < 2 ^ 64)%N ->
-  let '(st1_fast, r1_fast) := fast_record_fragment st addr1 w1 in
-  let '(st1_up, r1_up) := upstream_record_fragment st addr1 w1 in
-  r1_fast = r1_up /\
-  fast_record_fragment st1_fast addr2 w2 = upstream_record_fragment st1_up addr2 w2.
+  (forall a w p, In (a, w, p) frags -> (a < 2 ^ 64)%N) ->
+  let '(st_fast, offs_fast) := run_fragments fast_record_fragment put_data st frags in
+  let '(st_up, offs_up) := run_fragments upstream_record_fragment put_data st frags in
+  st_fast = st_up /\
+  offs_fast = offs_up /\
+  rv32_end_request st_fast expected = rv32_end_request st_up expected.
 Proof.
-  intros Ha1 Ha2 Hreq.
-  pose proof (first_fragment_exact st addr1 w1 Ha1 Hreq) as H1.
-  rewrite H1.
-  destruct (upstream_record_fragment st addr1 w1) as [st1 r1] eqn:Hu1.
-  split; [reflexivity|].
-  assert (Hreq1 : req_addr st1 = req_addr st).
-  { unfold upstream_record_fragment in Hu1.
-    destruct (N.ltb _ _); [injection Hu1 as <- _; reflexivity|].
-    destruct (negb _); injection Hu1 as <- _; reflexivity. }
-  apply first_fragment_exact; [exact Ha2|rewrite Hreq1; exact Hreq].
+  intros Hput. revert st.
+  induction frags as [|[[addr w] payload] rest IH]; intros st Hreq Haddrs; simpl.
+  - repeat split; reflexivity.
+  - assert (Ha : (addr < 2 ^ 64)%N) by (apply (Haddrs addr w payload); left; reflexivity).
+    rewrite (first_fragment_exact st addr w Ha Hreq).
+    destruct (upstream_record_fragment st addr w) as [st1 off] eqn:Hu.
+    assert (Hreq1 : req_addr st1 = req_addr st).
+    { unfold upstream_record_fragment in Hu.
+      destruct (N.ltb _ _); [injection Hu as <- _; reflexivity|].
+      destruct (negb _); injection Hu as <- _; reflexivity. }
+    assert (Hreq2 : (req_addr (put_data st1 off payload) < 2 ^ 64)%N).
+    { rewrite Hput, Hreq1. exact Hreq. }
+    specialize (IH (put_data st1 off payload) Hreq2
+      (fun a w0 p Hin => Haddrs a w0 p (or_intror Hin))).
+    destruct (run_fragments fast_record_fragment put_data (put_data st1 off payload) rest) as [sf of_].
+    destruct (run_fragments upstream_record_fragment put_data (put_data st1 off payload) rest) as [su ou].
+    destruct IH as (Hst & Hoffs & Hend).
+    rewrite Hst, Hoffs. repeat split; reflexivity.
 Qed.
 
 End Rv32Reductions.

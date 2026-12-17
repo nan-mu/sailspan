@@ -1,8 +1,8 @@
-(** * Axiom-Freedom Audit ([AuditAssumptions])
+(** * Curated Top-Level & Obligation Assumption Audit ([AuditAssumptions])
 
-    Prints kernel assumptions for every top-level Stage 1 theorem and every
-    local pillar / concrete obligation theorem. All entries must report:
-      [Closed under the global context] *)
+    In addition to this curated list, [check.sh] automatically enumerates EVERY
+    [Theorem], [Lemma], and [Corollary] across all 9 proof modules and verifies
+    that 100% of them report [Closed under the global context]. *)
 
 From SailspanStage1 Require Import
   SailStep
@@ -12,55 +12,81 @@ From SailspanStage1 Require Import
   Rv32Reductions
   ForwardForest
   ObservationDecode
+  RouteBBridge
   Stage1Main.
 
+Print Assumptions SailStep.SailStep.terminating_implies_has_terminal.
+
 Print Assumptions LocalStep.LocalStep.segment_split_iff.
-Print Assumptions LocalStep.LocalStep.split_by_leaders_flatten.
-Print Assumptions LocalStep.LocalStep.split_by_leaders_preserves_pair.
-Print Assumptions LocalStep.LocalStep.flat_request_binding_iff.
-Print Assumptions LocalStep.LocalStep.guarded_or_fallback_exact.
+Print Assumptions LocalStep.LocalStep.cut_by_threshold_preserves_pair.
+Print Assumptions LocalStep.LocalStep.rv32_cut_segment_bound.
+Print Assumptions LocalStep.LocalStep.flat_symbolic_binding_iff.
+Print Assumptions LocalStep.LocalStep.compiled_relation_reuse_sound.
+Print Assumptions LocalStep.LocalStep.continuation_reuse_sound.
+Print Assumptions LocalStep.LocalStep.three_way_dispatch_sound.
 Print Assumptions LocalStep.LocalStep.demand_no_miss_sound.
+Print Assumptions LocalStep.LocalStep.demand_fixpoint_sound.
 
 Print Assumptions HashLookup.HashLookup.ownership_implies_unique.
-Print Assumptions HashLookup.HashLookup.branchless_lookup_exact.
-Print Assumptions HashLookup.HashLookup.narrow_slot_zero_extend_exact.
+Print Assumptions HashLookup.HashLookup.balanced_orb_iff.
+Print Assumptions HashLookup.HashLookup.rust_hash_lookup_exact.
+Print Assumptions HashLookup.HashLookup.rust_hash_lookup_miss_no_slot0_read.
 
-Print Assumptions SolverBranch.SolverBranch.sat_and_unsat_implies_neg_sat.
-Print Assumptions SolverBranch.SolverBranch.decide_opt_preserves_invariant.
-Print Assumptions SolverBranch.SolverBranch.decide_opt_unknown_stays_unresolved.
-Print Assumptions SolverBranch.SolverBranch.decide_opt_equals_ref_on_complete_oracle.
+Print Assumptions SolverBranch.SolverBranch.define_const_ssa_preserves_inv.
+Print Assumptions SolverBranch.SolverBranch.decide_opt_step_preserves_inv.
+Print Assumptions SolverBranch.SolverBranch.decide_opt_step_covers.
+Print Assumptions SolverBranch.SolverBranch.decide_opt_unknown_emits_pending.
+Print Assumptions SolverBranch.SolverBranch.decide_opt_equals_ref_complete.
+Print Assumptions SolverBranch.SolverBranch.decide_seq_preserves_inv.
 
-Print Assumptions Rv32Reductions.Rv32Reductions.bare_split_exact.
+Print Assumptions Rv32Reductions.Rv32Reductions.bare_split_context_exact.
+Print Assumptions Rv32Reductions.Rv32Reductions.bare_split_wrap_counterexample.
 Print Assumptions Rv32Reductions.Rv32Reductions.off_pmp_exact.
-Print Assumptions Rv32Reductions.Rv32Reductions.off_pmp_restores_count.
+Print Assumptions Rv32Reductions.Rv32Reductions.off_pmp_restores_lets.
 Print Assumptions Rv32Reductions.Rv32Reductions.first_pma_exact.
 Print Assumptions Rv32Reductions.Rv32Reductions.aligned_guard_exact.
+Print Assumptions Rv32Reductions.Rv32Reductions.aligned_mag_exact.
 Print Assumptions Rv32Reductions.Rv32Reductions.first_fragment_exact.
-Print Assumptions Rv32Reductions.Rv32Reductions.first_fragment_completes_end_request.
-Print Assumptions Rv32Reductions.Rv32Reductions.first_fragment_multi_fragment_exact.
+Print Assumptions Rv32Reductions.Rv32Reductions.first_fragment_list_and_end_request_exact.
 
-Print Assumptions ForwardForest.ForwardForest.cache_reuse_sound.
 Print Assumptions ForwardForest.ForwardForest.forward_soundness.
+Print Assumptions ForwardForest.ForwardForest.forward_pending_cause_sound.
 Print Assumptions ForwardForest.ForwardForest.forward_frontier_coverage.
+Print Assumptions ForwardForest.ForwardForest.forward_unsupported_root_must_emit_pending.
 Print Assumptions ForwardForest.ForwardForest.forward_no_silent_loss_unsupported.
 Print Assumptions ForwardForest.ForwardForest.forward_fault_leaf_is_concrete_fault.
+Print Assumptions ForwardForest.ForwardForest.forward_unsupported_never_fault_leaf.
 Print Assumptions ForwardForest.ForwardForest.forward_completeness_terminal.
 Print Assumptions ForwardForest.ForwardForest.forward_completeness_terminating.
 
-Print Assumptions ObservationDecode.ObservationDecode.scope_ownership_sound.
+Print Assumptions ObservationDecode.ObservationDecode.matching_cases_exact.
+Print Assumptions ObservationDecode.ObservationDecode.matching_cases_rejects_foreign_and_ambiguous.
 Print Assumptions ObservationDecode.ObservationDecode.occurrence_index_reconstructs_events.
 Print Assumptions ObservationDecode.ObservationDecode.decode_order_invariant.
 Print Assumptions ObservationDecode.ObservationDecode.decode_preserves_parent_prefix.
-Print Assumptions ObservationDecode.ObservationDecode.sites_widening_overapproximates.
-Print Assumptions ObservationDecode.ObservationDecode.sites_widening_change_flag_sound.
-Print Assumptions ObservationDecode.ObservationDecode.dynamic_indirect_jump_sound.
-Print Assumptions ObservationDecode.ObservationDecode.targets_collect_conservative.
+Print Assumptions ObservationDecode.ObservationDecode.span_widen_encloses.
+Print Assumptions ObservationDecode.ObservationDecode.widen_cells_overapproximates.
+Print Assumptions ObservationDecode.ObservationDecode.widen_cells_changed_false_exact.
+Print Assumptions ObservationDecode.ObservationDecode.widen_cells_measure_decreases.
+Print Assumptions ObservationDecode.ObservationDecode.dynamic_migration_sound.
+Print Assumptions ObservationDecode.ObservationDecode.targets_collect_per_group_sound.
+Print Assumptions ObservationDecode.ObservationDecode.unattached_group_excludes_site.
+
+Print Assumptions RouteBBridge.RouteBBridge.rb_fast_step_refines_ref.
+Print Assumptions RouteBBridge.RouteBBridge.rb_scoped_pmp_preserves_lets.
+Print Assumptions RouteBBridge.RouteBBridge.route_b_solver_branch_expansion_sound_and_covers.
 
 Print Assumptions Stage1Main.Stage1Main.stage1_soundness.
+Print Assumptions Stage1Main.Stage1Main.stage1_pending_cause_integrity.
 Print Assumptions Stage1Main.Stage1Main.stage1_frontier_coverage.
 Print Assumptions Stage1Main.Stage1Main.stage1_no_silent_loss_fault_integrity.
-Print Assumptions Stage1Main.Stage1Main.stage1_no_silent_loss_unsupported.
+Print Assumptions Stage1Main.Stage1Main.stage1_no_silent_loss_unsupported_root.
+Print Assumptions Stage1Main.Stage1Main.stage1_unsupported_never_in_B_P.
 Print Assumptions Stage1Main.Stage1Main.stage1_completeness.
 Print Assumptions Stage1Main.Stage1Main.stage1_completeness_terminating.
 Print Assumptions Stage1Main.Stage1Main.stage1_exact_equivalence.
 Print Assumptions Stage1Main.Stage1Main.stage1_site_local_pending_exclusion.
+Print Assumptions Stage1Main.Stage1Main.route_b_stage1_soundness.
+Print Assumptions Stage1Main.Stage1Main.route_b_stage1_exact_equivalence.
+Print Assumptions Stage1Main.Stage1Main.route_b_stage1_frontier_coverage.
+Print Assumptions Stage1Main.Stage1Main.route_b_stage1_solver_branch_step.

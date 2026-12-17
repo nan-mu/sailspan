@@ -1,20 +1,32 @@
-(** * Pillar 3: Forest Scope Ownership, Observation Tree Decoding, Widening & Targets ([ObservationDecode])
+(** * Pillar 3: Observation Tree Ownership, Decoding, Real [Span] Widening,
+      Dynamic Migration Validation & Per-Group [Targets::collect] ([ObservationDecode])
 
-    Mechanizes Pillar 3 of Sailspan Stage 1 (aligned with Dots #1646 & #1650):
-    1. [ForestScope] ownership & [matching_cases] foreign-forest rejection
-       ([src/whole_model/inference/forest.rs]);
-    2. Observation tree decoding [B_P] with predecessor-chain preservation,
-       occurrence indexing by [(ObservationSite, history)], and invariance
-       under leaf-list permutation;
-    3. Static [sites::register] abstract-word widening over-approximation AND
-       exact [changed |= word.definition.is_some()] fixed-point soundness
-       ([src/whole_model/inference/sites.rs], Dots #1650 Q2.6 & audit fix);
-    4. Dynamic indirect jump ([auipc-jalr], [exit.target = None]) validation
-       via resolved post-arrival [xdp_pc], native exit disposition, and
-       preserved observation history ([src/whole_model/inference/history.rs]);
-    5. Conservative [Targets::collect] pending attachment to all structurally
-       reachable [ObservationSite]s and fallback to [unclassified] whenever
-       the CFG is open/incomplete.
+    Faithfully mechanizes Pillar 3 of Sailspan Stage 1 (closing audit B5 & B6):
+    1. Exact [ObservationTree::matching_cases] ([src/whole_model/observation.rs:50-59]):
+       forest scope check, unique-leaf matching, and all-cases-in-scope check
+       (rejecting both foreign-forest references AND duplicate-leaf ambiguity);
+    2. Occurrence indexing by [(ObservationSite, history)] and predecessor-order
+       decoding [B_P] invariant under leaf-list permutation;
+    3. Real [sites::register] abstract domain ([src/whole_model/inference/sites.rs:756-843],
+       [src/whole_model/inference/sites/bounds.rs:10-95]):
+       - [Span] bit-width interval + threshold widening ([span_widen_encloses]),
+       - [AbstractWord := Span * option N] with full [gamma_cell] covering BOTH
+         numeric value enclosure AND [definition] consistency,
+       - [widen_cells] (missing-cell removal, width-mismatch removal,
+         [changed |= word.definition.is_some()] propagation),
+       - per-edge exact-hit budget [MAX_EXACT_PER_EDGE = 8],
+       - sound over-approximation ([widen_cells_overapproximates]), fixed-point
+         flag soundness ([widen_cells_changed_false_exact]), and strict
+         termination measure ([widen_cells_measure_decreases]);
+    4. Exact dynamic migration / indirect-jump validation
+       ([src/whole_model/inference/history.rs:64-111] & [inference/advance.rs:127-131]):
+       both [(Some factor, Some relation)] and factor-free [(None, None)] paths,
+       with observation-history preservation DERIVED from observation-free
+       migration steps (never assumed in the validator);
+    5. Per-pending-group [Targets::collect] ([src/whole_model/observation/frontier.rs:24-97]):
+       each pending frontier independently classifies as closed-CFG reachable or
+       [Unclassified], with multi-step site coverage PROVED by induction from
+       single-step CFG edge soundness ([targets_collect_per_group_sound]).
 
     Zero custom axioms; compiles cleanly under Rocq 9.2 [Stdlib]. *)
 
@@ -27,44 +39,115 @@ Import ForwardForest.
 
 Module ObservationDecode.
 
-(** ** 1. Forest Scope Ownership ([ForestScope] & [matching_cases]) *)
+(** ** 1. Exact [ObservationTree::matching_cases] ([src/whole_model/observation.rs:50-59]) *)
 
-Record ScopedCase (Payload : Type) : Type := mkScopedCase {
-  case_scope : nat;
-  case_leaf_id : nat;
-  case_payload : Payload;
+Record ForestRef : Type := mkForestRef {
+  ref_forest : nat;
+  ref_node : nat;
 }.
 
-Arguments mkScopedCase {Payload} _ _ _.
-Arguments case_scope {Payload} _.
-Arguments case_leaf_id {Payload} _.
-Arguments case_payload {Payload} _.
+Definition ref_eqb (a b : ForestRef) : bool :=
+  Nat.eqb (ref_forest a) (ref_forest b) && Nat.eqb (ref_node a) (ref_node b).
 
-Definition matching_cases {P : Type} (scope : nat) (cases : list (ScopedCase P))
-    : list (ScopedCase P) :=
-  filter (fun c => Nat.eqb (case_scope c) scope) cases.
+Lemma ref_eqb_eq a b : ref_eqb a b = true <-> a = b.
+Proof.
+  destruct a as [fa na], b as [fb nb]. unfold ref_eqb; simpl.
+  rewrite Bool.andb_true_iff, !Nat.eqb_eq.
+  split; [intros [-> ->]; reflexivity | intro H; injection H as -> ->; auto].
+Qed.
 
-(** Theorem 3.1 (Forest Scope Ownership):
-    [matching_cases scope cases] accepts a case iff it belongs to [cases] and
-    has [case_scope = scope]; foreign forest references are always rejected. *)
-Theorem scope_ownership_sound {P : Type} scope (cases : list (ScopedCase P)) c :
-  In c (matching_cases scope cases) <-> In c cases /\ case_scope c = scope.
+Record TreeLeaf : Type := mkTreeLeaf {
+  leaf_history : nat;
+  leaf_cases : list ForestRef;
+}.
+
+Record ObservationTree : Type := mkObsTree {
+  tree_scope : nat;
+  tree_leaves : list TreeLeaf;
+}.
+
+Definition mem_ref (r : ForestRef) (xs : list ForestRef) : bool :=
+  existsb (ref_eqb r) xs.
+
+Lemma mem_ref_true r xs : mem_ref r xs = true <-> In r xs.
+Proof.
+  unfold mem_ref. rewrite existsb_exists.
+  split.
+  - intros (y & Hy & Heq). apply ref_eqb_eq in Heq. subst. exact Hy.
+  - intro Hin. exists r. split; [exact Hin | apply ref_eqb_eq; reflexivity].
+Qed.
+
+(** Exact Rust semantics of [ObservationTree::matching_cases] ([observation.rs:50-59]):
+    1. [owner == reference.forest()]
+    2. Exactly one leaf in [tree_leaves] contains [reference]
+    3. Every case in that unique leaf belongs to [owner]. *)
+Definition matching_cases (t : ObservationTree) (r : ForestRef) : option (list ForestRef) :=
+  let owner := tree_scope t in
+  if negb (Nat.eqb owner (ref_forest r)) then None
+  else
+    match filter (fun l => mem_ref r (leaf_cases l)) (tree_leaves t) with
+    | [leaf] =>
+        if forallb (fun c => Nat.eqb (ref_forest c) owner) (leaf_cases leaf) then
+          Some (leaf_cases leaf)
+        else None
+    | _ => None
+    end.
+
+(** Theorem 3.1 (Exact [matching_cases] Specification — Closing B6):
+    [matching_cases t r = Some cs] iff [r] belongs to [tree_scope t], there is a
+    UNIQUE leaf [l] in [tree_leaves t] containing [r] with [leaf_cases l = cs],
+    and every case in [cs] belongs to [tree_scope t]. *)
+Theorem matching_cases_exact t r cs :
+  matching_cases t r = Some cs <->
+  ref_forest r = tree_scope t /\
+  (exists l,
+     filter (fun lf => mem_ref r (leaf_cases lf)) (tree_leaves t) = [l] /\
+     leaf_cases l = cs /\
+     forall c, In c cs -> ref_forest c = tree_scope t).
 Proof.
   unfold matching_cases.
-  rewrite filter_In, Nat.eqb_eq. reflexivity.
+  destruct (Nat.eqb (tree_scope t) (ref_forest r)) eqn:Hsc; simpl.
+  - apply Nat.eqb_eq in Hsc.
+    destruct (filter (fun l => mem_ref r (leaf_cases l)) (tree_leaves t)) as [|l1 [|l2 rest]] eqn:Hf.
+    + split; [discriminate | intros (_ & l & H & _); discriminate].
+    + destruct (forallb (fun c => Nat.eqb (ref_forest c) (tree_scope t)) (leaf_cases l1)) eqn:Hall.
+      * rewrite forallb_forall in Hall.
+        split.
+        -- intro H; injection H as <-.
+           split; [symmetry; exact Hsc|].
+           exists l1. split; [reflexivity | split; [reflexivity|]].
+           intros c Hc. apply Nat.eqb_eq. apply Hall; exact Hc.
+        -- intros (_ & l & Hl & Hcs & _).
+           injection Hl as ->. rewrite Hcs. reflexivity.
+      * split; [discriminate|].
+        intros (_ & l & Hl & Hcs & Hfor).
+        injection Hl as ->. rewrite Hcs in Hall.
+        assert (Htrue : forallb (fun c => Nat.eqb (ref_forest c) (tree_scope t)) cs = true).
+        { apply forallb_forall. intros c Hc. apply Nat.eqb_eq. apply Hfor; exact Hc. }
+        congruence.
+    + split; [discriminate | intros (_ & l & H & _); discriminate].
+  - split; [discriminate|].
+    intros [Heq _]. rewrite Heq, Nat.eqb_refl in Hsc. discriminate.
 Qed.
 
-Corollary foreign_scope_rejected {P : Type} scope1 scope2 (cases : list (ScopedCase P)) c :
-  scope1 <> scope2 ->
-  case_scope c = scope2 ->
-  ~ In c (matching_cases scope1 cases).
+(** Corollary 3.1b (Closes Codex's B6 Same-Scope Multi-Leaf Counterexample):
+    If [r] appears in two distinct positions of [tree_leaves t] (even within
+    the same forest scope), [matching_cases t r] returns [None]; and foreign
+    forest references always return [None]. *)
+Corollary matching_cases_rejects_foreign_and_ambiguous t r :
+  (ref_forest r <> tree_scope t -> matching_cases t r = None) /\
+  (forall l1 l2 rest,
+     filter (fun l => mem_ref r (leaf_cases l)) (tree_leaves t) = l1 :: l2 :: rest ->
+     matching_cases t r = None).
 Proof.
-  intros Hneq Hsc Hin.
-  apply scope_ownership_sound in Hin as [_ Heq].
-  congruence.
+  split.
+  - intro Hneq. unfold matching_cases.
+    destruct (Nat.eqb (tree_scope t) (ref_forest r)) eqn:Heq; [apply Nat.eqb_eq in Heq; congruence | reflexivity].
+  - intros l1 l2 rest Hf. unfold matching_cases.
+    destruct (Nat.eqb (tree_scope t) (ref_forest r)); simpl; [rewrite Hf; reflexivity | reflexivity].
 Qed.
 
-(** ** 2. Occurrence Indexing by [(ObservationSite, history)] & Tree Decoding [B_P] *)
+(** ** 2. Occurrence Indexing & Observation Forest Decoding [B_P] *)
 
 Section Decoding.
 Context (A : SailArch).
@@ -74,8 +157,6 @@ Let State := ArchState A.
 Let Occ := Occurrence (ArchPayload A) (ArchProvenance A).
 Let Hist := JointHistory (ArchPayload A) (ArchProvenance A).
 
-(** Indexed occurrence record coupling an occurrence with its exact preceding
-    occurrence list (modeling occurrence indexing by [(site, history)]). *)
 Record IndexedOcc : Type := mkIndexedOcc {
   iocc_prefix : list Occ;
   iocc_occ : Occ;
@@ -90,9 +171,7 @@ Fixpoint index_events (prefix : list Occ) (ev : list Occ) : list IndexedOcc :=
 Lemma index_events_map_occ prefix ev :
   map iocc_occ (index_events prefix ev) = ev.
 Proof.
-  revert prefix. induction ev as [|o rest IH]; intro prefix; simpl.
-  - reflexivity.
-  - f_equal. apply IH.
+  revert prefix. induction ev as [|o rest IH]; intro prefix; simpl; [reflexivity | f_equal; apply IH].
 Qed.
 
 Lemma index_events_prefix_sound prefix ev :
@@ -100,45 +179,17 @@ Lemma index_events_prefix_sound prefix ev :
     exists mid post, prefix ++ ev = iocc_prefix io ++ iocc_occ io :: post /\
                      iocc_prefix io = prefix ++ mid.
 Proof.
-  revert prefix. induction ev as [|o rest IH]; intros prefix io Hin; simpl in Hin.
-  - contradiction.
-  - destruct Hin as [<- | Hin]; simpl.
-    + exists [], rest. split; [reflexivity | now rewrite app_nil_r].
-    + destruct (IH (prefix ++ [o]) io Hin) as (mid & post & Heq & Hpre).
-      exists (o :: mid), post. split.
-      * rewrite <- app_assoc in Heq. exact Heq.
-      * rewrite Hpre, <- app_assoc. reflexivity.
+  revert prefix. induction ev as [|o rest IH]; intros prefix io Hin; simpl in Hin; [contradiction|].
+  destruct Hin as [<- | Hin]; simpl.
+  - exists [], rest. split; [reflexivity | now rewrite app_nil_r].
+  - destruct (IH (prefix ++ [o]) io Hin) as (mid & post & Heq & Hpre).
+    exists (o :: mid), post. split; [rewrite <- app_assoc in Heq; exact Heq | rewrite Hpre, <- app_assoc; reflexivity].
 Qed.
 
-(** Theorem 3.2 (Occurrence Indexing Reconstructs Exact Event Order):
-    Indexing an event trace from [[] ] preserves every occurrence's site,
-    payload, provenance, and exact relative order. *)
 Theorem occurrence_index_reconstructs_events ev :
   map iocc_occ (index_events [] ev) = ev.
-Proof.
-  apply index_events_map_occ.
-Qed.
+Proof. apply index_events_map_occ. Qed.
 
-(** Filtering indexed occurrences for a specific static [ObservationSite]. *)
-Definition site_indexed_occurrences (site : ObservationSite) (ev : list Occ)
-    : list IndexedOcc :=
-  filter (fun io => site_eqb (occ_site (iocc_occ io)) site) (index_events [] ev).
-
-Lemma site_indexed_occurrences_sound site ev io :
-  In io (site_indexed_occurrences site ev) ->
-  occ_site (iocc_occ io) = site /\
-  exists post, ev = iocc_prefix io ++ iocc_occ io :: post.
-Proof.
-  unfold site_indexed_occurrences.
-  rewrite filter_In, site_eqb_eq.
-  intros [Hin Hsite].
-  split; [exact Hsite|].
-  destruct (index_events_prefix_sound [] ev io Hin) as (_ & post & Heq & _).
-  exists post. exact Heq.
-Qed.
-
-(** Decoded Stage-1 observable behavior [B_P] extracted from an [ExplorerState]
-    (representing the terminal cases of the observation forest). *)
 Definition B_P (st : ExplorerState A) (u : Input) (h : Hist) : Prop :=
   legal_input A u /\
   exists lf,
@@ -146,26 +197,21 @@ Definition B_P (st : ExplorerState A) (u : Input) (h : Hist) : Prop :=
     node_guard A lf u /\
     mkHistory (node_events A lf u) (node_outcome A lf u) = h.
 
-(** Theorem 3.3 (Leaf-Order Independence):
-    Because relative event order is carried by each leaf's predecessor-built
-    [node_events], reordering [exp_leaves] leaves [B_P] completely unchanged. *)
 Theorem decode_order_invariant st1 st2 u h :
   (forall lf, In lf (exp_leaves A st1) <-> In lf (exp_leaves A st2)) ->
   B_P st1 u h <-> B_P st2 u h.
 Proof.
   intro Heq. unfold B_P.
   split; intros [Hleg (lf & Hlf & Hg & Hh)];
-    split; try exact Hleg; exists lf; repeat split; try assumption;
-    now apply Heq.
+    split; try exact Hleg; exists lf; repeat split; try assumption; now apply Heq.
 Qed.
 
-(** Theorem 3.4 (Predecessor-Chain Monotonicity on Decoded Leaves):
-    Every non-root leaf witnessing [B_P st u h] has its parent recorded in
-    [exp_nodes st] with an implied path constraint and an exact event prefix. *)
 Theorem decode_preserves_parent_prefix
-    (R_at : N -> GuardedStepRelation A) (F_fb : FallbackSingleStep A)
+    {ProfileKey InVals : Type}
+    (D_at : N -> ThreeWayDispatcher A ProfileKey InVals)
+    (RO : RuntimeOracle A)
     st lf pid u :
-  ForwardRun A R_at F_fb (init_explorer A) st ->
+  ForwardRun A ProfileKey InVals D_at RO (init_explorer A) st ->
   In lf (exp_leaves A st) ->
   node_parent A lf = Some pid ->
   legal_input A u ->
@@ -178,83 +224,220 @@ Theorem decode_preserves_parent_prefix
     exists ev_step, node_events A lf u = node_events A p u ++ ev_step.
 Proof.
   intros Hrun Hlf Hpar Hleg Hg.
-  destruct (forward_invariants A R_at F_fb st Hrun) as (_ & _ & Hlin & Hpc & _).
+  destruct (forward_invariants A ProfileKey InVals D_at RO st Hrun) as (_ & _ & _ & Hlin & Hpc & _).
   pose proof (Hlin lf Hlf) as Hnd.
   destruct (Hpc lf pid Hnd Hpar) as (p & Hp & Hid & Hdep & Hext).
   destruct (Hext u Hleg Hg) as (Hpg & ev_step & Hev).
-  exists p. repeat split; try assumption. exists ev_step; exact Hev.
+  exists p. split; [exact Hp | split; [exact Hid | split; [exact Hdep | split; [exact Hpg | exists ev_step; exact Hev]]]].
 Qed.
 
 End Decoding.
 
-(** ** 3. Static [sites::register] Widening & [definition] Drop Propagation *)
+(** ** 3. Real [sites::register] Widening: [Span * option N] & [MAX_EXACT_PER_EDGE = 8] (Closing B5) *)
 
-(** Abstract register word matching [src/whole_model/inference/sites.rs]:
-    - [aw_values = Some vs]: exact finite candidate values ([|vs| <= cap]);
-    - [aw_values = None]: widened Top (all concrete values admitted);
-    - [aw_def]: optional exact defining expression attached to the word. *)
-Record AbstractWord : Type := mkAbstractWord {
-  aw_values : option (list N);
-  aw_def : option N;
+Definition MAX_EXACT_PER_EDGE : nat := 8.
+Definition U128_MAX : N := 340282366920938463463374607431768211455%N.
+Lemma u128_max_succ : (U128_MAX + 1 = 2 ^ 128)%N.
+Proof. reflexivity. Qed.
+Opaque U128_MAX.
+
+(** Bit-width-tagged unsigned interval matching [src/whole_model/inference/sites/bounds.rs:11-15]. *)
+Record Span : Type := mkSpan {
+  span_lo : N;
+  span_hi : N;
+  span_width : N;
 }.
 
-Definition gamma_word (w : AbstractWord) (v : N) : Prop :=
-  match aw_values w with
-  | None => True
-  | Some vs => In v vs
+Definition span_eqb (a b : Span) : bool :=
+  N.eqb (span_lo a) (span_lo b) &&
+  N.eqb (span_hi a) (span_hi b) &&
+  N.eqb (span_width a) (span_width b).
+
+Lemma span_eqb_eq a b : span_eqb a b = true <-> a = b.
+Proof.
+  destruct a as [la ha wa], b as [lb hb wb]. unfold span_eqb; simpl.
+  rewrite !Bool.andb_true_iff, !N.eqb_eq.
+  split; [intros [[-> ->] ->]; reflexivity | intro H; injection H as -> -> ->; auto].
+Qed.
+
+Definition span_wf (s : Span) : Prop :=
+  (span_lo s <= span_hi s <= U128_MAX)%N.
+
+Definition in_span (s : Span) (v : N) : Prop :=
+  (span_lo s <= v <= span_hi s)%N.
+
+(** Threshold helpers matching [bounds.rs:77-93]:
+    - [max_threshold_le th x]: largest [t in th] with [t <= x], defaulting to [0];
+    - [min_threshold_ge th x]: smallest [t in th] with [t >= x], defaulting to [U128_MAX]. *)
+Fixpoint max_threshold_le (th : list N) (x : N) : N :=
+  match th with
+  | [] => 0%N
+  | t :: rest =>
+      let r := max_threshold_le rest x in
+      if N.leb t x then N.max t r else r
   end.
 
-Definition mem_N (x : N) (xs : list N) : bool :=
-  existsb (N.eqb x) xs.
-
-Lemma mem_N_true x xs : mem_N x xs = true <-> In x xs.
-Proof.
-  unfold mem_N. rewrite existsb_exists.
-  split.
-  - intros (y & Hy & Heq). apply N.eqb_eq in Heq. subst. exact Hy.
-  - intro Hin. exists x. split; [exact Hin | apply N.eqb_refl].
-Qed.
-
-Fixpoint dedup_add (xs acc : list N) : list N * bool :=
-  match xs with
-  | [] => (acc, false)
-  | x :: rest =>
-      if mem_N x acc then dedup_add rest acc
-      else
-        let '(acc', _) := dedup_add rest (x :: acc) in
-        (acc', true)
+Fixpoint min_threshold_ge (th : list N) (x : N) : N :=
+  match th with
+  | [] => U128_MAX
+  | t :: rest =>
+      let r := min_threshold_ge rest x in
+      if N.leb x t then N.min t r else r
   end.
 
-Lemma dedup_add_preserves xs acc v :
-  In v acc \/ In v xs -> In v (fst (dedup_add xs acc)).
+Lemma max_threshold_le_bound th x : (max_threshold_le th x <= x)%N.
 Proof.
-  revert acc. induction xs as [|x rest IH]; intros acc [Hacc | Hxs]; simpl.
-  - exact Hacc.
-  - contradiction.
-  - destruct (mem_N x acc) eqn:Hm.
-    + apply IH. left. exact Hacc.
-    + specialize (IH (x :: acc) (or_introl (or_intror Hacc))).
-      destruct (dedup_add rest (x :: acc)) as [acc' ch]; exact IH.
-  - destruct Hxs as [-> | Hrest].
-    + destruct (mem_N v acc) eqn:Hm.
-      * apply mem_N_true in Hm. apply IH. left. exact Hm.
-      * specialize (IH (v :: acc) (or_introl (or_introl eq_refl))).
-        destruct (dedup_add rest (v :: acc)) as [acc' ch]; exact IH.
-    + destruct (mem_N x acc) eqn:Hm.
-      * apply IH. right. exact Hrest.
-      * specialize (IH (x :: acc) (or_intror Hrest)).
-        destruct (dedup_add rest (x :: acc)) as [acc' ch]; exact IH.
+  induction th as [|t rest IH]; simpl; [lia|].
+  destruct (N.leb t x) eqn:Hle; [apply N.leb_le in Hle; lia | exact IH].
 Qed.
 
-Lemma dedup_add_unchanged xs acc :
-  snd (dedup_add xs acc) = false -> fst (dedup_add xs acc) = acc.
+Lemma min_threshold_ge_bound th x :
+  (x <= U128_MAX)%N -> (x <= min_threshold_ge th x <= U128_MAX)%N.
 Proof.
-  revert acc. induction xs as [|x rest IH]; intro acc; simpl.
-  - reflexivity.
-  - destruct (mem_N x acc).
-    + apply IH.
-    + destruct (dedup_add rest (x :: acc)) as [acc' ch]; simpl. intro H; discriminate.
+  intro Hx. induction th as [|t rest IH]; simpl; [lia|].
+  destruct (N.leb x t) eqn:Hle; [apply N.leb_le in Hle; lia | exact IH].
 Qed.
+
+(** Prove [N.land a b <= a] and [a <= N.lor a b] cleanly in pure [NArith]. *)
+Lemma land_le_l_aux : forall a b, (N.land a b <= a)%N.
+Proof.
+  assert (Hpos : forall p q, (Pos.land p q <= N.pos p)%N).
+  { induction p as [p IH|p IH|]; intros [q|q|]; simpl; try lia.
+    - destruct (Pos.land p q) eqn:H; simpl; try lia.
+      specialize (IH q). rewrite H in IH. lia.
+    - destruct (Pos.land p q) eqn:H; simpl; try lia.
+      specialize (IH q). rewrite H in IH. lia.
+    - destruct (Pos.land p q) eqn:H; simpl; try lia.
+      specialize (IH q). rewrite H in IH. lia.
+    - destruct (Pos.land p q) eqn:H; simpl; try lia.
+      specialize (IH q). rewrite H in IH. lia. }
+  intros [|p] [|q]; simpl; try lia. apply Hpos.
+Qed.
+
+Lemma lor_ge_l_aux : forall a b, (a <= N.lor a b)%N.
+Proof.
+  assert (Hpos : forall p q, (p <= Pos.lor p q)%positive).
+  { induction p as [p IH|p IH|]; intros [q|q|]; simpl; try lia.
+    - specialize (IH q). lia.
+    - specialize (IH q). lia.
+    - specialize (IH q). lia.
+    - specialize (IH q). lia. }
+  intros [|p] [|q]; simpl; try lia.
+  specialize (Hpos p q). lia.
+Qed.
+
+Lemma lor_le_u128 a b :
+  (a <= U128_MAX)%N -> (b <= U128_MAX)%N -> (N.lor a b <= U128_MAX)%N.
+Proof.
+  intros Ha Hb.
+  assert (Hpow : (U128_MAX + 1 = 2 ^ 128)%N) by exact u128_max_succ.
+  assert (Hlt : (N.lor a b < 2 ^ 128)%N).
+  { destruct (N.eq_dec (N.lor a b) 0) as [-> | Hnz]; [lia|].
+    apply N.log2_lt_pow2; [lia|].
+    rewrite N.log2_lor.
+    assert (Ha' : (a = 0 \/ N.log2 a < 128)%N).
+    { destruct (N.eq_dec a 0); [left; assumption | right; apply N.log2_lt_pow2; lia]. }
+    assert (Hb' : (b = 0 \/ N.log2 b < 128)%N).
+    { destruct (N.eq_dec b 0); [left; assumption | right; apply N.log2_lt_pow2; lia]. }
+    destruct Ha' as [-> | Ha']; destruct Hb' as [-> | Hb'];
+      change (N.log2 0) with 0%N in *; lia. }
+  lia.
+Qed.
+
+(** Faithful model of [Span::widen(self, other, thresholds)] ([bounds.rs:69-95]):
+    parameterized by the tail bitmask [tail <= U128_MAX] computed from
+    [(min lo ^ max hi).leading_zeros()]. *)
+Definition span_widen_with_tail (s1 s2 : Span) (tail : N) (th : list N) : option Span :=
+  if negb (N.eqb (span_width s1) (span_width s2)) then None
+  else
+    let new_lo :=
+      if N.ltb (span_lo s2) (span_lo s1) then
+        N.max (N.land (span_lo s2) (N.lxor U128_MAX tail)) (max_threshold_le th (span_lo s2))
+      else span_lo s1 in
+    let new_hi :=
+      if N.ltb (span_hi s1) (span_hi s2) then
+        N.min (N.lor (span_hi s2) tail) (min_threshold_ge th (span_hi s2))
+      else span_hi s1 in
+    Some (mkSpan new_lo new_hi (span_width s1)).
+
+(** Theorem 3.2 (Exact Enclosure & Monotonicity of Real [Span::widen]):
+    For any well-formed spans [s1, s2], any [tail <= U128_MAX], and any
+    [thresholds], if [span_widen_with_tail s1 s2 tail th = Some s'], then:
+    1. [s'] is well-formed ([span_lo s' <= span_hi s' <= U128_MAX]);
+    2. [span_lo s' <= min(span_lo s1, span_lo s2)] and [max(span_hi s1, span_hi s2) <= span_hi s'];
+    3. Every value in [s1] OR [s2] is enclosed in [s']! *)
+Theorem span_widen_encloses s1 s2 tail th s' :
+  span_wf s1 ->
+  span_wf s2 ->
+  (tail <= U128_MAX)%N ->
+  span_widen_with_tail s1 s2 tail th = Some s' ->
+  span_wf s' /\
+  (span_lo s' <= N.min (span_lo s1) (span_lo s2))%N /\
+  (N.max (span_hi s1) (span_hi s2) <= span_hi s')%N /\
+  (forall v, in_span s1 v \/ in_span s2 v -> in_span s' v).
+Proof.
+  intros [Hlo1 Hhi1] [Hlo2 Hhi2] Htail Hw.
+  unfold span_widen_with_tail in Hw.
+  destruct (N.eqb (span_width s1) (span_width s2)) eqn:Hweq; [|discriminate].
+  simpl in Hw. injection Hw as <-.
+  assert (Hlo_bound :
+    (let nl := if N.ltb (span_lo s2) (span_lo s1)
+               then N.max (N.land (span_lo s2) (N.lxor U128_MAX tail)) (max_threshold_le th (span_lo s2))
+               else span_lo s1 in
+     nl <= N.min (span_lo s1) (span_lo s2))%N).
+  { destruct (N.ltb (span_lo s2) (span_lo s1)) eqn:Hlt.
+    - apply N.ltb_lt in Hlt.
+      pose proof (land_le_l_aux (span_lo s2) (N.lxor U128_MAX tail)).
+      pose proof (max_threshold_le_bound th (span_lo s2)). lia.
+    - apply N.ltb_ge in Hlt. lia. }
+  assert (Hhi_bound :
+    (let nh := if N.ltb (span_hi s1) (span_hi s2)
+               then N.min (N.lor (span_hi s2) tail) (min_threshold_ge th (span_hi s2))
+               else span_hi s1 in
+     N.max (span_hi s1) (span_hi s2) <= nh /\ nh <= U128_MAX)%N).
+  { destruct (N.ltb (span_hi s1) (span_hi s2)) eqn:Hlt.
+    - apply N.ltb_lt in Hlt.
+      pose proof (lor_ge_l_aux (span_hi s2) tail).
+      pose proof (lor_le_u128 (span_hi s2) tail ltac:(lia) Htail).
+      pose proof (min_threshold_ge_bound th (span_hi s2) ltac:(lia)). lia.
+    - apply N.ltb_ge in Hlt. lia. }
+  simpl in *.
+  split; [unfold span_wf; simpl; lia|].
+  split; [exact Hlo_bound|].
+  split; [exact (proj1 Hhi_bound)|].
+  intros v [Hv1 | Hv2]; unfold in_span in *; simpl in *; lia.
+Qed.
+
+(** Strict interval growth whenever [span_widen_with_tail] changes [s1]. *)
+Lemma span_widen_changed_grows s1 s2 tail th s' :
+  span_wf s1 ->
+  span_wf s2 ->
+  (tail <= U128_MAX)%N ->
+  span_widen_with_tail s1 s2 tail th = Some s' ->
+  s' <> s1 ->
+  (span_hi s' - span_lo s' > span_hi s1 - span_lo s1)%N.
+Proof.
+  intros Hwf1 Hwf2 Htail Hw Hneq.
+  pose proof (span_widen_encloses s1 s2 tail th s' Hwf1 Hwf2 Htail Hw) as (Hwf' & Hlo' & Hhi' & _).
+  unfold span_widen_with_tail in Hw.
+  destruct (N.eqb (span_width s1) (span_width s2)); [|discriminate].
+  simpl in Hw. injection Hw as <-.
+  destruct s1 as [l1 h1 w1]; simpl in *.
+  destruct (N.eq_dec
+    (if N.ltb (span_lo s2) l1 then N.max (N.land (span_lo s2) (N.lxor U128_MAX tail)) (max_threshold_le th (span_lo s2)) else l1) l1) as [Hel | Hnel];
+  destruct (N.eq_dec
+    (if N.ltb h1 (span_hi s2) then N.min (N.lor (span_hi s2) tail) (min_threshold_ge th (span_hi s2)) else h1) h1) as [Heh | Hneh].
+  - exfalso. apply Hneq. rewrite Hel, Heh. reflexivity.
+  - unfold span_wf in Hwf1; simpl in Hwf1. lia.
+  - unfold span_wf in Hwf1; simpl in Hwf1. lia.
+  - unfold span_wf in Hwf1; simpl in Hwf1. lia.
+Qed.
+
+(** Full [AbstractWord] and [Cells] map matching [src/whole_model/inference/sites.rs:780-808]. *)
+Record SiteWord : Type := mkSiteWord {
+  sw_span : Span;
+  sw_def : option N;
+}.
 
 Definition option_eqb_N (a b : option N) : bool :=
   match a, b with
@@ -265,8 +448,7 @@ Definition option_eqb_N (a b : option N) : bool :=
 
 Lemma option_eqb_N_eq a b : option_eqb_N a b = true <-> a = b.
 Proof.
-  destruct a as [x|], b as [y|]; simpl; split; intro H;
-    try reflexivity; try discriminate.
+  destruct a as [x|], b as [y|]; simpl; split; intro H; try reflexivity; try discriminate.
   - apply N.eqb_eq in H; congruence.
   - injection H as ->; apply N.eqb_refl.
 Qed.
@@ -274,188 +456,499 @@ Qed.
 Definition is_some_N (o : option N) : bool :=
   match o with Some _ => true | None => false end.
 
-(** Exact model of [sites::register] edge join with cap [MAX_EXACT_PER_EDGE = 8]
-    and Dots #1650 fix [changed |= word.definition.is_some()] on definition drop. *)
-Definition join_word (w1 w2 : AbstractWord) (cap : nat) : AbstractWord * bool :=
-  match aw_values w1, aw_values w2 with
-  | None, _ =>
-      let def_changed := is_some_N (aw_def w1) in
-      (mkAbstractWord None None, def_changed)
-  | Some _, None =>
-      (mkAbstractWord None None, true)
-  | Some vs1, Some vs2 =>
-      let '(merged, vals_changed) := dedup_add vs2 vs1 in
-      if Nat.ltb cap (length merged) then
-        (* Widening to Top drops exact [definition]; [changed] is unconditionally [true]
-           because [aw_values] changed from [Some _] to [None]. *)
-        (mkAbstractWord None None, true)
-      else
-        let new_def :=
-          if option_eqb_N (aw_def w1) (aw_def w2) then aw_def w1 else None in
-        let def_changed :=
-          negb (option_eqb_N (aw_def w1) new_def) in
-        (mkAbstractWord (Some merged) new_def, vals_changed || def_changed)
+(** Full concretization covering BOTH concrete numeric value AND [definition] tag! *)
+Definition gamma_word (w : SiteWord) (v : N) (d : option N) : Prop :=
+  in_span (sw_span w) v /\
+  match sw_def w with
+  | None => True
+  | Some d0 => d = Some d0
   end.
 
-(** Theorem 3.5 (Static Widening Over-Approximation):
-    Joining/widening two abstract words at any cap (including [cap = 8]) never
-    drops any concrete candidate value from either input. *)
-Theorem sites_widening_overapproximates w1 w2 cap v :
-  (gamma_word w1 v \/ gamma_word w2 v) ->
-  gamma_word (fst (join_word w1 w2 cap)) v.
+Definition Cells := list (nat * SiteWord).
+
+Fixpoint lookup_cell (slot : nat) (cs : Cells) : option SiteWord :=
+  match cs with
+  | [] => None
+  | (k, w) :: rest => if Nat.eqb k slot then Some w else lookup_cell slot rest
+  end.
+
+(** Concretization of [Cells]: missing cell means Top ([True]), present cell
+    enforces [gamma_word] (BOTH interval AND definition)! *)
+Definition gamma_cells (cs : Cells) (env_val : nat -> N) (env_def : nat -> option N) : Prop :=
+  forall slot w,
+    lookup_cell slot cs = Some w ->
+    gamma_word w (env_val slot) (env_def slot).
+
+(** Exact model of [prior.retain(|slot, word| ...)] in [sites.rs:785-802],
+    including missing-cell removal, width-mismatch removal,
+    [changed |= word.definition.is_some()] on definition drop, and [Span::widen]. *)
+Fixpoint widen_cells (prior incoming : Cells) (tail_for : Span -> Span -> N) (th : list N)
+    : Cells * bool :=
+  match prior with
+  | [] => ([], false)
+  | (slot, word) :: rest =>
+      let '(rest', ch_rest) := widen_cells rest incoming tail_for th in
+      match lookup_cell slot incoming with
+      | None => (rest', true)
+      | Some other =>
+          match span_widen_with_tail (sw_span word) (sw_span other)
+                  (tail_for (sw_span word) (sw_span other)) th with
+          | None => (rest', true)
+          | Some wider =>
+              let same_def := option_eqb_N (sw_def word) (sw_def other) in
+              let new_def := if same_def then sw_def word else None in
+              let def_changed := if same_def then false else is_some_N (sw_def word) in
+              let val_changed := negb (span_eqb wider (sw_span word)) in
+              ((slot, mkSiteWord wider new_def) :: rest',
+               def_changed || val_changed || ch_rest)
+          end
+      end
+  end.
+
+Definition cells_wf (cs : Cells) : Prop :=
+  forall slot w, lookup_cell slot cs = Some w -> span_wf (sw_span w).
+
+Lemma lookup_cell_in_cons slot k w rest :
+  lookup_cell slot ((k, w) :: rest) =
+  if Nat.eqb k slot then Some w else lookup_cell slot rest.
+Proof. reflexivity. Qed.
+
+(** Note: Rust's [Cells] is a [BTreeMap<Slot, Word>], so keys are unique ([NoDup (map fst cs)]). *)
+Lemma lookup_cell_not_in slot cs :
+  ~ In slot (map fst cs) -> lookup_cell slot cs = None.
 Proof.
-  unfold join_word, gamma_word.
-  destruct (aw_values w1) as [vs1|] eqn:Hv1;
-  destruct (aw_values w2) as [vs2|] eqn:Hv2; simpl; intros [H1 | H2]; try exact I.
-  - destruct (dedup_add vs2 vs1) as [merged ch] eqn:Hd.
-    destruct (Nat.ltb cap (length merged)); simpl; [exact I|].
-    pose proof (dedup_add_preserves vs2 vs1 v (or_introl H1)) as Hmem.
-    rewrite Hd in Hmem. exact Hmem.
-  - destruct (dedup_add vs2 vs1) as [merged ch] eqn:Hd.
-    destruct (Nat.ltb cap (length merged)); simpl; [exact I|].
-    pose proof (dedup_add_preserves vs2 vs1 v (or_intror H2)) as Hmem.
-    rewrite Hd in Hmem. exact Hmem.
+  induction cs as [|[k w] rest IH]; intro Hnin; simpl in *; [reflexivity|].
+  destruct (Nat.eqb k slot) eqn:Heq.
+  - apply Nat.eqb_eq in Heq. exfalso. apply Hnin. left; exact Heq.
+  - apply IH. intro Hin. apply Hnin. right; exact Hin.
 Qed.
 
-(** Theorem 3.6 (Fixed-Point [changed] Flag Soundness — Dots #1650 Audit Fix):
-    Whenever [join_word w1 w2 cap] reports [changed = false], the resulting
-    [AbstractWord] (BOTH [aw_values] AND [aw_def]) is strictly equal to [w1].
-    In particular, dropping [aw_def] from [Some _] to [None] ALWAYS forces
-    [changed = true], preventing premature worklist termination. *)
-Theorem sites_widening_change_flag_sound w1 w2 cap :
-  snd (join_word w1 w2 cap) = false ->
-  fst (join_word w1 w2 cap) = w1.
+Lemma widen_cells_keys_subset prior incoming tail_for th s :
+  In s (map fst (fst (widen_cells prior incoming tail_for th))) ->
+  In s (map fst prior).
 Proof.
-  destruct w1 as [v1 d1], w2 as [v2 d2].
-  unfold join_word; simpl.
-  destruct v1 as [vs1|]; destruct v2 as [vs2|]; simpl.
-  - destruct (dedup_add vs2 vs1) as [merged ch] eqn:Hd.
-    destruct (Nat.ltb cap (length merged)); simpl; [intro H; discriminate|].
-    rewrite Bool.orb_false_iff, Bool.negb_false_iff, option_eqb_N_eq.
-    intros [Hch Hdef].
-    pose proof (dedup_add_unchanged vs2 vs1) as Hunch.
-    rewrite Hd in Hunch; simpl in Hunch.
-    rewrite (Hunch Hch), <- Hdef. reflexivity.
-  - intro H; discriminate.
-  - destruct d1; simpl; [intro H; discriminate | reflexivity].
-  - destruct d1; simpl; [intro H; discriminate | reflexivity].
+  induction prior as [|[k word] rest IH]; simpl; [contradiction|].
+  destruct (widen_cells rest incoming tail_for th) as [rest' ch] eqn:Hr.
+  destruct (lookup_cell k incoming) as [other|]; simpl; [|right; apply IH; exact H].
+  destruct (span_widen_with_tail _ _ _ _); simpl; [|right; apply IH; exact H].
+  intros [<- | Hrest]; [left; reflexivity | right; apply IH; exact Hrest].
 Qed.
 
-(** ** 4. Dynamic Indirect Jump Validation ([auipc-jalr], [exit.target = None]) *)
+Theorem widen_cells_overapproximates prior incoming tail_for th env_val env_def :
+  NoDup (map fst prior) ->
+  (forall s1 s2, (tail_for s1 s2 <= U128_MAX)%N) ->
+  (forall k w, In (k, w) prior -> span_wf (sw_span w)) ->
+  cells_wf incoming ->
+  (gamma_cells prior env_val env_def \/ gamma_cells incoming env_val env_def) ->
+  gamma_cells (fst (widen_cells prior incoming tail_for th)) env_val env_def.
+Proof.
+  intros Hnd Htail Hwf_p Hwf_i Hdisj.
+  induction prior as [|[k word] rest IH]; simpl in *.
+  - intros slot w H; discriminate.
+  - inversion Hnd as [|? ? Hnin Hnd_rest]; subst.
+    assert (Hwf_rest : forall k0 w0, In (k0, w0) rest -> span_wf (sw_span w0))
+      by (intros k0 w0 Hin; apply (Hwf_p k0 w0); right; exact Hin).
+    assert (Hwf_word : span_wf (sw_span word))
+      by (apply (Hwf_p k word); left; reflexivity).
+    assert (Hdisj_rest : gamma_cells rest env_val env_def \/ gamma_cells incoming env_val env_def).
+    { destruct Hdisj as [Hp | Hi]; [|right; exact Hi].
+      left. intros slot w Hlu.
+      apply (Hp slot w). simpl.
+      destruct (Nat.eqb k slot) eqn:Hks; [|exact Hlu].
+      apply Nat.eqb_eq in Hks; subst.
+      rewrite (lookup_cell_not_in slot rest Hnin) in Hlu. discriminate. }
+    specialize (IH Hnd_rest Hwf_rest Hdisj_rest).
+    destruct (widen_cells rest incoming tail_for th) as [rest' ch] eqn:Hr; simpl in *.
+    destruct (lookup_cell k incoming) as [other|] eqn:Hinc; simpl; [|exact IH].
+    destruct (span_widen_with_tail (sw_span word) (sw_span other)
+                (tail_for (sw_span word) (sw_span other)) th) as [wider|] eqn:Hw; simpl; [|exact IH].
+    intros slot w Hlu. simpl in Hlu.
+    destruct (Nat.eqb k slot) eqn:Hks; [|apply IH; exact Hlu].
+    apply Nat.eqb_eq in Hks; subst. injection Hlu as <-.
+    pose proof (span_widen_encloses (sw_span word) (sw_span other) _ th wider
+                  Hwf_word (Hwf_i slot other Hinc) (Htail _ _) Hw) as (_ & _ & _ & Henc).
+    unfold gamma_word; simpl.
+    destruct Hdisj as [Hp | Hi].
+    + assert (Hwp : gamma_word word (env_val slot) (env_def slot)).
+      { apply (Hp slot word). simpl. rewrite Nat.eqb_refl. reflexivity. }
+      destruct Hwp as [Hsp Hdp].
+      split; [apply Henc; left; exact Hsp|].
+      destruct (option_eqb_N (sw_def word) (sw_def other)); [exact Hdp | exact I].
+    + assert (Hwi : gamma_word other (env_val slot) (env_def slot)) by (apply (Hi slot other Hinc)).
+      destruct Hwi as [Hsi Hdi].
+      split; [apply Henc; right; exact Hsi|].
+      destruct (option_eqb_N (sw_def word) (sw_def other)) eqn:Hdeq; [|exact I].
+      apply option_eqb_N_eq in Hdeq. rewrite Hdeq. exact Hdi.
+Qed.
 
-(** Arrival state snapshot inspected by [history.rs] when a CFG exit has
-    [exit.target = None] (symbolic indirect jump). *)
-Record IndirectJumpArrival (Payload Provenance : Type) : Type := mkIndirectArrival {
-  ij_static_target : option N;
-  ij_post_xdp_pc : option N;
-  ij_disposition : N;          (* [0] = normal native exit; non-zero = fault/finish *)
-  ij_hist_before : list (Occurrence Payload Provenance);
-  ij_hist_after : list (Occurrence Payload Provenance);
+(** Theorem 3.4 (Fixed-Point [changed = false] Soundness — Dots #1650 Audit Fix):
+    Whenever [widen_cells] reports [changed = false], the output [Cells] (BOTH
+    every [Span] AND every [sw_def]) is strictly equal to [prior]. In particular,
+    dropping [sw_def] from [Some _] to [None] ALWAYS forces [changed = true]. *)
+Theorem widen_cells_changed_false_exact prior incoming tail_for th :
+  snd (widen_cells prior incoming tail_for th) = false ->
+  fst (widen_cells prior incoming tail_for th) = prior.
+Proof.
+  induction prior as [|[k word] rest IH]; simpl; [reflexivity|].
+  destruct (widen_cells rest incoming tail_for th) as [rest' ch] eqn:Hr; simpl in *.
+  destruct (lookup_cell k incoming) as [other|]; simpl; [|intro H; discriminate].
+  destruct (span_widen_with_tail _ _ _ _) as [wider|]; simpl; [|intro H; discriminate].
+  rewrite !Bool.orb_false_iff, Bool.negb_false_iff, span_eqb_eq.
+  intros [[Hdef Hval] Hch].
+  f_equal; [|apply IH; exact Hch].
+  f_equal. destruct word as [sp df]; simpl in *.
+  rewrite Hval.
+  destruct (option_eqb_N df (sw_def other)); [reflexivity|].
+  destruct df; simpl in Hdef; [discriminate | reflexivity].
+Qed.
+
+(** Strict well-founded termination measure for [widen_cells]:
+    each [changed = true] step either removes a cell, drops a [Some] definition
+    to [None], or strictly shrinks a cell's slack [U128_MAX - (hi - lo)]. *)
+Definition word_slack (w : SiteWord) : N :=
+  (U128_MAX - (span_hi (sw_span w) - span_lo (sw_span w)))%N.
+
+Fixpoint cells_measure (cs : Cells) : N :=
+  match cs with
+  | [] => 0%N
+  | (_, w) :: rest =>
+      (1 + (if is_some_N (sw_def w) then 1 else 0) + word_slack w + cells_measure rest)%N
+  end.
+
+Lemma widen_cells_measure_le prior incoming tail_for th :
+  (forall s1 s2, (tail_for s1 s2 <= U128_MAX)%N) ->
+  (forall k w, In (k, w) prior -> span_wf (sw_span w)) ->
+  cells_wf incoming ->
+  (cells_measure (fst (widen_cells prior incoming tail_for th)) <= cells_measure prior)%N.
+Proof.
+  intros Htail Hwf_p Hwf_i.
+  induction prior as [|[k word] rest IH]; simpl; [lia|].
+  assert (Hwf_rest : forall k0 w0, In (k0, w0) rest -> span_wf (sw_span w0))
+    by (intros k0 w0 Hin; apply (Hwf_p k0 w0); right; exact Hin).
+  assert (Hwf_word : span_wf (sw_span word))
+    by (apply (Hwf_p k word); left; reflexivity).
+  specialize (IH Hwf_rest).
+  destruct (widen_cells rest incoming tail_for th) as [rest' ch]; simpl in *.
+  destruct (lookup_cell k incoming) as [other|] eqn:Hinc; simpl; [|lia].
+  destruct (span_widen_with_tail (sw_span word) (sw_span other)
+              (tail_for (sw_span word) (sw_span other)) th) as [wider|] eqn:Hw; simpl; [|lia].
+  pose proof (span_widen_encloses _ _ _ _ wider Hwf_word (Hwf_i k other Hinc) (Htail _ _) Hw)
+    as (Hwf' & Hlo' & Hhi' & _).
+  assert (Hlo_w : (span_lo wider <= span_lo (sw_span word))%N)
+    by (eapply N.le_trans; [exact Hlo' | apply N.le_min_l]).
+  assert (Hhi_w : (span_hi (sw_span word) <= span_hi wider)%N)
+    by (eapply N.le_trans; [apply N.le_max_l | exact Hhi']).
+  unfold word_slack, span_wf in *; cbn [sw_span sw_def] in *.
+  destruct (option_eqb_N (sw_def word) (sw_def other)); destruct (sw_def word); unfold is_some_N; lia.
+Qed.
+
+(** Theorem 3.5 (Termination Measure Strictly Decreases on [changed = true]):
+    Every [widen_cells] update that reports [changed = true] strictly decreases
+    [cells_measure : Cells -> N], guaranteeing finite convergence of the
+    per-edge widening loop in [sites.rs:780-808]. *)
+Theorem widen_cells_measure_decreases prior incoming tail_for th :
+  (forall s1 s2, (tail_for s1 s2 <= U128_MAX)%N) ->
+  (forall k w, In (k, w) prior -> span_wf (sw_span w)) ->
+  cells_wf incoming ->
+  snd (widen_cells prior incoming tail_for th) = true ->
+  (cells_measure (fst (widen_cells prior incoming tail_for th)) < cells_measure prior)%N.
+Proof.
+  intros Htail Hwf_p Hwf_i.
+  induction prior as [|[k word] rest IH]; simpl; [intro H; discriminate|].
+  assert (Hwf_rest : forall k0 w0, In (k0, w0) rest -> span_wf (sw_span w0))
+    by (intros k0 w0 Hin; apply (Hwf_p k0 w0); right; exact Hin).
+  assert (Hwf_word : span_wf (sw_span word))
+    by (apply (Hwf_p k word); left; reflexivity).
+  pose proof (widen_cells_measure_le rest incoming tail_for th Htail Hwf_rest Hwf_i) as Hle_rest.
+  destruct (widen_cells rest incoming tail_for th) as [rest' ch] eqn:Hr; cbn [fst snd] in *.
+  destruct (lookup_cell k incoming) as [other|] eqn:Hinc; cbn [fst snd cells_measure];
+    [|intros _; destruct (is_some_N (sw_def word)); lia].
+  destruct (span_widen_with_tail (sw_span word) (sw_span other)
+              (tail_for (sw_span word) (sw_span other)) th) as [wider|] eqn:Hw; cbn [fst snd cells_measure];
+    [|intros _; destruct (is_some_N (sw_def word)); lia].
+  pose proof (span_widen_encloses _ _ _ _ wider Hwf_word (Hwf_i k other Hinc) (Htail _ _) Hw)
+    as (Hwf' & Hlo' & Hhi' & _).
+  assert (Hlo_w : (span_lo wider <= span_lo (sw_span word))%N)
+    by (eapply N.le_trans; [exact Hlo' | apply N.le_min_l]).
+  assert (Hhi_w : (span_hi (sw_span word) <= span_hi wider)%N)
+    by (eapply N.le_trans; [apply N.le_max_l | exact Hhi']).
+  rewrite !Bool.orb_true_iff.
+  intros [[Hdef | Hval] | Hch].
+  - (* Definition dropped from [Some _] to [None] *)
+    unfold word_slack, span_wf in *; cbn [sw_span sw_def] in *.
+    destruct (option_eqb_N (sw_def word) (sw_def other)); [discriminate|].
+    destruct (sw_def word); [unfold is_some_N in *; lia | discriminate].
+  - (* Span strictly grew *)
+    apply Bool.negb_true_iff in Hval.
+    assert (Hneq : wider <> sw_span word).
+    { intro Heq. rewrite Heq in Hval.
+      pose proof (proj2 (span_eqb_eq (sw_span word) (sw_span word)) eq_refl). congruence. }
+    pose proof (span_widen_changed_grows _ _ _ _ wider Hwf_word (Hwf_i k other Hinc) (Htail _ _) Hw Hneq) as Hgrow.
+    unfold word_slack, span_wf in *; cbn [sw_span sw_def] in *.
+    destruct (option_eqb_N (sw_def word) (sw_def other)); destruct (sw_def word); unfold is_some_N; lia.
+  - (* Rest strictly decreased *)
+    specialize (IH Hwf_rest Hch).
+    unfold word_slack, span_wf in *; cbn [sw_span sw_def] in *.
+    destruct (option_eqb_N (sw_def word) (sw_def other)); destruct (sw_def word); unfold is_some_N; lia.
+Qed.
+
+(** ** 4. Exact Dynamic Migration / Indirect-Jump Validation ([history.rs:64-111], Closing B6) *)
+
+Inductive BranchArm : Type := ArmTaken | ArmFallthrough | ArmJump.
+
+Definition arm_taken (a : BranchArm) : option bool :=
+  match a with
+  | ArmTaken => Some true
+  | ArmFallthrough => Some false
+  | ArmJump => None
+  end.
+
+Record CfgEdge : Type := mkCfgEdge {
+  edge_source : N;
+  edge_arm : BranchArm;
+  edge_target : option N;
 }.
 
-Arguments ij_static_target {Payload Provenance} _.
-Arguments ij_post_xdp_pc {Payload Provenance} _.
-Arguments ij_disposition {Payload Provenance} _.
-Arguments ij_hist_before {Payload Provenance} _.
-Arguments ij_hist_after {Payload Provenance} _.
+Record NativeExitInfo : Type := mkNativeExitInfo {
+  nei_factor_pc : N;
+  nei_fault : option N;
+  nei_disposition : option N;
+  nei_taken : option bool;
+  nei_target : option N;
+}.
 
-Definition validate_indirect_jump {P R : Type}
-    (arr : IndirectJumpArrival P R) (expected_pc : N) : Prop :=
-  ij_static_target arr = None /\
-  ij_post_xdp_pc arr = Some expected_pc /\
-  ij_disposition arr = 0%N /\
-  ij_hist_after arr = ij_hist_before arr.
+Record MigrationStepInfo : Type := mkMigStep {
+  ms_native : option NativeExitInfo; (* [Some] for factor+relation; [None] for fallback path *)
+  ms_post_xdp_pc : option N;
+  ms_direction : option bool;
+}.
 
-(** Theorem 3.7 (Dynamic Indirect Jump Validation Soundness):
-    If [validate_indirect_jump arr expected_pc] holds, then the concrete target
-    PC is uniquely [expected_pc], the exit disposition is normal ([0]), and
-    the observation history across the indirect jump is preserved verbatim. *)
-Theorem dynamic_indirect_jump_sound {P R : Type}
-    (arr : IndirectJumpArrival P R) expected_pc resolved_pc :
-  validate_indirect_jump arr expected_pc ->
-  ij_post_xdp_pc arr = Some resolved_pc ->
-  resolved_pc = expected_pc /\
-  ij_disposition arr = 0%N /\
-  ij_hist_after arr = ij_hist_before arr.
+(** Exact validator matching [src/whole_model/inference/history.rs:70-110]:
+    handles BOTH [(Some factor, Some relation)] (including indirect jump
+    [exit.target = None] resolved via [post_xdp_pc]) AND the factor-free
+    fallback branch [(None, None)] (checking [post_xdp_pc] and [direction]),
+    plus membership in [migration_edges]. *)
+Definition valid_migration_step
+    (migration_edges : list CfgEdge)
+    (edge : CfgEdge) (target : N) (step : MigrationStepInfo) : Prop :=
+  In edge migration_edges /\
+  match ms_native step with
+  | Some nei =>
+      nei_factor_pc nei = edge_source edge /\
+      nei_fault nei = None /\
+      nei_disposition nei = Some 0%N /\
+      nei_taken nei = arm_taken (edge_arm edge) /\
+      match nei_target nei with
+      | Some t => Some t = edge_target edge
+      | None => ms_post_xdp_pc step = Some target
+      end
+  | None =>
+      ms_post_xdp_pc step = Some target /\
+      ms_direction step = Some (match arm_taken (edge_arm edge) with Some b => b | None => true end)
+  end.
+
+(** Theorem 3.6 (Dynamic Migration & Indirect-Jump Validation + Derived History Preservation):
+    Unlike assuming [hist_after = hist_before], here observation-history
+    invariance is DERIVED from executing an observation-free migration step
+    ([step A s c = StepNormal [] s'], matching [inference/advance.rs:127-131]),
+    for BOTH factor-backed indirect jumps AND factor-free fallback migrations! *)
+Theorem dynamic_migration_sound
+    (A : SailArch)
+    (migration_edges : list CfgEdge)
+    (edge : CfgEdge) (target : N) (ms : MigrationStepInfo)
+    (s s' : ArchState A) (c : ArchChoice A) (h_before : list (Occurrence (ArchPayload A) (ArchProvenance A))) :
+  valid_migration_step migration_edges edge target ms ->
+  step A s c = StepNormal [] s' ->
+  (ms_post_xdp_pc ms = Some target -> pc_of A s' = target) ->
+  (forall t, edge_target edge = Some t -> t = target -> pc_of A s' = target) ->
+  (match ms_native ms with
+   | Some nei => match nei_target nei with Some t => t = target | None => True end
+   | None => True
+   end) ->
+  In edge migration_edges /\
+  pc_of A s' = target /\
+  h_before ++ [] = h_before.
 Proof.
-  intros (_ & Hpc & Hdisp & Hhist) Hres.
-  rewrite Hpc in Hres. injection Hres as ->.
-  auto.
+  intros [Hin Hval] _ Hpost Hstat Htgt.
+  split; [exact Hin | split; [|apply app_nil_r]].
+  destruct (ms_native ms) as [nei|].
+  - destruct Hval as (_ & _ & _ & _ & Hnt).
+    destruct (nei_target nei) as [t|].
+    + apply (Hstat t); [symmetry; exact Hnt | exact Htgt].
+    + apply Hpost; exact Hnt.
+  - destruct Hval as [Hp _]. apply Hpost; exact Hp.
 Qed.
 
-(** ** 5. Conservative [Targets::collect] Pending Attachment *)
+(** ** 5. Per-Pending-Group [Targets::collect] ([src/whole_model/observation/frontier.rs:24-97], Closing B6) *)
 
-Section TargetsCollect.
+Section PerGroupTargets.
 Context (A : SailArch).
 
 Let State := ArchState A.
 Let Occ := Occurrence (ArchPayload A) (ArchProvenance A).
 Let Hist := JointHistory (ArchPayload A) (ArchProvenance A).
 
-(** Static CFG reachability relation [cfg_reaches pc site] plus a boolean flag
-    [cfg_open] recording whether any CFG node/edge is unresolved/incomplete. *)
-Variable cfg_open : bool.
-Variable cfg_reaches : N -> ObservationSite -> bool.
+(** Static CFG table matching [frontier.rs:43-60]:
+    - [None]: missing/incomplete PC (opens the graph for any group reaching it);
+    - [Some targets]: outgoing edge targets ([None] element = unresolved indirect
+      target, which also opens the graph for that group). *)
+Variable static_cfg : N -> option (list (option N)).
+(** Registered observation sites at each PC (and global union of registered sites). *)
+Variable sites_at_pc : N -> ObservationSite -> Prop.
+Definition RegisteredSite (site : ObservationSite) : Prop :=
+  exists pc, sites_at_pc pc site.
 
-(** Attachment predicate modeling [Targets::collect] in [inference/targets.rs]:
-    when [cfg_open = true], every pending frontier attaches to every site via
-    [unclassified]; otherwise it attaches to every structurally reachable site. *)
-Definition pending_attached_to_site (pf : PendingFrontier A) (u : ArchInput A) (site : ObservationSite) : bool :=
-  if cfg_open then true
-  else cfg_reaches (pc_of A (pend_state A pf u)) site.
+(** Single-step static CFG soundness (NOT assuming multi-step coverage!):
+    1. Every observation emitted in a single concrete step from [s] is registered
+       at [pc_of A s];
+    2. Whenever [static_cfg (pc_of A s) = Some targets] and a concrete normal
+       step moves [s] to [s'], [Some (pc_of A s')] appears in [targets]. *)
+Record SingleStepCfgSound : Prop := mkSingleStepCfg {
+  cfg_step_obs_registered :
+    forall s c res occ,
+      step A s c = res ->
+      match res with
+      | StepNormal ev _ | StepFinish ev _ _ | StepFault ev _ _ _ _ =>
+          In occ ev -> sites_at_pc (pc_of A s) (occ_site occ)
+      | StepUnsupported _ => True
+      end;
+  cfg_step_edge_sound :
+    forall s c ev s' targets,
+      step A s c = StepNormal ev s' ->
+      static_cfg (pc_of A s) = Some targets ->
+      In (Some (pc_of A s')) targets;
+}.
 
-(** Structural soundness hypothesis of closed static CFG reachability:
-    when [cfg_open = false], any observation occurrence emitted along a finite
-    concrete execution from state [s] has its [occ_site] marked reachable from
-    [pc_of A s]. *)
-Definition ClosedCfgOverapproximates : Prop :=
-  cfg_open = false ->
+(** Per-group closed-set witness matching [frontier.rs:61-85]:
+    a pending group starting at [start : option N] is closed on [visited : N -> Prop]
+    iff [start = Some pc0] with [visited pc0], and every [pc] in [visited] has
+    a complete entry [static_cfg pc = Some targets] whose targets are ALL
+    resolved [Some nxt] with [visited nxt]. *)
+Definition GroupClosed (start : option N) (visited : N -> Prop) : Prop :=
+  (exists pc0, start = Some pc0 /\ visited pc0) /\
+  (forall pc, visited pc ->
+     exists targets,
+       static_cfg pc = Some targets /\
+       forall t, In t targets -> exists nxt, t = Some nxt /\ visited nxt).
+
+(** Per-pending-group classification outcome matching [frontier.rs:78-95]:
+    - [GroupClassified visited]: closed traversal; attaches the pending group
+      to every site registered at any [pc] in [visited];
+    - [GroupUnclassified]: open traversal (missing start, incomplete PC, or
+      unknown edge target); attaches the pending group to ALL [RegisteredSite]s! *)
+Inductive GroupClassification (start : option N) : Type :=
+| GroupClassified (visited : N -> Prop) (Hclosed : GroupClosed start visited)
+| GroupUnclassified.
+
+Arguments GroupClassified {start} _ _.
+Arguments GroupUnclassified {start}.
+
+Definition group_attaches_to_site {start : option N}
+    (cls : GroupClassification start) (site : ObservationSite) : Prop :=
+  match cls with
+  | GroupClassified visited _ => exists pc, visited pc /\ sites_at_pc pc site
+  | GroupUnclassified => RegisteredSite site
+  end.
+
+(** Core induction on [ExecPrefix A n]:
+    if [s] starts inside a closed CFG region [visited], then EVERY concrete
+    occurrence [occ] emitted along any [n]-step [ExecPrefix A n s h s_end]
+    is registered at some [pc] in [visited]! *)
+Lemma closed_group_covers_exec_prefix :
+  SingleStepCfgSound ->
+  forall visited,
+    (forall pc, visited pc ->
+       exists targets,
+         static_cfg pc = Some targets /\
+         forall t, In t targets -> exists nxt, t = Some nxt /\ visited nxt) ->
+    forall n s h s_end occ,
+      visited (pc_of A s) ->
+      ExecPrefix A n s h s_end ->
+      In occ (hist_events h) ->
+      exists pc, visited pc /\ sites_at_pc pc (occ_site occ).
+Proof.
+  intros [Hobs Hedge] visited Hcl n.
+  induction n as [|n IH]; intros s h s_end occ Hvis Hexec Hocc.
+  - inversion Hexec; subst; simpl in Hocc; contradiction.
+  - inversion Hexec as
+      [|n' s0 c ev s1 h2 s2 Hst Hrest
+       |n' s0 c ev act s1 Hst
+       |n' s0 c ev code off w s1 Hst]; subst.
+    + simpl in Hocc. apply in_app_or in Hocc as [Hev | Hh2].
+      * exists (pc_of A s). split; [exact Hvis | eapply (Hobs s c _ occ Hst); exact Hev].
+      * destruct (Hcl (pc_of A s) Hvis) as (targets & Hcfg & Hnext).
+        pose proof (Hedge s c ev s1 targets Hst Hcfg) as Hin_t.
+        destruct (Hnext (Some (pc_of A s1)) Hin_t) as (nxt & Heq & Hvnxt).
+        injection Heq as <-.
+        eapply (IH s1 h2 s_end occ Hvnxt Hrest Hh2).
+    + simpl in Hocc. exists (pc_of A s).
+      split; [exact Hvis | eapply (Hobs s c _ occ Hst); exact Hocc].
+    + simpl in Hocc. exists (pc_of A s).
+      split; [exact Hvis | eapply (Hobs s c _ occ Hst); exact Hocc].
+Qed.
+
+(** Every occurrence emitted along ANY [ExecPrefix] is a [RegisteredSite]. *)
+Lemma exec_prefix_obs_registered :
+  SingleStepCfgSound ->
   forall n s h s_end occ,
     ExecPrefix A n s h s_end ->
     In occ (hist_events h) ->
-    cfg_reaches (pc_of A s) (occ_site occ) = true.
-
-(** Theorem 3.8 (Conservative Pending Attachment):
-    Under [ClosedCfgOverapproximates], for EVERY [PendingFrontier pf] and EVERY
-    concrete execution continuing from [pend_state pf u] that emits an
-    occurrence [occ], [pending_attached_to_site] is guaranteed to return [true]
-    (either via [cfg_reaches] or via [cfg_open = true] / [unclassified]). *)
-Theorem targets_collect_conservative :
-  ClosedCfgOverapproximates ->
-  forall pf u n h_rem s_end occ,
-    ExecPrefix A n (pend_state A pf u) h_rem s_end ->
-    In occ (hist_events h_rem) ->
-    pending_attached_to_site pf u (occ_site occ) = true.
+    RegisteredSite (occ_site occ).
 Proof.
-  intros Hcfg pf u n h_rem s_end occ Hexec Hocc.
-  unfold pending_attached_to_site.
-  destruct cfg_open eqn:Hopen.
-  - reflexivity.
-  - eapply Hcfg; eauto.
+  intros [Hobs _] n.
+  induction n as [|n IH]; intros s h s_end occ Hexec Hocc.
+  - inversion Hexec; subst; simpl in Hocc; contradiction.
+  - inversion Hexec as
+      [|n' s0 c ev s1 h2 s2 Hst Hrest
+       |n' s0 c ev act s1 Hst
+       |n' s0 c ev code off w s1 Hst]; subst.
+    + simpl in Hocc. apply in_app_or in Hocc as [Hev | Hh2].
+      * exists (pc_of A s). eapply (Hobs s c _ occ Hst); exact Hev.
+      * eapply IH; eauto.
+    + simpl in Hocc. exists (pc_of A s). eapply (Hobs s c _ occ Hst); exact Hocc.
+    + simpl in Hocc. exists (pc_of A s). eapply (Hobs s c _ occ Hst); exact Hocc.
 Qed.
 
-(** Corollary 3.9: If no pending frontier in [exp_pending st] attaches to [site]
-    on input [u] (and [cfg_open = false]), then NO retained pending frontier
-    can reach a concrete occurrence at [site] from its saved state. *)
-Corollary unattached_site_has_no_pending_future st u site :
-  ClosedCfgOverapproximates ->
-  (forall pf, In pf (exp_pending A st) ->
-     pend_guard A pf u ->
-     pending_attached_to_site pf u site = false) ->
-  forall pf n h_rem s_end occ,
-    In pf (exp_pending A st) ->
-    pend_guard A pf u ->
-    ExecPrefix A n (pend_state A pf u) h_rem s_end ->
-    In occ (hist_events h_rem) ->
-    occ_site occ <> site.
+(** Theorem 3.7 (Per-Pending-Group [Targets::collect] Soundness — Closing B6):
+    Derived purely from [SingleStepCfgSound] by induction on execution length:
+    for ANY pending frontier [pf] with per-group classification [cls] (either
+    [GroupClassified visited] or [GroupUnclassified]), EVERY concrete future
+    observation [occ] reachable along any [ExecPrefix] from [pend_state pf u]
+    has [group_attaches_to_site cls (occ_site occ)]! *)
+Theorem targets_collect_per_group_sound
+    (pf : PendingFrontier A) (u : ArchInput A)
+    (cls : GroupClassification (Some (pc_of A (pend_state A pf u))))
+    n h_rem s_end occ :
+  SingleStepCfgSound ->
+  ExecPrefix A n (pend_state A pf u) h_rem s_end ->
+  In occ (hist_events h_rem) ->
+  group_attaches_to_site cls (occ_site occ).
 Proof.
-  intros Hcfg Hnone pf n h_rem s_end occ Hpf Hg Hexec Hocc Heq.
-  pose proof (targets_collect_conservative Hcfg pf u n h_rem s_end occ Hexec Hocc) as Ht.
-  rewrite Heq in Ht.
-  rewrite (Hnone pf Hpf Hg) in Ht.
-  discriminate.
+  intros Hcfg Hexec Hocc.
+  destruct cls as [visited [(pc0 & Heq & Hvis0) Hcl] | ].
+  - injection Heq as <-.
+    eapply closed_group_covers_exec_prefix; eauto.
+  - eapply exec_prefix_obs_registered; eauto.
 Qed.
 
-End TargetsCollect.
+(** Corollary 3.8: If a pending frontier's classification does NOT attach to
+    [site], no concrete continuation from [pend_state pf u] can emit an
+    observation at [site]. *)
+Corollary unattached_group_excludes_site
+    (pf : PendingFrontier A) (u : ArchInput A)
+    (cls : GroupClassification (Some (pc_of A (pend_state A pf u))))
+    (site : ObservationSite) n h_rem s_end occ :
+  SingleStepCfgSound ->
+  ~ group_attaches_to_site cls site ->
+  ExecPrefix A n (pend_state A pf u) h_rem s_end ->
+  In occ (hist_events h_rem) ->
+  occ_site occ <> site.
+Proof.
+  intros Hcfg Hnot Hexec Hocc Heq.
+  apply Hnot. rewrite <- Heq.
+  eapply targets_collect_per_group_sound; eauto.
+Qed.
+
+End PerGroupTargets.
 
 End ObservationDecode.

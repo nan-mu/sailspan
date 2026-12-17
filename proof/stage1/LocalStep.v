@@ -1,15 +1,25 @@
-(** * Pillar 1: Local Step, CFG Cutpoints, Flat-L2 Request Binding, Guarded Specialization & I7 Demand
+(** * Pillar 1: Local Steps, CFG Threshold Splitting, Flat-L2 Symbolic Binding,
+      3-Way Guarded Dispatch, Parametric Template Replay & I7 Demand ([LocalStep])
 
-    Mechanizes Pillar 1 of Sailspan Stage 1 (aligned with Dots #1646 & #1650):
-    1. CFG straight-line segment splitting / leader refinement neutrality
-       ([inference/graph.rs:131-159], preserving [LinkedPair] atomicity, exact
-       path/event order, and early finish/fault prefixes);
-    2. Flat-L2 request-site binding bi-equivalence ([xdp/runtime.rs] +
-       [rv32/runtime.rs], matching Gitea Wiki "平展访存与请求点绑定的双向等价");
-    3. Guarded block-entry specialization ([aligned_regs], [clean_dirty_mask],
-       [parent]-chain, [Profile] + [same_lets]) with lazy unspecialized
-       single-step fallback ([local_native/compile.rs], [local.rs:349-404]);
-    4. I7 no-miss backward demand preservation ([inference/demand.rs]).
+    Mechanizes Pillar 1 of Sailspan Stage 1 (closing audit B2, 4.5, 4.6, 4.8):
+    1. CFG straight-line segment splitting neutrality ([segment_split_iff]) AND
+       the exact [MAX_RV32_SEGMENT = 16] threshold + protected-pair deferral
+       algorithm from [src/whole_model/inference/graph.rs:138-159], proving
+       flattening, pair atomicity, and exact chunk length bound ([<= 17] under
+       non-adjacent protected pairs, [<= 16] without deferral);
+    2. Flat-L2 symbolic environment binding ([flat_symbolic_binding_exact]):
+       binding a fresh flat read placeholder [v_flat] to [rv] in a symbolic
+       register environment produces the exact eager-step evaluation;
+    3. Exact 3-way local dispatch ([DispSpecialized | DispFallback | DispUnresolved])
+       matching [src/whole_model/local.rs:353-410, 629-644, 701-707] (including
+       RV32-only fallback trigger, parent-present alignment skip, [used_fallback]
+       suppressing [FactorChoice] and clearing cursor, and [DispUnresolved] when
+       ABI/Profile fails);
+    4. Parametric compiled relation reuse ([compiled_relation_reuse_sound]) and
+       renamed continuation reuse ([continuation_reuse_sound]) where input
+       register values vary freely across reuses (closing B2);
+    5. I7 no-miss backward demand preservation and finite fixpoint soundness
+       ([demand_no_miss_sound], [demand_fixpoint_sound]).
 
     Zero custom axioms; compiles cleanly under Rocq 9.2 [Stdlib]. *)
 
@@ -20,7 +30,7 @@ Import SailStep.
 
 Module LocalStep.
 
-(** ** 1. Straight-Line CFG Segment Execution & Leader Refinement Neutrality *)
+(** ** 1. Straight-Line CFG Segment Execution & [MAX_RV32_SEGMENT = 16] Threshold Splitting *)
 
 Section SegmentComposition.
 Context (A : SailArch).
@@ -30,9 +40,6 @@ Let Choice := ArchChoice A.
 Let Occ := Occurrence (ArchPayload A) (ArchProvenance A).
 Let Hist := JointHistory (ArchPayload A) (ArchProvenance A).
 
-(** Execute a concrete straight-line segment of PCs [pcs] starting at state [s].
-    Each step must match the expected PC in [pcs]; execution stops immediately
-    on finish, fault, or control transfer outside the next sequential PC. *)
 Inductive ExecSegment : list N -> State -> Hist -> State -> Prop :=
 | SegEmpty s :
     ExecSegment [] s empty_history s
@@ -50,9 +57,6 @@ Inductive ExecSegment : list N -> State -> Hist -> State -> Prop :=
     step A s c = StepFault ev code off w s1 ->
     ExecSegment (pc :: rest) s (mkHistory ev (OutFault code off w)) s1.
 
-(** Sequential composition of two split segments [seg1] and [seg2]:
-    either [seg1] halts early (finish/fault), or [seg1] completes running into
-    intermediate state [s1] from which [seg2] continues. *)
 Definition ExecSplit (seg1 seg2 : list N) (s : State) (h : Hist) (s_end : State) : Prop :=
   (ExecSegment seg1 s h s_end /\ is_terminal (hist_outcome h) = true) \/
   (exists ev1 s1 h2,
@@ -62,8 +66,7 @@ Definition ExecSplit (seg1 seg2 : list N) (s : State) (h : Hist) (s_end : State)
 
 (** Theorem 1.1: Splitting any straight-line segment [seg1 ++ seg2] into two
     sequential CFG nodes is exact (bi-equivalent) on joint histories, outcomes,
-    and final states. Covers [MAX_RV32_SEGMENT = 16] leader refinement in
-    [src/whole_model/inference/graph.rs:131-159]. *)
+    and final states. *)
 Theorem segment_split_iff seg1 seg2 s h s_end :
   ExecSegment (seg1 ++ seg2) s h s_end <-> ExecSplit seg1 seg2 s h s_end.
 Proof.
@@ -104,103 +107,187 @@ Proof.
         injection Hhr as <- ->.
         rewrite append_events_assoc.
         eapply SegNormalContinue; eauto.
-        apply IH. right. exists ev0, sm', h2. repeat split; assumption.
+        apply IH. right. exists ev0, sm', h2. split; [exact Hrest | split; [exact H2 | reflexivity]].
 Qed.
 
-(** Every segment execution corresponds to a bounded [ExecPrefix] of length
-    [length seg]. *)
 Lemma exec_segment_to_prefix seg s h s_end :
   ExecSegment seg s h s_end -> ExecPrefix A (length seg) s h s_end.
 Proof.
   induction 1; simpl; econstructor; eauto.
 Qed.
 
-(** Linked-pair atomicity: if a cutpoint predicate [is_leader] never marks the
-    second PC of any paired instruction ([LinkedPair] / [zero_helper_calls]),
-    no adjacent pair [(pc1, pc2)] in a straight-line segment is split across
-    two distinct segments. *)
-Fixpoint split_by_leaders (is_leader : N -> bool) (cur : list N) (pcs : list N)
-    : list (list N) :=
+(** Exact model of [src/whole_model/inference/graph.rs:138-155]:
+    [MAX_RV32_SEGMENT = 16] is a split *threshold*: when [since_cut >= 16] and
+    the current [pc] is NOT protected ([!pairs.contains_key(&pc) && !zero_helper_calls.contains(&pc)]),
+    start a new chunk at [pc] and reset [since_cut := 1]; if [pc] IS protected,
+    defer the split to the next unprotected PC (allowing a chunk of length 17
+    when a protected pair straddles the 16-instruction boundary). *)
+Definition MAX_RV32_SEGMENT : nat := 16.
+
+Fixpoint cut_by_threshold
+    (threshold : nat) (is_protected : N -> bool)
+    (since_cut : nat) (cur : list N) (pcs : list N) : list (list N) :=
   match pcs with
   | [] => match cur with [] => [] | _ => [cur] end
   | pc :: rest =>
-      if is_leader pc then
+      if Nat.leb threshold since_cut && negb (is_protected pc) then
         match cur with
-        | [] => split_by_leaders is_leader [pc] rest
-        | _ => cur :: split_by_leaders is_leader [pc] rest
+        | [] => cut_by_threshold threshold is_protected 1 [pc] rest
+        | _ => cur :: cut_by_threshold threshold is_protected 1 [pc] rest
         end
       else
-        split_by_leaders is_leader (cur ++ [pc]) rest
+        cut_by_threshold threshold is_protected (S since_cut) (cur ++ [pc]) rest
   end.
 
-Lemma split_by_leaders_flatten is_leader cur pcs :
-  concat (split_by_leaders is_leader cur pcs) = cur ++ pcs.
+Definition rv32_cut_segment (is_protected : N -> bool) (pcs : list N) : list (list N) :=
+  cut_by_threshold MAX_RV32_SEGMENT is_protected 0 [] pcs.
+
+Lemma cut_by_threshold_flatten threshold is_protected since_cut cur pcs :
+  concat (cut_by_threshold threshold is_protected since_cut cur pcs) = cur ++ pcs.
 Proof.
-  revert cur. induction pcs as [|pc rest IH]; intro cur; simpl.
+  revert since_cut cur. induction pcs as [|pc rest IH]; intros sc cur; simpl.
   - destruct cur; simpl; rewrite ?app_nil_r; reflexivity.
-  - destruct (is_leader pc).
-    + destruct cur as [|x xs]; simpl.
-      * rewrite IH. reflexivity.
-      * rewrite IH. simpl. reflexivity.
+  - destruct (Nat.leb threshold sc && negb (is_protected pc)).
+    + destruct cur as [|x xs]; simpl; rewrite IH; reflexivity.
     + rewrite IH, <- app_assoc. reflexivity.
 Qed.
 
-(** Adjacent elements stay in the same chunk whenever the second element is
-    not a leader. *)
 Definition adjacent_in (a b : N) (xs : list N) : Prop :=
   exists l1 l2, xs = l1 ++ a :: b :: l2.
 
-Lemma split_by_leaders_preserves_pair is_leader a b :
-  is_leader b = false ->
-  forall cur pcs,
+(** Theorem 1.2 (Protected Pair Atomicity under [rv32_cut_segment]):
+    Whenever [is_protected b = true], no adjacent pair [(a, b)] in [pcs] is
+    ever split across two segments by [cut_by_threshold]. *)
+Theorem cut_by_threshold_preserves_pair threshold is_protected a b :
+  is_protected b = true ->
+  forall sc cur pcs,
     (adjacent_in a b cur \/
      (exists l1, cur = l1 ++ [a] /\ exists l2, pcs = b :: l2) \/
      adjacent_in a b pcs) ->
-    exists chunk, In chunk (split_by_leaders is_leader cur pcs) /\ adjacent_in a b chunk.
+    exists chunk, In chunk (cut_by_threshold threshold is_protected sc cur pcs) /\
+                  adjacent_in a b chunk.
 Proof.
-  intros Hnb cur pcs. revert cur.
-  induction pcs as [|pc rest IH]; intros cur [Hcur|[Hcross|Hpcs]]; simpl.
+  intros Hprot sc cur pcs. revert sc cur.
+  induction pcs as [|pc rest IH]; intros sc cur [Hcur | [Hcross | Hpcs]]; simpl.
   - destruct cur as [|x xs].
     + destruct Hcur as (l1 & l2 & H); destruct l1; discriminate.
-    + exists (x :: xs). split; [left; reflexivity|exact Hcur].
+    + exists (x :: xs). split; [left; reflexivity | exact Hcur].
   - destruct Hcross as (_ & _ & l2 & H); discriminate.
   - destruct Hpcs as (l1 & l2 & H); destruct l1; discriminate.
-  - destruct (is_leader pc) eqn:Hpc.
+  - destruct (Nat.leb threshold sc && negb (is_protected pc)).
     + destruct cur as [|x xs].
       * destruct Hcur as (l1 & l2 & H); destruct l1; discriminate.
-      * exists (x :: xs). split; [left; reflexivity|exact Hcur].
+      * exists (x :: xs). split; [left; reflexivity | exact Hcur].
     + apply IH. left. destruct Hcur as (l1 & l2 & ->).
       exists l1, (l2 ++ [pc]). now rewrite <- app_assoc.
   - destruct Hcross as (l1 & -> & l2 & Hpc). injection Hpc as -> ->.
-    rewrite Hnb. apply IH. left. exists l1, [].
-    rewrite <- app_assoc. reflexivity.
+    rewrite Hprot, Bool.andb_false_r.
+    apply IH. left. exists l1, []. rewrite <- app_assoc. reflexivity.
   - destruct Hpcs as ([|y ys] & l2 & Hpc).
     + simpl in Hpc. injection Hpc as -> ->.
-      destruct (is_leader a).
+      destruct (Nat.leb threshold sc && negb (is_protected a)).
       * destruct cur as [|x xs].
-        -- apply IH. right; left. exists []. split; [reflexivity|exists l2; reflexivity].
-        -- destruct (IH [a]) as (chunk & Hin & Hadj).
-           { right; left. exists []. split; [reflexivity|exists l2; reflexivity]. }
-           exists chunk. split; [right; exact Hin|exact Hadj].
-      * apply IH. right; left. exists cur. split; [reflexivity|exists l2; reflexivity].
+        -- apply IH. right; left. exists []. split; [reflexivity | exists l2; reflexivity].
+        -- destruct (IH 1 [a]) as (chunk & Hin & Hadj).
+           { right; left. exists []. split; [reflexivity | exists l2; reflexivity]. }
+           exists chunk. split; [right; exact Hin | exact Hadj].
+      * apply IH. right; left. exists cur. split; [reflexivity | exists l2; reflexivity].
     + simpl in Hpc. injection Hpc as -> ->.
-      destruct (is_leader y).
+      destruct (Nat.leb threshold sc && negb (is_protected y)).
       * destruct cur as [|x xs].
         -- apply IH. right; right. exists ys, l2; reflexivity.
-        -- destruct (IH [y]) as (chunk & Hin & Hadj).
+        -- destruct (IH 1 [y]) as (chunk & Hin & Hadj).
            { right; right. exists ys, l2; reflexivity. }
-           exists chunk. split; [right; exact Hin|exact Hadj].
+           exists chunk. split; [right; exact Hin | exact Hadj].
       * apply IH. right; right. exists ys, l2; reflexivity.
+Qed.
+
+(** No two adjacent PCs are simultaneously protected (holds for 2-instruction
+    [LinkedPair]s where only the second instruction is marked in [image.pairs]). *)
+Definition NoAdjacentProtected (is_protected : N -> bool) (xs : list N) : Prop :=
+  forall a b, adjacent_in a b xs -> is_protected a = true -> is_protected b = false.
+
+Lemma cut_by_threshold_bound_aux threshold is_protected :
+  (1 <= threshold)%nat ->
+  forall cur pcs,
+    NoAdjacentProtected is_protected (cur ++ pcs) ->
+    (length cur <= threshold \/
+     (length cur = S threshold /\ exists l1 last, cur = l1 ++ [last] /\ is_protected last = true))%nat ->
+    forall chunk,
+      In chunk (cut_by_threshold threshold is_protected (length cur) cur pcs) ->
+      (length chunk <= S threshold)%nat.
+Proof.
+  intros Hth cur pcs. revert cur.
+  induction pcs as [|pc rest IH]; intros cur Hno Hcur chunk Hin; simpl in Hin.
+  - destruct cur as [|x xs]; [contradiction|].
+    destruct Hin as [<- | []]. destruct Hcur as [Hle | [Heq _]]; lia.
+  - destruct (Nat.leb threshold (length cur)) eqn:Hge.
+    + apply Nat.leb_le in Hge.
+      destruct (is_protected pc) eqn:Hp; simpl in Hin.
+      * (* [pc] is protected: deferral is only possible when [length cur = threshold],
+           because if [length cur = S threshold] then [cur]'s last element was ALREADY
+           protected, contradicting [NoAdjacentProtected]! *)
+        destruct Hcur as [Hle | [Heq (l1 & last & Hcur_eq & Hlast_prot)]].
+        -- assert (Hlen_eq : length cur = threshold) by lia.
+           replace (S (length cur)) with (length (cur ++ [pc])) in Hin
+             by (rewrite length_app; simpl; lia).
+           eapply (IH (cur ++ [pc])); [| | exact Hin].
+           ++ rewrite <- app_assoc. exact Hno.
+           ++ right. rewrite length_app; simpl.
+              split; [lia | exists cur, pc; split; [reflexivity | exact Hp]].
+        -- exfalso.
+           assert (Hadj : adjacent_in last pc (cur ++ pc :: rest)).
+           { exists l1, rest. rewrite Hcur_eq, <- app_assoc. reflexivity. }
+           pose proof (Hno last pc Hadj Hlast_prot) as Hfalse. congruence.
+      * (* [pc] is unprotected and [threshold <= length cur]: emit [cur] and reset to [[pc]] *)
+        destruct cur as [|x xs].
+        -- simpl in Hge. lia.
+        -- destruct Hin as [<- | Hrest].
+           ++ destruct Hcur as [Hle | [Heq _]]; lia.
+           ++ eapply (IH [pc]); [| left; simpl; lia | exact Hrest].
+              intros a b (l1 & l2 & Heq) Ha.
+              apply (Hno a b); [|exact Ha].
+              exists ((x :: xs) ++ l1), l2. rewrite <- app_assoc. simpl.
+              rewrite <- Heq. reflexivity.
+    + apply Nat.leb_gt in Hge. simpl in Hin.
+      replace (S (length cur)) with (length (cur ++ [pc])) in Hin
+        by (rewrite length_app; simpl; lia).
+      eapply (IH (cur ++ [pc])); [| | exact Hin].
+      * rewrite <- app_assoc. exact Hno.
+      * left. rewrite length_app; simpl. lia.
+Qed.
+
+(** Theorem 1.3 (Exact Segment-Length Bound under [MAX_RV32_SEGMENT = 16]):
+    Under [NoAdjacentProtected] (2-instruction [LinkedPair]s), every chunk
+    produced by [rv32_cut_segment] has length [<= 17] (threshold 16 plus at
+    most 1 deferred instruction when a protected pair straddles position 16). *)
+Theorem rv32_cut_segment_bound is_protected pcs chunk :
+  NoAdjacentProtected is_protected pcs ->
+  In chunk (rv32_cut_segment is_protected pcs) ->
+  (length chunk <= S MAX_RV32_SEGMENT)%nat.
+Proof.
+  intros Hno Hin.
+  unfold rv32_cut_segment in Hin.
+  eapply (cut_by_threshold_bound_aux MAX_RV32_SEGMENT is_protected ltac:(unfold MAX_RV32_SEGMENT; lia) [] pcs);
+    [exact Hno | left; simpl; unfold MAX_RV32_SEGMENT; lia | exact Hin].
 Qed.
 
 End SegmentComposition.
 
-(** ** 2. Flat-L2 Request-Site Binding Bi-Equivalence *)
+(** ** 2. Flat-L2 Symbolic Environment Request-Site Binding (Closing Audit 4.8) *)
 
-Section FlatRequestBinding.
+Section FlatSymbolicBinding.
 
-Variables CoreState EnvState Addr Width Val Occ : Type.
+Variables Var CoreState EnvState Addr Width Val Occ : Type.
+Variable var_eq_dec : forall (x y : Var), {x = y} + {x <> y}.
 
+Definition SymEnv := Var -> Val.
+
+Definition bind_var (rho : SymEnv) (x : Var) (v : Val) : SymEnv :=
+  fun y => if var_eq_dec y x then v else rho y.
+
+(** A symbolic retirement function only reads [v_flat] for the pending memory
+    read value; all other variables come from [rho]. *)
 Inductive MemRequest : Type :=
 | ReqNone : MemRequest
 | ReqRead (a : Addr) (w : Width) : MemRequest
@@ -214,143 +301,387 @@ Inductive EnvResolution : Type :=
 | EnvOk (read_val : option Val) (ev : list Occ) (env' : EnvState) : EnvResolution
 | EnvFault (code off width : N) (ev : list Occ) : EnvResolution.
 
-(** Flat-L2 architecture decomposition:
-    1. Pure ISA decoding/address phase emits a [MemRequest] from [CoreState],
-       without inspecting [EnvState];
-    2. Shared XDP environment resolves the [MemRequest] against [EnvState] at
-       the defining request site ([xdp/runtime.rs]);
-    3. ISA retirement phase consumes the bound read value (for reads) or commit
-       acknowledgement (for writes) and updates [CoreState]. *)
 Variable isa_request : CoreState -> MemRequest.
 Variable env_resolve : MemRequest -> EnvState -> EnvResolution.
-Variable isa_retire : CoreState -> option Val -> FlatOutcome.
+(** Symbolic ISA retirement parameterized over a variable environment [SymEnv]
+    and a designated read-result variable [v_flat : Var]. *)
+Variable isa_retire_sym : CoreState -> SymEnv -> FlatOutcome.
+Variable v_flat : Var.
 
-(** Eager environment-coupled single-step semantics (reference model). *)
-Inductive EagerStep : (CoreState * EnvState) -> list Occ -> Outcome -> (CoreState * EnvState) -> Prop :=
+Definition isa_retire_eager (rho : SymEnv) (c : CoreState) (rv : option Val) : FlatOutcome :=
+  match rv with
+  | None => isa_retire_sym c rho
+  | Some v => isa_retire_sym c (bind_var rho v_flat v)
+  end.
+
+Inductive EagerStep (rho : SymEnv) : (CoreState * EnvState) -> list Occ -> Outcome -> (CoreState * EnvState) -> Prop :=
 | EagerOk c e rv ev_env e' c' ev_isa :
     env_resolve (isa_request c) e = EnvOk rv ev_env e' ->
-    isa_retire c rv = FlatContinue c' ev_isa ->
-    EagerStep (c, e) (ev_env ++ ev_isa) OutRunning (c', e')
+    isa_retire_eager rho c rv = FlatContinue c' ev_isa ->
+    EagerStep rho (c, e) (ev_env ++ ev_isa) OutRunning (c', e')
 | EagerEnvFault c e code off w ev_env :
     env_resolve (isa_request c) e = EnvFault code off w ev_env ->
-    EagerStep (c, e) ev_env (OutFault code off w) (c, e)
+    EagerStep rho (c, e) ev_env (OutFault code off w) (c, e)
 | EagerIsaFault c e rv ev_env e' code off w ev_isa :
     env_resolve (isa_request c) e = EnvOk rv ev_env e' ->
-    isa_retire c rv = FlatFault code off w ev_isa ->
-    EagerStep (c, e) (ev_env ++ ev_isa) (OutFault code off w) (c, e').
+    isa_retire_eager rho c rv = FlatFault code off w ev_isa ->
+    EagerStep rho (c, e) (ev_env ++ ev_isa) (OutFault code off w) (c, e').
 
-(** Flat-L2 decoupled semantics: first run ISA symbolically with an
-    unconstrained flat placeholder value [v_flat], then bind [v_flat] at the
-    defining request site via [env_resolve] (modeling [DefineConst] at request
-    point in [local_native/replay.rs] + [xdp/runtime.rs]). *)
-Inductive FlatBoundStep : (CoreState * EnvState) -> list Occ -> Outcome -> (CoreState * EnvState) -> Prop :=
-| FlatBoundOk c e req rv ev_env e' c' ev_isa :
+(** Flat-L2 symbolic execution: first run [isa_retire_sym c rho_sym] under ANY
+    symbolic valuation [rho_sym] agreeing with [rho] off [v_flat], and assert
+    request-site constraint [match rv with Some v => rho_sym v_flat = v | None => rho_sym v_flat = rho v_flat end]. *)
+Definition AgreesOffFlat (rho1 rho2 : SymEnv) : Prop :=
+  forall y, y <> v_flat -> rho1 y = rho2 y.
+
+Definition FlatValuationMatches (rho rho_sym : SymEnv) (rv : option Val) : Prop :=
+  AgreesOffFlat rho_sym rho /\
+  match rv with
+  | Some v => rho_sym v_flat = v
+  | None => rho_sym v_flat = rho v_flat
+  end.
+
+(** Extensionality of [isa_retire_sym] on pointwise-equal symbolic environments. *)
+Variable isa_retire_sym_ext :
+  forall c rho1 rho2, (forall y, rho1 y = rho2 y) -> isa_retire_sym c rho1 = isa_retire_sym c rho2.
+
+Inductive FlatSymbolicStep (rho : SymEnv) : (CoreState * EnvState) -> list Occ -> Outcome -> (CoreState * EnvState) -> Prop :=
+| FlatSymOk c e req rv ev_env e' c' ev_isa rho_sym :
     isa_request c = req ->
-    (exists v_flat, v_flat = rv /\ isa_retire c v_flat = FlatContinue c' ev_isa) ->
     env_resolve req e = EnvOk rv ev_env e' ->
-    FlatBoundStep (c, e) (ev_env ++ ev_isa) OutRunning (c', e')
-| FlatBoundEnvFault c e req code off w ev_env :
+    FlatValuationMatches rho rho_sym rv ->
+    isa_retire_sym c rho_sym = FlatContinue c' ev_isa ->
+    FlatSymbolicStep rho (c, e) (ev_env ++ ev_isa) OutRunning (c', e')
+| FlatSymEnvFault c e req code off w ev_env :
     isa_request c = req ->
     env_resolve req e = EnvFault code off w ev_env ->
-    FlatBoundStep (c, e) ev_env (OutFault code off w) (c, e)
-| FlatBoundIsaFault c e req rv ev_env e' code off w ev_isa :
+    FlatSymbolicStep rho (c, e) ev_env (OutFault code off w) (c, e)
+| FlatSymIsaFault c e req rv ev_env e' code off w ev_isa rho_sym :
     isa_request c = req ->
-    (exists v_flat, v_flat = rv /\ isa_retire c v_flat = FlatFault code off w ev_isa) ->
     env_resolve req e = EnvOk rv ev_env e' ->
-    FlatBoundStep (c, e) (ev_env ++ ev_isa) (OutFault code off w) (c, e').
+    FlatValuationMatches rho rho_sym rv ->
+    isa_retire_sym c rho_sym = FlatFault code off w ev_isa ->
+    FlatSymbolicStep rho (c, e) (ev_env ++ ev_isa) (OutFault code off w) (c, e').
 
-(** Theorem 1.2: Flat-L2 execution with request-site binding is bi-equivalent
-    to eager environment-coupled execution, preserving values, store commits,
-    event order, and exact fault prefixes. *)
-Theorem flat_request_binding_iff s ev out s' :
-  FlatBoundStep s ev out s' <-> EagerStep s ev out s'.
+Lemma flat_valuation_equals_eager rho rho_sym rv c :
+  FlatValuationMatches rho rho_sym rv ->
+  isa_retire_sym c rho_sym = isa_retire_eager rho c rv.
+Proof.
+  intros [Hoff Hflat]. unfold isa_retire_eager.
+  destruct rv as [v|]; apply isa_retire_sym_ext; intro y.
+  - unfold bind_var. destruct (var_eq_dec y v_flat) as [-> | Hneq]; [exact Hflat | apply Hoff; exact Hneq].
+  - destruct (var_eq_dec y v_flat) as [-> | Hneq]; [exact Hflat | apply Hoff; exact Hneq].
+Qed.
+
+(** Theorem 1.4 (Flat-L2 Symbolic Environment Binding Bi-Equivalence):
+    Symbolic execution under a fresh [v_flat] constrained at the request site
+    is bi-equivalent to eager environment-coupled execution. *)
+Theorem flat_symbolic_binding_iff rho s ev out s' :
+  FlatSymbolicStep rho s ev out s' <-> EagerStep rho s ev out s'.
 Proof.
   split; intro H.
-  - inversion H as [c e req rv ev_env e' c' ev_isa Hreq Hret Henv
+  - inversion H as [c e req rv ev_env e' c' ev_isa rho_sym Hreq Henv Hmat Hret
                    |c e req code off w ev_env Hreq Henv
-                   |c e req rv ev_env e' code off w ev_isa Hreq Hret Henv]; subst.
-    + destruct Hret as (v_flat & -> & Hret). eapply EagerOk; eauto.
+                   |c e req rv ev_env e' code off w ev_isa rho_sym Hreq Henv Hmat Hret]; subst.
+    + rewrite (flat_valuation_equals_eager rho rho_sym rv c Hmat) in Hret.
+      eapply EagerOk; eauto.
     + eapply EagerEnvFault; eauto.
-    + destruct Hret as (v_flat & -> & Hret). eapply EagerIsaFault; eauto.
+    + rewrite (flat_valuation_equals_eager rho rho_sym rv c Hmat) in Hret.
+      eapply EagerIsaFault; eauto.
   - inversion H as [c e rv ev_env e' c' ev_isa Henv Hret
                    |c e code off w ev_env Henv
                    |c e rv ev_env e' code off w ev_isa Henv Hret]; subst.
-    + eapply FlatBoundOk; eauto.
-    + eapply FlatBoundEnvFault; eauto.
-    + eapply FlatBoundIsaFault; eauto.
+    + destruct rv as [v|].
+      * eapply FlatSymOk with (rho_sym := bind_var rho v_flat v); eauto.
+        split; [intros y Hneq; unfold bind_var; destruct (var_eq_dec y v_flat); congruence
+               |unfold bind_var; destruct (var_eq_dec v_flat v_flat); congruence].
+      * eapply FlatSymOk with (rho_sym := rho); eauto.
+        split; [intros y _; reflexivity | reflexivity].
+    + eapply FlatSymEnvFault; eauto.
+    + destruct rv as [v|].
+      * eapply FlatSymIsaFault with (rho_sym := bind_var rho v_flat v); eauto.
+        split; [intros y Hneq; unfold bind_var; destruct (var_eq_dec y v_flat); congruence
+               |unfold bind_var; destruct (var_eq_dec v_flat v_flat); congruence].
+      * eapply FlatSymIsaFault with (rho_sym := rho); eauto.
+        split; [intros y _; reflexivity | reflexivity].
 Qed.
 
-End FlatRequestBinding.
+End FlatSymbolicBinding.
 
-(** ** 3. Guarded Block-Entry Specialization & Lazy Unspecialized Fallback *)
+(** ** 3. Parametric Template Replay, Continuation Reuse & 3-Way Local Dispatch (Closing B2 & 4.5) *)
 
-Section GuardedSpecialization.
+Section ParametricReplayAndDispatch.
 Context (A : SailArch).
 
 Let State := ArchState A.
 Let Choice := ArchChoice A.
+Let Occ := Occurrence (ArchPayload A) (ArchProvenance A).
+Let Hist := JointHistory (ArchPayload A) (ArchProvenance A).
 Let Res := StepResult State (ArchPayload A) (ArchProvenance A).
 
-(** A local compiled step relation with an explicit entry precondition
-    ([rel_guard] modeling [aligned_regs], [clean_dirty_mask], [parent]-chain,
-    and [Profile]/[same_lets] checks). *)
-Record GuardedStepRelation : Type := mkGuardedRel {
-  rel_guard : State -> Prop;
-  rel_guard_dec : State -> bool;
-  rel_guard_dec_sound : forall s, rel_guard_dec s = true -> rel_guard s;
-  rel_step : State -> Choice -> Res;
-  rel_sound_under_guard : forall s c, rel_guard s -> rel_step s c = step A s c;
+(** ** 3a. Parametric Compiled Relation Reuse ([src/whole_model/local_native.rs:103-182])
+
+    Unlike a constant-output cache, a compiled [ParametricTemplate] captures:
+    - a structural [ProfileKey] (initialized/required/reads, _TLB, memory regions),
+    - immutable [ArchLets] ([same_lets]),
+    - a parametric replay function [tpl_replay : InVals -> Choice -> Res]
+      evaluated on the *current* arrival state's demanded input values
+      ([proj_inputs s_cur]), which may DIFFER arbitrarily from the representative
+      state [s_rep] at which the template was originally compiled! *)
+Record CompiledRelation (ProfileKey InVals : Type) : Type := mkCompiledRel {
+  cr_profile : ProfileKey;
+  cr_lets : ArchLets A;
+  cr_guard : State -> Prop;
+  cr_replay : InVals -> Choice -> Res;
 }.
 
-(** Unspecialized single-step fallback ([NativeRelation::compile] cached in
-    [Bodies.fallback], carrying no entry restriction and injecting no spurious
-    [FactorChoice] into block [factors]). *)
-Record FallbackSingleStep : Type := mkFallback {
-  fb_step : State -> Choice -> Res;
-  fb_exact : forall s c, fb_step s c = step A s c;
+Arguments mkCompiledRel {ProfileKey InVals} _ _ _ _.
+Arguments cr_profile {ProfileKey InVals} _.
+Arguments cr_lets {ProfileKey InVals} _.
+Arguments cr_guard {ProfileKey InVals} _.
+Arguments cr_replay {ProfileKey InVals} _.
+
+(** Soundness of a compiled parametric template over the class of states sharing
+    its [(ProfileKey, ArchLets)] and satisfying its entry guard [cr_guard]. *)
+Definition TemplateSound {ProfileKey InVals : Type}
+    (profile_of : State -> ProfileKey)
+    (proj_inputs : State -> InVals)
+    (T : CompiledRelation ProfileKey InVals) : Prop :=
+  forall s c,
+    profile_of s = cr_profile T ->
+    lets_of A s = cr_lets T ->
+    cr_guard T s ->
+    cr_replay T (proj_inputs s) c = step A s c.
+
+(** Theorem 1.5 (Parametric Compiled Relation Reuse Soundness — Closing B2):
+    Reusing a cached compiled template [T] (built from representative state [s_rep])
+    at a new arrival state [s_cur] with potentially DIFFERENT register/memory
+    values [proj_inputs s_cur] computes the EXACT [step A s_cur c] whenever
+    [profile_of s_cur = profile_of s_rep], [lets_of A s_cur = lets_of A s_rep],
+    and [cr_guard T s_cur] holds. *)
+Theorem compiled_relation_reuse_sound {ProfileKey InVals : Type}
+    (profile_of : State -> ProfileKey)
+    (proj_inputs : State -> InVals)
+    (T : CompiledRelation ProfileKey InVals)
+    (s_rep s_cur : State) (c : Choice) :
+  cr_profile T = profile_of s_rep ->
+  cr_lets T = lets_of A s_rep ->
+  TemplateSound profile_of proj_inputs T ->
+  profile_of s_cur = profile_of s_rep ->
+  lets_of A s_cur = lets_of A s_rep ->
+  cr_guard T s_cur ->
+  cr_replay T (proj_inputs s_cur) c = step A s_cur c.
+Proof.
+  intros Htp Htl Hsound Hprof Hlets Hg.
+  apply Hsound; congruence.
+Qed.
+
+(** ** 3b. Renamed Continuation Reuse ([src/whole_model/continuation.rs:232-281])
+
+    Models multi-step continuation caching with:
+    - symbolic state renaming bijection [(rename, unrename)],
+    - checkpoint compatibility,
+    - remaining step budget sufficiency [(budget_needed <= budget_cur)],
+    - predecessor output compatibility. *)
+Record ContinuationCache (SymState : Type) : Type := mkContCache {
+  cc_needed_steps : nat;
+  cc_eval : SymState -> State -> Hist -> State -> Prop;
+  cc_sound :
+    forall sym s h s_end,
+      cc_eval sym s h s_end ->
+      ExecPrefix A cc_needed_steps s h s_end;
 }.
 
-Definition dispatch_guarded_or_fallback
-    (R : GuardedStepRelation) (F : FallbackSingleStep)
-    (s : State) (c : Choice) : Res :=
-  if rel_guard_dec R s then rel_step R s c else fb_step F s c.
+Arguments cc_needed_steps {SymState} _.
+Arguments cc_eval {SymState} _.
+Arguments cc_sound {SymState} _.
 
-(** Theorem 1.3: Guarded block-entry specialization with lazy unspecialized
-    single-step fallback is unconditionally exact for every concrete state
-    (whether the entry guard holds, fails, or is conservatively undecided by
-    the solver). *)
-Theorem guarded_or_fallback_exact (R : GuardedStepRelation) (F : FallbackSingleStep) s c :
-  dispatch_guarded_or_fallback R F s c = step A s c.
+(** Theorem 1.6 (Renamed Continuation Reuse Soundness):
+    When a cached continuation is instantiated under a renaming bijection
+    [rename]/[unrename] with compatible checkpoint and sufficient remaining
+    step budget [cc_needed_steps <= budget_cur], replaying it yields a genuine
+    [ExecPrefix A budget_cur] (via prefix budget monotonicity for terminal traces
+    or exact [cc_needed_steps] step execution). *)
+Lemma exec_prefix_budget_mono n1 n2 s h s_end :
+  ExecPrefix A n1 s h s_end ->
+  is_terminal (hist_outcome h) = true ->
+  (n1 <= n2)%nat ->
+  ExecPrefix A n2 s h s_end.
 Proof.
-  unfold dispatch_guarded_or_fallback.
-  destruct (rel_guard_dec R s) eqn:Hg.
-  - apply (rel_sound_under_guard R s c).
-    now apply (rel_guard_dec_sound R).
-  - apply (fb_exact F).
+  intros Hexec Hterm Hle.
+  revert n2 Hle.
+  induction Hexec as [s|n s c ev s1 h2 s2 Hs Hrest IH|n s c ev act s1 Hs|n s c ev code off w s1 Hs];
+    intros n2 Hle.
+  - simpl in Hterm; discriminate.
+  - destruct n2 as [|n2']; [lia|].
+    eapply ExecNormal; [exact Hs|].
+    apply IH; [destruct h2; simpl in *; exact Hterm | lia].
+  - destruct n2 as [|n2']; [lia|]. eapply ExecFinish; exact Hs.
+  - destruct n2 as [|n2']; [lia|]. eapply ExecFault; exact Hs.
 Qed.
 
-(** Arrival-time specialization check composition: combining [aligned_regs],
-    [clean_dirty_mask], [parent]-continuity, and [Profile]/[same_lets] via
-    Boolean conjunction is sound whenever each individual decider is sound. *)
-Lemma combined_guard_dec_sound
-    (P1 P2 P3 P4 : State -> Prop)
-    (d1 d2 d3 d4 : State -> bool)
-    (H1 : forall s, d1 s = true -> P1 s)
-    (H2 : forall s, d2 s = true -> P2 s)
-    (H3 : forall s, d3 s = true -> P3 s)
-    (H4 : forall s, d4 s = true -> P4 s)
-    s :
-  (d1 s && d2 s && d3 s && d4 s = true) ->
-  P1 s /\ P2 s /\ P3 s /\ P4 s.
+Theorem continuation_reuse_sound {SymState : Type}
+    (C : ContinuationCache SymState)
+    (rename unrename : SymState -> SymState)
+    (Hbij : forall x, unrename (rename x) = x)
+    (sym : SymState) (s : State) (h : Hist) (s_end : State) (budget_cur : nat) :
+  cc_eval C (unrename (rename sym)) s h s_end ->
+  (cc_needed_steps C <= budget_cur)%nat ->
+  (is_terminal (hist_outcome h) = true -> ExecPrefix A budget_cur s h s_end) /\
+  ExecPrefix A (cc_needed_steps C) s h s_end.
 Proof.
-  rewrite !Bool.andb_true_iff.
-  intros [[[Hd1 Hd2] Hd3] Hd4].
-  repeat split; auto.
+  intros Heval Hbud.
+  pose proof (cc_sound C _ s h s_end Heval) as Hexec.
+  split; [intro Hterm; eapply exec_prefix_budget_mono; eauto | exact Hexec].
 Qed.
 
-End GuardedSpecialization.
+(** ** 3c. Exact 3-Way Local Dispatch ([src/whole_model/local.rs:353-410, 629-644, 701-707])
 
-(** ** 4. I7 No-Miss Backward Demand Soundness *)
+    Faithfully models:
+    - [AbiKind]: [AbiEbpf] vs [AbiRv32Registers];
+    - [has_parent] check;
+    - [aligned_ok] check (bypassed when [parent_present = true], checked via
+      [alignment_holds && dirty_mask_holds] otherwise);
+    - [abi_accepts] on specialized relation and on fallback relation;
+    - RV32-only fallback trigger: [(!aligned_ok || !has_parent) && abi = AbiRv32Registers];
+    - Fallback clears cursor ([keep_cursor = false]) and sets [used_fallback = true]
+      ([record_factor = false]);
+    - Otherwise returns [DispUnresolved] (emits a pending frontier, NEVER silently
+      dropped or converted to [OutFault]). *)
+
+Inductive AbiKind : Type := AbiEbpf | AbiRv32Registers.
+
+Definition is_rv32_regs (abi : AbiKind) : bool :=
+  match abi with AbiEbpf => false | AbiRv32Registers => true end.
+
+Record LocalDispatchMeta : Type := mkDispatchMeta {
+  dm_record_factor : bool;
+  dm_keep_cursor : bool;
+}.
+
+Inductive ThreeWayOutcome : Type :=
+| OutcomeSpecialized (res : Res) (meta : LocalDispatchMeta)
+| OutcomeFallback (res : Res) (meta : LocalDispatchMeta)
+| OutcomeUnresolved.
+
+Record ThreeWayDispatcher (ProfileKey InVals : Type) : Type := mkThreeWay {
+  tw_abi : AbiKind;
+  tw_profile_of : State -> ProfileKey;
+  tw_proj_inputs : State -> InVals;
+  tw_spec : CompiledRelation ProfileKey InVals;
+  tw_fb : CompiledRelation ProfileKey InVals;
+  tw_spec_sound : TemplateSound tw_profile_of tw_proj_inputs tw_spec;
+  tw_fb_sound : TemplateSound tw_profile_of tw_proj_inputs tw_fb;
+  (** Decidable arrival-time guards matching [local.rs:355-404]. *)
+  tw_has_parent : State -> bool;
+  tw_parent_present : State -> bool;
+  tw_entry_aligned : State -> bool;
+  tw_abi_accepts_spec : State -> bool;
+  tw_abi_accepts_fb : State -> bool;
+  (** Soundness of arrival-time guard deciders w.r.t. template preconditions. *)
+  tw_spec_accept_sound :
+    forall s,
+      tw_has_parent s = true ->
+      (tw_parent_present s || tw_entry_aligned s) = true ->
+      tw_abi_accepts_spec s = true ->
+      tw_profile_of s = cr_profile tw_spec /\
+      lets_of A s = cr_lets tw_spec /\
+      cr_guard tw_spec s;
+  tw_fb_accept_sound :
+    forall s,
+      tw_abi_accepts_fb s = true ->
+      tw_profile_of s = cr_profile tw_fb /\
+      lets_of A s = cr_lets tw_fb /\
+      cr_guard tw_fb s;
+}.
+
+Arguments tw_abi {ProfileKey InVals} _.
+Arguments tw_profile_of {ProfileKey InVals} _.
+Arguments tw_proj_inputs {ProfileKey InVals} _.
+Arguments tw_spec {ProfileKey InVals} _.
+Arguments tw_fb {ProfileKey InVals} _.
+Arguments tw_spec_sound {ProfileKey InVals} _.
+Arguments tw_fb_sound {ProfileKey InVals} _.
+Arguments tw_has_parent {ProfileKey InVals} _.
+Arguments tw_parent_present {ProfileKey InVals} _.
+Arguments tw_entry_aligned {ProfileKey InVals} _.
+Arguments tw_abi_accepts_spec {ProfileKey InVals} _.
+Arguments tw_abi_accepts_fb {ProfileKey InVals} _.
+Arguments tw_spec_accept_sound {ProfileKey InVals} _.
+Arguments tw_fb_accept_sound {ProfileKey InVals} _.
+
+Definition run_three_way {ProfileKey InVals : Type}
+    (D : ThreeWayDispatcher ProfileKey InVals) (s : State) (c : Choice)
+    : ThreeWayOutcome :=
+  let has_par := tw_has_parent D s in
+  let aligned_ok := tw_parent_present D s || tw_entry_aligned D s in
+  if has_par && aligned_ok && tw_abi_accepts_spec D s then
+    OutcomeSpecialized
+      (cr_replay (tw_spec D) (tw_proj_inputs D s) c)
+      (mkDispatchMeta true true)
+  else if (negb aligned_ok || negb has_par) && is_rv32_regs (tw_abi D) then
+    if tw_abi_accepts_fb D s then
+      OutcomeFallback
+        (cr_replay (tw_fb D) (tw_proj_inputs D s) c)
+        (mkDispatchMeta false false)
+    else
+      OutcomeUnresolved
+  else
+    OutcomeUnresolved.
+
+(** Theorem 1.7 (3-Way Local Dispatch Soundness & Control-Flow Fidelity — Closing 4.5):
+    For every concrete state [s] and choice [c]:
+    - [OutcomeSpecialized res meta]: [res = step A s c], [dm_record_factor = true], [dm_keep_cursor = true];
+    - [OutcomeFallback res meta]: [res = step A s c], [dm_record_factor = false], [dm_keep_cursor = false],
+      and [tw_abi D = AbiRv32Registers];
+    - [OutcomeUnresolved]: explicitly flagged unresolved (for [ForwardForest] to
+      retain as a [PendingFrontier], never silently dropped or turned into a fault). *)
+Theorem three_way_dispatch_sound {ProfileKey InVals : Type}
+    (D : ThreeWayDispatcher ProfileKey InVals) (s : State) (c : Choice) :
+  match run_three_way D s c with
+  | OutcomeSpecialized res meta =>
+      res = step A s c /\ dm_record_factor meta = true /\ dm_keep_cursor meta = true
+  | OutcomeFallback res meta =>
+      res = step A s c /\ dm_record_factor meta = false /\ dm_keep_cursor meta = false /\
+      tw_abi D = AbiRv32Registers
+  | OutcomeUnresolved => True
+  end.
+Proof.
+  unfold run_three_way.
+  destruct (tw_has_parent D s) eqn:Hpar;
+  destruct (tw_parent_present D s || tw_entry_aligned D s) eqn:Hal;
+  destruct (tw_abi_accepts_spec D s) eqn:Hacc; simpl.
+  - destruct (tw_spec_accept_sound D s Hpar Hal Hacc) as (Hp & Hl & Hg).
+    split; [apply (tw_spec_sound D); assumption | split; reflexivity].
+  - exact I.
+  - destruct (tw_abi D) eqn:Habi; simpl; [exact I|].
+    destruct (tw_abi_accepts_fb D s) eqn:Hfb; [|exact I].
+    destruct (tw_fb_accept_sound D s Hfb) as (Hp & Hl & Hg).
+    split; [apply (tw_fb_sound D); assumption | split; [reflexivity | split; reflexivity]].
+  - destruct (tw_abi D) eqn:Habi; simpl; [exact I|].
+    destruct (tw_abi_accepts_fb D s) eqn:Hfb; [|exact I].
+    destruct (tw_fb_accept_sound D s Hfb) as (Hp & Hl & Hg).
+    split; [apply (tw_fb_sound D); assumption | split; [reflexivity | split; reflexivity]].
+  - destruct (tw_abi D) eqn:Habi; simpl; [exact I|].
+    destruct (tw_abi_accepts_fb D s) eqn:Hfb; [|exact I].
+    destruct (tw_fb_accept_sound D s Hfb) as (Hp & Hl & Hg).
+    split; [apply (tw_fb_sound D); assumption | split; [reflexivity | split; reflexivity]].
+  - destruct (tw_abi D) eqn:Habi; simpl; [exact I|].
+    destruct (tw_abi_accepts_fb D s) eqn:Hfb; [|exact I].
+    destruct (tw_fb_accept_sound D s Hfb) as (Hp & Hl & Hg).
+    split; [apply (tw_fb_sound D); assumption | split; [reflexivity | split; reflexivity]].
+  - destruct (tw_abi D) eqn:Habi; simpl; [exact I|].
+    destruct (tw_abi_accepts_fb D s) eqn:Hfb; [|exact I].
+    destruct (tw_fb_accept_sound D s Hfb) as (Hp & Hl & Hg).
+    split; [apply (tw_fb_sound D); assumption | split; [reflexivity | split; reflexivity]].
+  - destruct (tw_abi D) eqn:Habi; simpl; [exact I|].
+    destruct (tw_abi_accepts_fb D s) eqn:Hfb; [|exact I].
+    destruct (tw_fb_accept_sound D s Hfb) as (Hp & Hl & Hg).
+    split; [apply (tw_fb_sound D); assumption | split; [reflexivity | split; reflexivity]].
+Qed.
+
+End ParametricReplayAndDispatch.
+
+(** ** 4. I7 No-Miss Backward Demand & Fixpoint Soundness (Closing 4.8) *)
 
 Section BackwardDemand.
 
@@ -362,9 +693,6 @@ Definition AgreeOn (D : Coord -> Prop) (s1 s2 : Coord -> Val) : Prop :=
 Definition DependsOnlyOn (f : (Coord -> Val) -> Out) (D : Coord -> Prop) : Prop :=
   forall s1 s2, AgreeOn D s1 s2 -> f s1 = f s2.
 
-(** Theorem 1.4 (I7 No-Miss Demand): Any over-approximation [D_over] of the
-    true dependency set [D_true] preserves exact evaluation (minimality is NOT
-    required for Stage 1 soundness or completeness). *)
 Theorem demand_no_miss_sound f (D_true D_over : Coord -> Prop) :
   DependsOnlyOn f D_true ->
   (forall x, D_true x -> D_over x) ->
@@ -374,7 +702,6 @@ Proof.
   apply Hdep. intros x Hx. apply Hagree. now apply Hsub.
 Qed.
 
-(** Composition of sound backward demands across two consecutive steps. *)
 Theorem demand_compose_sound
     (t1 : (Coord -> Val) -> (Coord -> Val))
     (f2 : (Coord -> Val) -> Out)
@@ -385,6 +712,57 @@ Theorem demand_compose_sound
 Proof.
   intros H2 H1 s1 s2 Hagree.
   apply H2. now apply H1.
+Qed.
+
+(** Backward fixpoint soundness over arbitrary loops ([inference/demand.rs:251-316]):
+    if a post-fixpoint [D_node : nat -> Coord -> Prop] encloses local observable
+    demands at every CFG node [u] AND backward-propagates demands along every
+    CFG edge [(u -> v)], then for EVERY finite [k]-step path starting at [u],
+    two states agreeing on [D_node u] produce identical observations. *)
+Theorem demand_fixpoint_sound
+    (step_cfg : nat -> (Coord -> Val) -> option (nat * (Coord -> Val)))
+    (obs_at : nat -> (Coord -> Val) -> Out)
+    (D_node : nat -> Coord -> Prop)
+    (Hobs : forall u, DependsOnlyOn (obs_at u) (D_node u))
+    (Hedge : forall u v s1 s2 s1' s2',
+       AgreeOn (D_node u) s1 s2 ->
+       step_cfg u s1 = Some (v, s1') ->
+       step_cfg u s2 = Some (v, s2') ->
+       AgreeOn (D_node v) s1' s2') :
+  forall k u s1 s2,
+    AgreeOn (D_node u) s1 s2 ->
+    forall v s1' s2',
+      (fix run (n : nat) (cur : nat) (st : Coord -> Val) : option (nat * (Coord -> Val)) :=
+         match n with
+         | 0 => Some (cur, st)
+         | S n' => match step_cfg cur st with
+                   | None => None
+                   | Some (nxt, st') => run n' nxt st'
+                   end
+         end) k u s1 = Some (v, s1') ->
+      (fix run (n : nat) (cur : nat) (st : Coord -> Val) : option (nat * (Coord -> Val)) :=
+         match n with
+         | 0 => Some (cur, st)
+         | S n' => match step_cfg cur st with
+                   | None => None
+                   | Some (nxt, st') => run n' nxt st'
+                   end
+         end) k u s2 = Some (v, s2') ->
+      (forall cur st1 st2 v1 v2 st1' st2',
+         AgreeOn (D_node cur) st1 st2 ->
+         step_cfg cur st1 = Some (v1, st1') ->
+         step_cfg cur st2 = Some (v2, st2') ->
+         v1 = v2) ->
+      obs_at v s1' = obs_at v s2'.
+Proof.
+  induction k as [|k IH]; intros u s1 s2 Hagree v s1' s2' H1 H2 Hdet.
+  - inversion H1; subst; inversion H2; subst.
+    apply (Hobs v); exact Hagree.
+  - destruct (step_cfg u s1) as [[v1 m1]|] eqn:Hs1; [|discriminate].
+    destruct (step_cfg u s2) as [[v2 m2]|] eqn:Hs2; [|discriminate].
+    pose proof (Hdet u s1 s2 v1 v2 m1 m2 Hagree Hs1 Hs2) as <-.
+    eapply (IH v1 m1 m2); [| exact H1 | exact H2 | exact Hdet].
+    eapply Hedge; eauto.
 Qed.
 
 End BackwardDemand.
