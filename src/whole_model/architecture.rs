@@ -26,6 +26,14 @@ pub fn with_architecture<T>(
     isa: Isa,
     run: impl for<'ir> FnOnce(&Architecture<'ir>) -> Result<T, String>,
 ) -> Result<T, String> {
+    load_architecture(isa, true, run)
+}
+
+pub(super) fn load_architecture<T>(
+    isa: Isa,
+    reductions: bool,
+    run: impl for<'ir> FnOnce(&Architecture<'ir>) -> Result<T, String>,
+) -> Result<T, String> {
     let ebpf = matches!(isa, Isa::Ebpf);
     let ir = isa.model();
     let lookup_key = zencode::encode(ebpf::LOOKUP_KEY);
@@ -46,7 +54,9 @@ pub fn with_architecture<T>(
         symbols.intern(&lookup_key);
     } else {
         rv32::specialize_fragments(&mut defs, &symbols)?;
-        rv32::reductions::install(&mut defs, &mut symbols)?;
+        if reductions {
+            rv32::reductions::install(&mut defs, &mut symbols)?;
+        }
     }
     pmp::install(&mut defs, &symbols);
     remainder::install(&mut defs);

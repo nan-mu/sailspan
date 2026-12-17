@@ -222,3 +222,125 @@ fn arithmetic_and_complementary_directions_hold_for_all_local_operands() {
     })
     .unwrap();
 }
+
+#[test]
+fn reduction_profile_rejects_changed_hardware_and_lets() -> Result<(), String> {
+    use crate::whole_model::{Value, reg};
+    use isla_lib::{
+        ir::UVal,
+        smt::{EnumId, EnumMember, Event},
+    };
+    let binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
+    let code = [0x00052583u32, 0x0000006f].map(u32::to_le_bytes).concat();
+    with_sources(
+        &code,
+        None,
+        &binding,
+        &Limits::default(),
+        None,
+        |mut sources| {
+            sources.compile_all();
+            let eval = &sources.execution.evaluator;
+            let s = eval.shared;
+            let base = &sources.execution.initial.frame;
+            let relation = sources
+                .program
+                .migrations
+                .values()
+                .chain(
+                    sources
+                        .program
+                        .sources
+                        .values()
+                        .flat_map(|src| &src.factors),
+                )
+                .find(|step| step.instruction.pc == 0)
+                .unwrap()
+                .relation
+                .as_ref()
+                .unwrap();
+            let keys = ["cur_privilege", "mstatus", "pmpcfg_n", "pma_regions"]
+                .map(|k| name(s, k).unwrap());
+            let markers = [
+                "sailspan_bare_split",
+                "sailspan_off_pmp",
+                "sailspan_first_pma",
+            ]
+            .map(|k| name(s, k).unwrap());
+            let exit = relation
+                .cases
+                .values()
+                .flat_map(|case| &case.exits)
+                .find(|e| {
+                    e.origin.parent.is_none()
+                        && markers.iter().all(|m| {
+                            e.origin
+                                .operations()
+                                .any(|ev| matches!(ev,Event::Abstract{name,..} if name==m))
+                        })
+                })
+                .expect("one path must use all three reductions");
+            assert!(eval.abi.accepts(relation, base, None));
+            for key in keys {
+                assert!(
+                    exit.origin
+                        .operations()
+                        .any(|ev| matches!(ev,Event::ReadReg(n,..) if *n==key)),
+                    "no read of {}",
+                    s.symtab.to_str(key)
+                );
+                assert!(
+                    exit.profile.initialized.contains(&key)
+                        || exit.profile.required.contains_key(&key),
+                    "missing {}",
+                    s.symtab.to_str(key)
+                );
+                let mut changed = unfreeze_frame(&freeze_frame(base));
+                let mut value = reg(base, key).unwrap().clone();
+                match &mut value {
+                    Value::Enum(_) => {
+                        value = Value::Enum(EnumMember {
+                            enum_id: EnumId::from_name(name(s, "Privilege")?),
+                            member: s.enum_member(name(s, "User")?).unwrap(),
+                        })
+                    }
+                    Value::Struct(status) => {
+                        status.insert(name(s, "bits")?, bv(1 << 17, 64));
+                    }
+                    Value::Vector(entries) => {
+                        let Value::Struct(cfg) = &mut entries[0] else {
+                            unreachable!()
+                        };
+                        cfg.insert(name(s, "bits")?, bv(8, 8));
+                    }
+                    Value::List(entries) => {
+                        let Value::Struct(region) = entries.last_mut().unwrap() else {
+                            unreachable!()
+                        };
+                        region.insert(name(s, "base")?, bv(1, 64));
+                    }
+                    _ => unreachable!(),
+                }
+                changed.regs_mut().assign(key, value, s);
+                assert!(!exit.accepts(base, &changed));
+                assert!(
+                    !eval.abi.accepts(relation, &changed, None),
+                    "reused despite changed {}",
+                    s.symtab.to_str(key)
+                );
+            }
+            let mut changed = unfreeze_frame(&freeze_frame(base));
+            let count = name(s, "sys_pmp_count")?;
+            assert!(matches!(
+                changed.lets_mut().insert(count, UVal::Init(Value::I64(0))),
+                Some(UVal::Init(Value::I64(16)))
+            ));
+            assert!(exit.accepts(base, &changed));
+            assert!(
+                !eval.abi.accepts(relation, &changed, None),
+                "same_lets must reject the changed count"
+            );
+            Ok(())
+        },
+    )
+}

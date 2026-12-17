@@ -1,6 +1,6 @@
 //! Guards on the upstream RV32 memory path. Only callers with the required
 //! context are redirected. Each slow arm calls the original Sail function.
-use super::super::{Frame, Value as V, as_u64, reg};
+use super::super::{Frame, Value as V, as_u64};
 use isla_lib::{
     bitvector::{BV, b129::B129},
     error::ExecError,
@@ -59,16 +59,14 @@ fn zero(x: &V, hi: u32, lo: u32, s: &mut Solver<B129>, info: SourceLoc) -> bool 
         _ => false,
     }
 }
-fn bare(a: &[V], f: &Frame, s: &mut Solver<B129>, info: SourceLoc) -> bool {
+fn bare(a: &[V], s: &mut Solver<B129>, info: SourceLoc) -> bool {
     let [_, w, eff, machine, cur, status, bits] = a else {
         return false;
     };
     matches!(width(w), Some(1..=8))
         && eff == machine
-        && reg(f, reference(cur)) == Some(machine)
-        && reg(f, reference(status))
-            .and_then(|v| field(v, reference(bits)))
-            .is_some_and(|v| zero(v, 17, 17, s, info))
+        && cur == machine
+        && field(status, reference(bits)).is_some_and(|v| zero(v, 17, 17, s, info))
 }
 fn disabled(a: &[V], f: &Frame, s: &mut Solver<B129>, info: SourceLoc) -> bool {
     let [_, _, _, privilege, machine, count, cfg, bits] = a else {
@@ -83,7 +81,7 @@ fn disabled(a: &[V], f: &Frame, s: &mut Solver<B129>, info: SourceLoc) -> bool {
     if privilege != machine || *n < 0 {
         return false;
     }
-    let Some(V::Vector(entries)) = reg(f, reference(cfg)) else {
+    let V::Vector(entries) = cfg else {
         return false;
     };
     let Some(active) = entries.get(..*n as usize) else {
@@ -152,7 +150,7 @@ fn guard<const K: usize>(
 ) -> ResultV {
     let marker = reference(&a.pop().unwrap());
     let ok = match K {
-        0 => bare(&a, f, s, info),
+        0 => bare(&a, s, info),
         1 => disabled(&a, f, s, info),
         2 => covered(&a, s, info),
         3 => aligned(&a[2], &a[3]),
@@ -279,6 +277,8 @@ pub(in crate::whole_model) fn install<'a>(
             return Err(format!("unexpected call sites for {target}: {hits}"));
         }
         let count = id("zsys_pmp_count")?;
+        // Guard inputs must be Isla reads. Only names used as field keys,
+        // tuple constructors or let bindings may travel by reference.
         let output = match k {
             0 => {
                 let eff = id("zeff_privilege")?;
@@ -287,8 +287,8 @@ pub(in crate::whole_model) fn install<'a>(
                 args.extend([
                     Id(eff),
                     Id(id("zMachine")?),
-                    Ref(id("zcur_privilege")?),
-                    Ref(id("zmstatus")?),
+                    Id(id("zcur_privilege")?),
+                    Id(id("zmstatus")?),
                     Ref(id("zbits")?),
                 ]);
                 vec![
@@ -301,7 +301,7 @@ pub(in crate::whole_model) fn install<'a>(
                 args.extend([
                     Id(id("zMachine")?),
                     Ref(count),
-                    Ref(id("zpmpcfg_n")?),
+                    Id(id("zpmpcfg_n")?),
                     Ref(id("zbits")?),
                 ]);
                 vec![]
