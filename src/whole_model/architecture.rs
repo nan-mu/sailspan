@@ -46,6 +46,7 @@ pub fn with_architecture<T>(
         symbols.intern(&lookup_key);
     } else {
         rv32::specialize_fragments(&mut defs, &symbols)?;
+        rv32::reductions::install(&mut defs, &mut symbols)?;
     }
     pmp::install(&mut defs, &symbols);
     remainder::install(&mut defs);

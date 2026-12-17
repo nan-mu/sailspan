@@ -35,12 +35,7 @@ function rv32_begin_request(address : physaddrbits, width : int, kind : rv32_req
 function rv32_byte_mask(width : int) -> bits(8) = sub_bits(0x01 << width,0x01)
 
 function rv32_record_fragment(address : bits(64), width : int) -> option(int) = {
-  // Only the checked physical RAM path calls this helper. For a whole
-  // one-byte request N * split_width = 1, hence i = 0 and the address is
-  // exactly the request base. A byte of a wider request is not this case.
-  let one = width == 1 & rv32_request_width == 1
-            & (rv32_request_kind_reg == RV32_Load | rv32_request_kind_reg == RV32_Store);
-  let offset = if one then 0 else unsigned(sub_bits(address,rv32_request_address));
+  let offset = unsigned(sub_bits(address,rv32_request_address));
   if offset + width > rv32_request_width then {
     rv32_abort_request();
     return(None())
@@ -57,12 +52,7 @@ function rv32_record_fragment(address : bits(64), width : int) -> option(int) = 
 function rv32_end_request(expected : bits(64)) -> unit = {
   if rv32_request_kind_reg == RV32_Unsupported
      | rv32_request_mask != rv32_byte_mask(rv32_request_width)
-     // For one completed RAM byte the caller returns the same byte it
-     // recorded. The flat read result is zero-extended and a store
-     // accumulates the original 8 bits into a freshly zeroed buffer.
-     | (if rv32_request_width == 1
-           & (rv32_request_kind_reg == RV32_Load | rv32_request_kind_reg == RV32_Store)
-        then false else rv32_request_data != expected) then {
+     | rv32_request_data != expected then {
     rv32_abort_request();
     return(())
   };

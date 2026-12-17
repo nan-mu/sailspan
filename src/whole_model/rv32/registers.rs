@@ -227,7 +227,8 @@ impl<'ir> Formals<'ir> {
                 | Event::Fork(..)
                 | Event::Function { .. } => (),
                 Event::Abstract { name, .. }
-                    if *name == vector
+                    if super::reductions::evidence(&shared.symtab, *name)
+                        || *name == vector
                         || *name == crate::whole_model::name(shared, "sailspan_flat_version")? => {}
                 _ => return Err("unsupported local event".into()),
             }

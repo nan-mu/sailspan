@@ -13,6 +13,7 @@ use crate::relation::Inputs;
 pub(super) mod checkpoint;
 
 mod markers;
+pub(super) mod reductions;
 
 mod registers;
 use super::inference::SailInterface;

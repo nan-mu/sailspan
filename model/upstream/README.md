@@ -62,8 +62,13 @@ call can still have an observed request.
 Its optional argument is a path to that exact archive. The build uses
 [the XDP profile](rv32-xdp.json), [platform patch](rv32-platform.patch),
 [RAM binding](rv32-memory.sail), [entry adapter](rv32-adapter.sail) and
-[ABI bridge](rv32-bridge.sail). The [MCU patch](rv32-mcu.patch) specializes
-Bare mode, disabled PMP entries and single-byte checks.
+[ABI bridge](rv32-bridge.sail). This experimental build keeps the upstream page split, PMP and PMA bodies.
+[Guarded Isla calls](../../src/whole_model/rv32/reductions.rs) check
+the effective privilege, PMP configuration, physical range or alignment
+before taking a shortcut. The page split applies only at the two virtual
+memory callers. The PMP count changes only during a proved no-match call
+and is restored before returning. The 64-bit PMA search is unchanged.
+Set `SAILSPAN_RULE_COUNTS=1` to count distinct evidence events per block.
 
 Upstream `try_step` performs fetch, decode, execution, trap dispatch and
 retirement. The RAM binding distinguishes instruction fetch from physical

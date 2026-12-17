@@ -50,6 +50,34 @@ impl NativeRelation {
         };
         let start = Instant::now();
         let results = eval.run_block(steps, formals, selectors)?;
+        if std::env::var_os("SAILSPAN_RULE_COUNTS").is_some()
+            && matches!(eval.abi, abi::Abi::Registers(_))
+        {
+            let elapsed = start.elapsed();
+            let mut seen = std::collections::HashSet::new();
+            let mut totals = BTreeMap::new();
+            for (_, cp) in &results {
+                for event in fresh_domains::sat_prefix(cp) {
+                    if let Event::Abstract { name, .. } = event
+                        && crate::whole_model::rv32::reductions::evidence(
+                            &eval.shared.symtab,
+                            *name,
+                        )
+                        && seen.insert(std::ptr::from_ref(event))
+                    {
+                        *totals
+                            .entry(eval.shared.symtab.to_str(*name))
+                            .or_insert(0usize) += 1;
+                    }
+                }
+            }
+            eprintln!(
+                "RULES pc={pc} instructions={} us={} paths={} hits={totals:?}",
+                steps.len(),
+                elapsed.as_micros(),
+                results.len()
+            );
+        }
         notify(Executed {
             pc,
             paths: results.len(),
