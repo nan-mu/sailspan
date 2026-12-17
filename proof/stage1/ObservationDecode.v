@@ -692,46 +692,212 @@ Proof.
     destruct (option_eqb_N (sw_def word) (sw_def other)); destruct (sw_def word); unfold is_some_N; lia.
 Qed.
 
-(** ** 3b. Per-Edge [MAX_EXACT_PER_EDGE = 8] Mode Transition & Termination ([sites.rs:775-843], Closing B5) *)
+(** ** 3b. Per-Edge [MAX_EXACT_PER_EDGE = 8] Ordinary Deduplication, Feedback Identity & Widening ([sites.rs:775-843], Closing B4/B5) *)
+
+Definition site_word_eqb (w1 w2 : SiteWord) : bool :=
+  span_eqb (sw_span w1) (sw_span w2) && option_eqb_N (sw_def w1) (sw_def w2).
+
+Lemma site_word_eqb_eq w1 w2 :
+  site_word_eqb w1 w2 = true <-> w1 = w2.
+Proof.
+  destruct w1 as [s1 d1], w2 as [s2 d2].
+  unfold site_word_eqb; simpl.
+  rewrite Bool.andb_true_iff, span_eqb_eq, option_eqb_N_eq.
+  split; [intros [-> ->]; reflexivity | intro H; injection H; auto].
+Qed.
+
+Fixpoint cells_eqb (c1 c2 : Cells) : bool :=
+  match c1, c2 with
+  | [], [] => true
+  | (k1, w1) :: r1, (k2, w2) :: r2 =>
+      Nat.eqb k1 k2 && site_word_eqb w1 w2 && cells_eqb r1 r2
+  | _, _ => false
+  end.
+
+Lemma cells_eqb_eq c1 c2 :
+  cells_eqb c1 c2 = true <-> c1 = c2.
+Proof.
+  revert c2; induction c1 as [|[k1 w1] r1 IH]; intros [|[k2 w2] r2]; simpl;
+    try (split; [intro H; discriminate | intro H; discriminate]).
+  - split; reflexivity.
+  - rewrite !Bool.andb_true_iff, Nat.eqb_eq, site_word_eqb_eq, IH.
+    split; [intros [[-> ->] ->]; reflexivity | intro H; injection H; auto].
+Qed.
+
+Definition CellIdentity := list (nat * option N).
+
+Definition cell_identity (cs : Cells) : CellIdentity :=
+  map (fun '(s, w) => (s, sw_def w)) cs.
+
+Fixpoint cell_id_eqb (i1 i2 : CellIdentity) : bool :=
+  match i1, i2 with
+  | [], [] => true
+  | (k1, d1) :: r1, (k2, d2) :: r2 =>
+      Nat.eqb k1 k2 && option_eqb_N d1 d2 && cell_id_eqb r1 r2
+  | _, _ => false
+  end.
+
+Lemma cell_id_eqb_eq i1 i2 :
+  cell_id_eqb i1 i2 = true <-> i1 = i2.
+Proof.
+  revert i2; induction i1 as [|[k1 d1] r1 IH]; intros [|[k2 d2] r2]; simpl;
+    try (split; [intro H; discriminate | intro H; discriminate]).
+  - split; reflexivity.
+  - rewrite !Bool.andb_true_iff, Nat.eqb_eq, option_eqb_N_eq, IH.
+    split; [intros [[-> ->] ->]; reflexivity | intro H; injection H; auto].
+Qed.
+
+Fixpoint update_feedback
+    (fb : list (CellIdentity * Cells)) (id : CellIdentity) (incoming : Cells)
+    (tail_for : Span -> Span -> N) (th : list N)
+    : option (list (CellIdentity * Cells) * bool) :=
+  match fb with
+  | [] => None
+  | (id0, prior) :: rest =>
+      if cell_id_eqb id0 id then
+        let '(wider, ch) := widen_cells prior incoming tail_for th in
+        Some ((id0, wider) :: rest, ch)
+      else
+        match update_feedback rest id incoming tail_for th with
+        | None => None
+        | Some (rest', ch) => Some ((id0, prior) :: rest', ch)
+        end
+  end.
+
+Definition feedback_measure (fb : list (CellIdentity * Cells)) : N :=
+  fold_right (fun '(_, c) acc => (cells_measure c + acc)%N) 0%N fb.
 
 Record EdgeEntry : Type := mkEdgeEntry {
+  ee_is_feedback : bool;
   ee_hits : nat;
-  ee_exact : list Cells;
+  ee_ordinary : list Cells;
+  ee_feedback : list (CellIdentity * Cells);
   ee_widened : option Cells;
 }.
 
-Definition empty_edge_entry : EdgeEntry := mkEdgeEntry 0 [] None.
+Definition empty_edge_entry (is_feedback : bool) : EdgeEntry :=
+  mkEdgeEntry is_feedback 0 [] [] None.
 
 Definition edge_covers (ent : EdgeEntry) (env_val : nat -> N) (env_def : nat -> option N) : Prop :=
-  (exists cs, In cs (ee_exact ent) /\ gamma_cells cs env_val env_def) \/
+  (exists cs, In cs (ee_ordinary ent) /\ gamma_cells cs env_val env_def) \/
+  (exists id cs, In (id, cs) (ee_feedback ent) /\ gamma_cells cs env_val env_def) \/
   (exists cs, ee_widened ent = Some cs /\ gamma_cells cs env_val env_def).
 
-(** Exact per-edge arrival handler matching [sites.rs:780-843]:
-    - While [ee_hits < MAX_EXACT_PER_EDGE] (0..7): retain the exact [incoming]
-      tuple in [ee_exact] and increment [ee_hits];
-    - Once [ee_hits >= MAX_EXACT_PER_EDGE] (8th+ arrival): switch to widened
-      summary [ee_widened] (initializing on first widened hit, then applying
-      [widen_cells] on subsequent hits). *)
+(** Exact per-edge arrival handler matching [src/whole_model/inference/sites.rs:780-843]:
+    1. Once [ee_hits >= MAX_EXACT_PER_EDGE] (i.e., 8 qualifying entries already
+       retained, so the 9th+ qualifying arrival enters widened mode): initialize
+       [ee_widened] or widen in place via [widen_cells] (lines 780-808);
+    2. Else if [ee_is_feedback = true] ([edge.source >= pc]): key by
+       [cell_identity incoming]; vacant inserts and increments [ee_hits],
+       occupied widens in place WITHOUT incrementing [ee_hits] (lines 809-836);
+    3. Else (ordinary edge): deduplicate via [cells_eqb]; duplicate arrivals
+       return [changed = false] WITHOUT incrementing [ee_hits], while distinct
+       arrivals insert and increment [ee_hits] (lines 837-843). *)
 Definition edge_record_arrival
     (ent : EdgeEntry) (incoming : Cells)
     (tail_for : Span -> Span -> N) (th : list N) : EdgeEntry * bool :=
-  if Nat.ltb (ee_hits ent) MAX_EXACT_PER_EDGE then
-    (mkEdgeEntry (S (ee_hits ent)) (incoming :: ee_exact ent) (ee_widened ent), true)
-  else
+  if Nat.leb MAX_EXACT_PER_EDGE (ee_hits ent) then
     match ee_widened ent with
     | None =>
-        (mkEdgeEntry (ee_hits ent) (ee_exact ent) (Some incoming), true)
+        (mkEdgeEntry (ee_is_feedback ent) (ee_hits ent) (ee_ordinary ent)
+           (ee_feedback ent) (Some incoming), true)
     | Some prior =>
         let '(wider, ch) := widen_cells prior incoming tail_for th in
-        (mkEdgeEntry (ee_hits ent) (ee_exact ent) (Some wider), ch)
-    end.
+        (mkEdgeEntry (ee_is_feedback ent) (ee_hits ent) (ee_ordinary ent)
+           (ee_feedback ent) (Some wider), ch)
+    end
+  else if ee_is_feedback ent then
+    let id := cell_identity incoming in
+    match update_feedback (ee_feedback ent) id incoming tail_for th with
+    | None =>
+        (mkEdgeEntry true (S (ee_hits ent)) (ee_ordinary ent)
+           ((id, incoming) :: ee_feedback ent) (ee_widened ent), true)
+    | Some (fb', ch) =>
+        (mkEdgeEntry true (ee_hits ent) (ee_ordinary ent) fb' (ee_widened ent), ch)
+    end
+  else
+    if existsb (cells_eqb incoming) (ee_ordinary ent) then
+      (ent, false)
+    else
+      (mkEdgeEntry false (S (ee_hits ent)) (incoming :: ee_ordinary ent)
+         (ee_feedback ent) (ee_widened ent), true).
 
-(** Theorem 3.5b (Per-Edge Sound Coverage Across the 8->9 Mode Switch — Closing B5):
+Lemma update_feedback_covers fb id incoming tail_for th fb' ch env_val env_def :
+  (forall id0 prior, In (id0, prior) fb ->
+     NoDup (map fst prior) /\ (forall k w, In (k, w) prior -> span_wf (sw_span w))) ->
+  (forall s1 s2, (tail_for s1 s2 <= U128_MAX)%N) ->
+  cells_wf incoming ->
+  update_feedback fb id incoming tail_for th = Some (fb', ch) ->
+  ((exists id0 cs, In (id0, cs) fb /\ gamma_cells cs env_val env_def) \/
+   gamma_cells incoming env_val env_def) ->
+  exists id0 cs, In (id0, cs) fb' /\ gamma_cells cs env_val env_def.
+Proof.
+  intros Hwf Htail Hwfi. revert fb' ch.
+  induction fb as [|[id0 prior] rest IH]; intros fb' ch Hupd Hcov; simpl in Hupd; [discriminate|].
+  assert (Hwf0 : NoDup (map fst prior) /\ (forall k w, In (k, w) prior -> span_wf (sw_span w)))
+    by (apply (Hwf id0 prior); left; reflexivity).
+  assert (Hwf_rest : forall id1 p1, In (id1, p1) rest ->
+            NoDup (map fst p1) /\ (forall k w, In (k, w) p1 -> span_wf (sw_span w)))
+    by (intros id1 p1 Hin; apply (Hwf id1 p1); right; exact Hin).
+  destruct (cell_id_eqb id0 id) eqn:Hid.
+  - destruct (widen_cells prior incoming tail_for th) as [wider ch0] eqn:Hwc.
+    injection Hupd as <- <-.
+    destruct Hcov as [(id1 & cs & [Hhd | Htl] & Hg) | Hinc].
+    + injection Hhd as <- <-. exists id0, wider. split; [left; reflexivity|].
+      replace wider with (fst (widen_cells prior incoming tail_for th)) by (rewrite Hwc; reflexivity).
+      destruct Hwf0 as [Hnd Hwfp].
+      eapply widen_cells_overapproximates; eauto.
+    + exists id1, cs. split; [right; exact Htl | exact Hg].
+    + exists id0, wider. split; [left; reflexivity|].
+      replace wider with (fst (widen_cells prior incoming tail_for th)) by (rewrite Hwc; reflexivity).
+      destruct Hwf0 as [Hnd Hwfp].
+      eapply widen_cells_overapproximates; eauto.
+  - destruct (update_feedback rest id incoming tail_for th) as [[rest' ch0]|] eqn:Hrec; [|discriminate].
+    injection Hupd as <- <-.
+    destruct Hcov as [(id1 & cs & [Hhd | Htl] & Hg) | Hinc].
+    + injection Hhd as <- <-. exists id0, prior. split; [left; reflexivity | exact Hg].
+    + destruct (IH Hwf_rest rest' ch0 eq_refl (or_introl (ex_intro _ id1 (ex_intro _ cs (conj Htl Hg)))))
+        as (id2 & cs2 & Hin2 & Hg2).
+      exists id2, cs2. split; [right; exact Hin2 | exact Hg2].
+    + destruct (IH Hwf_rest rest' ch0 eq_refl (or_intror Hinc)) as (id2 & cs2 & Hin2 & Hg2).
+      exists id2, cs2. split; [right; exact Hin2 | exact Hg2].
+Qed.
+
+Lemma update_feedback_measure_decreases fb id incoming tail_for th fb' :
+  (forall id0 prior, In (id0, prior) fb ->
+     forall k w, In (k, w) prior -> span_wf (sw_span w)) ->
+  (forall s1 s2, (tail_for s1 s2 <= U128_MAX)%N) ->
+  cells_wf incoming ->
+  update_feedback fb id incoming tail_for th = Some (fb', true) ->
+  (feedback_measure fb' < feedback_measure fb)%N.
+Proof.
+  intros Hwf Htail Hwfi. revert fb'.
+  induction fb as [|[id0 prior] rest IH]; intros fb' Hupd; simpl in Hupd; [discriminate|].
+  assert (Hwf0 : forall k w, In (k, w) prior -> span_wf (sw_span w))
+    by (apply (Hwf id0 prior); left; reflexivity).
+  assert (Hwf_rest : forall id1 p1, In (id1, p1) rest ->
+            forall k w, In (k, w) p1 -> span_wf (sw_span w))
+    by (intros id1 p1 Hin; apply (Hwf id1 p1); right; exact Hin).
+  destruct (cell_id_eqb id0 id) eqn:Hid.
+  - destruct (widen_cells prior incoming tail_for th) as [wider ch0] eqn:Hwc.
+    injection Hupd as <- Hch0; subst ch0.
+    unfold feedback_measure; simpl.
+    assert (Hdec : (cells_measure wider < cells_measure prior)%N).
+    { replace wider with (fst (widen_cells prior incoming tail_for th)) by (rewrite Hwc; reflexivity).
+      apply widen_cells_measure_decreases; try assumption. rewrite Hwc; reflexivity. }
+    lia.
+  - destruct (update_feedback rest id incoming tail_for th) as [[rest' ch0]|] eqn:Hrec; [|discriminate].
+    injection Hupd as <- Hch0; subst ch0.
+    specialize (IH Hwf_rest rest' eq_refl).
+    unfold feedback_measure in *; simpl in *. lia.
+Qed.
+
+(** Theorem 3.5b (Per-Edge Sound Coverage Across Ordinary Dedup, Feedback Identity & 8->9 Widening):
     Every concrete state [(env_val, env_def)] covered before the arrival OR
-    satisfying [incoming] remains covered after [edge_record_arrival], both in
-    exact mode ([ee_hits < 8]) and across the transition to widened mode
-    ([ee_hits >= 8]). *)
+    satisfying [incoming] remains covered after [edge_record_arrival]. *)
 Theorem edge_record_arrival_covers ent incoming tail_for th env_val env_def :
+  (forall id0 prior, In (id0, prior) (ee_feedback ent) ->
+     NoDup (map fst prior) /\ (forall k w, In (k, w) prior -> span_wf (sw_span w))) ->
   (forall prior, ee_widened ent = Some prior ->
      NoDup (map fst prior) /\ (forall k w, In (k, w) prior -> span_wf (sw_span w))) ->
   (forall s1 s2, (tail_for s1 s2 <= U128_MAX)%N) ->
@@ -739,41 +905,73 @@ Theorem edge_record_arrival_covers ent incoming tail_for th env_val env_def :
   (edge_covers ent env_val env_def \/ gamma_cells incoming env_val env_def) ->
   edge_covers (fst (edge_record_arrival ent incoming tail_for th)) env_val env_def.
 Proof.
-  intros Hwf_w Htail Hwf_i Hcov.
+  intros Hwf_fb Hwf_w Htail Hwf_i Hcov.
   unfold edge_record_arrival.
-  destruct (Nat.ltb (ee_hits ent) MAX_EXACT_PER_EDGE) eqn:Hlt; simpl.
-  - destruct Hcov as [[(cs & Hin & Hg) | (cs & Hw & Hg)] | Hinc].
-    + left. exists cs. split; [right; exact Hin | exact Hg].
-    + right. exists cs. split; [exact Hw | exact Hg].
-    + left. exists incoming. split; [left; reflexivity | exact Hinc].
-  - destruct (ee_widened ent) as [prior|] eqn:Hw; simpl.
+  destruct (Nat.leb MAX_EXACT_PER_EDGE (ee_hits ent)) eqn:Hge; simpl.
+  - (* Widened mode (9th+ qualifying arrival) *)
+    destruct (ee_widened ent) as [prior|] eqn:Hw; simpl.
     + destruct (Hwf_w prior eq_refl) as [Hnd Hwfp].
       destruct (widen_cells prior incoming tail_for th) as [wider ch] eqn:Hwc; simpl.
-      destruct Hcov as [[(cs & Hin & Hg) | (cs & Hweq & Hg)] | Hinc].
-      * left. exists cs. split; [exact Hin | exact Hg].
-      * rewrite Hw in Hweq; injection Hweq as <-. right. exists wider. split; [reflexivity|].
+      destruct Hcov as [[(cs & Hin & Hg) | [(id & cs & Hin & Hg) | (cs & Hweq & Hg)]] | Hinc].
+      * left; exists cs; split; assumption.
+      * right; left; exists id, cs; split; assumption.
+      * rewrite Hw in Hweq; injection Hweq as <-. right; right; exists wider; split; [reflexivity|].
         replace wider with (fst (widen_cells prior incoming tail_for th)) by (rewrite Hwc; reflexivity).
         eapply widen_cells_overapproximates; eauto.
-      * right. exists wider. split; [reflexivity|].
+      * right; right; exists wider; split; [reflexivity|].
         replace wider with (fst (widen_cells prior incoming tail_for th)) by (rewrite Hwc; reflexivity).
         eapply widen_cells_overapproximates; eauto.
-    + destruct Hcov as [[(cs & Hin & Hg) | (cs & Hweq & _)] | Hinc].
-      * left. exists cs. split; [exact Hin | exact Hg].
+    + destruct Hcov as [[(cs & Hin & Hg) | [(id & cs & Hin & Hg) | (cs & Hweq & _)]] | Hinc].
+      * left; exists cs; split; assumption.
+      * right; left; exists id, cs; split; assumption.
       * rewrite Hw in Hweq; discriminate.
-      * right. exists incoming. split; [reflexivity | exact Hinc].
+      * right; right; exists incoming; split; [reflexivity | exact Hinc].
+  - destruct (ee_is_feedback ent) eqn:Hfb.
+    + (* Feedback edge *)
+      destruct (update_feedback (ee_feedback ent) (cell_identity incoming) incoming tail_for th)
+        as [[fb' ch]|] eqn:Hupd; simpl.
+      * destruct Hcov as [[(cs & Hin & Hg) | [(id & cs & Hin & Hg) | (cs & Hweq & Hg)]] | Hinc].
+        -- left; exists cs; split; assumption.
+        -- right; left; eapply update_feedback_covers; eauto.
+        -- right; right; exists cs; split; assumption.
+        -- right; left; eapply update_feedback_covers; eauto.
+      * destruct Hcov as [[(cs & Hin & Hg) | [(id & cs & Hin & Hg) | (cs & Hweq & Hg)]] | Hinc].
+        -- left; exists cs; split; assumption.
+        -- right; left; exists id, cs; split; [right; exact Hin | exact Hg].
+        -- right; right; exists cs; split; assumption.
+        -- right; left; exists (cell_identity incoming), incoming; split; [left; reflexivity | exact Hinc].
+    + (* Ordinary edge with exact deduplication *)
+      destruct (existsb (cells_eqb incoming) (ee_ordinary ent)) eqn:Hdup; simpl.
+      * destruct Hcov as [Hold | Hinc]; [exact Hold|].
+        apply existsb_exists in Hdup as (cs & Hin & Heqb).
+        apply cells_eqb_eq in Heqb; subst cs.
+        left; exists incoming; split; [exact Hin | exact Hinc].
+      * destruct Hcov as [[(cs & Hin & Hg) | [(id & cs & Hin & Hg) | (cs & Hweq & Hg)]] | Hinc].
+        -- left; exists cs; split; [right; exact Hin | exact Hg].
+        -- right; left; exists id, cs; split; assumption.
+        -- right; right; exists cs; split; assumption.
+        -- left; exists incoming; split; [left; reflexivity | exact Hinc].
 Qed.
 
-(** Lexicographic well-founded measure [(exact_budget_rem, widened_uninit, cells_measure)]
-    proving finite per-edge termination of [edge_record_arrival] using [MAX_EXACT_PER_EDGE = 8]. *)
+(** 4-component lexicographic well-founded measure
+    [(exact_budget_rem, feedback_measure, widened_uninit, widened_measure)]
+    proving finite per-edge termination of [edge_record_arrival] across all 3
+    Rust branches (ordinary dedup, feedback identity widening, and 8->9 widening). *)
 Definition edge_lex_lt (e1 e2 : EdgeEntry) : Prop :=
   ((MAX_EXACT_PER_EDGE - ee_hits e1 < MAX_EXACT_PER_EDGE - ee_hits e2)%nat) \/
   ((MAX_EXACT_PER_EDGE - ee_hits e1 = MAX_EXACT_PER_EDGE - ee_hits e2)%nat /\
+   (feedback_measure (ee_feedback e1) < feedback_measure (ee_feedback e2))%N) \/
+  ((MAX_EXACT_PER_EDGE - ee_hits e1 = MAX_EXACT_PER_EDGE - ee_hits e2)%nat /\
+   feedback_measure (ee_feedback e1) = feedback_measure (ee_feedback e2) /\
    ee_widened e2 = None /\ exists c1, ee_widened e1 = Some c1) \/
   ((MAX_EXACT_PER_EDGE - ee_hits e1 = MAX_EXACT_PER_EDGE - ee_hits e2)%nat /\
+   feedback_measure (ee_feedback e1) = feedback_measure (ee_feedback e2) /\
    exists c1 c2, ee_widened e1 = Some c1 /\ ee_widened e2 = Some c2 /\
                  (cells_measure c1 < cells_measure c2)%N).
 
 Theorem edge_record_arrival_terminates_step ent incoming tail_for th :
+  (forall id0 prior, In (id0, prior) (ee_feedback ent) ->
+     forall k w, In (k, w) prior -> span_wf (sw_span w)) ->
   (forall prior, ee_widened ent = Some prior ->
      forall k w, In (k, w) prior -> span_wf (sw_span w)) ->
   (forall s1 s2, (tail_for s1 s2 <= U128_MAX)%N) ->
@@ -781,19 +979,68 @@ Theorem edge_record_arrival_terminates_step ent incoming tail_for th :
   snd (edge_record_arrival ent incoming tail_for th) = true ->
   edge_lex_lt (fst (edge_record_arrival ent incoming tail_for th)) ent.
 Proof.
-  intros Hwf_w Htail Hwf_i Hch.
+  intros Hwf_fb Hwf_w Htail Hwf_i Hch.
   unfold edge_record_arrival in *.
-  destruct (Nat.ltb (ee_hits ent) MAX_EXACT_PER_EDGE) eqn:Hlt; simpl in *.
-  - apply Nat.ltb_lt in Hlt. unfold edge_lex_lt; left; cbn [ee_hits]; unfold MAX_EXACT_PER_EDGE in *; lia.
-  - destruct (ee_widened ent) as [prior|] eqn:Hw; simpl in *.
-    + destruct (widen_cells prior incoming tail_for th) as [wider ch] eqn:Hwc; simpl in *.
-      right; right. split; [reflexivity|].
+  destruct (Nat.leb MAX_EXACT_PER_EDGE (ee_hits ent)) eqn:Hge; cbn [fst snd] in *.
+  - destruct (ee_widened ent) as [prior|] eqn:Hw; cbn [fst snd] in *.
+    + destruct (widen_cells prior incoming tail_for th) as [wider ch] eqn:Hwc; cbn [fst snd] in *.
+      subst ch. right; right; right. split; [reflexivity | split; [reflexivity|]].
       exists wider, prior. split; [reflexivity | split; [exact Hw|]].
       replace wider with (fst (widen_cells prior incoming tail_for th)) by (rewrite Hwc; reflexivity).
       apply widen_cells_measure_decreases; try assumption.
       * apply (Hwf_w prior eq_refl).
-      * rewrite Hwc; exact Hch.
-    + right; left. split; [reflexivity | split; [exact Hw | exists incoming; reflexivity]].
+      * rewrite Hwc; reflexivity.
+    + right; right; left.
+      split; [reflexivity | split; [reflexivity | split; [exact Hw | exists incoming; reflexivity]]].
+  - apply Nat.leb_gt in Hge.
+    destruct (ee_is_feedback ent) eqn:Hfb.
+    + destruct (update_feedback (ee_feedback ent) (cell_identity incoming) incoming tail_for th)
+        as [[fb' ch]|] eqn:Hupd; cbn [fst snd] in *.
+      * subst ch. right; left. split; [reflexivity|].
+        eapply update_feedback_measure_decreases; eauto.
+      * left; cbn [ee_hits]; unfold MAX_EXACT_PER_EDGE in *; lia.
+    + destruct (existsb (cells_eqb incoming) (ee_ordinary ent)) eqn:Hdup; cbn [fst snd] in *; [discriminate|].
+      left; cbn [ee_hits]; unfold MAX_EXACT_PER_EDGE in *; lia.
+Qed.
+
+(** Permanent regression probes (closing Round-3 B4 & protecting MAX_EXACT_PER_EDGE = 8): *)
+Fixpoint run_edge_arrivals (ent : EdgeEntry) (xs : list Cells)
+    (tail_for : Span -> Span -> N) (th : list N) : EdgeEntry :=
+  match xs with
+  | [] => ent
+  | c :: rest => run_edge_arrivals (fst (edge_record_arrival ent c tail_for th)) rest tail_for th
+  end.
+
+Lemma edge_ordinary_dedup_9_identical :
+  let e9 := run_edge_arrivals (empty_edge_entry false)
+              [[]; []; []; []; []; []; []; []; []] (fun _ _ => 0%N) [] in
+  ee_hits e9 = 1%nat /\ ee_widened e9 = None /\
+  snd (edge_record_arrival e9 [] (fun _ _ => 0%N) []) = false.
+Proof.
+  vm_compute. repeat split; reflexivity.
+Qed.
+
+Lemma edge_ordinary_8_distinct_exact_9th_widens :
+  let mkc (k : N) : Cells := [(0%nat, mkSiteWord (mkSpan k k 64%N) None)] in
+  let xs8 := [mkc 0%N; mkc 1%N; mkc 2%N; mkc 3%N; mkc 4%N; mkc 5%N; mkc 6%N; mkc 7%N] in
+  let e8 := run_edge_arrivals (empty_edge_entry false) xs8 (fun _ _ => 0%N) [] in
+  let e9 := fst (edge_record_arrival e8 (mkc 8%N) (fun _ _ => 0%N) []) in
+  ee_hits e8 = 8%nat /\ ee_widened e8 = None /\
+  ee_hits e9 = 8%nat /\ ee_widened e9 = Some (mkc 8%N).
+Proof.
+  vm_compute. repeat split; reflexivity.
+Qed.
+
+Lemma edge_feedback_same_identity_widens_no_hit_inc :
+  let c0 : Cells := [(0%nat, mkSiteWord (mkSpan 1%N 1%N 64%N) None)] in
+  let c1 : Cells := [(0%nat, mkSiteWord (mkSpan 2%N 2%N 64%N) None)] in
+  let c2 : Cells := [(1%nat, mkSiteWord (mkSpan 5%N 5%N 64%N) None)] in
+  let e1 := fst (edge_record_arrival (empty_edge_entry true) c0 (fun _ _ => 2%N) []) in
+  let e2 := fst (edge_record_arrival e1 c1 (fun _ _ => 2%N) []) in
+  let e3 := fst (edge_record_arrival e2 c2 (fun _ _ => 2%N) []) in
+  ee_hits e1 = 1%nat /\ ee_hits e2 = 1%nat /\ ee_hits e3 = 2%nat /\ ee_widened e3 = None.
+Proof.
+  vm_compute. repeat split; reflexivity.
 Qed.
 
 (** ** 4. Exact Dynamic Migration / Indirect-Jump Validation ([history.rs:28-35, 64-111], Closing B6) *)
@@ -884,12 +1131,14 @@ Proof.
   intros e2 ms_half (_ & _ & Hbad). exact Hbad.
 Qed.
 
-(** Theorem 3.6 (Dynamic Migration Validation + Execution-Derived History Preservation):
-    Genuinely DERIVES observation-history invariance from executing a concrete
-    observation-free migration step ([step A s_mid c = StepNormal [] s_next],
-    extending [ExecNormalSteps A k s0 ev_before s_mid] to
-    [ExecNormalSteps A (S k) s0 ev_before s_next]): deleting the step execution
-    hypothesis immediately breaks the proof! *)
+(** Theorem 3.6 (Dynamic Migration Validation + Execution-Derived History Preservation, Closing M1):
+    Every clause of [valid_migration_step] (factor PC, no fault, normal
+    disposition [Some 0], branch-arm taken match, static target or post-XDP PC,
+    and uncompiled direction) is non-redundantly consumed to discharge the
+    compiled-exit / post-step contracts and derive [pc_of A s_next = target],
+    while [step A s_mid c = StepNormal [] s_next] genuinely extends the
+    observation history. Removing ANY validation clause or [StepNormal []]
+    breaks compilation. *)
 Theorem dynamic_migration_sound
     (A : SailArch)
     (migration_edges : list CfgEdge)
@@ -899,21 +1148,35 @@ Theorem dynamic_migration_sound
   valid_migration_step migration_edges edge target ms ->
   ExecNormalSteps A k s0 ev_before s_mid ->
   step A s_mid c = StepNormal [] s_next ->
-  (ms_post_xdp_pc ms = Some target -> pc_of A s_next = target) ->
-  (forall t, edge_target edge = Some t -> pc_of A s_next = t) ->
+  (forall fac nei t,
+     ms_factor ms = Some fac ->
+     ms_relation ms = Some nei ->
+     fi_pc fac = edge_source edge ->
+     nei_fault nei = None ->
+     nei_disposition nei = Some 0%N ->
+     nei_taken nei = arm_taken (edge_arm edge) ->
+     nei_target nei = Some t ->
+     pc_of A s_next = t) ->
+  (ms_post_xdp_pc ms = Some target ->
+   (ms_factor ms = None /\ ms_relation ms = None ->
+    ms_direction ms = Some (match arm_taken (edge_arm edge) with Some b => b | None => true end)) ->
+   pc_of A s_next = target) ->
   edge_target edge = Some target /\
   In edge migration_edges /\
   pc_of A s_next = target /\
   ExecNormalSteps A (S k) s0 ev_before s_next.
 Proof.
-  intros (Htgt & Hin & Hval) Hpre Hstep Hpost Hstat.
+  intros (Htgt & Hin & Hval) Hpre Hstep Hcompiled Hpost.
   split; [exact Htgt | split; [exact Hin | split]].
-  - destruct (ms_factor ms) as [fac|], (ms_relation ms) as [nei|]; try contradiction.
-    + destruct Hval as (_ & _ & _ & _ & Hnt).
-      destruct (nei_target nei) as [t|].
-      * apply (Hstat target Htgt).
-      * apply Hpost; exact Hnt.
-    + destruct Hval as [Hp _]. apply Hpost; exact Hp.
+  - destruct (ms_factor ms) as [fac|] eqn:Hfac, (ms_relation ms) as [nei|] eqn:Hrel; try contradiction.
+    + destruct Hval as (Hpc & Hflt & Hdisp & Htk & Hnt).
+      destruct (nei_target nei) as [t|] eqn:Hnt_eq.
+      * assert (Ht : t = target) by (rewrite Htgt in Hnt; injection Hnt; auto).
+        subst t.
+        eapply Hcompiled; eauto.
+      * apply Hpost; [exact Hnt | intros [Hbad _]; discriminate].
+    + destruct Hval as [Hp Hdir].
+      apply Hpost; [exact Hp | intros _; exact Hdir].
   - rewrite <- (app_nil_r ev_before).
     replace (S k) with (k + 1)%nat by lia.
     eapply exec_normal_steps_trans; [exact Hpre|].

@@ -39,23 +39,25 @@ Section CheckpointedSolver.
 Variable Val : Type.
 
 Definition Env := nat -> Val.
-Definition Formula := Env -> Prop.
+Definition Formula := Env -> bool.
 
-Definition Sat (phi : Formula) : Prop := exists e, phi e.
-Definition Unsat (phi : Formula) : Prop := forall e, ~ phi e.
+Definition Sat (phi : Formula) : Prop := exists e, phi e = true.
+Definition Unsat (phi : Formula) : Prop := forall e, phi e = false.
 
-Definition conj_f (a b : Formula) : Formula := fun e => a e /\ b e.
-Definition neg_f (a : Formula) : Formula := fun e => ~ a e.
+Definition conj_f (a b : Formula) : Formula := fun e => andb (a e) (b e).
+Definition neg_f (a : Formula) : Formula := fun e => negb (a e).
 
 Lemma sat_and_unsat_implies_neg_sat (phi g : Formula) :
   Sat phi -> Unsat (conj_f phi g) -> Sat (conj_f phi (neg_f g)).
 Proof.
   intros [e Hphi] Hunsat.
-  exists e. split; [exact Hphi | intro Hg; exact (Hunsat e (conj Hphi Hg))].
+  exists e. unfold Unsat, conj_f, neg_f in *.
+  specialize (Hunsat e). rewrite Hphi in Hunsat |- *.
+  destruct (g e); [discriminate | reflexivity].
 Qed.
 
 Definition DependsBelow (bound : nat) (phi : Formula) : Prop :=
-  forall e1 e2, (forall i, (i < bound)%nat -> e1 i = e2 i) -> (phi e1 <-> phi e2).
+  forall e1 e2, (forall i, (i < bound)%nat -> e1 i = e2 i) -> phi e1 = phi e2.
 
 Definition update_env (e : Env) (sym : nat) (v : Val) : Env :=
   fun i => if Nat.eqb i sym then v else e i.
@@ -84,22 +86,24 @@ Definition CheckpointInv (cp : SolverCheckpoint) : Prop :=
   (cp_known_sat cp = true -> Sat (cp_phi cp)) /\
   DependsBelow (cp_next_sym cp) (cp_phi cp).
 
-Definition define_const_ssa (cp : SolverCheckpoint) (rhs : Env -> Val) : SolverCheckpoint :=
+Definition define_const_ssa (val_eqb : Val -> Val -> bool)
+    (cp : SolverCheckpoint) (rhs : Env -> Val) : SolverCheckpoint :=
   let sym := cp_next_sym cp in
   mkCheckpoint
-    (conj_f (cp_phi cp) (fun e => e sym = rhs e))
+    (conj_f (cp_phi cp) (fun e => val_eqb (e sym) (rhs e)))
     (cp_known_sat cp)
     (S sym).
 
 Definition ExprDependsBelow (bound : nat) (rhs : Env -> Val) : Prop :=
   forall e1 e2, (forall i, (i < bound)%nat -> e1 i = e2 i) -> rhs e1 = rhs e2.
 
-Theorem define_const_ssa_preserves_inv cp rhs :
+Theorem define_const_ssa_preserves_inv val_eqb cp rhs :
+  (forall v, val_eqb v v = true) ->
   CheckpointInv cp ->
   ExprDependsBelow (cp_next_sym cp) rhs ->
-  CheckpointInv (define_const_ssa cp rhs).
+  CheckpointInv (define_const_ssa val_eqb cp rhs).
 Proof.
-  intros [Hsat Hdep] Hrhs.
+  intros Hrefl [Hsat Hdep] Hrhs.
   unfold define_const_ssa, CheckpointInv; simpl.
   split.
   - intro Hk. destruct (Hsat Hk) as [e Hphi].
@@ -108,9 +112,8 @@ Proof.
     assert (Hagree : forall i, (i < cp_next_sym cp)%nat ->
               (if Nat.eqb i (cp_next_sym cp) then rhs e else e i) = e i).
     { intros i Hi. destruct (Nat.eqb i (cp_next_sym cp)) eqn:Heq; [apply Nat.eqb_eq in Heq; lia | reflexivity]. }
-    split.
-    + apply (proj2 (Hdep _ e Hagree)). exact Hphi.
-    + rewrite Nat.eqb_refl. symmetry. apply Hrhs. exact Hagree.
+    rewrite (Hdep _ e Hagree), Hphi.
+    rewrite Nat.eqb_refl, (Hrhs _ e Hagree), Hrefl. reflexivity.
   - intros e1 e2 Hagree. unfold conj_f.
     assert (Hsub : forall i, (i < cp_next_sym cp)%nat -> e1 i = e2 i).
     { intros i Hi. apply Hagree. lia. }
@@ -200,7 +203,7 @@ Theorem decide_opt_step_preserves_inv O cp g :
   DependsBelow (cp_next_sym cp) g ->
   (forall b c, In (b, c) (dec_active (decide_opt_step O cp g)) ->
      CheckpointInv c /\
-     (forall e, cp_phi c e -> cp_phi cp e /\ (if b then g e else ~ g e))) /\
+     (forall e, cp_phi c e = true -> cp_phi cp e = true /\ g e = b)) /\
   (forall p, In p (dec_pending (decide_opt_step O cp g)) ->
      p = cp /\ CheckpointInv p).
 Proof.
@@ -215,13 +218,13 @@ Proof.
     destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2; simpl; split.
     + intros b c [H | [H | []]]; injection H as <- <-; split.
       * split; [intros _; eapply (query_sat_sound O); exact Hq1 | exact Hdt].
-      * intros e [Hp Hge]; auto.
+      * intros e He. simpl in He; unfold conj_f in He. rewrite Bool.andb_true_iff in He. exact He.
       * split; [intros _; eapply (query_sat_sound O); exact Hq2 | exact Hdf].
-      * intros e [Hp Hnge]; auto.
+      * intros e He. simpl in He; unfold conj_f, neg_f in He. rewrite Bool.andb_true_iff, Bool.negb_true_iff in He. exact He.
     + intros p [].
     + intros b c [H | []]; injection H as <- <-; split.
       * split; [intros _; eapply (query_sat_sound O); exact Hq1 | exact Hdt].
-      * intros e [Hp Hge]; auto.
+      * intros e He. simpl in He; unfold conj_f in He. rewrite Bool.andb_true_iff in He. exact He.
     + intros p [].
     + intros b c [].
     + intros p [<- | []]. split; [reflexivity | split; assumption].
@@ -232,12 +235,12 @@ Proof.
         -- split; [intros _; apply sat_and_unsat_implies_neg_sat;
                    [apply Hsat; reflexivity | apply (query_unsat_sound O); exact Hq1]
                   |exact Hdf].
-        -- intros e [Hp Hnge]; auto.
+        -- intros e He. simpl in He; unfold conj_f, neg_f in He. rewrite Bool.andb_true_iff, Bool.negb_true_iff in He. exact He.
       * intros p [].
     + destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2; simpl; split.
       * intros b c [H | []]; injection H as <- <-; split.
         -- split; [intros _; eapply (query_sat_sound O); exact Hq2 | exact Hdf].
-        -- intros e [Hp Hnge]; auto.
+        -- intros e He. simpl in He; unfold conj_f, neg_f in He. rewrite Bool.andb_true_iff, Bool.negb_true_iff in He. exact He.
       * intros p [].
       * intros b c [].
       * intros p [<- | []]. split; [reflexivity | split; [rewrite Hks; intro H; discriminate | exact Hdep]].
@@ -250,36 +253,38 @@ Proof.
 Qed.
 
 (** Theorem 2.3 (Exact Coverage of Concrete Environments under Rust Early-Exit Policy):
-    For every [e] satisfying [cp_phi cp] and every decidable guard [(g e \/ ~ g e)]:
+    For every [e] satisfying [cp_phi cp e = true]:
     - either [e] is covered by a resolved tagged child [(b, c)] whose tag [b]
-      matches the truth value of [g e],
+      equals [g e],
     - OR [decide_opt_step] returned [DecUnresolved cp] (so [cp] is in [dec_pending]
       and covers [e] directly). *)
 Theorem decide_opt_step_covers O cp g e :
-  cp_phi cp e ->
-  (g e \/ ~ g e) ->
+  cp_phi cp e = true ->
   (exists b c, In (b, c) (dec_active (decide_opt_step O cp g)) /\
-               cp_phi c e /\ (if b then g e else ~ g e)) \/
-  (exists p, In p (dec_pending (decide_opt_step O cp g)) /\ cp_phi p e).
+               cp_phi c e = true /\ g e = b) \/
+  (exists p, In p (dec_pending (decide_opt_step O cp g)) /\ cp_phi p e = true).
 Proof.
-  intros Hphi Hdec.
+  intro Hphi.
   unfold decide_opt_step.
   destruct (query O (conj_f (cp_phi cp) g)) eqn:Hq1.
   - destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2; simpl.
-    + destruct Hdec as [Hg | Hng].
-      * left. exists true, (child_true cp g true). simpl; unfold conj_f; auto.
-      * left. exists false, (child_false cp g true). simpl; unfold conj_f, neg_f; auto.
-    + destruct Hdec as [Hg | Hng].
-      * left. exists true, (child_true cp g true). simpl; unfold conj_f; auto.
-      * exfalso. exact (query_unsat_sound O _ Hq2 e (conj Hphi Hng)).
+    + destruct (g e) eqn:Hge.
+      * left. exists true, (child_true cp g true). simpl; unfold conj_f; rewrite Hphi, Hge; auto.
+      * left. exists false, (child_false cp g true). simpl; unfold conj_f, neg_f; rewrite Hphi, Hge; auto.
+    + destruct (g e) eqn:Hge.
+      * left. exists true, (child_true cp g true). simpl; unfold conj_f; rewrite Hphi, Hge; auto.
+      * exfalso. pose proof (query_unsat_sound O _ Hq2 e) as Hu.
+        unfold conj_f, neg_f in Hu. rewrite Hphi, Hge in Hu. discriminate.
     + right. exists cp. split; [left; reflexivity | exact Hphi].
-  - destruct Hdec as [Hg | Hng].
-    + exfalso. exact (query_unsat_sound O _ Hq1 e (conj Hphi Hg)).
+  - destruct (g e) eqn:Hge.
+    + exfalso. pose proof (query_unsat_sound O _ Hq1 e) as Hu.
+      unfold conj_f in Hu. rewrite Hphi, Hge in Hu. discriminate.
     + destruct (cp_known_sat cp); simpl.
-      * left. exists false, (child_false cp g true). simpl; unfold conj_f, neg_f; auto.
+      * left. exists false, (child_false cp g true). simpl; unfold conj_f, neg_f; rewrite Hphi, Hge; auto.
       * destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2; simpl.
-        -- left. exists false, (child_false cp g true). simpl; unfold conj_f, neg_f; auto.
-        -- exfalso. exact (query_unsat_sound O _ Hq2 e (conj Hphi Hng)).
+        -- left. exists false, (child_false cp g true). simpl; unfold conj_f, neg_f; rewrite Hphi, Hge; auto.
+        -- exfalso. pose proof (query_unsat_sound O _ Hq2 e) as Hu.
+           unfold conj_f, neg_f in Hu. rewrite Hphi, Hge in Hu. discriminate.
         -- right. exists cp. split; [left; reflexivity | exact Hphi].
   - simpl. right. exists cp. split; [left; reflexivity | exact Hphi].
 Qed.
@@ -319,7 +324,8 @@ Proof.
   destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2; [reflexivity | | contradiction].
   exfalso.
   destruct (sat_and_unsat_implies_neg_sat _ _ (Hsat eq_refl) (query_unsat_sound O _ Hq1)) as [e He].
-  exact (query_unsat_sound O _ Hq2 e He).
+  pose proof (query_unsat_sound O _ Hq2 e) as Hu.
+  rewrite He in Hu. discriminate.
 Qed.
 
 (** Multi-decision frontier execution matching Rust's checkpointed exploration. *)

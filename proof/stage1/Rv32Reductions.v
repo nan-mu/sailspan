@@ -623,4 +623,37 @@ Proof.
     rewrite Hst, Hoffs. repeat split; reflexivity.
 Qed.
 
+(** Little-endian byte encoder for committed store values ([EndOkStoreCommit]). *)
+Fixpoint encode_le_bytes (n : nat) (v : N) : list N :=
+  match n with
+  | 0 => []
+  | S k => N.modulo v 256 :: encode_le_bytes k (N.div v 256)
+  end.
+
+Lemma length_encode_le_bytes n v :
+  length (encode_le_bytes n v) = n.
+Proof.
+  revert v; induction n as [|k IH]; intro v; simpl; [reflexivity | f_equal; apply IH].
+Qed.
+
+Lemma run_fragments_preserves_addr_width_up put_data st frags :
+  (forall s off w p, req_addr (put_data s off w p) = req_addr s /\
+                     req_width (put_data s off w p) = req_width s) ->
+  req_addr (fst (run_fragments upstream_record_fragment put_data st frags)) = req_addr st /\
+  req_width (fst (run_fragments upstream_record_fragment put_data st frags)) = req_width st.
+Proof.
+  intro Hput. revert st.
+  induction frags as [|[[addr w] payload] rest IH]; intro st; simpl; [split; reflexivity|].
+  destruct (upstream_record_fragment st addr w) as [st1 off] eqn:Hu.
+  assert (H1 : req_addr st1 = req_addr st /\ req_width st1 = req_width st).
+  { unfold upstream_record_fragment in Hu.
+    destruct (N.ltb _ _); [injection Hu as <- _; split; reflexivity|].
+    destruct (negb _); injection Hu as <- _; split; reflexivity. }
+  destruct (run_fragments upstream_record_fragment put_data (put_data st1 off w payload) rest) as [su ou] eqn:Hr.
+  specialize (IH (put_data st1 off w payload)). rewrite Hr in IH; simpl in IH.
+  destruct (Hput st1 off w payload) as [Ha Hw].
+  destruct H1 as [H1a H1w]. destruct IH as [IHa IHw].
+  simpl. split; congruence.
+Qed.
+
 End Rv32Reductions.

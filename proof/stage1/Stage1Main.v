@@ -7,17 +7,21 @@
 
     Part II instantiates the top-level framework on the concrete [RouteBRun]
     explorer ([RouteBBridge]), where:
-    - [OpHashLookup] and [OpRv32BareLoad] execute via [route_b_dispatcher]
-      (whose [TemplateSound] proof invokes [HashLookup] and all 6 rules of
-      [Rv32Reductions], including structural [off_pmp_restores_lets]),
-    - [OpBranch] is FORCED to expand via [SolverBranch.decide_opt_step] with
-      strictly unique fresh node IDs ([NoDup]),
-    - [route_b_stage1_concrete_4step_exact_equivalence] exhibits a concrete,
-      non-vacuous 4-step program traversing Hash -> RV32 -> dual-branch Solver
-      -> Finish, proving [B_P <-> O_P] and both distinct terminal leaves.
-
-    Removing ANY of [HashLookup], [SolverBranch], or [Rv32Reductions] breaks
-    EVERY concrete end-to-end theorem in Part II.
+    - [OpHashLookup] and [OpRv32BareLoad] support specialized dispatch via
+      [route_b_dispatcher] (whose [TemplateSound] proof invokes [HashLookup] and
+      all 6 rules of [Rv32Reductions], including structural [off_pmp_restores_lets]
+      and [EndOkStoreCommit]-coupled memory updates) as well as fallback dispatch;
+    - [RBStepSingleNormal] forbids [OpBranch] ([is_branch_op = false]), so every
+      resolved expansion of a satisfiable [OpBranch] MUST use [RBStepBranch]
+      ([SolverBranch.decide_opt_step], proved by [route_b_branch_must_use_solver])
+      with strictly unique fresh node IDs ([NoDup]);
+    - [RBStepNoRelation] handles unresolved dispatch ([OutcomeUnresolved]) by
+      emitting [PendingNoRelation];
+    - [route_b_stage1_concrete_4step_exact_equivalence] is a completely CLOSED,
+      parameter-free, constructive witness (using [demo_sat_oracle]) traversing
+      Hash (specialized) -> RV32 (specialized, all 6 rules) -> dual-branch
+      Solver -> Finish, proving [B_P <-> O_P], [NoDup] IDs, and both distinct
+      terminal leaves.
 
     Zero custom axioms; compiles cleanly under Rocq 9.2 [Stdlib]. *)
 
@@ -223,11 +227,14 @@ Qed.
 
 End Stage1EndToEnd.
 
-(** ** Part II: Concrete Ablation-Proof End-to-End Theorems Over [RouteBRun]
+(** ** Part II: Concrete End-to-End Theorems Over [RouteBRun]
 
-    Every theorem below takes [RouteBRun] (which forces [SolverBranch.decide_opt_step]
-    on branches and [route_b_dispatcher] -> [HashLookup] + [Rv32Reductions] Rules 0–5
-    on local steps, with strictly unique fresh node IDs [NoDup]). *)
+    Every theorem below takes [RouteBRun], where [RBStepSingleNormal] forbids
+    [OpBranch] (forcing every resolved satisfiable branch through
+    [RBStepBranch] -> [SolverBranch.decide_opt_step]), [RBStepNoRelation]
+    handles missing-relation arrivals, [route_b_dispatcher] connects specialized
+    dispatch to [HashLookup] + [Rv32Reductions] Rules 0–5 (with fallback still
+    available when fast guards fail), and node IDs satisfy strict [NoDup]. *)
 
 Section ConcreteRouteBEndToEnd.
 
@@ -311,12 +318,13 @@ Qed.
 
 End ConcreteRouteBEndToEnd.
 
-(** Concrete Theorem 5 (Non-Vacuous End-to-End 4-Step Program Exact Equivalence):
-    Exhibits a concrete 4-step program traversing [OpHashLookup] (specialized) ->
-    [OpRv32BareLoad] (specialized, all 6 rules) -> [OpBranch] ([SolverBranch]) ->
-    [OpFinish 2] / [OpFinish 1], proving [B_P <-> O_P], unique IDs [NoDup], AND
-    both distinct terminal histories! *)
-Theorem route_b_stage1_concrete_4step_exact_equivalence (DO : DemoSatOracle) :
+(** Concrete Theorem 5 (Completely Closed, Parameter-Free 4-Step Witness):
+    Uses the closed constructive [demo_sat_oracle] (zero parameters, zero
+    axioms) to traverse [OpHashLookup] (specialized) -> [OpRv32BareLoad]
+    (specialized, all 6 rules, committed store) -> [OpBranch] ([RBStepBranch] /
+    [SolverBranch.decide_opt_step]) -> [OpFinish 2] / [OpFinish 1], proving
+    [B_P <-> O_P], unique IDs [NoDup], AND both distinct terminal histories. *)
+Theorem route_b_stage1_concrete_4step_exact_equivalence :
   let D_at (_ : N) :=
     route_b_dispatcher (Env bool) (fun _ => True) demo_init demo_prog demo_lets
       demo_fast_guard_dec demo_fast_guard_dec_sound
@@ -330,7 +338,7 @@ Theorem route_b_stage1_concrete_4step_exact_equivalence (DO : DemoSatOracle) :
     (exists h_f, B_P demo_arch st (fun _ => false) h_f /\ hist_outcome h_f = OutFinish 1%N).
 Proof.
   intro D_at.
-  destruct (route_b_concrete_4step_witness DO) as (st & nid & Hrun & Hw & Hp & Hnd & (lft & Hlt & Hgt & Houtt) & (lff & Hlf & Hgf & Houtf)).
+  destruct route_b_concrete_4step_witness as (st & nid & Hrun & Hw & Hp & Hnd & (lft & Hlt & Hgt & Houtt) & (lff & Hlf & Hgf & Houtf)).
   exists st, nid.
   split; [exact Hrun|].
   split; [exact Hnd|].
