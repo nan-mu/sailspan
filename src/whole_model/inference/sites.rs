@@ -793,6 +793,7 @@ pub(super) fn register(
                             return false;
                         };
                         if word.definition != other.definition {
+                            changed |= word.definition.is_some();
                             word.definition = None;
                         }
                         changed |= wider != word.value;

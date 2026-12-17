@@ -428,6 +428,9 @@ fn crossing_cases<'a>(
 #[test]
 fn zero_fragment_matches_upstream() -> Result<(), String> {
     run(|s, f, cp| {
+        let mask_reg = id(s, "zrv32_request_mask");
+        let (_, wrapper) = RULES[5];
+        let (target, _) = RULES[5];
         for (req_addr, req_w, req_mask, addr, w, hit) in [
             (0x1000u64, 4i64, 0u64, 0x1000u64, 4i128, true),
             (0x1000, 4, 0, 0x1000, 1, true),
@@ -440,9 +443,24 @@ fn zero_fragment_matches_upstream() -> Result<(), String> {
                 .assign(id(s, "zrv32_request_address"), bv(req_addr, 64), s);
             f.regs_mut()
                 .assign(id(s, "zrv32_request_width"), V::I64(req_w), s);
-            f.regs_mut()
-                .assign(id(s, "zrv32_request_mask"), bv(req_mask, 8), s);
-            compare(s, f, cp, 5, &[bv(addr, 64), V::I128(w)], hit)?;
+            f.regs_mut().assign(mask_reg, bv(req_mask, 8), s);
+            let args = [bv(addr, 64), V::I128(w)];
+            compare(s, f, cp, 5, &args, hit)?;
+            let run_one = |label: &str| -> Result<(V, Option<V>), String> {
+                let mut paths =
+                    crate::model::call_model(s, f, &TaskState::new(), cp.clone(), &label[1..], &args)?;
+                assert_eq!(paths.len(), 1, "{label}");
+                let (v, after) = paths.pop().unwrap().0?;
+                Ok((v, reg(&after, mask_reg).cloned()))
+            };
+            let (actual_v, actual_mask) = run_one(wrapper)?;
+            let (expected_v, expected_mask) = run_one(target)?;
+            assert_eq!(actual_v, expected_v);
+            assert_eq!(actual_mask, expected_mask, "post-write mask mismatch for w={w}");
+            if hit {
+                let expected_bits = ((1u64 << w) - 1) & 0xff;
+                assert_eq!(actual_mask, Some(bv(expected_bits, 8)));
+            }
         }
         Ok(())
     })
