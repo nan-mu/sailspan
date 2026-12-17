@@ -692,7 +692,111 @@ Proof.
     destruct (option_eqb_N (sw_def word) (sw_def other)); destruct (sw_def word); unfold is_some_N; lia.
 Qed.
 
-(** ** 4. Exact Dynamic Migration / Indirect-Jump Validation ([history.rs:64-111], Closing B6) *)
+(** ** 3b. Per-Edge [MAX_EXACT_PER_EDGE = 8] Mode Transition & Termination ([sites.rs:775-843], Closing B5) *)
+
+Record EdgeEntry : Type := mkEdgeEntry {
+  ee_hits : nat;
+  ee_exact : list Cells;
+  ee_widened : option Cells;
+}.
+
+Definition empty_edge_entry : EdgeEntry := mkEdgeEntry 0 [] None.
+
+Definition edge_covers (ent : EdgeEntry) (env_val : nat -> N) (env_def : nat -> option N) : Prop :=
+  (exists cs, In cs (ee_exact ent) /\ gamma_cells cs env_val env_def) \/
+  (exists cs, ee_widened ent = Some cs /\ gamma_cells cs env_val env_def).
+
+(** Exact per-edge arrival handler matching [sites.rs:780-843]:
+    - While [ee_hits < MAX_EXACT_PER_EDGE] (0..7): retain the exact [incoming]
+      tuple in [ee_exact] and increment [ee_hits];
+    - Once [ee_hits >= MAX_EXACT_PER_EDGE] (8th+ arrival): switch to widened
+      summary [ee_widened] (initializing on first widened hit, then applying
+      [widen_cells] on subsequent hits). *)
+Definition edge_record_arrival
+    (ent : EdgeEntry) (incoming : Cells)
+    (tail_for : Span -> Span -> N) (th : list N) : EdgeEntry * bool :=
+  if Nat.ltb (ee_hits ent) MAX_EXACT_PER_EDGE then
+    (mkEdgeEntry (S (ee_hits ent)) (incoming :: ee_exact ent) (ee_widened ent), true)
+  else
+    match ee_widened ent with
+    | None =>
+        (mkEdgeEntry (ee_hits ent) (ee_exact ent) (Some incoming), true)
+    | Some prior =>
+        let '(wider, ch) := widen_cells prior incoming tail_for th in
+        (mkEdgeEntry (ee_hits ent) (ee_exact ent) (Some wider), ch)
+    end.
+
+(** Theorem 3.5b (Per-Edge Sound Coverage Across the 8->9 Mode Switch — Closing B5):
+    Every concrete state [(env_val, env_def)] covered before the arrival OR
+    satisfying [incoming] remains covered after [edge_record_arrival], both in
+    exact mode ([ee_hits < 8]) and across the transition to widened mode
+    ([ee_hits >= 8]). *)
+Theorem edge_record_arrival_covers ent incoming tail_for th env_val env_def :
+  (forall prior, ee_widened ent = Some prior ->
+     NoDup (map fst prior) /\ (forall k w, In (k, w) prior -> span_wf (sw_span w))) ->
+  (forall s1 s2, (tail_for s1 s2 <= U128_MAX)%N) ->
+  cells_wf incoming ->
+  (edge_covers ent env_val env_def \/ gamma_cells incoming env_val env_def) ->
+  edge_covers (fst (edge_record_arrival ent incoming tail_for th)) env_val env_def.
+Proof.
+  intros Hwf_w Htail Hwf_i Hcov.
+  unfold edge_record_arrival.
+  destruct (Nat.ltb (ee_hits ent) MAX_EXACT_PER_EDGE) eqn:Hlt; simpl.
+  - destruct Hcov as [[(cs & Hin & Hg) | (cs & Hw & Hg)] | Hinc].
+    + left. exists cs. split; [right; exact Hin | exact Hg].
+    + right. exists cs. split; [exact Hw | exact Hg].
+    + left. exists incoming. split; [left; reflexivity | exact Hinc].
+  - destruct (ee_widened ent) as [prior|] eqn:Hw; simpl.
+    + destruct (Hwf_w prior eq_refl) as [Hnd Hwfp].
+      destruct (widen_cells prior incoming tail_for th) as [wider ch] eqn:Hwc; simpl.
+      destruct Hcov as [[(cs & Hin & Hg) | (cs & Hweq & Hg)] | Hinc].
+      * left. exists cs. split; [exact Hin | exact Hg].
+      * rewrite Hw in Hweq; injection Hweq as <-. right. exists wider. split; [reflexivity|].
+        replace wider with (fst (widen_cells prior incoming tail_for th)) by (rewrite Hwc; reflexivity).
+        eapply widen_cells_overapproximates; eauto.
+      * right. exists wider. split; [reflexivity|].
+        replace wider with (fst (widen_cells prior incoming tail_for th)) by (rewrite Hwc; reflexivity).
+        eapply widen_cells_overapproximates; eauto.
+    + destruct Hcov as [[(cs & Hin & Hg) | (cs & Hweq & _)] | Hinc].
+      * left. exists cs. split; [exact Hin | exact Hg].
+      * rewrite Hw in Hweq; discriminate.
+      * right. exists incoming. split; [reflexivity | exact Hinc].
+Qed.
+
+(** Lexicographic well-founded measure [(exact_budget_rem, widened_uninit, cells_measure)]
+    proving finite per-edge termination of [edge_record_arrival] using [MAX_EXACT_PER_EDGE = 8]. *)
+Definition edge_lex_lt (e1 e2 : EdgeEntry) : Prop :=
+  ((MAX_EXACT_PER_EDGE - ee_hits e1 < MAX_EXACT_PER_EDGE - ee_hits e2)%nat) \/
+  ((MAX_EXACT_PER_EDGE - ee_hits e1 = MAX_EXACT_PER_EDGE - ee_hits e2)%nat /\
+   ee_widened e2 = None /\ exists c1, ee_widened e1 = Some c1) \/
+  ((MAX_EXACT_PER_EDGE - ee_hits e1 = MAX_EXACT_PER_EDGE - ee_hits e2)%nat /\
+   exists c1 c2, ee_widened e1 = Some c1 /\ ee_widened e2 = Some c2 /\
+                 (cells_measure c1 < cells_measure c2)%N).
+
+Theorem edge_record_arrival_terminates_step ent incoming tail_for th :
+  (forall prior, ee_widened ent = Some prior ->
+     forall k w, In (k, w) prior -> span_wf (sw_span w)) ->
+  (forall s1 s2, (tail_for s1 s2 <= U128_MAX)%N) ->
+  cells_wf incoming ->
+  snd (edge_record_arrival ent incoming tail_for th) = true ->
+  edge_lex_lt (fst (edge_record_arrival ent incoming tail_for th)) ent.
+Proof.
+  intros Hwf_w Htail Hwf_i Hch.
+  unfold edge_record_arrival in *.
+  destruct (Nat.ltb (ee_hits ent) MAX_EXACT_PER_EDGE) eqn:Hlt; simpl in *.
+  - apply Nat.ltb_lt in Hlt. unfold edge_lex_lt; left; cbn [ee_hits]; unfold MAX_EXACT_PER_EDGE in *; lia.
+  - destruct (ee_widened ent) as [prior|] eqn:Hw; simpl in *.
+    + destruct (widen_cells prior incoming tail_for th) as [wider ch] eqn:Hwc; simpl in *.
+      right; right. split; [reflexivity|].
+      exists wider, prior. split; [reflexivity | split; [exact Hw|]].
+      replace wider with (fst (widen_cells prior incoming tail_for th)) by (rewrite Hwc; reflexivity).
+      apply widen_cells_measure_decreases; try assumption.
+      * apply (Hwf_w prior eq_refl).
+      * rewrite Hwc; exact Hch.
+    + right; left. split; [reflexivity | split; [exact Hw | exists incoming; reflexivity]].
+Qed.
+
+(** ** 4. Exact Dynamic Migration / Indirect-Jump Validation ([history.rs:28-35, 64-111], Closing B6) *)
 
 Inductive BranchArm : Type := ArmTaken | ArmFallthrough | ArmJump.
 
@@ -709,32 +813,39 @@ Record CfgEdge : Type := mkCfgEdge {
   edge_target : option N;
 }.
 
+Record FactorInfo : Type := mkFactorInfo {
+  fi_pc : N;
+}.
+
 Record NativeExitInfo : Type := mkNativeExitInfo {
-  nei_factor_pc : N;
   nei_fault : option N;
   nei_disposition : option N;
   nei_taken : option bool;
   nei_target : option N;
 }.
 
+(** Models BOTH [step.factor] and [step.relation] independently so that
+    half-present [(Some _, None)] / [(None, Some _)] are rejected, matching
+    [src/whole_model/inference/history.rs:70-104]. *)
 Record MigrationStepInfo : Type := mkMigStep {
-  ms_native : option NativeExitInfo; (* [Some] for factor+relation; [None] for fallback path *)
+  ms_factor : option FactorInfo;
+  ms_relation : option NativeExitInfo;
   ms_post_xdp_pc : option N;
   ms_direction : option bool;
 }.
 
-(** Exact validator matching [src/whole_model/inference/history.rs:70-110]:
-    handles BOTH [(Some factor, Some relation)] (including indirect jump
-    [exit.target = None] resolved via [post_xdp_pc]) AND the factor-free
-    fallback branch [(None, None)] (checking [post_xdp_pc] and [direction]),
-    plus membership in [migration_edges]. *)
+(** Exact validator matching [src/whole_model/inference/history.rs:28-35, 70-110]:
+    1. Top-level resolved edge target [edge_target edge = Some target] (lines 28-35);
+    2. Membership [In edge migration_edges] (line 105);
+    3. Exact 2-case match on [(ms_factor, ms_relation)] rejecting mismatches (lines 70-104). *)
 Definition valid_migration_step
     (migration_edges : list CfgEdge)
     (edge : CfgEdge) (target : N) (step : MigrationStepInfo) : Prop :=
+  edge_target edge = Some target /\
   In edge migration_edges /\
-  match ms_native step with
-  | Some nei =>
-      nei_factor_pc nei = edge_source edge /\
+  match ms_factor step, ms_relation step with
+  | Some fac, Some nei =>
+      fi_pc fac = edge_source edge /\
       nei_fault nei = None /\
       nei_disposition nei = Some 0%N /\
       nei_taken nei = arm_taken (edge_arm edge) /\
@@ -742,41 +853,73 @@ Definition valid_migration_step
       | Some t => Some t = edge_target edge
       | None => ms_post_xdp_pc step = Some target
       end
-  | None =>
+  | None, None =>
       ms_post_xdp_pc step = Some target /\
       ms_direction step = Some (match arm_taken (edge_arm edge) with Some b => b | None => true end)
+  | _, _ => False
   end.
 
-(** Theorem 3.6 (Dynamic Migration & Indirect-Jump Validation + Derived History Preservation):
-    Unlike assuming [hist_after = hist_before], here observation-history
-    invariance is DERIVED from executing an observation-free migration step
-    ([step A s c = StepNormal [] s'], matching [inference/advance.rs:127-131]),
-    for BOTH factor-backed indirect jumps AND factor-free fallback migrations! *)
+(** Permanent negative regressions (closing Codex Round-2 B6 probes): *)
+Lemma migration_rejects_none_target :
+  let e0 := mkCfgEdge 1%N ArmJump None in
+  let ms0 := mkMigStep None None (Some 9%N) (Some true) in
+  ~ valid_migration_step [e0] e0 9%N ms0.
+Proof.
+  intros e0 ms0 [Htgt _]. simpl in Htgt. discriminate.
+Qed.
+
+Lemma migration_rejects_wrong_target :
+  let e1 := mkCfgEdge 1%N ArmJump (Some 4%N) in
+  let ms0 := mkMigStep None None (Some 9%N) (Some true) in
+  ~ valid_migration_step [e1] e1 9%N ms0.
+Proof.
+  intros e1 ms0 [Htgt _]. simpl in Htgt. discriminate.
+Qed.
+
+Lemma migration_rejects_half_present_factor :
+  let e2 := mkCfgEdge 1%N ArmJump (Some 9%N) in
+  let ms_half := mkMigStep (Some (mkFactorInfo 1%N)) None (Some 9%N) (Some true) in
+  ~ valid_migration_step [e2] e2 9%N ms_half.
+Proof.
+  intros e2 ms_half (_ & _ & Hbad). exact Hbad.
+Qed.
+
+(** Theorem 3.6 (Dynamic Migration Validation + Execution-Derived History Preservation):
+    Genuinely DERIVES observation-history invariance from executing a concrete
+    observation-free migration step ([step A s_mid c = StepNormal [] s_next],
+    extending [ExecNormalSteps A k s0 ev_before s_mid] to
+    [ExecNormalSteps A (S k) s0 ev_before s_next]): deleting the step execution
+    hypothesis immediately breaks the proof! *)
 Theorem dynamic_migration_sound
     (A : SailArch)
     (migration_edges : list CfgEdge)
     (edge : CfgEdge) (target : N) (ms : MigrationStepInfo)
-    (s s' : ArchState A) (c : ArchChoice A) (h_before : list (Occurrence (ArchPayload A) (ArchProvenance A))) :
+    (k : nat) (s0 s_mid s_next : ArchState A) (c : ArchChoice A)
+    (ev_before : list (Occurrence (ArchPayload A) (ArchProvenance A))) :
   valid_migration_step migration_edges edge target ms ->
-  step A s c = StepNormal [] s' ->
-  (ms_post_xdp_pc ms = Some target -> pc_of A s' = target) ->
-  (forall t, edge_target edge = Some t -> t = target -> pc_of A s' = target) ->
-  (match ms_native ms with
-   | Some nei => match nei_target nei with Some t => t = target | None => True end
-   | None => True
-   end) ->
+  ExecNormalSteps A k s0 ev_before s_mid ->
+  step A s_mid c = StepNormal [] s_next ->
+  (ms_post_xdp_pc ms = Some target -> pc_of A s_next = target) ->
+  (forall t, edge_target edge = Some t -> pc_of A s_next = t) ->
+  edge_target edge = Some target /\
   In edge migration_edges /\
-  pc_of A s' = target /\
-  h_before ++ [] = h_before.
+  pc_of A s_next = target /\
+  ExecNormalSteps A (S k) s0 ev_before s_next.
 Proof.
-  intros [Hin Hval] _ Hpost Hstat Htgt.
-  split; [exact Hin | split; [|apply app_nil_r]].
-  destruct (ms_native ms) as [nei|].
-  - destruct Hval as (_ & _ & _ & _ & Hnt).
-    destruct (nei_target nei) as [t|].
-    + apply (Hstat t); [symmetry; exact Hnt | exact Htgt].
-    + apply Hpost; exact Hnt.
-  - destruct Hval as [Hp _]. apply Hpost; exact Hp.
+  intros (Htgt & Hin & Hval) Hpre Hstep Hpost Hstat.
+  split; [exact Htgt | split; [exact Hin | split]].
+  - destruct (ms_factor ms) as [fac|], (ms_relation ms) as [nei|]; try contradiction.
+    + destruct Hval as (_ & _ & _ & _ & Hnt).
+      destruct (nei_target nei) as [t|].
+      * apply (Hstat target Htgt).
+      * apply Hpost; exact Hnt.
+    + destruct Hval as [Hp _]. apply Hpost; exact Hp.
+  - rewrite <- (app_nil_r ev_before).
+    replace (S k) with (k + 1)%nat by lia.
+    eapply exec_normal_steps_trans; [exact Hpre|].
+    change ([] : list (Occurrence (ArchPayload A) (ArchProvenance A)))
+      with ([] ++ [] : list (Occurrence (ArchPayload A) (ArchProvenance A))).
+    eapply NormalStep; [exact Hstep | constructor].
 Qed.
 
 (** ** 5. Per-Pending-Group [Targets::collect] ([src/whole_model/observation/frontier.rs:24-97], Closing B6) *)

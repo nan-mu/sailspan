@@ -1,23 +1,31 @@
-(** * Concrete Local Obligation 2: Unidirectional [Arrival::decide], Checkpoints & SSA Freshness ([SolverBranch])
+(** * Concrete Local Obligation 2: Unidirectional [Arrival::decide], Checkpoints,
+      SSA Freshness & Exact Rust Early-Exit [UNKNOWN] Semantics ([SolverBranch])
 
-    Faithfully mechanizes [src/whole_model/xdp/runtime.rs:28-55] and
-    [src/whole_model/local_native.rs:856-869]:
-    1. Multi-decision solver checkpoints [(SolverCheckpoint)] with an explicit
-       [cp_known_sat : bool] flag and SSA symbol counter [cp_next_sym : nat];
-    2. Explicit SSA freshness predicate [DependsBelow next_sym P] proving that
-       [define_const_ssa] introducing fresh symbol [v >= next_sym] preserves
-       exact satisfiability of all prior assertions;
-    3. Unidirectional [decide_opt_step]: when [cp_known_sat = true] and the
-       oracle proves [g] UNSAT, the negated checkpoint [(~g)] is guaranteed SAT
-       without a redundant second solver call, preserving the [CheckpointInv]
-       invariant across arbitrary multi-decision sequences ([decide_seq_preserves_inv]);
-    4. Explicit [PendingUnknown] emission (NEVER [ValidOutcome = True]!):
-       whenever the oracle returns [OracleUnknown] on either [g] or [~g],
-       [decide_opt_step] explicitly records a [PendingUnknown] checkpoint
-       covering every satisfying environment of the undecided branch
-       ([decide_opt_step_covers], [decide_opt_unknown_emits_pending]);
-    5. Exact equivalence to the two-query reference [decide_ref_step] whenever
-       the oracle is complete on the query ([decide_opt_equals_ref_complete]).
+    Faithfully mechanizes [src/whole_model/xdp/runtime.rs:28-57] and
+    [src/whole_model/local_native.rs:856-869] (closing Round-2 Criterion 4 / P1 4.3):
+    1. Multi-decision solver checkpoints ([SolverCheckpoint]) with explicit
+       [cp_known_sat : bool] and SSA symbol counter [cp_next_sym : nat];
+    2. Explicit SSA freshness predicate [DependsBelow next_sym P] proving
+       [define_const_ssa_preserves_inv];
+    3. Exact Rust [Arrival::decide] control flow ([decide_opt_step]):
+       - Queries [g] first:
+         * [OracleUnknown] => IMMEDIATELY returns [DecUnresolved cp] (matches
+           Rust's immediate [Err("unresolved XDP environment decision")] on line 55,
+           making the whole parent arrival pending without querying [~g]);
+         * [OracleUnsat]: if [cp_known_sat = true], short-circuits directly to
+           [DecResolved [child_false cp g true]] (line 32); otherwise queries [~g]:
+           [OracleSat => DecResolved [child_false cp g true]],
+           [OracleUnsat | OracleUnknown => DecUnresolved cp] (line 36);
+         * [OracleSat]: sets [known_sat = true] and queries [~g]:
+           [OracleSat => DecResolved [child_true; child_false]] (lines 42-49),
+           [OracleUnsat => DecResolved [child_true]] (line 51),
+           [OracleUnknown => DecUnresolved cp] (line 52, whole arrival pending);
+    4. Exact coverage ([decide_opt_step_covers]): every environment satisfying
+       [cp_phi cp] is covered either by a resolved child checkpoint OR by the
+       whole retained parent checkpoint [cp] on [DecUnresolved cp];
+    5. Exact equivalence to the two-query reference [decide_ref_step] on
+       complete oracles for satisfiable checkpoints ([decide_opt_equals_ref_complete]),
+       and inductive multi-decision invariant preservation ([decide_seq_preserves_inv]).
 
     Zero custom axioms; compiles cleanly under Rocq 9.2 [Stdlib]. *)
 
@@ -30,7 +38,6 @@ Section CheckpointedSolver.
 
 Variable Val : Type.
 
-(** Symbolic environment mapping SSA symbol ids [nat] to concrete values. *)
 Definition Env := nat -> Val.
 Definition Formula := Env -> Prop.
 
@@ -47,19 +54,11 @@ Proof.
   exists e. split; [exact Hphi | intro Hg; exact (Hunsat e (conj Hphi Hg))].
 Qed.
 
-(** SSA freshness: formula [phi] only inspects symbols with id [< bound]. *)
 Definition DependsBelow (bound : nat) (phi : Formula) : Prop :=
   forall e1 e2, (forall i, (i < bound)%nat -> e1 i = e2 i) -> (phi e1 <-> phi e2).
 
 Definition update_env (e : Env) (sym : nat) (v : Val) : Env :=
   fun i => if Nat.eqb i sym then v else e i.
-
-Lemma depends_below_mono b1 b2 phi :
-  (b1 <= b2)%nat -> DependsBelow b1 phi -> DependsBelow b2 phi.
-Proof.
-  intros Hle Hdep e1 e2 Hagree.
-  apply Hdep. intros i Hi. apply Hagree. lia.
-Qed.
 
 Lemma depends_below_conj b phi g :
   DependsBelow b phi -> DependsBelow b g -> DependsBelow b (conj_f phi g).
@@ -75,21 +74,16 @@ Proof.
   rewrite (Hg e1 e2 Hagree). reflexivity.
 Qed.
 
-(** Checkpointed solver state matching [Arrival] ([xdp/runtime.rs:28-55]). *)
 Record SolverCheckpoint : Type := mkCheckpoint {
   cp_phi : Formula;
   cp_known_sat : bool;
   cp_next_sym : nat;
 }.
 
-(** Core solver checkpoint invariant:
-    - [cp_known_sat = true -> Sat cp_phi];
-    - all assertions in [cp_phi] only refer to symbols [< cp_next_sym]. *)
 Definition CheckpointInv (cp : SolverCheckpoint) : Prop :=
   (cp_known_sat cp = true -> Sat (cp_phi cp)) /\
   DependsBelow (cp_next_sym cp) (cp_phi cp).
 
-(** Introducing a fresh SSA [define_const] binding [sym = rhs(e)] at [cp_next_sym]. *)
 Definition define_const_ssa (cp : SolverCheckpoint) (rhs : Env -> Val) : SolverCheckpoint :=
   let sym := cp_next_sym cp in
   mkCheckpoint
@@ -100,9 +94,6 @@ Definition define_const_ssa (cp : SolverCheckpoint) (rhs : Env -> Val) : SolverC
 Definition ExprDependsBelow (bound : nat) (rhs : Env -> Val) : Prop :=
   forall e1 e2, (forall i, (i < bound)%nat -> e1 i = e2 i) -> rhs e1 = rhs e2.
 
-(** Theorem 2.1 (SSA Fresh [define_const] Preserves Satisfiability & Invariant):
-    Binding fresh symbol [cp_next_sym] to any expression [rhs] over existing
-    symbols [< cp_next_sym] preserves [CheckpointInv] (including [cp_known_sat]). *)
 Theorem define_const_ssa_preserves_inv cp rhs :
   CheckpointInv cp ->
   ExprDependsBelow (cp_next_sym cp) rhs ->
@@ -127,7 +118,6 @@ Proof.
     reflexivity.
 Qed.
 
-(** Sound SMT solver oracle result. *)
 Inductive OracleRes : Type :=
 | OracleSat : OracleRes
 | OracleUnsat : OracleRes
@@ -139,14 +129,26 @@ Record SoundOracle : Type := mkOracle {
   query_unsat_sound : forall p, query p = OracleUnsat -> Unsat p;
 }.
 
-(** Concrete output of one [Arrival::decide] step:
-    - [step_active]: resolved satisfiable child checkpoints (0, 1, or 2 branches);
-    - [step_pending]: explicit unresolved [PendingUnknown] checkpoints emitted
-      whenever the oracle returned [OracleUnknown]. *)
-Record DecideResult : Type := mkDecideResult {
-  dec_active : list SolverCheckpoint;
-  dec_pending : list SolverCheckpoint;
-}.
+(** Branching result matching exact Rust [Arrival::decide] ([xdp/runtime.rs:28-57]):
+    - [DecResolved branches]: tagged boolean decisions [(true, child_true)] and/or
+      [(false, child_false)] (1 or 2 satisfiable branches);
+    - [DecUnresolved parent]: immediate early-exit [Err] returning the WHOLE
+      parent arrival checkpoint as unresolved pending (matching Rust lines 36, 52, 55). *)
+Inductive DecideOutcome : Type :=
+| DecResolved (branches : list (bool * SolverCheckpoint))
+| DecUnresolved (parent : SolverCheckpoint).
+
+Definition dec_active (r : DecideOutcome) : list (bool * SolverCheckpoint) :=
+  match r with
+  | DecResolved bs => bs
+  | DecUnresolved _ => []
+  end.
+
+Definition dec_pending (r : DecideOutcome) : list SolverCheckpoint :=
+  match r with
+  | DecResolved _ => []
+  | DecUnresolved p => [p]
+  end.
 
 Definition child_true (cp : SolverCheckpoint) (g : Formula) (ksat : bool) : SolverCheckpoint :=
   mkCheckpoint (conj_f (cp_phi cp) g) ksat (cp_next_sym cp).
@@ -154,60 +156,53 @@ Definition child_true (cp : SolverCheckpoint) (g : Formula) (ksat : bool) : Solv
 Definition child_false (cp : SolverCheckpoint) (g : Formula) (ksat : bool) : SolverCheckpoint :=
   mkCheckpoint (conj_f (cp_phi cp) (neg_f g)) ksat (cp_next_sym cp).
 
-(** Optimized unidirectional [Arrival::decide] ([xdp/runtime.rs:42-55]):
-    when [cp_known_sat = true] and [g] is [OracleUnsat], skip querying [~g]
-    and emit [child_false cp g true] directly; whenever ANY needed query returns
-    [OracleUnknown], explicitly emit the undecided branch(es) into [dec_pending]! *)
+(** Exact Rust [Arrival::decide] implementation ([src/whole_model/xdp/runtime.rs:28-57]). *)
 Definition decide_opt_step (O : SoundOracle) (cp : SolverCheckpoint) (g : Formula)
-    : DecideResult :=
+    : DecideOutcome :=
   match query O (conj_f (cp_phi cp) g) with
-  | OracleSat =>
-      match query O (conj_f (cp_phi cp) (neg_f g)) with
-      | OracleSat => mkDecideResult [child_true cp g true; child_false cp g true] []
-      | OracleUnsat => mkDecideResult [child_true cp g true] []
-      | OracleUnknown => mkDecideResult [child_true cp g true] [child_false cp g false]
-      end
   | OracleUnsat =>
       if cp_known_sat cp then
-        (* Unidirectional short-circuit: parent is known SAT and [g] is UNSAT => [~g] is SAT! *)
-        mkDecideResult [child_false cp g true] []
+        DecResolved [(false, child_false cp g true)]
       else
         match query O (conj_f (cp_phi cp) (neg_f g)) with
-        | OracleSat => mkDecideResult [child_false cp g true] []
-        | OracleUnsat => mkDecideResult [] []
-        | OracleUnknown => mkDecideResult [] [child_false cp g false]
+        | OracleSat => DecResolved [(false, child_false cp g true)]
+        | OracleUnsat | OracleUnknown => DecUnresolved cp
         end
-  | OracleUnknown =>
+  | OracleSat =>
       match query O (conj_f (cp_phi cp) (neg_f g)) with
-      | OracleSat => mkDecideResult [child_false cp g true] [child_true cp g false]
-      | OracleUnsat => mkDecideResult [] [child_true cp g false]
-      | OracleUnknown => mkDecideResult [] [child_true cp g false; child_false cp g false]
+      | OracleSat => DecResolved [(true, child_true cp g true); (false, child_false cp g true)]
+      | OracleUnsat => DecResolved [(true, child_true cp g true)]
+      | OracleUnknown => DecUnresolved cp
       end
+  | OracleUnknown =>
+      (* Immediate Err without querying [~g], matching [xdp/runtime.rs:55]. *)
+      DecUnresolved cp
   end.
 
-(** Reference two-query [decide_ref_step] (always checks both [g] and [~g]). *)
+(** Reference two-query [decide_ref_step] with the same Rust Err-on-unresolved policy. *)
 Definition decide_ref_step (O : SoundOracle) (cp : SolverCheckpoint) (g : Formula)
-    : DecideResult :=
+    : DecideOutcome :=
   match query O (conj_f (cp_phi cp) g), query O (conj_f (cp_phi cp) (neg_f g)) with
-  | OracleSat, OracleSat => mkDecideResult [child_true cp g true; child_false cp g true] []
-  | OracleSat, OracleUnsat => mkDecideResult [child_true cp g true] []
-  | OracleSat, OracleUnknown => mkDecideResult [child_true cp g true] [child_false cp g false]
-  | OracleUnsat, OracleSat => mkDecideResult [child_false cp g true] []
-  | OracleUnsat, OracleUnsat => mkDecideResult [] []
-  | OracleUnsat, OracleUnknown => mkDecideResult [] [child_false cp g false]
-  | OracleUnknown, OracleSat => mkDecideResult [child_false cp g true] [child_true cp g false]
-  | OracleUnknown, OracleUnsat => mkDecideResult [] [child_true cp g false]
-  | OracleUnknown, OracleUnknown => mkDecideResult [] [child_true cp g false; child_false cp g false]
+  | OracleSat, OracleSat => DecResolved [(true, child_true cp g true); (false, child_false cp g true)]
+  | OracleSat, OracleUnsat => DecResolved [(true, child_true cp g true)]
+  | OracleUnsat, OracleSat => DecResolved [(false, child_false cp g true)]
+  | _, _ => DecUnresolved cp
   end.
 
-(** Theorem 2.2 (Invariant Preservation for [decide_opt_step]):
-    Every active AND every pending checkpoint emitted by [decide_opt_step]
-    satisfies [CheckpointInv]. *)
+(** Theorem 2.2 (Invariant Preservation & Branch-Tag Fidelity for Rust [decide_opt_step]):
+    1. Every active tagged child [(b, c)] satisfies [CheckpointInv c],
+       [cp_phi c e -> cp_phi cp e], AND its boolean tag [b] strictly implies
+       [if b then g e else ~ g e];
+    2. Every pending checkpoint [p] in [dec_pending] is [cp] itself and
+       satisfies [CheckpointInv p]. *)
 Theorem decide_opt_step_preserves_inv O cp g :
   CheckpointInv cp ->
   DependsBelow (cp_next_sym cp) g ->
-  (forall c, In c (dec_active (decide_opt_step O cp g)) -> CheckpointInv c) /\
-  (forall c, In c (dec_pending (decide_opt_step O cp g)) -> CheckpointInv c).
+  (forall b c, In (b, c) (dec_active (decide_opt_step O cp g)) ->
+     CheckpointInv c /\
+     (forall e, cp_phi c e -> cp_phi cp e /\ (if b then g e else ~ g e))) /\
+  (forall p, In p (dec_pending (decide_opt_step O cp g)) ->
+     p = cp /\ CheckpointInv p).
 Proof.
   intros [Hsat Hdep] Hg.
   assert (Hdt : DependsBelow (cp_next_sym cp) (conj_f (cp_phi cp) g))
@@ -215,131 +210,103 @@ Proof.
   assert (Hdf : DependsBelow (cp_next_sym cp) (conj_f (cp_phi cp) (neg_f g)))
     by (apply depends_below_conj; [exact Hdep | apply depends_below_neg; exact Hg]).
   unfold decide_opt_step.
-  destruct (query O (conj_f (cp_phi cp) g)) eqn:Hq1;
-  try (destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2).
-  - (* Sat, Sat *)
-    simpl; split; intros c Hin.
-    + destruct Hin as [<- | [<- | []]]; split; simpl; try assumption;
-      intros _; [eapply (query_sat_sound O); exact Hq1 | eapply (query_sat_sound O); exact Hq2].
-    + contradiction.
-  - (* Sat, Unsat *)
-    simpl; split; intros c Hin.
-    + destruct Hin as [<- | []]; split; simpl; try assumption.
-      intros _. eapply (query_sat_sound O); exact Hq1.
-    + contradiction.
-  - (* Sat, Unknown *)
-    simpl; split; intros c Hin; destruct Hin as [<- | []]; split; simpl; try assumption.
-    + intros _. eapply (query_sat_sound O); exact Hq1.
-    + intro H; discriminate.
-  - (* Unsat: short-circuit when [cp_known_sat = true] *)
+  destruct (query O (conj_f (cp_phi cp) g)) eqn:Hq1.
+  - (* OracleSat *)
+    destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2; simpl; split.
+    + intros b c [H | [H | []]]; injection H as <- <-; split.
+      * split; [intros _; eapply (query_sat_sound O); exact Hq1 | exact Hdt].
+      * intros e [Hp Hge]; auto.
+      * split; [intros _; eapply (query_sat_sound O); exact Hq2 | exact Hdf].
+      * intros e [Hp Hnge]; auto.
+    + intros p [].
+    + intros b c [H | []]; injection H as <- <-; split.
+      * split; [intros _; eapply (query_sat_sound O); exact Hq1 | exact Hdt].
+      * intros e [Hp Hge]; auto.
+    + intros p [].
+    + intros b c [].
+    + intros p [<- | []]. split; [reflexivity | split; assumption].
+  - (* OracleUnsat *)
     destruct (cp_known_sat cp) eqn:Hks.
-    + simpl; split; intros c Hin; [|contradiction].
-      destruct Hin as [<- | []]; split; simpl; try assumption.
-      intros _. apply sat_and_unsat_implies_neg_sat.
-      * apply Hsat; reflexivity.
-      * apply (query_unsat_sound O); exact Hq1.
-    + simpl; split; intros c Hin;
-        try contradiction; destruct Hin as [<- | []]; split; simpl; try assumption.
-      intros _. eapply (query_sat_sound O); exact Hq2.
-  - (* Unsat, Unsat *)
-    destruct (cp_known_sat cp) eqn:Hks.
-    + simpl; split; intros c Hin; [|contradiction].
-      destruct Hin as [<- | []]; split; simpl; try assumption.
-      intros _. apply sat_and_unsat_implies_neg_sat.
-      * apply Hsat; reflexivity.
-      * apply (query_unsat_sound O); exact Hq1.
-    + simpl; split; intros c Hin; contradiction.
-  - (* Unsat, Unknown *)
-    destruct (cp_known_sat cp) eqn:Hks.
-    + simpl; split; intros c Hin; [|contradiction].
-      destruct Hin as [<- | []]; split; simpl; try assumption.
-      intros _. apply sat_and_unsat_implies_neg_sat.
-      * apply Hsat; reflexivity.
-      * apply (query_unsat_sound O); exact Hq1.
-    + simpl; split; intros c Hin; [contradiction|].
-      destruct Hin as [<- | []]; split; simpl; try assumption.
-      intro H; discriminate.
-  - (* Unknown, Sat *)
-    simpl; split; intros c Hin; destruct Hin as [<- | []]; split; simpl; try assumption.
-    + intros _. eapply (query_sat_sound O); exact Hq2.
-    + intro H; discriminate.
-  - (* Unknown, Unsat *)
-    simpl; split; intros c Hin; [contradiction|].
-    destruct Hin as [<- | []]; split; simpl; try assumption; intro H; discriminate.
-  - (* Unknown, Unknown *)
-    simpl; split; intros c Hin; [contradiction|].
-    destruct Hin as [<- | [<- | []]]; split; simpl; try assumption; intro H; discriminate.
+    + simpl; split.
+      * intros b c [H | []]; injection H as <- <-; split.
+        -- split; [intros _; apply sat_and_unsat_implies_neg_sat;
+                   [apply Hsat; reflexivity | apply (query_unsat_sound O); exact Hq1]
+                  |exact Hdf].
+        -- intros e [Hp Hnge]; auto.
+      * intros p [].
+    + destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2; simpl; split.
+      * intros b c [H | []]; injection H as <- <-; split.
+        -- split; [intros _; eapply (query_sat_sound O); exact Hq2 | exact Hdf].
+        -- intros e [Hp Hnge]; auto.
+      * intros p [].
+      * intros b c [].
+      * intros p [<- | []]. split; [reflexivity | split; [rewrite Hks; intro H; discriminate | exact Hdep]].
+      * intros b c [].
+      * intros p [<- | []]. split; [reflexivity | split; [rewrite Hks; intro H; discriminate | exact Hdep]].
+  - (* OracleUnknown -> immediate DecUnresolved cp *)
+    simpl; split.
+    + intros b c [].
+    + intros p [<- | []]. split; [reflexivity | split; assumption].
 Qed.
 
-(** Theorem 2.3 (Exact Coverage of Concrete Environments, Including [OracleUnknown]):
-    For every environment [e] satisfying [cp_phi cp] and every decidable guard
-    truth value [(g e \/ ~ g e)]:
-    [e] is covered by either an active child checkpoint OR an emitted
-    [PendingUnknown] checkpoint (zero silent loss on [OracleUnknown]!). *)
+(** Theorem 2.3 (Exact Coverage of Concrete Environments under Rust Early-Exit Policy):
+    For every [e] satisfying [cp_phi cp] and every decidable guard [(g e \/ ~ g e)]:
+    - either [e] is covered by a resolved tagged child [(b, c)] whose tag [b]
+      matches the truth value of [g e],
+    - OR [decide_opt_step] returned [DecUnresolved cp] (so [cp] is in [dec_pending]
+      and covers [e] directly). *)
 Theorem decide_opt_step_covers O cp g e :
   cp_phi cp e ->
   (g e \/ ~ g e) ->
-  (exists c, In c (dec_active (decide_opt_step O cp g)) /\ cp_phi c e) \/
-  (exists c, In c (dec_pending (decide_opt_step O cp g)) /\ cp_phi c e).
+  (exists b c, In (b, c) (dec_active (decide_opt_step O cp g)) /\
+               cp_phi c e /\ (if b then g e else ~ g e)) \/
+  (exists p, In p (dec_pending (decide_opt_step O cp g)) /\ cp_phi p e).
 Proof.
   intros Hphi Hdec.
   unfold decide_opt_step.
   destruct (query O (conj_f (cp_phi cp) g)) eqn:Hq1.
-  - destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2.
+  - destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2; simpl.
     + destruct Hdec as [Hg | Hng].
-      * left. exists (child_true cp g true); simpl; unfold conj_f; auto.
-      * left. exists (child_false cp g true); simpl; unfold conj_f, neg_f; auto.
+      * left. exists true, (child_true cp g true). simpl; unfold conj_f; auto.
+      * left. exists false, (child_false cp g true). simpl; unfold conj_f, neg_f; auto.
     + destruct Hdec as [Hg | Hng].
-      * left. exists (child_true cp g true); simpl; unfold conj_f; auto.
+      * left. exists true, (child_true cp g true). simpl; unfold conj_f; auto.
       * exfalso. exact (query_unsat_sound O _ Hq2 e (conj Hphi Hng)).
-    + destruct Hdec as [Hg | Hng].
-      * left. exists (child_true cp g true); simpl; unfold conj_f; auto.
-      * right. exists (child_false cp g false); simpl; unfold conj_f, neg_f; auto.
+    + right. exists cp. split; [left; reflexivity | exact Hphi].
   - destruct Hdec as [Hg | Hng].
     + exfalso. exact (query_unsat_sound O _ Hq1 e (conj Hphi Hg)).
-    + destruct (cp_known_sat cp).
-      * left. exists (child_false cp g true); simpl; unfold conj_f, neg_f; auto.
-      * destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2.
-        -- left. exists (child_false cp g true); simpl; unfold conj_f, neg_f; auto.
+    + destruct (cp_known_sat cp); simpl.
+      * left. exists false, (child_false cp g true). simpl; unfold conj_f, neg_f; auto.
+      * destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2; simpl.
+        -- left. exists false, (child_false cp g true). simpl; unfold conj_f, neg_f; auto.
         -- exfalso. exact (query_unsat_sound O _ Hq2 e (conj Hphi Hng)).
-        -- right. exists (child_false cp g false); simpl; unfold conj_f, neg_f; auto.
-  - destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2.
-    + destruct Hdec as [Hg | Hng].
-      * right. exists (child_true cp g false); simpl; unfold conj_f; auto.
-      * left. exists (child_false cp g true); simpl; unfold conj_f, neg_f; auto.
-    + destruct Hdec as [Hg | Hng].
-      * right. exists (child_true cp g false); simpl; unfold conj_f; auto.
-      * exfalso. exact (query_unsat_sound O _ Hq2 e (conj Hphi Hng)).
-    + destruct Hdec as [Hg | Hng].
-      * right. exists (child_true cp g false); simpl; unfold conj_f; auto.
-      * right. exists (child_false cp g false); simpl; unfold conj_f, neg_f; auto.
+        -- right. exists cp. split; [left; reflexivity | exact Hphi].
+  - simpl. right. exists cp. split; [left; reflexivity | exact Hphi].
 Qed.
 
-(** Theorem 2.4 (Non-Empty Explicit [PendingUnknown] on Oracle Unknown):
-    Whenever the oracle returns [OracleUnknown] on [g], [dec_pending] is
-    guaranteed to contain [child_true cp g false]; whenever [cp_known_sat = false]
-    (or [g] is not UNSAT) and the oracle returns [OracleUnknown] on [~g],
-    [dec_pending] is guaranteed to contain [child_false cp g false]. *)
-Theorem decide_opt_unknown_emits_pending O cp g :
+(** Theorem 2.4 (Exact Rust Early-Exit [UNKNOWN] Behavior):
+    1. Whenever [query O (cp /\ g) = OracleUnknown], [decide_opt_step] emits
+       EXACTLY ONE pending checkpoint [[cp]] (and zero active children);
+    2. Whenever [query O (cp /\ g) <> OracleUnsat] (or [cp_known_sat = false])
+       and [query O (cp /\ ~g) = OracleUnknown], [decide_opt_step] ALSO emits
+       EXACTLY ONE pending checkpoint [[cp]] (matching Rust lines 36, 52, 55). *)
+Theorem decide_opt_unknown_emits_single_parent O cp g :
   (query O (conj_f (cp_phi cp) g) = OracleUnknown ->
-     In (child_true cp g false) (dec_pending (decide_opt_step O cp g))) /\
+     decide_opt_step O cp g = DecUnresolved cp) /\
   ((query O (conj_f (cp_phi cp) g) <> OracleUnsat \/ cp_known_sat cp = false) ->
    query O (conj_f (cp_phi cp) (neg_f g)) = OracleUnknown ->
-     In (child_false cp g false) (dec_pending (decide_opt_step O cp g))).
+     decide_opt_step O cp g = DecUnresolved cp).
 Proof.
   split.
-  - intro Hq1. unfold decide_opt_step. rewrite Hq1.
-    destruct (query O (conj_f (cp_phi cp) (neg_f g))); simpl; auto.
+  - intro Hq1. unfold decide_opt_step. rewrite Hq1. reflexivity.
   - intros Hcond Hq2. unfold decide_opt_step.
-    destruct (query O (conj_f (cp_phi cp) g)) eqn:Hq1; rewrite Hq2; simpl; auto.
+    destruct (query O (conj_f (cp_phi cp) g)) eqn:Hq1; try rewrite Hq2; try reflexivity.
     destruct (cp_known_sat cp) eqn:Hks.
     + destruct Hcond as [Hneq | Hfalse]; [contradiction | discriminate].
-    + simpl; auto.
+    + reflexivity.
 Qed.
 
-(** Theorem 2.5 (Exact Equivalence to Two-Query Reference on Complete Oracle):
-    When the oracle does not return [OracleUnknown] on [~g], [decide_opt_step]
-    produces the exact same active and pending checkpoints as [decide_ref_step]. *)
+(** Theorem 2.5 (Exact Equivalence to Two-Query Reference on Complete Oracle): *)
 Theorem decide_opt_equals_ref_complete O cp g :
   CheckpointInv cp ->
   query O (conj_f (cp_phi cp) (neg_f g)) <> OracleUnknown ->
@@ -348,30 +315,25 @@ Proof.
   intros [Hsat _] Hnunk.
   unfold decide_opt_step, decide_ref_step.
   destruct (query O (conj_f (cp_phi cp) g)) eqn:Hq1; [reflexivity | | reflexivity].
-  destruct (cp_known_sat cp) eqn:Hks; [|reflexivity].
+  destruct (cp_known_sat cp) eqn:Hks; [|destruct (query O (conj_f (cp_phi cp) (neg_f g))); reflexivity].
   destruct (query O (conj_f (cp_phi cp) (neg_f g))) eqn:Hq2; [reflexivity | | contradiction].
   exfalso.
   destruct (sat_and_unsat_implies_neg_sat _ _ (Hsat eq_refl) (query_unsat_sound O _ Hq1)) as [e He].
   exact (query_unsat_sound O _ Hq2 e He).
 Qed.
 
-(** ** Multi-Decision Frontier Execution ([decide_seq]) *)
-
+(** Multi-decision frontier execution matching Rust's checkpointed exploration. *)
 Fixpoint decide_seq (O : SoundOracle) (active pending : list SolverCheckpoint)
     (guards : list Formula) : list SolverCheckpoint * list SolverCheckpoint :=
   match guards with
   | [] => (active, pending)
   | g :: rest =>
       let results := map (fun cp => decide_opt_step O cp g) active in
-      let next_active := flat_map dec_active results in
+      let next_active := flat_map (fun r => map snd (dec_active r)) results in
       let new_pending := flat_map dec_pending results in
       decide_seq O next_active (pending ++ new_pending) rest
   end.
 
-(** Theorem 2.6 (Inductive Invariant Preservation Across Multi-Decision Sequences):
-    Starting from any checkpoint frontier satisfying [CheckpointInv], running
-    any sequence of [decide_opt_step] decisions preserves [CheckpointInv] on
-    every resulting active AND pending checkpoint. *)
 Theorem decide_seq_preserves_inv O guards :
   forall active pending,
     (forall cp, In cp active -> CheckpointInv cp) ->
@@ -386,25 +348,25 @@ Proof.
   - apply IH.
     + intros cp Hin. apply in_flat_map in Hin as (res & Hres & Hcp).
       apply in_map_iff in Hres as (parent & <- & Hpar).
-      eapply (proj1 (decide_opt_step_preserves_inv O parent g (Hact parent Hpar)
-                       (Hdep parent g Hpar (or_introl eq_refl)))).
-      exact Hcp.
+      apply in_map_iff in Hcp as ([b c] & <- & Hbc); simpl.
+      exact (proj1 (proj1 (decide_opt_step_preserves_inv O parent g (Hact parent Hpar)
+                       (Hdep parent g Hpar (or_introl eq_refl))) b c Hbc)).
     + intros cp Hin. apply in_app_or in Hin as [Hold | Hnew].
       * apply Hpend; exact Hold.
       * apply in_flat_map in Hnew as (res & Hres & Hcp).
         apply in_map_iff in Hres as (parent & <- & Hpar).
-        eapply (proj2 (decide_opt_step_preserves_inv O parent g (Hact parent Hpar)
-                         (Hdep parent g Hpar (or_introl eq_refl)))).
-        exact Hcp.
+        exact (proj2 (proj2 (decide_opt_step_preserves_inv O parent g (Hact parent Hpar)
+                         (Hdep parent g Hpar (or_introl eq_refl))) cp Hcp)).
     + intros cp g' Hin Hg'.
       apply in_flat_map in Hin as (res & Hres & Hcp).
       apply in_map_iff in Hres as (parent & <- & Hpar).
-      assert (Hsym : cp_next_sym cp = cp_next_sym parent).
-      { unfold decide_opt_step in Hcp.
+      apply in_map_iff in Hcp as ([b c] & <- & Hbc); simpl.
+      assert (Hsym : cp_next_sym c = cp_next_sym parent).
+      { unfold decide_opt_step in Hbc.
         destruct (query O (conj_f (cp_phi parent) g));
           try (destruct (cp_known_sat parent));
           try (destruct (query O (conj_f (cp_phi parent) (neg_f g))));
-          simpl in Hcp; repeat (destruct Hcp as [<- | Hcp]; [reflexivity|]); contradiction. }
+          simpl in Hbc; repeat (destruct Hbc as [H | Hbc]; [injection H as _ <-; reflexivity|]); contradiction. }
       rewrite Hsym. apply Hdep; [exact Hpar | right; exact Hg'].
 Qed.
 

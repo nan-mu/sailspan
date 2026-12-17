@@ -475,32 +475,71 @@ Proof.
   apply Hsound; congruence.
 Qed.
 
-(** ** 3b. Renamed Continuation Reuse ([src/whole_model/continuation.rs:232-281])
+(** ** 3b. Renamed Continuation Reuse ([src/whole_model/continuation.rs:232-281], Closing Round-2 B2)
 
-    Models multi-step continuation caching with:
-    - symbolic state renaming bijection [(rename, unrename)],
-    - checkpoint compatibility,
-    - remaining step budget sufficiency [(budget_needed <= budget_cur)],
-    - predecessor output compatibility. *)
-Record ContinuationCache (SymState : Type) : Type := mkContCache {
-  cc_needed_steps : nat;
-  cc_eval : SymState -> State -> Hist -> State -> Prop;
-  cc_sound :
-    forall sym s h s_end,
-      cc_eval sym s h s_end ->
-      ExecPrefix A cc_needed_steps s h s_end;
+    Models multi-step symbolic continuation caching where:
+    - a cached continuation [SymCont] uses a finite set of symbolic identifiers
+      [sc_syms : list nat], evaluated under concrete valuations [nat -> Val];
+    - renaming [rename_cont pi sc] remaps all symbols through [pi : nat -> nat];
+    - replay soundness genuinely DEPENDS on:
+      1. Bijection/injectivity of [pi] on [sc_syms] ([pi_inv (pi x) = x]),
+      2. Valuation binding through [pi_inv] ([rho_new y = rho_old (pi_inv y)]),
+      3. Checkpoint compatibility ([cp_new rho_new -> sc_guard sc rho_old]),
+      4. Predecessor state/event prefix compatibility, and
+      5. Remaining step budget sufficiency ([sc_needed_steps <= budget_cur]).
+    Deleting the bijection hypothesis breaks [build_renamed_env_agrees] and
+    [continuation_reuse_sound]; [continuation_collision_counterexample] proves
+    that a non-injective renaming breaks valuation agreement. *)
+
+Record SymCont (Val : Type) : Type := mkSymCont {
+  sc_syms : list nat;
+  sc_needed_steps : nat;
+  sc_guard : (nat -> Val) -> Prop;
+  sc_exec : (nat -> Val) -> State -> Hist -> State -> Prop;
+  sc_guard_ext :
+    forall rho1 rho2,
+      (forall x, In x sc_syms -> rho1 x = rho2 x) ->
+      (sc_guard rho1 <-> sc_guard rho2);
+  sc_exec_ext :
+    forall rho1 rho2 s h s_end,
+      (forall x, In x sc_syms -> rho1 x = rho2 x) ->
+      (sc_exec rho1 s h s_end <-> sc_exec rho2 s h s_end);
+  (** Cache-creation soundness proved once at the cached valuation [rho]: *)
+  sc_orig_sound :
+    forall rho s h s_end,
+      sc_guard rho ->
+      sc_exec rho s h s_end ->
+      ExecPrefix A sc_needed_steps s h s_end;
 }.
 
-Arguments cc_needed_steps {SymState} _.
-Arguments cc_eval {SymState} _.
-Arguments cc_sound {SymState} _.
+Arguments sc_syms {Val} _.
+Arguments sc_needed_steps {Val} _.
+Arguments sc_guard {Val} _ _.
+Arguments sc_exec {Val} _ _ _ _ _.
+Arguments sc_guard_ext {Val} _ _ _ _.
+Arguments sc_exec_ext {Val} _ _ _ _ _ _.
+Arguments sc_orig_sound {Val} _ _ _ _ _ _ _.
 
-(** Theorem 1.6 (Renamed Continuation Reuse Soundness):
-    When a cached continuation is instantiated under a renaming bijection
-    [rename]/[unrename] with compatible checkpoint and sufficient remaining
-    step budget [cc_needed_steps <= budget_cur], replaying it yields a genuine
-    [ExecPrefix A budget_cur] (via prefix budget monotonicity for terminal traces
-    or exact [cc_needed_steps] step execution). *)
+Definition rename_cont_guard {Val : Type} (pi : nat -> nat) (sc : SymCont Val)
+    (rho_new : nat -> Val) : Prop :=
+  sc_guard sc (fun x => rho_new (pi x)).
+
+Definition rename_cont_exec {Val : Type} (pi : nat -> nat) (sc : SymCont Val)
+    (rho_new : nat -> Val) (s : State) (h : Hist) (s_end : State) : Prop :=
+  sc_exec sc (fun x => rho_new (pi x)) s h s_end.
+
+Definition build_renamed_env {Val : Type} (rho_old : nat -> Val) (pi_inv : nat -> nat)
+    : nat -> Val :=
+  fun y => rho_old (pi_inv y).
+
+Lemma build_renamed_env_agrees {Val : Type} (syms : list nat)
+    (pi pi_inv : nat -> nat) (rho_old : nat -> Val) :
+  (forall x, In x syms -> pi_inv (pi x) = x) ->
+  forall x, In x syms -> build_renamed_env rho_old pi_inv (pi x) = rho_old x.
+Proof.
+  intros Hbij x Hx. unfold build_renamed_env. rewrite (Hbij x Hx). reflexivity.
+Qed.
+
 Lemma exec_prefix_budget_mono n1 n2 s h s_end :
   ExecPrefix A n1 s h s_end ->
   is_terminal (hist_outcome h) = true ->
@@ -519,34 +558,74 @@ Proof.
   - destruct n2 as [|n2']; [lia|]. eapply ExecFault; exact Hs.
 Qed.
 
-Theorem continuation_reuse_sound {SymState : Type}
-    (C : ContinuationCache SymState)
-    (rename unrename : SymState -> SymState)
-    (Hbij : forall x, unrename (rename x) = x)
-    (sym : SymState) (s : State) (h : Hist) (s_end : State) (budget_cur : nat) :
-  cc_eval C (unrename (rename sym)) s h s_end ->
-  (cc_needed_steps C <= budget_cur)%nat ->
-  (is_terminal (hist_outcome h) = true -> ExecPrefix A budget_cur s h s_end) /\
-  ExecPrefix A (cc_needed_steps C) s h s_end.
+(** Theorem 1.6 (Renamed Continuation Reuse Soundness — Genuine Renaming Dependency):
+    Given:
+    - a cached symbolic continuation [sc] sound at original valuations,
+    - a symbol renaming [(pi, pi_inv)] with left-inverse on [sc_syms sc]
+      (deleting [Hbij] immediately breaks the proof!),
+    - the renamed arrival valuation [rho_new := build_renamed_env rho_old pi_inv],
+    - a compatible predecessor prefix [ExecNormalSteps A k_pred s0 pred_ev s_cur],
+    - checkpoint satisfaction [rename_cont_guard pi sc rho_new],
+    - renamed replay [rename_cont_exec pi sc rho_new s_cur h_cont s_end], and
+    - budget sufficiency [sc_needed_steps sc <= budget_cur],
+    replaying the renamed continuation yields a valid concrete trace from [s0]
+    preserving [pred_ev] followed by [h_cont]. *)
+Theorem continuation_reuse_sound {Val : Type}
+    (sc : SymCont Val)
+    (pi pi_inv : nat -> nat)
+    (Hbij : forall x, In x (sc_syms sc) -> pi_inv (pi x) = x)
+    (rho_old : nat -> Val)
+    (k_pred budget_cur : nat)
+    (s0 s_cur s_end : State) (pred_ev : list Occ) (h_cont : Hist) :
+  let rho_new := build_renamed_env rho_old pi_inv in
+  ExecNormalSteps A k_pred s0 pred_ev s_cur ->
+  sc_guard sc rho_old ->
+  rename_cont_exec pi sc rho_new s_cur h_cont s_end ->
+  (sc_needed_steps sc <= budget_cur)%nat ->
+  rename_cont_guard pi sc rho_new /\
+  ExecPrefix A (k_pred + sc_needed_steps sc) s0 (append_events pred_ev h_cont) s_end /\
+  (is_terminal (hist_outcome h_cont) = true ->
+     ExecPrefix A (k_pred + budget_cur) s0 (append_events pred_ev h_cont) s_end).
 Proof.
-  intros Heval Hbud.
-  pose proof (cc_sound C _ s h s_end Heval) as Hexec.
-  split; [intro Hterm; eapply exec_prefix_budget_mono; eauto | exact Hexec].
+  intros rho_new Hpred Hguard_old Hexec_new Hbud.
+  pose proof (build_renamed_env_agrees (sc_syms sc) pi pi_inv rho_old Hbij) as Hagree.
+  assert (Hguard_new : rename_cont_guard pi sc rho_new).
+  { unfold rename_cont_guard. apply (proj2 (sc_guard_ext sc _ rho_old Hagree)). exact Hguard_old. }
+  assert (Hexec_old : sc_exec sc rho_old s_cur h_cont s_end).
+  { apply (proj1 (sc_exec_ext sc _ rho_old s_cur h_cont s_end Hagree)). exact Hexec_new. }
+  pose proof (sc_orig_sound sc rho_old s_cur h_cont s_end Hguard_old Hexec_old) as Hcont_exec.
+  split; [exact Hguard_new | split].
+  - eapply exec_normal_then_prefix; [exact Hpred | exact Hcont_exec].
+  - intro Hterm. eapply exec_normal_then_prefix; [exact Hpred|].
+    eapply exec_prefix_budget_mono; [exact Hcont_exec | exact Hterm | exact Hbud].
+Qed.
+
+(** Permanent negative regression (Round-2 B2): a non-injective renaming [pi]
+    that collides two distinct symbols [0] and [1] cannot preserve distinct
+    cached values under ANY arrival valuation [rho_new]. *)
+Lemma continuation_collision_counterexample :
+  let pi (x : nat) : nat := 0%nat in
+  let rho_old (x : nat) : N := if Nat.eqb x 0 then 10%N else 20%N in
+  ~ exists rho_new : nat -> N,
+      rho_new (pi 0) = rho_old 0 /\ rho_new (pi 1) = rho_old 1.
+Proof.
+  intros pi rho_old (rho_new & H0 & H1).
+  unfold pi, rho_old in H0, H1; simpl in H0, H1.
+  rewrite H0 in H1. discriminate.
 Qed.
 
 (** ** 3c. Exact 3-Way Local Dispatch ([src/whole_model/local.rs:353-410, 629-644, 701-707])
 
     Faithfully models:
+    - [tw_has_compiled]: when [compiled = None], returns [OutcomeUnresolved] directly;
     - [AbiKind]: [AbiEbpf] vs [AbiRv32Registers];
-    - [has_parent] check;
-    - [aligned_ok] check (bypassed when [parent_present = true], checked via
-      [alignment_holds && dirty_mask_holds] otherwise);
-    - [abi_accepts] on specialized relation and on fallback relation;
-    - RV32-only fallback trigger: [(!aligned_ok || !has_parent) && abi = AbiRv32Registers];
-    - Fallback clears cursor ([keep_cursor = false]) and sets [used_fallback = true]
-      ([record_factor = false]);
-    - Otherwise returns [DispUnresolved] (emits a pending frontier, NEVER silently
-      dropped or converted to [OutFault]). *)
+    - [has_parent], [parent_present || entry_aligned], [abi_accepts_spec], [abi_accepts_fb];
+    - [tw_bindings_present]: on [OutcomeSpecialized], records [dm_record_factor = true,
+      dm_keep_cursor = true, dm_attempted_factor = false] when bindings succeed,
+      and [dm_record_factor = false, dm_keep_cursor = false, dm_attempted_factor = true]
+      when bindings are absent (matching [local.rs:631-643]);
+    - On [OutcomeFallback] ([used_fallback = true]): suppresses BOTH [record_factor]
+      AND [attempted_factor] and clears cursor ([dm_keep_cursor = false]). *)
 
 Inductive AbiKind : Type := AbiEbpf | AbiRv32Registers.
 
@@ -556,6 +635,7 @@ Definition is_rv32_regs (abi : AbiKind) : bool :=
 Record LocalDispatchMeta : Type := mkDispatchMeta {
   dm_record_factor : bool;
   dm_keep_cursor : bool;
+  dm_attempted_factor : bool;
 }.
 
 Inductive ThreeWayOutcome : Type :=
@@ -571,15 +651,17 @@ Record ThreeWayDispatcher (ProfileKey InVals : Type) : Type := mkThreeWay {
   tw_fb : CompiledRelation ProfileKey InVals;
   tw_spec_sound : TemplateSound tw_profile_of tw_proj_inputs tw_spec;
   tw_fb_sound : TemplateSound tw_profile_of tw_proj_inputs tw_fb;
-  (** Decidable arrival-time guards matching [local.rs:355-404]. *)
+  (** Decidable arrival-time checks matching [local.rs:353-410, 631-643]. *)
+  tw_has_compiled : State -> bool;
   tw_has_parent : State -> bool;
   tw_parent_present : State -> bool;
   tw_entry_aligned : State -> bool;
   tw_abi_accepts_spec : State -> bool;
   tw_abi_accepts_fb : State -> bool;
-  (** Soundness of arrival-time guard deciders w.r.t. template preconditions. *)
+  tw_bindings_present : State -> bool;
   tw_spec_accept_sound :
     forall s,
+      tw_has_compiled s = true ->
       tw_has_parent s = true ->
       (tw_parent_present s || tw_entry_aligned s) = true ->
       tw_abi_accepts_spec s = true ->
@@ -588,6 +670,7 @@ Record ThreeWayDispatcher (ProfileKey InVals : Type) : Type := mkThreeWay {
       cr_guard tw_spec s;
   tw_fb_accept_sound :
     forall s,
+      tw_has_compiled s = true ->
       tw_abi_accepts_fb s = true ->
       tw_profile_of s = cr_profile tw_fb /\
       lets_of A s = cr_lets tw_fb /\
@@ -601,82 +684,94 @@ Arguments tw_spec {ProfileKey InVals} _.
 Arguments tw_fb {ProfileKey InVals} _.
 Arguments tw_spec_sound {ProfileKey InVals} _.
 Arguments tw_fb_sound {ProfileKey InVals} _.
+Arguments tw_has_compiled {ProfileKey InVals} _.
 Arguments tw_has_parent {ProfileKey InVals} _.
 Arguments tw_parent_present {ProfileKey InVals} _.
 Arguments tw_entry_aligned {ProfileKey InVals} _.
 Arguments tw_abi_accepts_spec {ProfileKey InVals} _.
 Arguments tw_abi_accepts_fb {ProfileKey InVals} _.
+Arguments tw_bindings_present {ProfileKey InVals} _.
 Arguments tw_spec_accept_sound {ProfileKey InVals} _.
 Arguments tw_fb_accept_sound {ProfileKey InVals} _.
 
 Definition run_three_way {ProfileKey InVals : Type}
     (D : ThreeWayDispatcher ProfileKey InVals) (s : State) (c : Choice)
     : ThreeWayOutcome :=
-  let has_par := tw_has_parent D s in
-  let aligned_ok := tw_parent_present D s || tw_entry_aligned D s in
-  if has_par && aligned_ok && tw_abi_accepts_spec D s then
-    OutcomeSpecialized
-      (cr_replay (tw_spec D) (tw_proj_inputs D s) c)
-      (mkDispatchMeta true true)
-  else if (negb aligned_ok || negb has_par) && is_rv32_regs (tw_abi D) then
-    if tw_abi_accepts_fb D s then
-      OutcomeFallback
-        (cr_replay (tw_fb D) (tw_proj_inputs D s) c)
-        (mkDispatchMeta false false)
-    else
-      OutcomeUnresolved
+  if negb (tw_has_compiled D s) then OutcomeUnresolved
   else
-    OutcomeUnresolved.
+    let has_par := tw_has_parent D s in
+    let aligned_ok := tw_parent_present D s || tw_entry_aligned D s in
+    if has_par && aligned_ok && tw_abi_accepts_spec D s then
+      let meta :=
+        if tw_bindings_present D s then mkDispatchMeta true true false
+        else mkDispatchMeta false false true in
+      OutcomeSpecialized
+        (cr_replay (tw_spec D) (tw_proj_inputs D s) c)
+        meta
+    else if (negb aligned_ok || negb has_par) && is_rv32_regs (tw_abi D) then
+      if tw_abi_accepts_fb D s then
+        OutcomeFallback
+          (cr_replay (tw_fb D) (tw_proj_inputs D s) c)
+          (mkDispatchMeta false false false)
+      else
+        OutcomeUnresolved
+    else
+      OutcomeUnresolved.
 
-(** Theorem 1.7 (3-Way Local Dispatch Soundness & Control-Flow Fidelity — Closing 4.5):
-    For every concrete state [s] and choice [c]:
-    - [OutcomeSpecialized res meta]: [res = step A s c], [dm_record_factor = true], [dm_keep_cursor = true];
-    - [OutcomeFallback res meta]: [res = step A s c], [dm_record_factor = false], [dm_keep_cursor = false],
-      and [tw_abi D = AbiRv32Registers];
-    - [OutcomeUnresolved]: explicitly flagged unresolved (for [ForwardForest] to
-      retain as a [PendingFrontier], never silently dropped or turned into a fault). *)
 Theorem three_way_dispatch_sound {ProfileKey InVals : Type}
     (D : ThreeWayDispatcher ProfileKey InVals) (s : State) (c : Choice) :
   match run_three_way D s c with
   | OutcomeSpecialized res meta =>
-      res = step A s c /\ dm_record_factor meta = true /\ dm_keep_cursor meta = true
+      res = step A s c /\
+      tw_has_compiled D s = true /\
+      (if tw_bindings_present D s then
+         dm_record_factor meta = true /\ dm_keep_cursor meta = true /\ dm_attempted_factor meta = false
+       else
+         dm_record_factor meta = false /\ dm_keep_cursor meta = false /\ dm_attempted_factor meta = true)
   | OutcomeFallback res meta =>
-      res = step A s c /\ dm_record_factor meta = false /\ dm_keep_cursor meta = false /\
+      res = step A s c /\
+      tw_has_compiled D s = true /\
+      dm_record_factor meta = false /\
+      dm_keep_cursor meta = false /\
+      dm_attempted_factor meta = false /\
       tw_abi D = AbiRv32Registers
   | OutcomeUnresolved => True
   end.
 Proof.
   unfold run_three_way.
+  destruct (tw_has_compiled D s) eqn:Hcomp; simpl; [|exact I].
   destruct (tw_has_parent D s) eqn:Hpar;
   destruct (tw_parent_present D s || tw_entry_aligned D s) eqn:Hal;
   destruct (tw_abi_accepts_spec D s) eqn:Hacc; simpl.
-  - destruct (tw_spec_accept_sound D s Hpar Hal Hacc) as (Hp & Hl & Hg).
-    split; [apply (tw_spec_sound D); assumption | split; reflexivity].
+  - destruct (tw_spec_accept_sound D s Hcomp Hpar Hal Hacc) as (Hp & Hl & Hg).
+    split; [apply (tw_spec_sound D); assumption|].
+    split; [reflexivity|].
+    destruct (tw_bindings_present D s); simpl; repeat split.
   - exact I.
   - destruct (tw_abi D) eqn:Habi; simpl; [exact I|].
     destruct (tw_abi_accepts_fb D s) eqn:Hfb; [|exact I].
-    destruct (tw_fb_accept_sound D s Hfb) as (Hp & Hl & Hg).
-    split; [apply (tw_fb_sound D); assumption | split; [reflexivity | split; reflexivity]].
+    destruct (tw_fb_accept_sound D s Hcomp Hfb) as (Hp & Hl & Hg).
+    split; [apply (tw_fb_sound D); assumption | repeat split].
   - destruct (tw_abi D) eqn:Habi; simpl; [exact I|].
     destruct (tw_abi_accepts_fb D s) eqn:Hfb; [|exact I].
-    destruct (tw_fb_accept_sound D s Hfb) as (Hp & Hl & Hg).
-    split; [apply (tw_fb_sound D); assumption | split; [reflexivity | split; reflexivity]].
+    destruct (tw_fb_accept_sound D s Hcomp Hfb) as (Hp & Hl & Hg).
+    split; [apply (tw_fb_sound D); assumption | repeat split].
   - destruct (tw_abi D) eqn:Habi; simpl; [exact I|].
     destruct (tw_abi_accepts_fb D s) eqn:Hfb; [|exact I].
-    destruct (tw_fb_accept_sound D s Hfb) as (Hp & Hl & Hg).
-    split; [apply (tw_fb_sound D); assumption | split; [reflexivity | split; reflexivity]].
+    destruct (tw_fb_accept_sound D s Hcomp Hfb) as (Hp & Hl & Hg).
+    split; [apply (tw_fb_sound D); assumption | repeat split].
   - destruct (tw_abi D) eqn:Habi; simpl; [exact I|].
     destruct (tw_abi_accepts_fb D s) eqn:Hfb; [|exact I].
-    destruct (tw_fb_accept_sound D s Hfb) as (Hp & Hl & Hg).
-    split; [apply (tw_fb_sound D); assumption | split; [reflexivity | split; reflexivity]].
+    destruct (tw_fb_accept_sound D s Hcomp Hfb) as (Hp & Hl & Hg).
+    split; [apply (tw_fb_sound D); assumption | repeat split].
   - destruct (tw_abi D) eqn:Habi; simpl; [exact I|].
     destruct (tw_abi_accepts_fb D s) eqn:Hfb; [|exact I].
-    destruct (tw_fb_accept_sound D s Hfb) as (Hp & Hl & Hg).
-    split; [apply (tw_fb_sound D); assumption | split; [reflexivity | split; reflexivity]].
+    destruct (tw_fb_accept_sound D s Hcomp Hfb) as (Hp & Hl & Hg).
+    split; [apply (tw_fb_sound D); assumption | repeat split].
   - destruct (tw_abi D) eqn:Habi; simpl; [exact I|].
     destruct (tw_abi_accepts_fb D s) eqn:Hfb; [|exact I].
-    destruct (tw_fb_accept_sound D s Hfb) as (Hp & Hl & Hg).
-    split; [apply (tw_fb_sound D); assumption | split; [reflexivity | split; reflexivity]].
+    destruct (tw_fb_accept_sound D s Hcomp Hfb) as (Hp & Hl & Hg).
+    split; [apply (tw_fb_sound D); assumption | repeat split].
 Qed.
 
 End ParametricReplayAndDispatch.

@@ -30,7 +30,7 @@ Record MapState : Type := mkMapState {
   map_owner : N -> nat;
 }.
 
-(** Initial [hash_ownership] invariant from [src/whole_model/xdp/maps.rs]:
+(** Initial [hash_ownership] invariant from [src/whole_model/maps.rs:93]:
     every present slot [i < entries] is owned by its key [map_keys i]. *)
 Definition hash_ownership (m : MapState) : Prop :=
   forall i, (i < map_entries m)%nat ->

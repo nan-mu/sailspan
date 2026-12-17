@@ -49,13 +49,13 @@ for mod in "${MODULES[@]}"; do
   "${ROCQ_BIN}" check -Q "${BUILD_DIR}" SailspanStage1 -silent "SailspanStage1.${mod}"
 done
 
-# 4. Auto-enumerate EVERY Theorem, Lemma, and Corollary across all 9 modules and audit assumptions
-echo "[4/5] Running exhaustive Print Assumptions audit across EVERY Theorem/Lemma/Corollary..."
+# 4. Auto-enumerate EVERY Theorem, Lemma, Corollary, and Example across all 9 modules
+echo "[4/5] Running exhaustive Print Assumptions audit across EVERY Theorem/Lemma/Corollary/Example..."
 AUTO_AUDIT="${BUILD_DIR}/AutoAuditAll.v"
 {
   echo "From SailspanStage1 Require Import ${MODULES[*]}."
   for mod in "${MODULES[@]}"; do
-    grep -E '^(Theorem|Lemma|Corollary)[[:space:]]+[A-Za-z0-9_]+' "${BUILD_DIR}/${mod}.v" \
+    grep -E '^[[:space:]]*(Theorem|Lemma|Corollary|Example)[[:space:]]+[A-Za-z0-9_]+' "${BUILD_DIR}/${mod}.v" \
       | awk -v m="${mod}" '{ gsub(/[^A-Za-z0-9_].*/, "", $2); print "Print Assumptions " m "." m "." $2 "." }'
   done
 } > "${AUTO_AUDIT}"
