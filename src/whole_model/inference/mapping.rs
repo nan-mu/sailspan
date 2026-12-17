@@ -261,9 +261,12 @@ impl Abi {
     fn get() -> Self {
         use isla_lib::{ir::Symtab, ir_lexer::new_ir_lexer, ir_parser::IrParser, zencode};
         let mut symbols = Symtab::new();
-        IrParser::new()
+        let mut declarations = IrParser::new()
             .parse::<B129, _, _>(&mut symbols, new_ir_lexer(ebpf::IR))
             .unwrap();
+        // The typed runtime owns the stack declarations outside the ISA.
+        assert!(symbols.get(&zencode::encode("xdp_stack")).is_none());
+        crate::whole_model::xdp::isla::declare(&mut declarations, &mut symbols, true).unwrap();
         let id = |entity| symbols.get(&zencode::encode(entity)).unwrap();
         let slot = |label, width, array| Slot {
             register: id(label),

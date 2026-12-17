@@ -40,7 +40,7 @@ use isla_lib::{
     },
 };
 type E = Exp<Sym>;
-pub(super) type Branches = Vec<(Checkpoint<B129>, E, Vec<LocalRecord>)>;
+pub(super) type Branches = Vec<(Checkpoint<B129>, E, Capture)>;
 fn c(n: u64) -> E {
     bits64(n, 64)
 }
@@ -87,9 +87,12 @@ struct Arrival<'a, 's, 'ir, 'ctx> {
     pending: &'a mut Branches,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(in crate::whole_model) struct Capture {
+    /// Feasible environment forks from the request cut, in execution order.
+    pub(in crate::whole_model) decisions: Vec<bool>,
     pub(super) result: Option<Value>,
+    pub(super) hit: Option<bool>,
     pub(super) fault: bool,
     pub(in crate::whole_model) records: Vec<LocalRecord>,
     pub(in crate::whole_model) accesses: Vec<BoundAccess>,
@@ -98,9 +101,12 @@ pub(in crate::whole_model) struct Capture {
 /// Architecture-specific values sampled before applying the request.
 pub(super) struct Site<'a, 'ir> {
     pub shared: &'a State<'ir>,
+    pub event: Option<&'a Event<B129>>,
     pub file_offset: u64,
     pub stack_pointer: Option<Value>,
     pub dirty_top: Value,
+    pub authority: Option<&'a super::ebpf::Prepared>,
+    pub provenance: Option<&'a super::ebpf::Registers>,
 }
 
 pub(super) struct Call {

@@ -34,9 +34,7 @@ pub fn with_architecture<T>(
         .parse(&mut symbols, new_ir_lexer(ir))
         .map_err(|e| e.to_string())?;
     let declared = inventory(&defs)?;
-    if !ebpf {
-        xdp::isla::declare(&mut defs, &mut symbols)?;
-    }
+    xdp::isla::declare(&mut defs, &mut symbols, ebpf)?;
     let storage = xdp::isla::consumers(&symbols);
     vector::install(
         &mut defs,
@@ -65,6 +63,7 @@ pub fn with_architecture<T>(
             config.trace_functions.insert(id);
         }
     }
+    symbols.intern("zsailspan_flat_version");
     let cut = symbols.intern("zsailspan_step_cut");
     let selector = symbols.intern("zsailspan_object_selector");
 

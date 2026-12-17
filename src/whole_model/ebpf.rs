@@ -14,6 +14,7 @@ use super::{
 use crate::program;
 
 mod bindings;
+pub(super) mod runtime;
 pub(crate) mod storage;
 
 /// Formal name for the business key carried by a lookup reference. It has
@@ -107,6 +108,8 @@ pub(super) static INTERFACE: SailInterface = SailInterface {
         "xdp_last_map_ptr",
         "xdp_last_map_key",
         "xdp_last_map_hit",
+        "ebpf_helper_result",
+        "xdp_check_stack_initialization",
         "xdp_lookup_target",
         "xdp_rodata_base",
         "xdp_rodata_len",
@@ -192,6 +195,15 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    pub(super) fn object(&self) -> Option<ObjectId> {
+        self.access.as_ref().map(|(_, p, _)| p.object)
+    }
+    pub(super) fn pointer(&self) -> Option<(&Value, &Value)> {
+        match self.access.as_ref()?.1.origin.as_ref() {
+            PointerOrigin::Lookup { result, key, .. } => Some((result, key)),
+            _ => None,
+        }
+    }
     /// A memory action can complete before a later refusal in this instruction.
     pub(super) fn bind_access(
         &self,

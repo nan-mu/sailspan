@@ -11,21 +11,18 @@ Both builds include [the decoder signature and result](xdp-decode.sail).
 Its result carries the upstream instruction value, fallthrough address,
 transfer kind and target, and the possible observation role. A model can
 also supply a selector for an access whose base has typed object bindings.
-When the model selects storage during the step, the selector is absent.
-The graph builder consumes the same fields in both cases. Conditional guards,
-committed updates and actual accesses come from `xdp_step`.
+Physical requests leave that selector absent. The graph builder consumes
+the same fields in both cases. The ISA supplies the request and its
+instruction guards. The [Rust environment](../../src/whole_model/xdp/runtime.rs)
+checks the incoming state and records committed effects at arrival.
 
 ## Shared map membership
 
-Both adapters include the same [hash lookup](xdp-hash.sail). The
-[source staging step](stage-environment.py) expands that single include
-before Sail runs so that source file numbering stays stable in both IRs.
-A hit requires the presence bit and a matching 32-bit key. A separate
-found bit distinguishes a hit in slot zero from a miss. Live keys must
-be distinct. At most one slot contributes to the bitwise OR of the
-masked eight-bit indices. The resulting pointer uses that adapter's
-bound value base and an eight-byte stride. A slot is local to one
-layout. The observable identity uses the map and business key.
+Both adapters use the [same lookup](../../src/whole_model/xdp/map.rs).
+A hash hit requires a live slot with a matching 32-bit key. The search
+checks all slots for duplicates. An array hit requires an in-range index.
+The returned pointer uses the bound value base and an eight-byte stride.
+A slot is local to one layout. Observations identify the map and business key.
 
 The map contract supports one to 256 slots. Inactive slots may contain
 arbitrary old keys. Input validation requires a private function from
@@ -46,18 +43,17 @@ even on a legal table.
 [The build script](../rebuild-ebpf-xdp.sh) archives commit
 [767a79b](https://github.com/OpenSourceVerif/sail-ebpf/tree/767a79b954aeec91464303220a65f92008cbdb8f/model).
 Its optional argument points to a Git checkout containing that object.
-[The patch](ebpf-project.patch) adds the [XDP environment](ebpf-environment.sail)
+[The patch](ebpf-project.patch) adds the [ABI bridge](ebpf-bridge.sail)
 and [entry adapter](ebpf-adapter.sail). The adapter passes both LDDW slots
-to the upstream decoder. Sail checks each request's address, permissions,
-kind and width. [Isla memory callbacks](../../src/model/memory.rs) bind
-the actual primitive results to the incoming object versions. Atomic and
-probe accesses are unsupported.
+to the upstream decoder. Sail retains address, width and instruction checks.
+Atomic and probe accesses are unsupported. [Flat memory](../../src/model/memory.rs)
+retains typed witnesses for data flow and provenance.
 
-For a lookup, the environment checks the map and the key pointer. A
-successful key read supplies the logical argument before the membership
-decision. A failed call can still have an observed request. The original
-frame and trace carry register, object and spill dependencies as execution
-progresses.
+The [eBPF binding](../../src/whole_model/ebpf/runtime.rs) translates a helper
+call using its ID, map handle, key address and frame top. The four-byte key
+read in the ISA trace describes a dependency. The shared environment
+validates and consumes the key once before testing membership. A failed
+call can still have an observed request.
 
 ## RV32IMC
 
@@ -66,7 +62,8 @@ progresses.
 Its optional argument is a path to that exact archive. The build uses
 [the XDP profile](rv32-xdp.json), [platform patch](rv32-platform.patch),
 [RAM binding](rv32-memory.sail), [entry adapter](rv32-adapter.sail) and
-[XDP environment](xdp-environment.sail).
+[ABI bridge](rv32-bridge.sail). The [MCU patch](rv32-mcu.patch) specializes
+Bare mode, disabled PMP entries and single-byte checks.
 
 Upstream `try_step` performs fetch, decode, execution, trap dispatch and
 retirement. The RAM binding distinguishes instruction fetch from physical

@@ -51,10 +51,10 @@ mod pmp;
 mod portable;
 mod remainder;
 mod rv32;
-mod xdp;
 mod storage;
 pub mod tree_verification;
 mod vector;
+mod xdp;
 pub use maps::{MapBinding, MapContract, MapKind};
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -525,6 +525,20 @@ fn initialize_image<'ir, T>(
             Val::Bool(false),
             shared,
         );
+    } else {
+        for (label, v) in [
+            ("xdp_last_map_hit", Val::Bool(false)),
+            ("xdp_ebpf_object", bv(0, 8)),
+            ("xdp_ebpf_map_pointer", bv(0, 64)),
+            ("ebpf_helper_result", bv(0, 64)),
+            (
+                "ebpf_map_handle",
+                bv(binding.map.as_ref().map_or(0, |m| m.handle), 64),
+            ),
+            ("xdp_check_stack_initialization", Val::Bool(true)),
+        ] {
+            frame.regs_mut().assign(name(shared, label)?, v, shared);
+        }
     }
     if !image.zero_helper_calls.is_empty() {
         for (register, value) in [

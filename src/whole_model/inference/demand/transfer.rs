@@ -8,6 +8,7 @@ use isla_lib::smt::smtlib::Ty;
 pub(super) struct Operation<'a> {
     pub choice: FactorChoice,
     pub exit: &'a NativeExit,
+    flat: Option<NativeMemory>,
     access: &'a AccessTable,
     inputs: HashMap<Sym, Vec<Slot>>,
     width: Widths,
@@ -54,6 +55,9 @@ impl<'a> Operation<'a> {
             }
         }
         let mut op = Self {
+            flat: position
+                .filter(|_| exit.deferred.is_some())
+                .and_then(|at| exit.flat_interval(at)),
             choice,
             exit,
             access,
@@ -73,6 +77,7 @@ impl<'a> Operation<'a> {
             .exit
             .memory
             .as_ref()
+            .or(self.flat.as_ref())
             .filter(|m| m.direction != Direction::Write);
         let mut payload = 0;
         // A load is the boundary between scalar equations and versioned
@@ -229,6 +234,8 @@ impl<'a> Operation<'a> {
         );
         let key_read = if !lookup {
             KeyRead::NotApplicable
+        } else if let Some(disposition @ 2..) = self.exit.disposition {
+            KeyRead::StoppedBeforeRead { disposition }
         } else if self.exit.deferred.is_some() {
             // A potential dereference is retained at the ABI boundary.
             // Its byte interval becomes known only on the arriving arm.
@@ -286,7 +293,12 @@ impl<'a> Operation<'a> {
         let mut read = 0;
         let mut written = 0;
         let mut request = None;
-        if memory && let (Some(m), Some(at)) = (&self.exit.memory, self.position) {
+        if memory
+            && let (Some(m), Some(at)) = (
+                self.exit.memory.as_ref().or(self.flat.as_ref()),
+                self.position,
+            )
+        {
             let mask = low(8 * u32::from(m.key.width));
             self.address(&mut inputs.address, m);
             self.address(&mut inputs.condition, m);
@@ -350,8 +362,10 @@ impl<'a> Operation<'a> {
             }
         }
         let mut use_memory = false;
-        if let (Some(at), Some(m)) = (self.position, &self.exit.memory)
-            && m.direction == Direction::Write
+        if let (Some(at), Some(m)) = (
+            self.position,
+            self.exit.memory.as_ref().or(self.flat.as_ref()),
+        ) && m.direction == Direction::Write
         {
             let bits = r.before_write(at, m.key.width);
             if bits != 0 {
@@ -372,7 +386,7 @@ impl<'a> Operation<'a> {
         last_cut: bool,
         chosen: &mut Selected,
     ) -> Demand {
-        let m = self.exit.memory.as_ref();
+        let m = self.exit.memory.as_ref().or(self.flat.as_ref());
         let data = self.transfer(&mut incoming.value, chosen);
         let addr = self.transfer(&mut incoming.address, chosen);
         let guard = self.transfer(&mut incoming.condition, chosen);
@@ -381,7 +395,7 @@ impl<'a> Operation<'a> {
         {
             self.address(&mut incoming.address, m);
         }
-        if let Some(map) = self.exit.deferred {
+        if let Some(map) = self.exit.deferred.filter(|_| self.flat.is_none()) {
             use crate::whole_model::access::ObjectId::*;
             for req in [
                 &mut incoming.value,

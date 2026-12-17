@@ -29,6 +29,7 @@ impl Field {
 
 /// Indices are chronological positions within this origin's prefix. No
 /// cross-run identity is inferred from a register's value.
+#[derive(Clone)]
 pub(super) struct RegisterRequest {
     address: Field,
     data: Field,

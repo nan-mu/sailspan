@@ -388,7 +388,7 @@ impl<'a> Evaluator<'a, '_> {
                                outcome: Result<Box<Frame<'a>>, String>,
                                mut captured: super::xdp::Capture,
                                solver: &mut Solver<B129>,
-                               (exit, checkpoints): (
+                               (exit, _checkpoints): (
                 &native::NativeExit,
                 &native::PrefixCheckpoints,
             )|
@@ -401,16 +401,11 @@ impl<'a> Evaluator<'a, '_> {
                 *cut = Some(checkpoint.clone());
                 let trace_events = inference::suffix(input.state.checkpoint(), &checkpoint)?;
 
-                let mut trace = self.record_observations(
-                    (address, location),
-                    operands,
-                    &input.state,
-                    (exit, checkpoints),
-                    status == SmtResult::Sat,
-                    &mut observation_prefixes,
-                )?;
-                if matches!(self.abi, abi::Abi::Registers(_)) {
-                    trace.records = std::mem::take(&mut captured.records);
+                let mut trace = ObservationTrace::default();
+                trace.records = std::mem::take(&mut captured.records);
+                trace.lookup_hit = captured.hit;
+                if operands.is_some() {
+                    trace.access = captured.accesses.pop();
                 }
                 let fail = |detail, checkpoint: Checkpoint<B129>, state: &MachineState<'a>| {
                     let mut output = fail(detail, checkpoint.clone(), state);
@@ -550,8 +545,16 @@ impl<'a> Evaluator<'a, '_> {
                 &input.state,
                 reaching,
                 match &self.abi {
-                    abi::Abi::Registers(m) => Some((&m.engine, self.inference_interface)),
-                    _ => None,
+                    abi::Abi::Registers(m) => Some((
+                        native::Environment::Physical(&m.engine),
+                        self.inference_interface,
+                    )),
+                    abi::Abi::Typed(_) => operands.map(|p| {
+                        (
+                            native::Environment::Typed(p, self.shared, location),
+                            self.inference_interface,
+                        )
+                    }),
                 },
                 |factor, outcome, exit, checkpoints, solver, cut, captured| {
                     let (outcome, bindings) = match outcome {
@@ -589,7 +592,7 @@ impl<'a> Evaluator<'a, '_> {
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>();
-            if !checkpoints.is_empty() {
+            if !checkpoints.is_empty() && operands.is_none() {
                 let mut seen = exits
                     .iter()
                     .flat_map(|exit| exit.records.iter().map(LocalRecord::identity))

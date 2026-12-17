@@ -14,6 +14,11 @@ impl Arrival<'_, '_, '_, '_> {
         Ok(())
     }
     pub(super) fn value(&mut self, x: E) -> Value {
+        if let Some(v) =
+            crate::whole_model::local_relation::constant(&x, &std::collections::HashMap::new())
+        {
+            return v;
+        }
         match x {
             E::Bits64(b) => bv(b.lower_u64(), b.len()),
             E::Var(v) => Value::Symbolic(v),
@@ -27,11 +32,11 @@ impl Arrival<'_, '_, '_, '_> {
             self.solver.check_sat_with(&other, loc()),
         ) {
             (SmtResult::Sat, SmtResult::Sat) => {
-                self.pending.push((
-                    smt::checkpoint(self.solver),
-                    other,
-                    self.capture.records.clone(),
-                ));
+                let mut alternate = self.capture.clone();
+                alternate.decisions.push(false);
+                self.capture.decisions.push(true);
+                self.pending
+                    .push((smt::checkpoint(self.solver), other, alternate));
                 self.solver.add(Def::Assert(g));
                 Ok(true)
             }
@@ -45,7 +50,7 @@ impl Arrival<'_, '_, '_, '_> {
             checkpoint: smt::checkpoint(self.solver),
             state: RelationState {
                 entities: self.entities.snapshot(self.frame),
-                provenance: None,
+                provenance: self.site.provenance.cloned(),
             },
         })
     }
@@ -141,6 +146,26 @@ impl Arrival<'_, '_, '_, '_> {
         let len = term(&self.get(Field::Len)?)?;
         let extent = self.num(Field::PacketExtent)?;
         let writing = data.is_some();
+        if let Some(typed) = self.site.authority {
+            use crate::whole_model::access::ObjectId;
+            let ok = match typed.object().ok_or("missing typed memory authority")? {
+                ObjectId::Packet => lt(p.clone(), c(extent)),
+                ObjectId::Stack => fits(sub(a.clone(), c(stack_top - 512)), 512, n),
+                ObjectId::Context => fits(ctx.clone(), 16, n),
+                ObjectId::ReadOnly => fits(ro.clone(), self.num(Field::RodataLen)?, n),
+                ObjectId::MapValue(_) => {
+                    let (ptr, _) = typed.pointer().ok_or("missing map value authority")?;
+                    fits(
+                        sub(a.clone(), term(ptr)?),
+                        self.num(Field::MapValueWidth)?,
+                        n,
+                    )
+                }
+            };
+            if !self.decide(ok)? {
+                return Err("access outside typed XDP object".into());
+            }
+        }
         let mut business = None;
         let mut map_slot = None;
         let (obj, k, base, off) = if self.decide(lt(p.clone(), c(extent)))? {
@@ -219,7 +244,13 @@ impl Arrival<'_, '_, '_, '_> {
                 None => result.ok_or("empty XDP read")?,
             }
         };
-        let value = self.value(ext(result.clone(), 64 - n * 8));
+        let raw = self.value(result.clone());
+        let raw = if helper { self.unique_key(raw) } else { raw };
+        let value = if helper || self.site.authority.is_some() {
+            raw.clone()
+        } else {
+            self.value(ext(result, 64 - n * 8))
+        };
         let access = Access {
             object: obj,
             completed: true,
@@ -258,7 +289,21 @@ impl Arrival<'_, '_, '_, '_> {
         } else {
             access.read(self.site.file_offset, &value)
         };
-        let raw = self.value(result);
+
+        if let Some(event) = self.site.event {
+            let mut published = event.clone();
+            match &mut published {
+                Event::ReadMem { value, .. } => {
+                    *value = raw.clone();
+                    self.solver.add_event(published);
+                }
+                Event::WriteMem { value, .. } => {
+                    *value = self.solver.define_const(E::Bool(true), loc());
+                    self.solver.add_event(published);
+                }
+                _ => (),
+            }
+        }
         let bound = access.bind(
             &self.site,
             self.before,
@@ -267,6 +312,15 @@ impl Arrival<'_, '_, '_, '_> {
             if helper { &raw } else { &value },
             helper,
         )?;
+        let bound = if let Some(typed) = self.site.authority {
+            let bound_typed = typed.bind_access(self.site.file_offset, &bound.offset, &raw)?;
+            if bound.object != bound_typed.object {
+                return Err("address disagrees with typed XDP authority".into());
+            }
+            bound_typed
+        } else {
+            bound
+        };
         if let Some(event) = event {
             self.observe(helper as usize, event, bound.memory_key(), None);
         }

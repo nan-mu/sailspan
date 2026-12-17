@@ -427,7 +427,12 @@ impl SourceRelation {
                         };
                         for observation in &native.candidates {
                             prefixes
-                                .entry((observation.ordinal, case, observation.event))
+                                .entry((
+                                    observation.ordinal,
+                                    case,
+                                    observation.event,
+                                    observation.hit,
+                                ))
                                 .or_insert_with(|| GuardedCandidate {
                                     choice,
                                     choices: Vec::new(),
@@ -1071,7 +1076,15 @@ fn bind_exit<'a>(
     sites: &BTreeMap<ObservationKey, Vec<SiteAlternative>>,
 ) -> Result<Evaluated<'a>, String> {
     let scope = fresh_scope()?;
-    bindings.definitions.scopes.extend(exit.allocations);
+    // A rejected sibling may already have published the request prefix.
+    // Never reassign the identities of events shared with that prefix.
+    for (event, allocation) in exit.allocations {
+        bindings
+            .definitions
+            .scopes
+            .entry(event)
+            .or_insert(allocation);
+    }
     let (state_values, checkpoint, provenance) = match &exit.transfer {
         Transfer::Continue { state, .. } => (
             entities.snapshot(&state.frame),

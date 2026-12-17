@@ -23,6 +23,7 @@ pub(crate) fn install_version(
     tag: u64,
     register: Name,
     origin: Name,
+    offset: Name,
     width: u32,
 ) -> Result<(), String> {
     let Some(&Val::Symbolic(version)) = frame.regs().get_last_if_initialized(register) else {
@@ -40,11 +41,16 @@ pub(crate) fn install_version(
         (_, 64) => Layout::MapValues(base),
         _ => Layout::Bytes(base),
     };
-    frame.memory_mut().set_client_info(Box::new(Sequential {
-        register,
-        version,
-        layout,
-    }));
+    frame
+        .memory_mut()
+        .set_client_info(Box::new(Flat::Typed(Formal {
+            register,
+            version,
+            layout,
+            offset,
+            base,
+            tag,
+        })));
     Ok(())
 }
 
@@ -55,7 +61,10 @@ enum Layout {
 }
 
 #[derive(Debug, Clone)]
-struct Sequential {
+struct Formal {
+    offset: Name,
+    base: u64,
+    tag: u64,
     register: Name,
     version: Sym,
     layout: Layout,
@@ -162,7 +171,43 @@ impl Element {
     }
 }
 
-impl MemoryCallbacks<B129> for Sequential {
+/// A typed formal witness preserves the upstream trace's read-after-write
+/// identities. Only the shared arrival layer commits an XDP effect.
+#[derive(Clone, Debug)]
+enum Flat {
+    Typed(Formal),
+    Physical { port: Name, version: Sym },
+}
+pub(crate) fn install_flat(frame: &mut Frame, port: Name, solver: &mut Solver<B129>) {
+    use isla_lib::smt::smtlib::Ty;
+    let version = solver.declare_const(
+        Ty::Array(Ty::BitVec(128).into(), Ty::BitVec(8).into()),
+        SourceLoc::unknown(),
+    );
+    frame
+        .memory_mut()
+        .set_client_info(Box::new(Flat::Physical { port, version }))
+}
+fn version_edge(solver: &mut Solver<B129>, name: Name, before: Sym, after: Sym) {
+    solver.add_event(Event::Abstract {
+        name,
+        primitive: true,
+        args: vec![Value::Symbolic(before)],
+        return_value: Value::Symbolic(after),
+    });
+}
+impl Formal {
+    fn offset(&self, solver: &mut Solver<B129>, addr: &Term) {
+        let expr = if self.tag == 5 {
+            Exp::Bvand(addr.clone().into(), bits64(7, 64).into())
+        } else {
+            Exp::Bvsub(addr.clone().into(), bits64(self.base, 64).into())
+        };
+        let off = solver.define_const(expr, SourceLoc::unknown());
+        solver.add_event(Event::WriteReg(self.offset, vec![], Val::Symbolic(off)));
+    }
+}
+impl MemoryCallbacks<B129> for Flat {
     fn symbolic_read(
         &self,
         _: &[Region<B129>],
@@ -175,11 +220,18 @@ impl MemoryCallbacks<B129> for Sequential {
         _: &ReadOpts,
     ) {
         assert!(tag.is_none(), "unexpected tagged eBPF read");
+        let formal = match self {
+            Flat::Physical { port, version } => {
+                return version_edge(solver, *port, *version, *version);
+            }
+            Flat::Typed(f) => f,
+        };
         let address = value_smt(address).expect("bitvector memory address");
-        let read = self
+        formal.offset(solver, &address);
+        let read = formal
             .layout
             .elements(address, bytes)
-            .map(|element| element.read(solver, self.version))
+            .map(|element| element.read(solver, formal.version))
             .reduce(|low, high| Exp::Concat(Box::new(high), Box::new(low)))
             .expect("nonempty eBPF read");
         solver.assert_eq(value_smt(value).expect("symbolic read result"), read);
@@ -201,20 +253,32 @@ impl MemoryCallbacks<B129> for Sequential {
             tag.is_none() && bytes > 0,
             "unexpected tagged or empty eBPF write"
         );
+        let formal = match self {
+            Flat::Physical { port, version } => {
+                let before = *version;
+                let address = value_smt(address).expect("RV address");
+                let data = value_smt(data).expect("RV store");
+                for element in Layout::Bytes(0).elements(address, bytes) {
+                    *version = element.store(solver, *version, &data);
+                }
+                return version_edge(solver, *port, before, *version);
+            }
+            Flat::Typed(f) => f,
+        };
         let address = value_smt(address).expect("bitvector memory address");
         let data = value_smt(data).expect("bitvector write data");
-        // The local interface has total flat memory. In XDP only a permitted
-        // in-bounds write reaches this callback. Neither has spurious failure.
+        formal.offset(solver, &address);
+        // Architectural RAM accepts this transfer. XDP may still reject at arrival.
         solver.assert_eq(Exp::Var(success), Exp::Bool(true));
-        for element in self.layout.elements(address, bytes) {
-            self.version = element.store(solver, self.version, &data);
+        for element in formal.layout.elements(address, bytes) {
+            formal.version = element.store(solver, formal.version, &data);
         }
         // Isla exposes no getter for the callback. Export only the committed
         // binding, before Isla emits WriteMem, for consumers of the trace.
         solver.add_event(Event::WriteReg(
-            self.register,
+            formal.register,
             Vec::new(),
-            Val::Symbolic(self.version),
+            Val::Symbolic(formal.version),
         ));
     }
 
@@ -228,54 +292,5 @@ impl MemoryCallbacks<B129> for Sequential {
         _: &Value,
     ) {
         unreachable!("eBPF has no tag writes")
-    }
-}
-
-/// The native primop already declares a result and appends the ordered
-/// ReadMem/WriteMem event after the callback. The pair is a deferred
-/// obligation. Neither a value nor a successful store is assumed here.
-#[derive(Clone, Debug)]
-struct Flat;
-pub(crate) fn install_flat(frame: &mut Frame) {
-    frame.memory_mut().set_client_info(Box::new(Flat));
-}
-impl MemoryCallbacks<B129> for Flat {
-    fn symbolic_read(
-        &self,
-        _: &[Region<B129>],
-        _: &mut Solver<B129>,
-        value: &Value,
-        _: &Value,
-        _: &Value,
-        bytes: u32,
-        tag: &Option<Value>,
-        _: &ReadOpts,
-    ) {
-        assert!(tag.is_none() && matches!(value, Value::Symbolic(_)) && (1..=8).contains(&bytes));
-    }
-    fn symbolic_write(
-        &mut self,
-        _: &[Region<B129>],
-        _: &mut Solver<B129>,
-        _: Sym,
-        _: &Value,
-        _: &Value,
-        _: &Value,
-        bytes: u32,
-        tag: &Option<Value>,
-        _: &WriteOpts,
-    ) {
-        assert!(tag.is_none() && (1..=8).contains(&bytes));
-    }
-    fn symbolic_write_tag(
-        &mut self,
-        _: &[Region<B129>],
-        _: &mut Solver<B129>,
-        _: Sym,
-        _: &Value,
-        _: &Value,
-        _: &Value,
-    ) {
-        unreachable!("RV32 has no tagged writes")
     }
 }

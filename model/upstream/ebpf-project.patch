@@ -1,20 +1,20 @@
 --- a/ebpf.sail_project
 +++ b/ebpf.sail_project
 @@ -28,0 +29,7 @@
-+xdp_environment {
++ebpf_bridge {
 +  requires prelude, core
 +
 +  files
-+    xdp_environment.sail,
++    ebpf_bridge.sail,
 +}
 +
 @@ -30 +37 @@
 -  requires prelude, core
-+  requires prelude, core, xdp_environment
++  requires prelude, core, ebpf_bridge
 @@ -52,0 +60,7 @@
 +
 +xdp_adapter {
-+  requires prelude, core, mem, jmp, program, xdp_environment
++  requires prelude, core, mem, jmp, program, ebpf_bridge
 +
 +  files
 +    ebpf_adapter.sail,
@@ -41,24 +41,14 @@
 +    ebpf_dirty_gprs = ebpf_dirty_gprs & not_vec(sail_shiftleft(0x0001, i));
 --- a/mem/mem_interface.sail
 +++ b/mem/mem_interface.sail
-@@ -80,2 +80,4 @@
+@@ -80,2 +80,3 @@
    };
-+  xdp_check_request(request.pa, request.size, false,
-+    rk == Read_plain & not_bool(probe_load_active));
++  if rk != Read_plain | probe_load_active then throw(Xdp_stop(0x20));
    match sail_mem_read(request) {
-@@ -97,7 +99,10 @@
+@@ -97,2 +98,3 @@
    };
--  match sail_mem_write(request) {
-+  xdp_check_request(request.pa, request.size, true, wk == Write_plain);
-+  let success : bool = match sail_mem_write(request) {
-     Ok(Some(true)) => true,
-     Ok(None()) => true,
-     _ => false,
--  }
-+  };
-+  if success then xdp_commit_stack(request.pa, request.size);
-+  success
- }
++  if wk != Write_plain then throw(Xdp_stop(0x20));
+   match sail_mem_write(request) {
 --- a/mem/mem_insts.sail
 +++ b/mem/mem_insts.sail
 @@ -3,2 +3,5 @@
@@ -66,7 +56,7 @@
 -  to_64bits(unsigned(base) + signed(off))
 +function mem_effective_addr_bits(base : bits(64), off : off16) -> bits(64) = {
 +  let address : int = unsigned(base) + signed(off);
-+  xdp_check_address(address);
++  ebpf_check_address(address);
 +  to_64bits(address)
 +}
 --- a/jmp/jmp_insts.sail

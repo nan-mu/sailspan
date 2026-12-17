@@ -119,6 +119,23 @@ impl NativeRelation {
             drop(std::mem::take(&mut projection.ids));
         }
         drop(results);
+        if eval.abi.has_bindings() {
+            let mut preceding = BTreeMap::new();
+            for (inst, col) in steps.iter().zip(&mut columns) {
+                let mut next = BTreeMap::new();
+                for (&tag, projection) in col {
+                    contracts::project(
+                        eval,
+                        inst.pc,
+                        tag,
+                        &mut projection.exits,
+                        &preceding,
+                        &mut next,
+                    )?;
+                }
+                preceding = next;
+            }
+        }
         let relations = steps
             .iter()
             .zip(columns)
@@ -316,6 +333,33 @@ impl Projection {
                 )?;
             }
         }
+        if layout.is_some() {
+            let call = name(shared, "ebpf_call_boundary")?;
+            if tag != 0
+                && let Some(&event) = events
+                    .iter()
+                    .find(|&&i| matches!(&trace_events[i],Event::WriteReg(id,..) if *id==call))
+            {
+                let Event::WriteReg(_, _, site) = &trace_events[event] else {
+                    unreachable!()
+                };
+                for (ordinal, kind) in [(2, "map_lookup")] {
+                    if kind.is_empty() {
+                        continue;
+                    }
+                    actions.candidates.push(NativeCandidate {
+                        event,
+                        kind,
+                        ordinal,
+                        prefix_definitions: definitions.len(),
+                        payload: site.clone(),
+                        marker: Some(call),
+                        key: None,
+                        hit: None,
+                    });
+                }
+            }
+        }
         let mut first_marker = actions.markers.first().map(|m| m.event);
         if let abi::Abi::Registers(m) = &eval.abi
             && let Ok(after) = &outcome
@@ -337,6 +381,14 @@ impl Projection {
             && let LogicalObject::MapValue { business_key, .. } = &memory.key.object
         {
             business_key.collect_symbolic_variables(&mut used_inputs);
+        }
+        // Store-version witnesses belong to the formal trace, not a
+        // second arrival store. Keep their original operations in NativeCut.
+        if layout.is_some() {
+            if let Some((register, _)) = origin.storage {
+                registers.remove(&register);
+                frame_writes.remove(&register);
+            }
         }
         let mut writes = BTreeMap::new();
         let mut target = None;
@@ -461,10 +513,18 @@ impl Projection {
                     operands.insert(slot, slot.read(frame)?.clone());
                 }
             } else if entry
+                || (layout.is_some()
+                    && ((tag == 1 && slot.register == name(shared, "xdp_len")?)
+                        || (tag == 3 && slot.register == name(shared, "xdp_stack_initialized")?)
+                        || (actions.candidates.iter().any(|c| c.kind == "map_lookup")
+                            && (slot.register == name(shared, "xdp_map_present")?
+                                || slot.register == name(shared, "xdp_map_keys")?))))
                 || (deferred.is_some()
                     && (slot.array
                         || [
                             "xdp_len",
+                            "xdp_map_keys",
+                            "xdp_map_present",
                             "rv32_dirty_stack_top",
                             "xdp_last_map_ptr",
                             "xdp_last_map_key",
@@ -501,6 +561,8 @@ impl Projection {
             ..
         } = actions;
         Ok(NativeExit {
+            projection: None,
+            effects: BTreeMap::new(),
             scope: inference::fresh_scope()?,
             origin,
             profile,

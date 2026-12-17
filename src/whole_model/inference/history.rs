@@ -148,8 +148,8 @@ impl Inference {
                 return Err("unissued or duplicate occurrence in tree".into());
             }
         }
-        if !issued.is_empty() {
-            return Err("confirmed occurrence missing from supplied trees".into());
+        if let Some(id) = issued.first() {
+            return Err(format!("tree index omits confirmed occurrence {id:?}"));
         }
         let mut paths = Paths {
             graph: &self.graph,

@@ -9,7 +9,7 @@ pub(in crate::whole_model) type Choices = Vec<(u32, u32)>;
 
 #[derive(Default)]
 pub(in crate::whole_model) struct Scopes {
-    by_fork: BTreeMap<(Choices, Option<*const Event<B129>>), usize>,
+    by_fork: BTreeMap<(Choices, Vec<*const Event<B129>>), usize>,
 }
 
 fn declared(event: &Event<B129>) -> Option<Sym> {
@@ -36,16 +36,16 @@ impl Scopes {
         let mut by_name = HashMap::new();
         // A deferred environment decision branches by asserting complementary
         // guards on a common cut. It has no architectural Fork number.
-        let mut guard = None;
+        let mut guards = Vec::new();
         for event in raw.iter().rev() {
             if let Event::Fork(id, _, arm, _) = event {
                 word.push((*id, *arm));
             }
             if matches!(event, Event::Smt(Def::Assert(_), ..)) {
-                guard = Some(std::ptr::from_ref(*event));
+                guards.push(std::ptr::from_ref(*event));
             }
             if let Some(sym) = declared(event) {
-                let scope = match self.by_fork.entry((word.clone(), guard)) {
+                let scope = match self.by_fork.entry((word.clone(), guards.clone())) {
                     std::collections::btree_map::Entry::Occupied(item) => *item.get(),
                     std::collections::btree_map::Entry::Vacant(item) => {
                         *item.insert(inference::fresh_scope()?)

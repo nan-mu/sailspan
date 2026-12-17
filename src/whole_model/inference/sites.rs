@@ -479,6 +479,53 @@ impl<'a> Layout<'a> {
         true
     }
 
+    /// A flat request has no object at extraction. Only a proven singleton
+    /// address in the incoming layout can establish an exact byte position.
+    fn locate_flat(&self, native: &NativeExit, local: &Local) -> Option<BytePosition> {
+        if native.deferred.is_none() {
+            return None;
+        }
+        let r = native.origin.memory_requests().next()?;
+        let a = local.span(r.address)?.number()?;
+        use crate::whole_model::access::ObjectId;
+        let mut regions = vec![
+            (
+                ObjectId::Packet,
+                self.binding.packet_base,
+                self.limits.packet_extent(),
+            ),
+            (ObjectId::Context, self.binding.ctx_base, 16),
+            (
+                ObjectId::Stack,
+                self.binding.stack_top.checked_sub(1024)?,
+                1024,
+            ),
+        ];
+        if let Some((base, bytes)) = &self.image.rodata {
+            regions.push((ObjectId::ReadOnly, *base, bytes.len() as u64));
+        }
+        for (object, base, len) in regions {
+            if a >= base && a.checked_add(r.bytes.into())? <= base.checked_add(len)? {
+                let offset = i64::try_from(
+                    i128::from(a)
+                        - i128::from(if object == ObjectId::Stack {
+                            self.binding.stack_top
+                        } else {
+                            base
+                        }),
+                )
+                .ok()?;
+                return Some(BytePosition {
+                    object,
+                    offsets: Some((offset, offset)),
+                    entry_frame: object == ObjectId::Stack
+                        && local.cells.contains_key(&Cell::ActiveFrame),
+                    map_key: None,
+                });
+            }
+        }
+        None
+    }
     /// Fold only expressions that the native result actually defines.
     /// A load from the ABI's context data field supplies the packet base.
     /// Neither user-specified input bytes nor forward case choices enter.
@@ -505,7 +552,10 @@ impl<'a> Layout<'a> {
         {
             return None;
         }
-        if let Some(m) = &native.memory {
+        let bound = self
+            .locate_flat(native, &next)
+            .and_then(|at| native.flat_interval(at));
+        if let Some(m) = native.memory.as_ref().or(bound.as_ref()) {
             let address = next.span(&m.address);
             if !self.permits(m, address) {
                 return None;
@@ -585,6 +635,7 @@ fn collect(
     cells: &Cells,
     sites: &mut Sites,
     positions: &mut Positions,
+    ambiguous: &mut BTreeSet<FactorChoice>,
 ) -> BTreeSet<Cells> {
     let entry = Local {
         cells: cells.clone(),
@@ -620,7 +671,37 @@ fn collect(
                         .and_modify(|p| p.include(at))
                         .or_insert(at);
                 }
+                let located = state
+                    .as_ref()
+                    .and_then(|local| layout.locate_flat(native, local));
+                if native.deferred.is_some() {
+                    if let Some(at) = located
+                        && !ambiguous.contains(&choice)
+                        && positions.get(&choice).is_none_or(|p| p.object == at.object)
+                    {
+                        positions
+                            .entry(choice)
+                            .and_modify(|p| p.include(at))
+                            .or_insert(at);
+                    } else {
+                        positions.remove(&choice);
+                        ambiguous.insert(choice);
+                    }
+                }
                 for (index, action) in native.candidates.iter().enumerate() {
+                    if let Some(at) = located {
+                        use crate::whole_model::access::ObjectId;
+                        let prefix = match at.object {
+                            ObjectId::Stack => continue,
+                            ObjectId::Packet => "packet_",
+                            ObjectId::Context => "context_",
+                            ObjectId::ReadOnly => "rodata_",
+                            ObjectId::MapValue(_) => "map_",
+                        };
+                        if !action.kind.starts_with(prefix) {
+                            continue;
+                        }
+                    }
                     // A request precedes the checked memory operand. Its
                     // occurrence cannot be refuted by a later invalid key.
                     if state.is_none() && !matches!(action.kind, "helper_call" | "finish") {
@@ -658,6 +739,7 @@ pub(super) fn register(
 ) -> (BTreeMap<ObservationKey, Vec<SiteAlternative>>, Positions) {
     let mut sites = Sites::new();
     let mut positions = Positions::new();
+    let mut ambiguous = BTreeSet::new();
     let access = eval.declarations.checked().expect("checked architecture");
     let layout = Layout::new(eval, access);
     for c in program.sources.values().flat_map(|s| &s.candidates) {
@@ -735,7 +817,16 @@ pub(super) fn register(
         // An incompatible binding has no normal outgoing value. Do not
         // invent an unconstrained successor beside a different, valid one.
         // Components with no supplied entry are handled separately above.
-        let results = collect(&layout, steps, pc, from, cells, &mut sites, &mut positions);
+        let results = collect(
+            &layout,
+            steps,
+            pc,
+            from,
+            cells,
+            &mut sites,
+            &mut positions,
+            &mut ambiguous,
+        );
         for output in results {
             for &edge in edges {
                 if let Some(target) = edge.target {
@@ -751,4 +842,38 @@ pub(super) fn register(
             .collect(),
         positions,
     )
+}
+
+impl NativeExit {
+    pub(in crate::whole_model) fn flat_interval(&self, at: BytePosition) -> Option<NativeMemory> {
+        use crate::whole_model::access::{MemoryKey, ObjectId};
+        let r = self.origin.memory_requests().next()?;
+        let (lo, hi) = at.offsets?;
+        if lo != hi {
+            return None;
+        }
+        let object = match at.object {
+            ObjectId::Packet => LogicalObject::Packet,
+            ObjectId::Context => LogicalObject::Context,
+            ObjectId::ReadOnly => LogicalObject::ReadOnly,
+            ObjectId::Stack => LogicalObject::Stack,
+            ObjectId::MapValue(_) => return None,
+        };
+        Some(NativeMemory {
+            key: MemoryKey {
+                object,
+                start: bv(lo as u64, 64),
+                width: r.bytes.try_into().ok()?,
+            },
+            rule: None,
+            direction: if r.write {
+                Direction::Write
+            } else {
+                Direction::Read
+            },
+            address: r.address.clone(),
+            value: r.data.clone(),
+            lookup_map: None,
+        })
+    }
 }

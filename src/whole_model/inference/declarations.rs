@@ -50,20 +50,23 @@ impl Declarations {
             return Err("access table belongs to another loaded model".into());
         }
         let mut environment = HashMap::new();
-        if matches!(access.isa, crate::whole_model::Isa::Rv32) {
-            crate::whole_model::xdp::isla::schema(|label, ty| {
-                let id = state
-                    .symtab
-                    .get(label)
-                    .ok_or("missing environment register")?;
-                if declared.contains_key(&id)
-                    || state.registers.get(&id).is_none_or(|v| !same_type(&ty, v))
-                    || environment.insert(id, ty).is_some()
-                {
-                    return Err(format!("invalid environment slot {label}"));
-                }
-                Ok(())
-            })?;
+        {
+            crate::whole_model::xdp::isla::schema(
+                matches!(access.isa, crate::whole_model::Isa::Ebpf),
+                |label, ty| {
+                    let id = state
+                        .symtab
+                        .get(label)
+                        .ok_or("missing environment register")?;
+                    if declared.contains_key(&id)
+                        || state.registers.get(&id).is_none_or(|v| !same_type(&ty, v))
+                        || environment.insert(id, ty).is_some()
+                    {
+                        return Err(format!("invalid environment slot {label}"));
+                    }
+                    Ok(())
+                },
+            )?;
         }
         if state.registers.len() != declared.len() + environment.len()
             || declared

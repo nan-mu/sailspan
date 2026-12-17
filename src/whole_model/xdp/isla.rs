@@ -8,8 +8,9 @@ use isla_lib::{
 pub(in crate::whole_model) fn declare<'a>(
     defs: &mut Vec<Def<Name, B129>>,
     symbols: &mut Symtab<'a>,
+    ebpf: bool,
 ) -> Result<(), String> {
-    schema(|id: &'static str, ty| -> Result<(), String> {
+    schema(ebpf, |id: &'static str, ty| -> Result<(), String> {
         let encoded = id;
         if symbols.get(encoded).is_some() {
             return Err(format!("XDP environment name collision: {id}"));
@@ -21,8 +22,15 @@ pub(in crate::whole_model) fn declare<'a>(
 }
 
 pub(in crate::whole_model) fn schema(
+    ebpf: bool,
     mut add: impl FnMut(&'static str, Ty<Name>) -> Result<(), String>,
 ) -> Result<(), String> {
+    if ebpf {
+        add("zxdp_ebpf_map_pointer", Ty::Bits(64))?;
+        add("zxdp_last_map_hit", Ty::Bool)?;
+        add("zxdp_stack_top", Ty::Bits(64))?;
+        add("zxdp_lookup_target", Ty::Bits(64))?;
+    }
     for (name, width) in [
         ("zxdp_len", 64),
         ("zxdp_packet_base", 64),

@@ -218,8 +218,46 @@ impl NativeCut {
         let mut previous = None;
         self.ordered()
             .filter_map(move |(at, _, event)| {
-                let (register, before) = array?;
                 let prior = previous.replace(event);
+                if let Some(Event::Abstract {
+                    name,
+                    args,
+                    return_value: Value::Symbolic(version),
+                    ..
+                }) = prior
+                    && let [Value::Symbolic(before)] = args.as_slice()
+                    && self.flat_port == Some(*name)
+                {
+                    let (address, data, bytes, success) = match event {
+                        Event::ReadMem {
+                            address,
+                            value,
+                            bytes,
+                            ..
+                        } => (address, value, *bytes, None),
+                        Event::WriteMem {
+                            address,
+                            data,
+                            bytes,
+                            value,
+                            ..
+                        } => (address, data, *bytes, Some(*value)),
+                        _ => return None,
+                    };
+                    return Some(NativeRequest {
+                        at,
+                        event,
+                        address,
+                        data,
+                        bytes,
+                        write: success.is_some(),
+                        success,
+                        register: *name,
+                        before: *before,
+                        version: *version,
+                    });
+                }
+                let (register, before) = array?;
                 let (address, data, bytes, success, version) = match event {
                     Event::ReadMem {
                         address,

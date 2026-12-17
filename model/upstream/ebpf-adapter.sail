@@ -24,8 +24,8 @@ function execute_ebpf_word(word : ebpf_insn, extra : ebpf_insn) -> ExecutionResu
     match decode_ldimm64([|word, extra|], 0, canonical) {
       Some(instruction) => match instruction {
         BPF_LD_IMM64(LdImm64Constant, _, _, _) => execute(instruction),
-        BPF_LD_IMM64(LdImm64MapFd, _, lo, hi) if (hi @ lo) == xdp_map_base
-             & xdp_map_base != sail_zeros(64) => execute(instruction),
+        BPF_LD_IMM64(LdImm64MapFd, _, lo, hi) if (hi @ lo) == ebpf_map_handle
+             & ebpf_map_handle != sail_zeros(64) => execute(instruction),
         _ => Illegal_Instruction("unbound ldimm64 environment operand"),
       },
       None() => Illegal_Instruction("invalid ldimm64 encoding"),
@@ -37,13 +37,11 @@ function invoke_ebpf_helper(kind : call_type, id : bits(64)) -> unit = {
   xdp_call_id = id;
   if kind != CallByStaticID | xdp_call_id != 0x0000000000000001 then throw(Xdp_stop(0x14));
   if (ebpf_dirty_gprs & 0x0006) != 0x0000 then throw(Xdp_stop(0x15));
-  if xdp_map_base == sail_zeros(64) | r1 != xdp_map_base then throw(Xdp_stop(0x16));
-  // The XPost lookup signature consumes a four-byte little-endian key.
-  // A short packet fails argument validation before the helper dereference.
-  if xdp_ebpf_object == 0x01 & unsigned(sub_bits(r2,xdp_packet_base)) + 4 > unsigned(xdp_len)
-    then throw(Xdp_stop(0x17));
-  let key = ebpf_read_mem_bytes(Read_plain, r2, 4);
-  r0 = xdp_lookup(key);
+  ebpf_call_boundary = struct {id = id, handle = r1, key_addr = r2, frame_top = r10};
+  // Retain the native request and its position for backward demand.
+  // The bridge consumes no key bytes. The arrival binds this witness.
+  if xdp_ebpf_object != 0x00 then ebpf_key_witness = ebpf_read_mem_bytes(Read_plain,r2,4);
+  r0 = ebpf_helper_result;
   ebpf_dirty_gprs = (ebpf_dirty_gprs & 0x03c0) | 0x003e
 }
 
@@ -63,8 +61,7 @@ function handle_ebpf_result(result : ExecutionResult) -> unit =
 // Materialize the upstream call stack even for a single-function entry.
 function xdp_initialize(isa : bits(8)) -> bool = {
   if isa != 0x00 | xdp_pc[2..0] != 0b000 then return(false);
-  init_program_runtime(HostLittleEndian,unsigned(xdp_pc[63..3]),0,xdp_ctx_base,xdp_stack_top);
-  xdp_check_stack_initialization = true;
+  init_program_runtime(HostLittleEndian,unsigned(xdp_pc[63..3]),0,xdp_regs[1],xdp_regs[10]);
   ebpf_dirty_gprs = 0x03fd;
   true
 }

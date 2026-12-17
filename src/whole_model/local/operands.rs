@@ -131,6 +131,7 @@ fn install(
         choice,
         Value::Ref(object),
         Value::Ref(pointer),
+        Value::Ref(offset),
         arrays @ ..,
     ] = args.get(7..).ok_or_else(bad)?
     else {
@@ -147,7 +148,7 @@ fn install(
         else {
             return Err(bad());
         };
-        memory::install_version(frame, tag, *array, *base, width)
+        memory::install_version(frame, tag, *array, *base, *offset, width)
             .map_err(|why| ExecError::Type(why, loc))?;
         record.push(Value::Ref(*array));
         if tag == 5 {
@@ -209,9 +210,11 @@ pub(super) fn prepare(
                 Exp::Id(mark),
                 Exp::Ref(name(ev.shared, "xdp_ebpf_object")?),
                 Exp::Ref(name(ev.shared, "xdp_ebpf_map_pointer")?),
+                Exp::Ref(name(ev.shared, "xdp_object_offset")?),
             ]);
             for t in 1..=5 {
-                let ((array, _), base) = crate::whole_model::ebpf::storage::binding(t)?.ok_or("missing object")?;
+                let ((array, _), base) =
+                    crate::whole_model::ebpf::storage::binding(t)?.ok_or("missing object")?;
                 args.extend([
                     Exp::Ref(name(ev.shared, array)?),
                     Exp::Ref(name(ev.shared, base)?),

@@ -69,6 +69,7 @@ impl Ports {
             Isa::Ebpf => {
                 for (key, role) in [
                     ("xdp_call_id", Call),
+                    ("ebpf_call_boundary", Request),
                     ("xdp_last_map_hit", Hit),
                     ("xdp_ebpf_map_pointer", ObjectPointer),
                 ] {

@@ -64,6 +64,9 @@ pub(in crate::whole_model) fn resolve<'ir>(
         break;
     }
     let site = Site {
+        event: events.first().copied(),
+        authority: None,
+        provenance: None,
         shared,
         file_offset: engine.image.instructions[&pc].file_offset,
         stack_pointer: engine

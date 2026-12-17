@@ -15,7 +15,7 @@ impl<'ir> Formals<'ir> {
     ) -> Result<Self, String> {
         let shared = engine.shared;
         let mut frame = unfreeze_frame(&freeze_frame(entry));
-        crate::model::memory::install_flat(&mut frame);
+
         let ctx = smt::Context::new(smt::Config::new());
         let mut solver = Solver::<B129>::new(&ctx);
         // Do not collide with any symbol carried in an unrelated part
@@ -178,6 +178,11 @@ impl<'ir> Formals<'ir> {
                 .regs_mut()
                 .assign(register, Value::Symbolic(sym), shared);
         }
+        crate::model::memory::install_flat(
+            &mut frame,
+            name(shared, "sailspan_flat_version")?,
+            &mut solver,
+        );
         Ok(Self {
             frame,
             start: smt::checkpoint(&mut solver),
@@ -221,7 +226,9 @@ impl<'ir> Formals<'ir> {
                 | Event::Instr(..)
                 | Event::Fork(..)
                 | Event::Function { .. } => (),
-                Event::Abstract { name, .. } if *name == vector => {}
+                Event::Abstract { name, .. }
+                    if *name == vector
+                        || *name == crate::whole_model::name(shared, "sailspan_flat_version")? => {}
                 _ => return Err("unsupported local event".into()),
             }
         }

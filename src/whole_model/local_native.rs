@@ -17,6 +17,8 @@ mod trace;
 pub(in crate::whole_model) use formals::Formals;
 #[path = "local_native/compile.rs"]
 mod compile;
+#[path = "local_native/contracts.rs"]
+mod contracts;
 #[path = "local_native/execution.rs"]
 mod execution;
 pub use execution::NativeCut;
@@ -61,7 +63,12 @@ pub(super) fn refusal_reason(status: u64) -> Option<&'static str> {
 
 /// A direction of a fixed Isla relation. Expressions refer to formal inputs
 /// and to definitions in this exit, in definition order.
+#[derive(Clone)]
 pub struct NativeExit {
+    /// Additional projections describe outcomes of the same physical call.
+    /// The arrival executes only its primary and selects the resolved postcondition.
+    pub(super) projection: Option<usize>,
+    pub(super) effects: BTreeMap<Slot, smt::smtlib::Exp<Sym>>,
     /// Local declarations and event positions are only meaningful in
     /// this alternative of this preparation, even on a reused model.
     pub(in crate::whole_model) scope: usize,
@@ -93,12 +100,13 @@ pub struct NativeExit {
 
 /// An action at its own native prefix. A register marker identifies an
 /// environment result. Memory actions use the native request itself.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Profile {
     pub required: BTreeMap<Name, Value>,
     pub initialized: BTreeSet<Name>,
 }
 
+#[derive(Clone)]
 pub struct NativeCandidate {
     /// Event in this local alternative at the observation cutoff.
     pub event: usize,
@@ -111,6 +119,7 @@ pub struct NativeCandidate {
     pub hit: Option<bool>,
 }
 
+#[derive(Clone)]
 pub(in crate::whole_model) struct NativeMarker {
     pub event: usize,
     pub observation: Option<usize>,
@@ -142,6 +151,7 @@ pub(super) enum ReplayedExit<'a> {
 }
 
 /// A successful access to a logical interval, under the exit's native guard.
+#[derive(Clone)]
 pub struct NativeMemory {
     pub key: MemoryKey,
     pub rule: Option<ebpf::AccessRule>,
@@ -178,6 +188,12 @@ impl NativeExit {
     }
 }
 impl LocalRelation for NativeExit {
+    fn output_expression(&self, slot: Slot) -> Option<smt::smtlib::Exp<Sym>> {
+        self.effects
+            .get(&slot)
+            .cloned()
+            .or_else(|| crate::relation::value_smt(self.writes.get(&slot)?).ok())
+    }
     fn inputs(&self) -> &BTreeMap<Slot, Sym> {
         &self.reads
     }
@@ -306,6 +322,60 @@ pub struct NativeCase {
     register_cuts: BTreeSet<usize>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Environment<'a, 's, 'ir> {
+    Physical(&'a rv32::Engine<'s, 'ir>),
+    Typed(&'a ebpf::Prepared, &'a State<'ir>, u64),
+}
+impl<'ir> Environment<'_, '_, 'ir> {
+    fn ports(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Physical(_) => ("rv32_call_boundary", "rv32_helper_result"),
+            Self::Typed(..) => ("ebpf_call_boundary", "ebpf_helper_result"),
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn resolve(
+        self,
+        pc: u64,
+        input: &MachineState<'ir>,
+        frame: &mut Frame<'ir>,
+        solver: &mut Solver<B129>,
+        entities: &inference::Entities,
+        capture: &mut crate::whole_model::xdp::Capture,
+        pending: &mut crate::whole_model::xdp::Branches,
+        events: &[&Event<B129>],
+    ) -> Result<(), String> {
+        use crate::whole_model::xdp;
+        match self {
+            Self::Physical(engine) => rv32::runtime::resolve(
+                engine, pc, input, frame, solver, entities, capture, pending, events,
+            ),
+            Self::Typed(prepared, shared, file_offset) => {
+                let top = reg(&input.frame, name(shared, "xdp_stack_top")?)
+                    .and_then(as_u64)
+                    .ok_or("missing stack top")?;
+                let request = events
+                    .first()
+                    .map(|event| ebpf::runtime::request(shared, event, top))
+                    .transpose()?;
+                let site = xdp::Site {
+                    shared,
+                    event: events.first().copied(),
+                    file_offset,
+                    stack_pointer: None,
+                    dirty_top: bv(0, 64),
+                    authority: Some(prepared),
+                    provenance: input.provenance.as_ref(),
+                };
+                xdp::resolve(
+                    site, pc, input, frame, solver, entities, capture, pending, request,
+                )
+            }
+        }
+    }
+}
+
 impl NativeRelation {
     pub(super) fn compile(
         evaluator: &Evaluator<'_, '_>,
@@ -327,7 +397,7 @@ impl NativeRelation {
         shared: &State<'a>,
         input: &MachineState<'a>,
         reaching: Option<ReachingInputs<'_>>,
-        environment: Option<(&rv32::Engine<'_, 'a>, &inference::Entities)>,
+        environment: Option<(Environment<'_, '_, 'a>, &inference::Entities)>,
         mut consume: impl FnMut(
             FactorChoice,
             ReplayedExit<'a>,
@@ -433,7 +503,7 @@ impl NativeCase {
         shared: &State<'a>,
         input: &MachineState<'a>,
         reaching: Option<ReachingInputs<'_>>,
-        environment: Option<(&rv32::Engine<'_, 'a>, &inference::Entities)>,
+        environment: Option<(Environment<'_, '_, 'a>, &inference::Entities)>,
         mut consume: impl FnMut(
             usize,
             ReplayedExit<'a>,
@@ -448,8 +518,11 @@ impl NativeCase {
         let cursor = reaching.and_then(|r| r.cursor);
         let parent = cursor.map(|c| c.choice);
         let arms = self.exits.iter().enumerate().filter(|(i, arm)| {
-            arm.origin.parent == parent
-                && reaching.and_then(|r| r.sole).is_none_or(|f| f.exit == *i)
+            arm.projection.is_none()
+                && arm.origin.parent == parent
+                && reaching
+                    .and_then(|r| r.sole)
+                    .is_none_or(|f| self.exits[f.exit].projection.unwrap_or(f.exit) == *i)
         });
         let mut bindings = cursor.map(|c| (*c.bindings).clone()).unwrap_or_default();
         for &id in arms.clone().flat_map(|(_, e)| &e.profile.initialized) {
@@ -461,7 +534,12 @@ impl NativeCase {
         for (&slot, &symbol) in arms.clone().flat_map(|(_, e)| &e.reads) {
             if let std::collections::hash_map::Entry::Vacant(place) = bindings.entry(symbol) {
                 let operand = self.input_operand(slot);
-                let value = if let Some(reaching) =
+                let value = if slot.index == Some(10)
+                    && slot.register == name(shared, "xdp_regs")?
+                    && matches!(environment, Some((Environment::Typed(..), _)))
+                {
+                    slot.read(frame)?
+                } else if let Some(reaching) =
                     reaching.filter(|reaching| operand.inherited(reaching.written))
                 {
                     reaching
@@ -486,6 +564,10 @@ impl NativeCase {
         let input = freeze_frame(frame);
         let mut results = Vec::new();
         let mut prefixes = HashMap::new();
+        // A platform stop at the request precedes all suffix forks. Its
+        // continuation is empty, so publish it once per interned prefix
+        // and environment arm, even when several physical exits share it.
+        let mut stopped = std::collections::BTreeSet::new();
         let mut checkpoints = PrefixCheckpoints::new();
         let context = std::cell::OnceCell::new();
         let mut ground = arms
@@ -515,28 +597,28 @@ impl NativeCase {
             // A flat result is an operand supplied by the arrival. Do not
             // introduce an independent existential and constrain it later:
             // that would make the defining equality a branch predicate.
-            let port =
-                environment.and_then(|(engine, _)| name(engine.shared, "rv32_call_boundary").ok());
-            let request = environment.and_then(|_| {
-                exit.events
-                    .iter()
-                    .enumerate()
-                    .find_map(|(i, &id)| match &self.events[id] {
-                        Event::ReadMem {
-                            value: Value::Symbolic(sym),
-                            ..
-                        }
-                        | Event::WriteMem { value: sym, .. } => Some((i, *sym)),
-                        Event::WriteReg(key, ..) if Some(*key) == port => {
-                            let result = shared.symtab.get("zrv32_helper_result")?;
-                            exit.origin
-                                .arguments
-                                .iter()
-                                .find_map(|(slot, &v)| (slot.register == result).then_some((i, v)))
-                        }
-                        _ => None,
-                    })
-            });
+            let port = environment.and_then(|(engine, _)| name(shared, engine.ports().0).ok());
+            let request = environment
+                .filter(|_| matches!(exit.disposition, Some(0 | 0x25)))
+                .and_then(|_| {
+                    exit.events
+                        .iter()
+                        .enumerate()
+                        .find_map(|(i, &id)| match &self.events[id] {
+                            Event::ReadMem {
+                                value: Value::Symbolic(sym),
+                                ..
+                            }
+                            | Event::WriteMem { value: sym, .. } => Some((i, *sym)),
+                            Event::WriteReg(key, ..) if Some(*key) == port => {
+                                let result = name(shared, environment?.0.ports().1).ok()?;
+                                exit.origin.arguments.iter().find_map(|(slot, &v)| {
+                                    (slot.register == result).then_some((i, v))
+                                })
+                            }
+                            _ => None,
+                        })
+                });
             let mut pending = Vec::new();
             let mut resume_values = None;
             let mut run =
@@ -544,19 +626,38 @@ impl NativeCase {
                  cut: &mut Option<Checkpoint<B129>>,
                  mut values: HashMap<Sym, Value>,
                  start_at: usize,
-                 prior: Vec<LocalRecord>,
+                 mut capture: crate::whole_model::xdp::Capture,
                  pending: &mut crate::whole_model::xdp::Branches,
                  resume_values: &mut Option<HashMap<Sym, Value>>| {
                     let mut frame = unfreeze_frame(&input);
-                    let mut capture = crate::whole_model::xdp::Capture {
-                        records: prior,
-                        ..Default::default()
-                    };
                     let outcome = (|| -> Result<Option<ReplayedExit<'a>>, String> {
                         for (index, &id) in exit.events.iter().enumerate().skip(start_at) {
                             let event = &self.events[id];
+                            if let Some((at, _)) = request
+                                && index > at
+                                && matches!(&self.events[exit.events[at]], Event::WriteReg(..))
+                            {
+                                if let Event::Smt(Def::DefineConst(witness,_),..)=event
+                                    && exit.events.iter().any(|&i|matches!(&self.events[i], Event::ReadMem{value:Value::Symbolic(v),..}if v==witness)){
+                                    let key=capture.accesses.last().and_then(|a|a.data.clone()).ok_or("helper key not defined")?;
+                                    values.insert(*witness,key);
+                                    continue;
+                                }
+                            }
                             if let Some((at, symbol)) = request {
-                                if matches!(event,Event::Smt(Def::DeclareConst(s,_),..) if *s==symbol)
+                                if matches!(event,Event::Smt(Def::DeclareConst(s,_) | Def::DefineConst(s,_),..) if *s==symbol)
+                                    || matches!(
+                                        event,
+                                        Event::Smt(
+                                            Def::DefineConst(
+                                                _,
+                                                smt::smtlib::Exp::Store(..)
+                                                    | smt::smtlib::Exp::Select(..)
+                                            ),
+                                            ..
+                                        )
+                                    )
+                                    || matches!(event,Event::WriteReg(id,..) if exit.origin.storage.is_some_and(|(reg,_)|reg==*id))
                                 {
                                     continue;
                                 }
@@ -584,8 +685,7 @@ impl NativeCase {
                                         _ => unreachable!(),
                                     }
                                     resume_values.get_or_insert_with(|| values.clone());
-                                    rv32::runtime::resolve(
-                                        engine,
+                                    let resolved = engine.resolve(
                                         exit.origin.instruction.pc,
                                         input_state,
                                         &mut frame,
@@ -594,7 +694,13 @@ impl NativeCase {
                                         &mut capture,
                                         pending,
                                         &[&bound],
-                                    )?;
+                                    );
+                                    if (resolved.is_err() || capture.fault)
+                                        && !stopped.insert((id, capture.decisions.clone()))
+                                    {
+                                        return Ok(None);
+                                    }
+                                    resolved?;
                                     if capture.fault {
                                         return Ok(Some(ReplayedExit::Finished(
                                             Ok(Box::new(frame)),
@@ -609,6 +715,13 @@ impl NativeCase {
                                             .ok_or("missing request definition")?,
                                     );
                                 }
+                            }
+                            // The arrival published the bound memory event at
+                            // its own cut, before any consumer of the result.
+                            if request.is_some_and(|(at, _)| at == index)
+                                && matches!(event, Event::ReadMem { .. } | Event::WriteMem { .. })
+                            {
+                                continue;
                             }
                             if !local_relation::replay_event(
                                 event,
@@ -653,6 +766,11 @@ impl NativeCase {
                             );
                         }
                         for (&slot, value) in &exit.writes {
+                            if slot.array
+                                || exit.effects.contains_key(&slot) && slot.index.is_none()
+                            {
+                                continue;
+                            }
                             if slot.index.is_some()
                                 || !exit.frame_writes.contains_key(&slot.register)
                             {
@@ -662,8 +780,7 @@ impl NativeCase {
                         if let Some((engine, entities)) = environment
                             && exit.disposition == Some(1)
                         {
-                            rv32::runtime::resolve(
-                                engine,
+                            engine.resolve(
                                 exit.origin.instruction.pc,
                                 input_state,
                                 &mut frame,
@@ -684,8 +801,32 @@ impl NativeCase {
                         Ok(None) => return,
                         Err(detail) => ReplayedExit::Incomplete(detail),
                     };
+                    let selected = if matches!(environment, Some((Environment::Typed(..), _))) {
+                        self.exits
+                            .iter()
+                            .position(|item| {
+                                item.projection == Some(exit_index)
+                                    && (capture.fault && matches!(item.disposition, Some(4 | 10))
+                                        || capture.hit == Some(true)
+                                            && item
+                                                .candidates
+                                                .last()
+                                                .is_some_and(|c| c.hit == Some(true))
+                                        || matches!(&outcome, ReplayedExit::Incomplete(_))
+                                            && item.disposition.is_some_and(|n| n >= 0x20))
+                            })
+                            .unwrap_or(exit_index)
+                    } else {
+                        exit_index
+                    };
+                    let outcome = match outcome {
+                        ReplayedExit::Incomplete(detail) if selected != exit_index => {
+                            ReplayedExit::Finished(Err(detail), Arc::new(HashMap::new()))
+                        }
+                        other => other,
+                    };
                     results.push(consume(
-                        exit_index,
+                        selected,
                         outcome,
                         &checkpoints,
                         solver,
@@ -699,7 +840,7 @@ impl NativeCase {
                     cut,
                     values,
                     skip,
-                    vec![],
+                    Default::default(),
                     &mut pending,
                     &mut resume_values,
                 )

@@ -184,7 +184,7 @@ impl Actions {
                         }),
                     ),
                     3 => (LogicalObject::Stack, None),
-                    4 if !write => (LogicalObject::ReadOnly, Some("rodata_read")),
+                    4 => (LogicalObject::ReadOnly, (!write).then_some("rodata_read")),
                     5 => (
                         LogicalObject::MapValue {
                             id: map_id()?,

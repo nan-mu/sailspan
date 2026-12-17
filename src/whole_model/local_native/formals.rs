@@ -94,6 +94,23 @@ impl<'ir> Formals<'ir> {
                 .regs_mut()
                 .assign(len, declare(len, None, 64, Ty::BitVec(64)), shared);
         }
+        if lookup {
+            let result = name(shared, "ebpf_helper_result")?;
+            frame
+                .regs_mut()
+                .assign(result, declare(result, None, 64, Ty::BitVec(64)), shared);
+        }
+        // r10 is read-only and anchored at entry by init_program_runtime.
+        let bank = reg(&frame, gprs).ok_or("missing register bank")?;
+        let Value::Vector(cells) = bank else {
+            return Err("invalid register bank".into());
+        };
+        solver.assert_eq(
+            crate::relation::value_smt(&cells[10])?,
+            crate::relation::value_smt(
+                reg(&frame, name(shared, "xdp_stack_top")?).ok_or("missing stack top")?,
+            )?,
+        );
         let start = smt::checkpoint(&mut solver);
         Ok(Self {
             frame,

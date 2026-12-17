@@ -6,6 +6,7 @@ use std::ops::Range;
 
 /// One Isla call within a straight-line execution. Indices here count
 /// chronological events in the retained solver trace, including declarations.
+#[derive(Clone)]
 pub struct NativeCut {
     pub instruction: SailInstruction,
     pub declarations: Arc<Declarations>,
@@ -14,6 +15,7 @@ pub struct NativeCut {
     pub(super) trace: Checkpoint<B129>,
     pub(super) range: Range<usize>,
     pub(super) arguments: BTreeMap<Slot, Sym>,
+    pub(super) flat_port: Option<Name>,
     pub(super) storage: Option<(Name, Sym)>,
     pub(super) register_request: Option<super::request::RegisterRequest>,
 }
@@ -208,6 +210,7 @@ impl<'a, 'ir> Run<'a, 'ir> {
             range,
             arguments,
             storage,
+            flat_port: self.eval.shared.symtab.get("zsailspan_flat_version"),
             register_request: None,
         };
         Ok(Some(Slice {
