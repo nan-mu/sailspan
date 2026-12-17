@@ -333,6 +333,24 @@ impl InputRelation {
                 }
             }
         }
+        // I7 must retain every possible object. I8 can discard array
+        // operands not read on any admitted arm of this arrival.
+        let mut used = HashSet::new();
+        for exit in exits {
+            for access in &exit.accesses {
+                used.insert(entities.storage(access.object.clone()).register);
+            }
+        }
+        selected.inputs.retain(|operand| match operand {
+            InputOperand::Frame(slot) if slot.array => {
+                used.contains(&slot.register)
+                    || matches!(
+                        entities.coordinate(slot.register),
+                        Some("xdp_map_keys" | "xdp_map_present" | "xdp_stack_initialized")
+                    )
+            }
+            _ => true,
+        });
         if selected.inputs == interface.inputs && selected.selectors == interface.selectors {
             return Ok(self);
         }
@@ -639,8 +657,8 @@ impl Entities {
         }
         let mut storage = BTreeMap::new();
         for tag in 1..=5 {
-            let (key, width) =
-                crate::whole_model::ebpf::storage::array(tag)?.ok_or("absent XDP storage binding")?;
+            let (key, width) = crate::whole_model::ebpf::storage::array(tag)?
+                .ok_or("absent XDP storage binding")?;
             let register = name(shared, key)?;
             if !registers.iter().any(|&(_, id)| id == register) {
                 return Err("storage register outside retained ABI".into());

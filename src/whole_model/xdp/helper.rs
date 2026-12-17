@@ -7,7 +7,6 @@ impl Arrival<'_, '_, '_, '_> {
             address: addr,
             base,
             top,
-            result,
             result_bits,
         } = call;
         let base = term(&base)?;
@@ -42,7 +41,7 @@ impl Arrival<'_, '_, '_, '_> {
         {
             return Err("helper key outside frame".into());
         }
-        let Some(key) = self.access(addr, 4, None, None, None, true)? else {
+        let Some(key) = self.access(addr, 4, None, true)? else {
             return Ok(());
         };
         let read = self
@@ -84,7 +83,7 @@ impl Arrival<'_, '_, '_, '_> {
         let value = self.value(ptr.clone());
         self.set(Field::LastMapPtr, value)?;
         self.set(Field::LastMapKey, key.clone())?;
-        self.solver.assert_eq(term(&result)?, low(ptr, result_bits));
+        self.capture.result = Some(self.value(low(ptr, result_bits)));
         self.observe(
             2,
             self.event(

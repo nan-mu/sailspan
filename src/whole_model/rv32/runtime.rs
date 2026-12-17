@@ -22,27 +22,19 @@ pub(in crate::whole_model) fn resolve<'ir>(
     let mut request = None;
     for event in events.iter().rev() {
         request = Some(match event {
-            Event::ReadMem {
-                address,
-                bytes,
-                value,
-                ..
-            } => Request::Read {
+            Event::ReadMem { address, bytes, .. } => Request::Read {
                 address: address.clone(),
                 bytes: *bytes,
-                value: value.clone(),
             },
             Event::WriteMem {
                 address,
                 bytes,
-                value,
                 data,
                 ..
             } => Request::Write {
                 address: address.clone(),
                 bytes: *bytes,
                 data: data.clone(),
-                commit: *value,
             },
             Event::WriteReg(id, _, site) if *id == call => {
                 let Value::Struct(fields) = site else {
@@ -58,18 +50,12 @@ pub(in crate::whole_model) fn resolve<'ir>(
                 let handle = get("handle")?;
                 let addr = get("key_addr")?;
 
-                let a0 = engine
-                    .access
-                    .gpr(10)
-                    .and_then(|g| g.root)
-                    .ok_or("missing RV32 a0")?;
                 Request::Lookup(Call {
                     id,
                     handle,
                     address: addr,
                     base: get("frame_base")?,
                     top: get("frame_top")?,
-                    result: reg(frame, a0).ok_or("missing helper result")?.clone(),
                     result_bits: 32,
                 })
             }

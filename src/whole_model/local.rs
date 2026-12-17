@@ -549,7 +549,11 @@ impl<'a> Evaluator<'a, '_> {
                 self.shared,
                 &input.state,
                 reaching,
-                |factor, outcome, exit, checkpoints, solver, cut| {
+                match &self.abi {
+                    abi::Abi::Registers(m) => Some((&m.engine, self.inference_interface)),
+                    _ => None,
+                },
+                |factor, outcome, exit, checkpoints, solver, cut, captured| {
                     let (outcome, bindings) = match outcome {
                         native::ReplayedExit::Finished(outcome, bindings) => {
                             (outcome, Some(bindings))
@@ -562,69 +566,7 @@ impl<'a> Evaluator<'a, '_> {
                             None,
                         ),
                     };
-                    let mut alternatives = Vec::new();
-                    let mut output = Vec::new();
-                    let mut run = |outcome: Result<Box<Frame<'a>>, String>,
-                                   solver: &mut Solver<B129>,
-                                   cut: &mut Option<Checkpoint<B129>>,
-                                   alternatives: &mut Vec<_>,
-                                   prior: Vec<LocalRecord>|
-                     -> Result<(), String> {
-                        let mut captured = super::xdp::Capture {
-                            records: prior,
-                            ..Default::default()
-                        };
-                        let outcome = match (&self.abi, outcome) {
-                            (abi::Abi::Registers(machine), Ok(mut frame))
-                                if matches!(exit.disposition, Some(0 | 1)) =>
-                            {
-                                match fresh_domains::check_extension(Some(&prefix), solver) {
-                                    SmtResult::Unsat => return Ok(()),
-                                    SmtResult::Unknown => Err("unresolved RV32 prefix".to_string()),
-                                    SmtResult::Sat => {
-                                        let raw = smt::checkpoint(solver);
-                                        let events =
-                                            inference::suffix(input.state.checkpoint(), &raw)?;
-                                        rv32::runtime::resolve(
-                                            &machine.engine,
-                                            address,
-                                            &input.state,
-                                            &mut frame,
-                                            solver,
-                                            self.inference_interface,
-                                            &mut captured,
-                                            alternatives,
-                                            &events,
-                                        )
-                                        .map(|_| frame)
-                                    }
-                                }
-                            }
-                            (_, other) => other,
-                        };
-                        output.extend(consume(
-                            cut,
-                            outcome,
-                            captured,
-                            solver,
-                            (exit, checkpoints),
-                        )?);
-                        Ok(())
-                    };
-                    let template = outcome.as_ref().ok().map(|f| freeze_frame(f));
-                    run(outcome, solver, cut, &mut alternatives, vec![])?;
-                    while let Some((checkpoint, guard, prior)) = alternatives.pop() {
-                        native::Replay::sibling(checkpoint, |sibling| {
-                            sibling.add(smt::smtlib::Def::Assert(guard));
-                            run(
-                                Ok(Box::new(unfreeze_frame(template.as_ref().unwrap()))),
-                                sibling,
-                                &mut None,
-                                &mut alternatives,
-                                prior,
-                            )
-                        })?;
-                    }
+                    let mut output = consume(cut, outcome, captured, solver, (exit, checkpoints))?;
                     {
                         for output in &mut output {
                             if let Some(bindings) = &bindings {

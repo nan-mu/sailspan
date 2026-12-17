@@ -88,6 +88,7 @@ impl Arrival<'_, '_, '_, '_> {
         }
     }
     pub(super) fn fault(&mut self, code: u64, offset: Value, n: u32) -> Result<(), String> {
+        self.capture.fault = true;
         *self.frame =
             isla_lib::executor::unfreeze_frame(&isla_lib::executor::freeze_frame(self.before));
         self.set(Field::Status, bv(code, 8))?;
@@ -118,8 +119,7 @@ impl Arrival<'_, '_, '_, '_> {
         addr: Value,
         n: u32,
         data: Option<Value>,
-        read_result: Option<Value>,
-        commit: Option<Sym>,
+
         helper: bool,
     ) -> Result<Option<Value>, String> {
         if !(1..=8).contains(&n) {
@@ -219,12 +219,6 @@ impl Arrival<'_, '_, '_, '_> {
                 None => result.ok_or("empty XDP read")?,
             }
         };
-        if let Some(v) = read_result {
-            self.solver.assert_eq(term(&v)?, result.clone())
-        }
-        if let Some(v) = commit {
-            self.solver.assert_eq(E::Var(v), E::Bool(true))
-        }
         let value = self.value(ext(result.clone(), 64 - n * 8));
         let access = Access {
             object: obj,
@@ -305,20 +299,17 @@ pub(in crate::whole_model) fn resolve<'ir>(
     };
 
     match request {
-        Some(Request::Read {
-            address,
-            bytes,
-            value,
-        }) => {
-            r.access(address, bytes, None, Some(value), None, false)?;
+        Some(Request::Read { address, bytes }) => {
+            r.capture.result = r.access(address, bytes, None, false)?;
         }
         Some(Request::Write {
             address,
             bytes,
             data,
-            commit,
         }) => {
-            r.access(address, bytes, Some(data), None, Some(commit), false)?;
+            if r.access(address, bytes, Some(data), false)?.is_some() {
+                r.capture.result = Some(Value::Bool(true));
+            }
         }
         Some(Request::Lookup(call)) => r.helper(call)?,
         None => (),

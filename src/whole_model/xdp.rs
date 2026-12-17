@@ -89,6 +89,8 @@ struct Arrival<'a, 's, 'ir, 'ctx> {
 
 #[derive(Default)]
 pub(in crate::whole_model) struct Capture {
+    pub(super) result: Option<Value>,
+    pub(super) fault: bool,
     pub(in crate::whole_model) records: Vec<LocalRecord>,
     pub(in crate::whole_model) accesses: Vec<BoundAccess>,
 }
@@ -107,20 +109,18 @@ pub(super) struct Call {
     pub address: Value,
     pub base: Value,
     pub top: Value,
-    pub result: Value,
+
     pub result_bits: u32,
 }
 pub(super) enum Request {
     Read {
         address: Value,
         bytes: u32,
-        value: Value,
     },
     Write {
         address: Value,
         bytes: u32,
         data: Value,
-        commit: Sym,
     },
     Lookup(Call),
 }

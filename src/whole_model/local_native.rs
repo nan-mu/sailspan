@@ -327,6 +327,7 @@ impl NativeRelation {
         shared: &State<'a>,
         input: &MachineState<'a>,
         reaching: Option<ReachingInputs<'_>>,
+        environment: Option<(&rv32::Engine<'_, 'a>, &inference::Entities)>,
         mut consume: impl FnMut(
             FactorChoice,
             ReplayedExit<'a>,
@@ -334,6 +335,7 @@ impl NativeRelation {
             &PrefixCheckpoints,
             &mut Solver<B129>,
             &mut Option<Checkpoint<B129>>,
+            crate::whole_model::xdp::Capture,
         ) -> T,
     ) -> Result<NativeReplay<'_, T>, String> {
         let tag = if self.cases.len() == 1 && self.cases.contains_key(&0) {
@@ -363,7 +365,8 @@ impl NativeRelation {
             shared,
             input,
             reaching,
-            |exit, outcome, checkpoints, solver, cut| {
+            environment,
+            |exit, outcome, checkpoints, solver, cut, capture| {
                 consume(
                     FactorChoice {
                         pc,
@@ -375,6 +378,7 @@ impl NativeRelation {
                     checkpoints,
                     solver,
                     cut,
+                    capture,
                 )
             },
         )?;
@@ -429,12 +433,14 @@ impl NativeCase {
         shared: &State<'a>,
         input: &MachineState<'a>,
         reaching: Option<ReachingInputs<'_>>,
+        environment: Option<(&rv32::Engine<'_, 'a>, &inference::Entities)>,
         mut consume: impl FnMut(
             usize,
             ReplayedExit<'a>,
             &PrefixCheckpoints,
             &mut Solver<B129>,
             &mut Option<Checkpoint<B129>>,
+            crate::whole_model::xdp::Capture,
         ) -> T,
     ) -> Result<(Vec<T>, PrefixCheckpoints), String> {
         let frame = &input.frame;
@@ -476,6 +482,7 @@ impl NativeCase {
                 place.insert(value.clone());
             }
         }
+        let input_state = input;
         let input = freeze_frame(frame);
         let mut results = Vec::new();
         let mut prefixes = HashMap::new();
@@ -492,7 +499,7 @@ impl NativeCase {
             {
                 continue;
             }
-            let (skip, start, mut values) = exit
+            let (skip, start, values) = exit
                 .events
                 .iter()
                 .enumerate()
@@ -505,71 +512,213 @@ impl NativeCase {
                     )
                 })
                 .unwrap_or_else(|| (0, checkpoint.clone(), bindings.clone()));
-            replay.apply(start, |solver, cut| {
-                if let Some(id) = shared.symtab.get("zrv32_helper_result") {
-                    for (slot, symbol) in &exit.reads {
-                        if slot.register == id {
-                            let fresh = solver
-                                .declare_const(smt::smtlib::Ty::BitVec(32), SourceLoc::unknown());
-                            values.insert(*symbol, Value::Symbolic(fresh));
+            // A flat result is an operand supplied by the arrival. Do not
+            // introduce an independent existential and constrain it later:
+            // that would make the defining equality a branch predicate.
+            let port =
+                environment.and_then(|(engine, _)| name(engine.shared, "rv32_call_boundary").ok());
+            let request = environment.and_then(|_| {
+                exit.events
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, &id)| match &self.events[id] {
+                        Event::ReadMem {
+                            value: Value::Symbolic(sym),
+                            ..
                         }
-                    }
-                }
-                let mut frame = unfreeze_frame(&input);
-                let outcome = (|| -> Result<Option<ReplayedExit<'a>>, String> {
-                    for &id in &exit.events[skip..] {
-                        let event = &self.events[id];
-                        if !local_relation::replay_event(event, &mut values, solver, &mut frame)? {
-                            return Ok(None);
+                        | Event::WriteMem { value: sym, .. } => Some((i, *sym)),
+                        Event::WriteReg(key, ..) if Some(*key) == port => {
+                            let result = shared.symtab.get("zrv32_helper_result")?;
+                            exit.origin
+                                .arguments
+                                .iter()
+                                .find_map(|(slot, &v)| (slot.register == result).then_some((i, v)))
                         }
-                        if self.shared_prefixes.contains(&id) {
-                            prefixes.insert(id, (smt::checkpoint(solver), values.clone()));
-                        }
-                        // Keep the actual bound prefix at a platform marker. Copying
-                        // a compact trace later would create different declarations.
-                        if self.register_cuts.contains(&id) {
-                            checkpoints
-                                .entry(id)
-                                .or_insert_with(|| (smt::checkpoint(solver), Value::Unit));
-                        }
-                        if let Some(marker) = exit.markers.iter().find(|marker| marker.event == id)
-                        {
-                            let payload = substitute_value(&marker.payload, &values)?;
-                            checkpoints
-                                .entry(id)
-                                .or_insert_with(|| (smt::checkpoint(solver), payload));
-                        }
-                    }
-                    if let Some(detail) = &exit.fault {
-                        return Ok(Some(ReplayedExit::Finished(
-                            Err(detail.clone()),
-                            Arc::new(values),
-                        )));
-                    }
-                    for (&register, value) in &exit.frame_writes {
-                        frame.regs_mut().assign(
-                            register,
-                            substitute_value(value, &values)?,
-                            shared,
-                        );
-                    }
-                    for (&slot, value) in &exit.writes {
-                        if slot.index.is_some() || !exit.frame_writes.contains_key(&slot.register) {
-                            slot.commit(&mut frame, shared, substitute_value(value, &values)?)?;
-                        }
-                    }
-                    Ok(Some(ReplayedExit::Finished(
-                        Ok(Box::new(frame)),
-                        Arc::new(values),
-                    )))
-                })();
-                let outcome = match outcome {
-                    Ok(Some(outcome)) => outcome,
-                    Ok(None) => return,
-                    Err(detail) => ReplayedExit::Incomplete(detail),
-                };
-                results.push(consume(exit_index, outcome, &checkpoints, solver, cut));
+                        _ => None,
+                    })
             });
+            let mut pending = Vec::new();
+            let mut resume_values = None;
+            let mut run =
+                |solver: &mut Solver<B129>,
+                 cut: &mut Option<Checkpoint<B129>>,
+                 mut values: HashMap<Sym, Value>,
+                 start_at: usize,
+                 prior: Vec<LocalRecord>,
+                 pending: &mut crate::whole_model::xdp::Branches,
+                 resume_values: &mut Option<HashMap<Sym, Value>>| {
+                    let mut frame = unfreeze_frame(&input);
+                    let mut capture = crate::whole_model::xdp::Capture {
+                        records: prior,
+                        ..Default::default()
+                    };
+                    let outcome = (|| -> Result<Option<ReplayedExit<'a>>, String> {
+                        for (index, &id) in exit.events.iter().enumerate().skip(start_at) {
+                            let event = &self.events[id];
+                            if let Some((at, symbol)) = request {
+                                if matches!(event,Event::Smt(Def::DeclareConst(s,_),..) if *s==symbol)
+                                {
+                                    continue;
+                                }
+                                if at == index {
+                                    let (engine, entities) = environment.unwrap();
+                                    match solver.check_sat(SourceLoc::unknown()) {
+                                        SmtResult::Unsat => return Ok(None),
+                                        SmtResult::Unknown => {
+                                            return Err("unresolved request prefix".into());
+                                        }
+                                        SmtResult::Sat => (),
+                                    }
+                                    let mut bound = event.clone();
+                                    match &mut bound {
+                                        Event::ReadMem { address, .. } => {
+                                            *address = substitute_value(address, &values)?
+                                        }
+                                        Event::WriteMem { address, data, .. } => {
+                                            *address = substitute_value(address, &values)?;
+                                            *data = substitute_value(data, &values)?;
+                                        }
+                                        Event::WriteReg(_, _, site) => {
+                                            *site = substitute_value(site, &values)?
+                                        }
+                                        _ => unreachable!(),
+                                    }
+                                    resume_values.get_or_insert_with(|| values.clone());
+                                    rv32::runtime::resolve(
+                                        engine,
+                                        exit.origin.instruction.pc,
+                                        input_state,
+                                        &mut frame,
+                                        solver,
+                                        entities,
+                                        &mut capture,
+                                        pending,
+                                        &[&bound],
+                                    )?;
+                                    if capture.fault {
+                                        return Ok(Some(ReplayedExit::Finished(
+                                            Ok(Box::new(frame)),
+                                            Arc::new(values),
+                                        )));
+                                    }
+                                    values.insert(
+                                        symbol,
+                                        capture
+                                            .result
+                                            .take()
+                                            .ok_or("missing request definition")?,
+                                    );
+                                }
+                            }
+                            if !local_relation::replay_event(
+                                event,
+                                &mut values,
+                                solver,
+                                &mut frame,
+                            )? {
+                                return Ok(None);
+                            }
+                            if request.is_none_or(|(at, _)| index < at)
+                                && self.shared_prefixes.contains(&id)
+                            {
+                                prefixes.insert(id, (smt::checkpoint(solver), values.clone()));
+                            }
+                            // Keep the actual bound prefix at a platform marker. Copying
+                            // a compact trace later would create different declarations.
+                            if self.register_cuts.contains(&id) {
+                                checkpoints
+                                    .entry(id)
+                                    .or_insert_with(|| (smt::checkpoint(solver), Value::Unit));
+                            }
+                            if let Some(marker) =
+                                exit.markers.iter().find(|marker| marker.event == id)
+                            {
+                                let payload = substitute_value(&marker.payload, &values)?;
+                                checkpoints
+                                    .entry(id)
+                                    .or_insert_with(|| (smt::checkpoint(solver), payload));
+                            }
+                        }
+                        if let Some(detail) = &exit.fault {
+                            return Ok(Some(ReplayedExit::Finished(
+                                Err(detail.clone()),
+                                Arc::new(values),
+                            )));
+                        }
+                        for (&register, value) in &exit.frame_writes {
+                            frame.regs_mut().assign(
+                                register,
+                                substitute_value(value, &values)?,
+                                shared,
+                            );
+                        }
+                        for (&slot, value) in &exit.writes {
+                            if slot.index.is_some()
+                                || !exit.frame_writes.contains_key(&slot.register)
+                            {
+                                slot.commit(&mut frame, shared, substitute_value(value, &values)?)?;
+                            }
+                        }
+                        if let Some((engine, entities)) = environment
+                            && exit.disposition == Some(1)
+                        {
+                            rv32::runtime::resolve(
+                                engine,
+                                exit.origin.instruction.pc,
+                                input_state,
+                                &mut frame,
+                                solver,
+                                entities,
+                                &mut capture,
+                                pending,
+                                &[],
+                            )?;
+                        }
+                        Ok(Some(ReplayedExit::Finished(
+                            Ok(Box::new(frame)),
+                            Arc::new(values),
+                        )))
+                    })();
+                    let outcome = match outcome {
+                        Ok(Some(outcome)) => outcome,
+                        Ok(None) => return,
+                        Err(detail) => ReplayedExit::Incomplete(detail),
+                    };
+                    results.push(consume(
+                        exit_index,
+                        outcome,
+                        &checkpoints,
+                        solver,
+                        cut,
+                        capture,
+                    ));
+                };
+            replay.apply(start, |solver, cut| {
+                run(
+                    solver,
+                    cut,
+                    values,
+                    skip,
+                    vec![],
+                    &mut pending,
+                    &mut resume_values,
+                )
+            });
+            while let Some((point, guard, prior)) = pending.pop() {
+                let before = resume_values.as_ref().unwrap().clone();
+                Replay::sibling(point, |s| {
+                    s.add(Def::Assert(guard));
+                    run(
+                        s,
+                        &mut None,
+                        before,
+                        request.unwrap().0,
+                        prior,
+                        &mut pending,
+                        &mut resume_values,
+                    );
+                });
+            }
         }
         Ok((results, checkpoints))
     }
