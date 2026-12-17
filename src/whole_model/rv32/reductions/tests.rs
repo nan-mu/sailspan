@@ -96,6 +96,47 @@ fn last_byte_is_covered() -> Result<(), String> {
     region((1 << 32) - 1, 1, true)
 }
 #[test]
+fn bare_wraps_across_top_falls_back() -> Result<(), String> {
+    run(|s, f, cp| {
+        let machine = enumeration(s, "zPrivilege", "zMachine");
+        f.regs_mut()
+            .assign(id(s, "zcur_privilege"), machine.clone(), s);
+        f.regs_mut().assign(
+            id(s, "zmstatus"),
+            V::Struct([(id(s, "zbits"), bv(0, 64))].into_iter().collect()),
+            s,
+        );
+        // vaddr = 0xffffffff, w = 2 wraps 32-bit address space and must fall back.
+        let wrapped = compare(
+            s,
+            f,
+            cp,
+            0,
+            &[bv((1 << 32) - 1, 32), V::I64(2), machine.clone()],
+            false,
+        )?;
+        assert_eq!(
+            field(&wrapped, id(s, "ztuplez3z5i64_z5i640")),
+            Some(&V::I64(1))
+        );
+        assert_eq!(
+            field(&wrapped, id(s, "ztuplez3z5i64_z5i641")),
+            Some(&V::I64(1))
+        );
+        // vaddr = 0xffffffff, w = 1 does not wrap and takes the fast path.
+        let top_byte = compare(s, f, cp, 0, &[bv((1 << 32) - 1, 32), V::I64(1), machine], true)?;
+        assert_eq!(
+            field(&top_byte, id(s, "ztuplez3z5i64_z5i640")),
+            Some(&V::I64(1))
+        );
+        assert_eq!(
+            field(&top_byte, id(s, "ztuplez3z5i64_z5i641")),
+            Some(&V::I64(0))
+        );
+        Ok(())
+    })
+}
+#[test]
 fn bare_requires_machine_and_clear_mprv() -> Result<(), String> {
     run(|s, f, cp| {
         let machine = enumeration(s, "zPrivilege", "zMachine");

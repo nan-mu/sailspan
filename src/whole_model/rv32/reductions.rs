@@ -61,13 +61,29 @@ fn zero(x: &V, hi: u32, lo: u32, s: &mut Solver<B129>, info: SourceLoc) -> bool 
     }
 }
 fn bare(a: &[V], s: &mut Solver<B129>, info: SourceLoc) -> bool {
-    let [_, w, eff, machine, cur, status, bits] = a else {
+    let [addr, w, eff, machine, cur, status, bits] = a else {
         return false;
     };
-    matches!(width(w), Some(1..=8))
-        && eff == machine
-        && cur == machine
-        && field(status, reference(bits)).is_some_and(|v| zero(v, 17, 17, s, info))
+    let Some(n @ 1..=8) = width(w) else {
+        return false;
+    };
+    if eff != machine
+        || cur != machine
+        || !field(status, reference(bits)).is_some_and(|v| zero(v, 17, 17, s, info))
+    {
+        return false;
+    }
+    // Require 32-bit non-wraparound so an unsplit access never diverges from a
+    // page-crossing 32-bit virtual split (e.g. vaddr = 0xffffffff, w = 2).
+    let limit = (1u64 << 32) - n;
+    match addr {
+        V::Bits(b) => b.len() == 32 && b.lower_u64() <= limit,
+        V::Symbolic(v) if s.length(*v) == Some(32) => {
+            let bad = E::Bvugt(Box::new(E::Var(*v)), Box::new(bits64(limit, 32)));
+            s.check_sat_with(&bad, info) == SmtResult::Unsat
+        }
+        _ => false,
+    }
 }
 fn disabled(a: &[V], f: &Frame, s: &mut Solver<B129>, info: SourceLoc) -> bool {
     let [_, _, _, privilege, machine, count, cfg, bits] = a else {
