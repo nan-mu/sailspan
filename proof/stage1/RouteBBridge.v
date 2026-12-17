@@ -1,16 +1,16 @@
 (** * Concrete Route-B Instantiation, Forced [SolverBranch] Explorer & Executable Witness ([RouteBBridge])
 
-    Closes Round-2 B1, B4 (bridge wiring), and Criterion 3 completely:
-    1. Concrete [route_b_arch : SailArch] using structured [Rv32Lets], faithful
-       pinned-Jib PMP ([sys_pmp_count = 0] + 3-way [PmpMatch]), faithful Jib
+    This small instruction model exercises the following proof obligations.
+    1. Concrete [route_b_arch : SailArch] using structured [Rv32Lets],
+       PMP checks ([sys_pmp_count = 0] + 3-way [PmpMatch]), a modeled
        [MagResult] ([MagOk CannotSplit 0]), real byte-inserting fragment assembly
        ([insert_fragment_bytes]), and truncated store commit;
     2. Concrete [route_b_dispatcher : ThreeWayDispatcher] whose [TemplateSound]
        proof directly invokes [HashLookup.rust_hash_lookup_exact] AND all six
        rules of [Rv32Reductions] INCLUDING threading [env_lets env_after] into the
-       post-state (making [off_pmp_restores_lets] strictly necessary!);
+       post-state (the proof uses [off_pmp_restores_lets]);
     3. Concrete [RouteBExplorerStep] & [RouteBRun]:
-       - Forces every [OpBranch] node to expand via [SolverBranch.decide_opt_step],
+       - Resolves satisfiable [OpBranch] nodes via [SolverBranch.decide_opt_step],
        - Determines each branch child's target PC from the checkpoint's boolean
          tag (NOT recomputing from parent's [rb_branch_cond]),
        - Assigns strictly increasing fresh node IDs, proving [NoDup] on all
@@ -140,7 +140,7 @@ Definition rb_ref_step (prog : N -> RouteBOp) (s : RouteBState) (_ : unit)
       if pmp_ok then
         let s' := mkRouteBState nxt (rb_priv s) (rb_mstatus s)
                     (rb_pmp_entries s) (rb_pma_regions s) (rb_lets s)
-                    mem' (rb_map s) req_end (rb_branch_cond s)
+                    mem' (rb_map s) (finish_req req_end end_res) (rb_branch_cond s)
                     (rb_last_lookup s) bytes mag pma end_res in
         StepNormal [mkOccurrence (mkSite (rb_pc s) 0 2) (N.of_nat (length bytes)) 0%N] s'
       else
@@ -211,8 +211,8 @@ Definition rb_fast_guard (prog : N -> RouteBOp) (s : RouteBState) : Prop :=
   end.
 
 (** Route-B fast-path step: threads [env_lets env_after] from
-    [run_with_scoped_pmp_zero] directly into the post-state [s'], making
-    [off_pmp_restores_lets] strictly necessary for refinement, and couples
+    [run_with_scoped_pmp_zero] directly into the post-state [s'], so refinement
+    must establish restoration of the original lets. The step couples
     memory writes directly to [rv32_end_request] ([EndOkStoreCommit]). *)
 Definition rb_fast_step (prog : N -> RouteBOp) (s : RouteBState) (_ : unit)
     : StepResult RouteBState N N :=
@@ -244,7 +244,7 @@ Definition rb_fast_step (prog : N -> RouteBOp) (s : RouteBState) (_ : unit)
       if pmp_ok then
         let s' := mkRouteBState nxt (rb_priv s) (rb_mstatus s)
                     (rb_pmp_entries s) (rb_pma_regions s) (env_lets env_after)
-                    mem' (rb_map s) req_end (rb_branch_cond s)
+                    mem' (rb_map s) (finish_req req_end end_res) (rb_branch_cond s)
                     (rb_last_lookup s) bytes mag pma end_res in
         StepNormal [mkOccurrence (mkSite (rb_pc s) 0 2) (N.of_nat (length bytes)) 0%N] s'
       else
@@ -335,6 +335,54 @@ Proof.
                     (rb_mstatus s) (firstn w1 bs) (skipn w1 bs) Hw2 Hbare Hlen1) as (_ & _ & Hwr).
       rewrite Hwr, firstn_skipn. reflexivity. }
     rewrite Hmem_eq. reflexivity.
+Qed.
+
+(** Request postcondition for every successful memory step. An aborted
+    request stays invalid across further fragments, even if a later caller
+    supplies the previously assembled data as its expected value. *)
+Definition request_post (s t : RouteBState) : Prop :=
+  (req_kind (rb_req s) = ReqUnsupported -> rb_last_end_req t = EndAbort) /\
+  (rb_last_end_req t = EndAbort ->
+    req_kind (rb_req t) = ReqUnsupported /\
+    req_aborted (rb_req t) = true /\ rb_mem t = rb_mem s).
+
+Theorem rb_request_post prog s a w1 w2 frags expected nxt ev t :
+  prog (rb_pc s) = OpRv32BareLoad a w1 w2 frags expected nxt ->
+  rb_ref_step prog s tt = StepNormal ev t ->
+  request_post s t.
+Proof.
+  intros Hop Hstep. unfold rb_ref_step in Hstep. rewrite Hop in Hstep.
+  pose proof (run_fragments_unsupported_stays_unsupported insert_fragment_bytes
+    (rb_req s) frags ltac:(intros st [off|] w p; reflexivity)) as Hbad.
+  destruct (run_fragments upstream_record_fragment insert_fragment_bytes (rb_req s) frags)
+    as [req offs].
+  destruct (upstream_pmp_check _ _ _ _ _ _) in Hstep; [|discriminate].
+  injection Hstep as _ <-. unfold request_post.
+  cbn [rb_last_end_req rb_req rb_mem]. split.
+  - intro H. apply end_request_unsupported_aborts. exact (Hbad H).
+  - intro H. rewrite H. destruct (finish_req_invalidates_kind req) as [Hk Ha].
+    split; [exact Hk | split; [exact Ha | reflexivity]].
+Qed.
+
+Corollary rb_fast_request_post prog s a w1 w2 frags expected nxt ev t :
+  rb_fast_guard prog s ->
+  prog (rb_pc s) = OpRv32BareLoad a w1 w2 frags expected nxt ->
+  rb_fast_step prog s tt = StepNormal ev t ->
+  request_post s t.
+Proof.
+  intro Hg. rewrite (rb_fast_step_refines_ref prog s tt Hg).
+  apply rb_request_post.
+Qed.
+
+Theorem rb_aborted_request_cannot_recommit s t u :
+  request_post s t -> request_post t u -> rb_last_end_req t = EndAbort ->
+  rb_last_end_req u = EndAbort /\ req_kind (rb_req u) = ReqUnsupported /\
+  rb_mem u = rb_mem s.
+Proof.
+  intros [_ Ht] [Hbad Hu] Hab.
+  destruct (Ht Hab) as (Hk & _ & Hmem).
+  specialize (Hbad Hk). destruct (Hu Hbad) as (Hku & _ & Hmemu).
+  split; [exact Hbad | split; [exact Hku | congruence]].
 Qed.
 
 Definition route_b_dispatcher
@@ -943,7 +991,7 @@ Definition demo_s2 (u : Env bool) : RouteBState :=
   let mem' := commit_store_ref (fun _ => 0%N) 2 end_res in
   mkRouteBState 2%N PrivMachine 0%N
     (fun _ => mkPmpEntry 0%N (fun _ _ => PmpNoMatch))
-    demo_pma demo_lets mem' demo_map req_end (u 0%nat)
+    demo_pma demo_lets mem' demo_map (finish_req req_end end_res) (u 0%nat)
     (Some 0%N, AccessValueAt 1024%N) [0%N; 0%N; 0%N; 0%N]
     (MagOk CannotSplit 0%N) (Some (mkPmaRegion 0%N (2 ^ 32)%N))
     end_res.
@@ -1084,6 +1132,42 @@ Proof.
   eexists _, _. split; [reflexivity|].
   split; [exact Href|].
   simpl. repeat split; reflexivity.
+Qed.
+
+(** Both guards hold in the two-step stale-store counterexample. *)
+Definition retry_prog (pc : N) :=
+  if N.eqb pc 0 then OpRv32BareLoad 4096 2 2 demo_frags 0 1
+  else OpRv32BareLoad 4096 2 2 [] 67305985 2.
+
+Definition retry_aborts
+    (stepfn : (N -> RouteBOp) -> RouteBState -> unit -> StepResult RouteBState N N)
+    (s : RouteBState) : Prop :=
+  match stepfn retry_prog s tt with
+  | StepNormal _ t =>
+      rb_last_end_req t = EndAbort /\ req_aborted (rb_req t) = true /\
+      rb_mem t = rb_mem s /\
+      match stepfn retry_prog t tt with
+      | StepNormal _ u => rb_last_end_req u = EndAbort /\ rb_mem u = rb_mem s
+      | _ => False
+      end
+  | _ => False
+  end.
+
+Example rb_rejects_stale_store (u : Env bool) :
+  rb_fast_guard retry_prog (demo_init u) /\
+  (match rb_ref_step retry_prog (demo_init u) tt with
+   | StepNormal _ t => rb_fast_guard retry_prog t
+   | _ => False end) /\
+  retry_aborts rb_ref_step (demo_init u) /\
+  retry_aborts rb_fast_step (demo_init u).
+Proof.
+  pose proof (demo_fast_guard_dec_sound (demo_s1 u) eq_refl) as H.
+  change (rb_fast_guard demo_prog (demo_s1 u)) in H.
+  split; [exact H|]. split.
+  - cbn [rb_fast_guard demo_prog demo_s1 rb_pc] in H.
+    destruct H as (H1 & H2 & H3 & H4 & H5 & H6 & H7 & H8 & _).
+    do 8 (split; [assumption|]). intros a w p [].
+  - vm_compute. repeat split; reflexivity.
 Qed.
 
 (** Regression Probe (Closing Round-3 B3 — Committed Store Writes Little-Endian Truncated Bytes): *)

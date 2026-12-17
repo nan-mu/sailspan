@@ -1,8 +1,8 @@
 (** * Concrete Local Obligation 3: Six Guarded RV32 Memory Reductions ([Rv32Reductions])
 
-    Faithfully mechanizes all six guarded [Instr::PrimopVariadic] wrappers in
-    [src/whole_model/rv32/reductions.rs] against pinned [model/rv32-xdp.ir]
-    and [model/upstream/rv32-memory.sail] (closing all Round-2 B4 items):
+    Models the six reductions in [src/whole_model/rv32/reductions.rs].
+    The reference functions follow selected behaviors from [model/rv32-xdp.ir]
+    and [model/upstream/rv32-memory.sail].
 
     - Rule 0 ([zsplit_on_page_boundary -> zsailspan_bare_split]):
       Full bare M-mode call-context read+write refinement ([bare_split_context_exact])
@@ -474,15 +474,18 @@ Record ReqState : Type := mkReqState {
   req_aborted : bool;
 }.
 
+Definition abort_req (st : ReqState) : ReqState :=
+  mkReqState ReqUnsupported (req_addr st) (req_width st) (req_mask st) (req_data st) true.
+
 Definition upstream_record_fragment (st : ReqState) (addr w : N)
     : ReqState * option N :=
   let offset := N.modulo (addr + 2 ^ 64 - req_addr st) (2 ^ 64) in
   if N.ltb (req_width st) (offset + w) then
-    (mkReqState ReqUnsupported (req_addr st) (req_width st) (req_mask st) (req_data st) true, None)
+    (abort_req st, None)
   else
     let mask := N.modulo (N.shiftl (byte_mask8 w) offset) 256 in
     if negb (N.eqb (N.land (req_mask st) mask) 0) then
-      (mkReqState ReqUnsupported (req_addr st) (req_width st) (req_mask st) (req_data st) true, None)
+      (abort_req st, None)
     else
       let new_mask := N.lor (req_mask st) mask in
       (mkReqState (req_kind st) (req_addr st) (req_width st) new_mask (req_data st) (req_aborted st), Some offset).
@@ -654,6 +657,43 @@ Proof.
   destruct (Hput st1 off w payload) as [Ha Hw].
   destruct H1 as [H1a H1w]. destruct IH as [IHa IHw].
   simpl. split; congruence.
+Qed.
+
+(** [rv32-memory.sail:16-19,52-67] invalidates the kind on failure.
+    A successful end leaves the request registers untouched. *)
+Definition finish_req (st : ReqState) (res : EndRequestResult) : ReqState :=
+  match res with
+  | EndAbort => abort_req st
+  | _ => st
+  end.
+
+Lemma finish_req_invalidates_kind st :
+  req_kind (finish_req st EndAbort) = ReqUnsupported /\
+  req_aborted (finish_req st EndAbort) = true.
+Proof. split; reflexivity. Qed.
+
+Lemma run_fragments_unsupported_stays_unsupported put_data st frags :
+  (forall s off w p, req_kind (put_data s off w p) = req_kind s) ->
+  req_kind st = ReqUnsupported ->
+  req_kind (fst (run_fragments upstream_record_fragment put_data st frags)) = ReqUnsupported.
+Proof.
+  intros Hput. revert st.
+  induction frags as [|[[addr w] payload] rest IH]; intros st Hk; simpl; [exact Hk|].
+  destruct (upstream_record_fragment st addr w) as [st1 off] eqn:Hu.
+  assert (Hk1 : req_kind st1 = ReqUnsupported).
+  { unfold upstream_record_fragment in Hu.
+    destruct (N.ltb _ _); [injection Hu as <- _; reflexivity|].
+    destruct (negb _); injection Hu as <- _; [reflexivity | exact Hk]. }
+  specialize (IH (put_data st1 off w payload) ltac:(rewrite Hput; exact Hk1)).
+  destruct (run_fragments upstream_record_fragment put_data (put_data st1 off w payload) rest).
+  exact IH.
+Qed.
+
+Lemma end_request_unsupported_aborts st expected :
+  req_kind st = ReqUnsupported ->
+  rv32_end_request st expected = EndAbort.
+Proof.
+  intro Hk. unfold rv32_end_request. rewrite Hk. reflexivity.
 Qed.
 
 End Rv32Reductions.

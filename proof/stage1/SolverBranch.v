@@ -1,12 +1,13 @@
 (** * Concrete Local Obligation 2: Unidirectional [Arrival::decide], Checkpoints,
       SSA Freshness & Exact Rust Early-Exit [UNKNOWN] Semantics ([SolverBranch])
 
-    Faithfully mechanizes [src/whole_model/xdp/runtime.rs:28-57] and
-    [src/whole_model/local_native.rs:856-869] (closing Round-2 Criterion 4 / P1 4.3):
+    Models decisions in [src/whole_model/xdp/runtime.rs:28-57] and sibling
+    checkpoints in [src/whole_model/local_native.rs:856-869].
     1. Multi-decision solver checkpoints ([SolverCheckpoint]) with explicit
        [cp_known_sat : bool] and SSA symbol counter [cp_next_sym : nat];
-    2. Explicit SSA freshness predicate [DependsBelow next_sym P] proving
-       [define_const_ssa_preserves_inv];
+    2. Certified [ValueEquality] makes the fresh binding exact
+       ([define_const_ssa_binds_exact]). [DependsBelow] supports freshness
+       in [define_const_ssa_preserves_inv];
     3. Exact Rust [Arrival::decide] control flow ([decide_opt_step]):
        - Queries [g] first:
          * [OracleUnknown] => IMMEDIATELY returns [DecUnresolved cp] (matches
@@ -86,24 +87,38 @@ Definition CheckpointInv (cp : SolverCheckpoint) : Prop :=
   (cp_known_sat cp = true -> Sat (cp_phi cp)) /\
   DependsBelow (cp_next_sym cp) (cp_phi cp).
 
-Definition define_const_ssa (val_eqb : Val -> Val -> bool)
+(** Carry the reflection proof at the API boundary so even a raw SSA
+    checkpoint cannot be built with a merely reflexive comparator. *)
+Record ValueEquality : Type := mkValueEquality {
+  val_eqb : Val -> Val -> bool;
+  val_eqb_exact : forall x y, val_eqb x y = true <-> x = y;
+}.
+
+Definition define_const_ssa (eq : ValueEquality)
     (cp : SolverCheckpoint) (rhs : Env -> Val) : SolverCheckpoint :=
   let sym := cp_next_sym cp in
   mkCheckpoint
-    (conj_f (cp_phi cp) (fun e => val_eqb (e sym) (rhs e)))
+    (conj_f (cp_phi cp) (fun e => val_eqb eq (e sym) (rhs e)))
     (cp_known_sat cp)
     (S sym).
 
 Definition ExprDependsBelow (bound : nat) (rhs : Env -> Val) : Prop :=
   forall e1 e2, (forall i, (i < bound)%nat -> e1 i = e2 i) -> rhs e1 = rhs e2.
 
-Theorem define_const_ssa_preserves_inv val_eqb cp rhs :
-  (forall v, val_eqb v v = true) ->
+Theorem define_const_ssa_binds_exact eq cp rhs e :
+  cp_phi (define_const_ssa eq cp rhs) e = true <->
+  (cp_phi cp e = true /\ e (cp_next_sym cp) = rhs e).
+Proof.
+  unfold define_const_ssa, conj_f; simpl.
+  rewrite Bool.andb_true_iff, val_eqb_exact. reflexivity.
+Qed.
+
+Theorem define_const_ssa_preserves_inv eq cp rhs :
   CheckpointInv cp ->
   ExprDependsBelow (cp_next_sym cp) rhs ->
-  CheckpointInv (define_const_ssa val_eqb cp rhs).
+  CheckpointInv (define_const_ssa eq cp rhs).
 Proof.
-  intros Hrefl [Hsat Hdep] Hrhs.
+  intros [Hsat Hdep] Hrhs.
   unfold define_const_ssa, CheckpointInv; simpl.
   split.
   - intro Hk. destruct (Hsat Hk) as [e Hphi].
@@ -113,7 +128,7 @@ Proof.
               (if Nat.eqb i (cp_next_sym cp) then rhs e else e i) = e i).
     { intros i Hi. destruct (Nat.eqb i (cp_next_sym cp)) eqn:Heq; [apply Nat.eqb_eq in Heq; lia | reflexivity]. }
     rewrite (Hdep _ e Hagree), Hphi.
-    rewrite Nat.eqb_refl, (Hrhs _ e Hagree), Hrefl. reflexivity.
+    rewrite Nat.eqb_refl, (Hrhs _ e Hagree), (proj2 (val_eqb_exact eq _ _) eq_refl). reflexivity.
   - intros e1 e2 Hagree. unfold conj_f.
     assert (Hsub : forall i, (i < cp_next_sym cp)%nat -> e1 i = e2 i).
     { intros i Hi. apply Hagree. lia. }
@@ -377,5 +392,12 @@ Proof.
 Qed.
 
 End CheckpointedSolver.
+
+Example reject_constant_true_equality :
+  ~ exists cmp : ValueEquality bool, forall x y, val_eqb bool cmp x y = true.
+Proof.
+  intros [cmp H]. pose proof (proj1 (val_eqb_exact bool cmp true false) (H true false)).
+  discriminate.
+Qed.
 
 End SolverBranch.
