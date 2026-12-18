@@ -1,0 +1,689 @@
+program,mode,packet_bytes,c_lines,kind,pc,pc_hex,ordinal,object_offset,width,encoding,instruction
+just_drop,ebpf,1,9,finish,8,0x8,0,,,9500000000000000,exit
+just_drop,jit,1,9,finish,120,0x78,0,,,67800000,ret
+just_drop,llvm-aot,1,9,finish,16,0x10,0,,,8280,ret
+firewall,ebpf,82,23,context_read,8,0x8,0,4,4,6113040000000000,r3 = *(u32 *)(r1 + 4)
+firewall,ebpf,82,24,context_read,16,0x10,0,0,4,6111000000000000,r1 = *(u32 *)(r1 + 0)
+firewall,ebpf,82,33,packet_read,48,0x30,0,12,2,69140c0000000000,r4 = *(u16 *)(r1 + 12)
+firewall,ebpf,82,43,helper_call,112,0x70,0,,,8500000001000000,call 1
+firewall,ebpf,82,43,packet_read,112,0x70,1,26,4,8500000001000000,call 1
+firewall,ebpf,82,43,map_lookup,112,0x70,2,,,8500000001000000,call 1
+firewall,ebpf,82,45,map_read,144,0x90,0,0,4,6112000000000000,r2 = *(u32 *)(r1 + 0)
+firewall,ebpf,82,45,map_write,160,0xa0,0,0,4,6321000000000000,*(u32 *)(r1 + 0) = r2
+firewall,ebpf,82,35/46/48,finish,176,0xb0,0,,,9500000000000000,exit
+firewall,jit,82,23,context_read,84,0x54,0,4,1,03c30200,"lbu t1, 0(t0)"
+firewall,jit,82,23,context_read,92,0x5c,0,5,1,03c31200,"lbu t1, 1(t0)"
+firewall,jit,82,23,context_read,104,0x68,0,6,1,03c32200,"lbu t1, 2(t0)"
+firewall,jit,82,23,context_read,116,0x74,0,7,1,03c33200,"lbu t1, 3(t0)"
+firewall,jit,82,24,context_read,144,0x90,0,0,1,03c30200,"lbu t1, 0(t0)"
+firewall,jit,82,24,context_read,152,0x98,0,1,1,03c31200,"lbu t1, 1(t0)"
+firewall,jit,82,24,context_read,164,0xa4,0,2,1,03c32200,"lbu t1, 2(t0)"
+firewall,jit,82,24,context_read,176,0xb0,0,3,1,03c33200,"lbu t1, 3(t0)"
+firewall,jit,82,33,packet_read,256,0x100,0,12,1,03c30200,"lbu t1, 0(t0)"
+firewall,jit,82,33,packet_read,264,0x108,0,13,1,03c31200,"lbu t1, 1(t0)"
+firewall,jit,82,43,helper_call,432,0x1b0,0,,,e7000300,jalr t1
+firewall,jit,82,43,packet_read,432,0x1b0,1,26,4,e7000300,jalr t1
+firewall,jit,82,43,map_lookup,432,0x1b0,2,,,e7000300,jalr t1
+firewall,jit,82,45,map_read,500,0x1f4,0,0,1,03c30200,"lbu t1, 0(t0)"
+firewall,jit,82,45,map_read,508,0x1fc,0,1,1,03c31200,"lbu t1, 1(t0)"
+firewall,jit,82,45,map_read,520,0x208,0,2,1,03c32200,"lbu t1, 2(t0)"
+firewall,jit,82,45,map_read,532,0x214,0,3,1,03c33200,"lbu t1, 3(t0)"
+firewall,jit,82,45,map_write,568,0x238,0,0,1,23806200,"sb t1, 0(t0)"
+firewall,jit,82,45,map_write,580,0x244,0,1,1,a3806200,"sb t1, 1(t0)"
+firewall,jit,82,45,map_write,592,0x250,0,2,1,23816200,"sb t1, 2(t0)"
+firewall,jit,82,45,map_write,604,0x25c,0,3,1,a3816200,"sb t1, 3(t0)"
+firewall,jit,82,35/46/48,finish,664,0x298,0,,,67800000,ret
+firewall,llvm-aot,82,24,context_read,0,0x0,0,0,4,1041,"lw a2, 0(a0)"
+firewall,llvm-aot,82,23,context_read,2,0x2,0,4,4,4c41,"lw a1, 4(a0)"
+firewall,llvm-aot,82,33,packet_read,22,0x16,0,12,2,8356c600,"lhu a3, 12(a2)"
+firewall,llvm-aot,82,43,helper_call,62,0x3e,0,,,e78060fc,jalr -58(ra)
+firewall,llvm-aot,82,43,packet_read,62,0x3e,1,26,4,e78060fc,jalr -58(ra)
+firewall,llvm-aot,82,43,map_lookup,62,0x3e,2,,,e78060fc,jalr -58(ra)
+firewall,llvm-aot,82,45,map_read,72,0x48,0,0,4,8841,"lw a0, 0(a1)"
+firewall,llvm-aot,82,45,map_write,76,0x4c,0,0,4,88c1,"sw a0, 0(a1)"
+firewall,llvm-aot,82,35/46/48,finish,86,0x56,0,,,8280,ret
+just_tx,ebpf,82,54,context_read,8,0x8,0,4,4,6112040000000000,r2 = *(u32 *)(r1 + 4)
+just_tx,ebpf,82,53,context_read,16,0x10,0,0,4,6116000000000000,r6 = *(u32 *)(r1 + 0)
+just_tx,ebpf,82,19,packet_read,48,0x30,0,12,1,71610c0000000000,r1 = *(u8 *)(r6 + 12)
+just_tx,ebpf,82,19,packet_read,64,0x40,0,13,1,71610d0000000000,r1 = *(u8 *)(r6 + 13)
+just_tx,ebpf,82,19,packet_read,80,0x50,0,14,1,71610e0000000000,r1 = *(u8 *)(r6 + 14)
+just_tx,ebpf,82,21,packet_read,96,0x60,0,23,1,7161170000000000,r1 = *(u8 *)(r6 + 23)
+just_tx,ebpf,82,21,packet_read,112,0x70,0,21,1,7161150000000000,r1 = *(u8 *)(r6 + 21)
+just_tx,ebpf,82,21,packet_read,120,0x78,0,20,1,7163140000000000,r3 = *(u8 *)(r6 + 20)
+just_tx,ebpf,82,23,packet_read,160,0xa0,0,17,1,7163110000000000,r3 = *(u8 *)(r6 + 17)
+just_tx,ebpf,82,23,packet_read,168,0xa8,0,16,1,7161100000000000,r1 = *(u8 *)(r6 + 16)
+just_tx,ebpf,82,24,packet_read,240,0xf0,0,38,1,7162260000000000,r2 = *(u8 *)(r6 + 38)
+just_tx,ebpf,82,24,packet_read,256,0x100,0,39,1,7163270000000000,r3 = *(u8 *)(r6 + 39)
+just_tx,ebpf,82,27,packet_read,296,0x128,0,37,1,7161250000000000,r1 = *(u8 *)(r6 + 37)
+just_tx,ebpf,82,27,packet_read,304,0x130,0,36,1,7162240000000000,r2 = *(u8 *)(r6 + 36)
+just_tx,ebpf,82,30,packet_read,336,0x150,0,42,1,71612a0000000000,r1 = *(u8 *)(r6 + 42)
+just_tx,ebpf,82,30,packet_read,352,0x160,0,43,1,71612b0000000000,r1 = *(u8 *)(r6 + 43)
+just_tx,ebpf,82,30,packet_read,368,0x170,0,44,1,71612c0000000000,r1 = *(u8 *)(r6 + 44)
+just_tx,ebpf,82,30,packet_read,384,0x180,0,45,1,71612d0000000000,r1 = *(u8 *)(r6 + 45)
+just_tx,ebpf,82,31,packet_read,400,0x190,0,46,1,71612e0000000000,r1 = *(u8 *)(r6 + 46)
+just_tx,ebpf,82,31,packet_read,416,0x1a0,0,47,1,71612f0000000000,r1 = *(u8 *)(r6 + 47)
+just_tx,ebpf,82,31,packet_read,432,0x1b0,0,48,1,7161300000000000,r1 = *(u8 *)(r6 + 48)
+just_tx,ebpf,82,31,packet_read,448,0x1c0,0,49,1,7161310000000000,r1 = *(u8 *)(r6 + 49)
+just_tx,ebpf,82,58,helper_call,512,0x200,0,,,8500000001000000,call 1
+just_tx,ebpf,82,58,map_lookup,512,0x200,2,,,8500000001000000,call 1
+just_tx,ebpf,82,61,map_read,544,0x220,0,0,4,6112000000000000,r2 = *(u32 *)(r1 + 0)
+just_tx,ebpf,82,61,map_write,560,0x230,0,0,4,6321000000000000,*(u32 *)(r1 + 0) = r2
+just_tx,ebpf,82,37-39/62,packet_read,568,0x238,0,6,1,7161060000000000,r1 = *(u8 *)(r6 + 6)
+just_tx,ebpf,82,37-39/62,packet_read,576,0x240,0,0,1,7162000000000000,r2 = *(u8 *)(r6 + 0)
+just_tx,ebpf,82,37-39/62,packet_write,584,0x248,0,6,1,7326060000000000,*(u8 *)(r6 + 6) = r2
+just_tx,ebpf,82,37-39/62,packet_write,592,0x250,0,0,1,7316000000000000,*(u8 *)(r6 + 0) = r1
+just_tx,ebpf,82,37-39/62,packet_read,600,0x258,0,1,1,7161010000000000,r1 = *(u8 *)(r6 + 1)
+just_tx,ebpf,82,37-39/62,packet_read,608,0x260,0,7,1,7162070000000000,r2 = *(u8 *)(r6 + 7)
+just_tx,ebpf,82,37-39/62,packet_write,616,0x268,0,1,1,7326010000000000,*(u8 *)(r6 + 1) = r2
+just_tx,ebpf,82,37-39/62,packet_write,624,0x270,0,7,1,7316070000000000,*(u8 *)(r6 + 7) = r1
+just_tx,ebpf,82,37-39/62,packet_read,632,0x278,0,2,1,7161020000000000,r1 = *(u8 *)(r6 + 2)
+just_tx,ebpf,82,37-39/62,packet_read,640,0x280,0,8,1,7162080000000000,r2 = *(u8 *)(r6 + 8)
+just_tx,ebpf,82,37-39/62,packet_write,648,0x288,0,2,1,7326020000000000,*(u8 *)(r6 + 2) = r2
+just_tx,ebpf,82,37-39/62,packet_write,656,0x290,0,8,1,7316080000000000,*(u8 *)(r6 + 8) = r1
+just_tx,ebpf,82,37-39/62,packet_read,664,0x298,0,3,1,7161030000000000,r1 = *(u8 *)(r6 + 3)
+just_tx,ebpf,82,37-39/62,packet_read,672,0x2a0,0,9,1,7162090000000000,r2 = *(u8 *)(r6 + 9)
+just_tx,ebpf,82,37-39/62,packet_write,680,0x2a8,0,3,1,7326030000000000,*(u8 *)(r6 + 3) = r2
+just_tx,ebpf,82,37-39/62,packet_write,688,0x2b0,0,9,1,7316090000000000,*(u8 *)(r6 + 9) = r1
+just_tx,ebpf,82,37-39/62,packet_read,696,0x2b8,0,4,1,7161040000000000,r1 = *(u8 *)(r6 + 4)
+just_tx,ebpf,82,37-39/62,packet_read,704,0x2c0,0,10,1,71620a0000000000,r2 = *(u8 *)(r6 + 10)
+just_tx,ebpf,82,37-39/62,packet_write,712,0x2c8,0,4,1,7326040000000000,*(u8 *)(r6 + 4) = r2
+just_tx,ebpf,82,37-39/62,packet_write,720,0x2d0,0,10,1,73160a0000000000,*(u8 *)(r6 + 10) = r1
+just_tx,ebpf,82,37-39/62,packet_read,728,0x2d8,0,11,1,71610b0000000000,r1 = *(u8 *)(r6 + 11)
+just_tx,ebpf,82,37-39/62,packet_read,736,0x2e0,0,5,1,7162050000000000,r2 = *(u8 *)(r6 + 5)
+just_tx,ebpf,82,37-39/62,packet_write,744,0x2e8,0,11,1,73260b0000000000,*(u8 *)(r6 + 11) = r2
+just_tx,ebpf,82,37-39/62,packet_write,752,0x2f0,0,5,1,7316050000000000,*(u8 *)(r6 + 5) = r1
+just_tx,ebpf,82,56/63,finish,768,0x300,0,,,9500000000000000,exit
+just_tx,jit,82,54,context_read,84,0x54,0,4,1,03c30200,"lbu t1, 0(t0)"
+just_tx,jit,82,54,context_read,92,0x5c,0,5,1,03c31200,"lbu t1, 1(t0)"
+just_tx,jit,82,54,context_read,104,0x68,0,6,1,03c32200,"lbu t1, 2(t0)"
+just_tx,jit,82,54,context_read,116,0x74,0,7,1,03c33200,"lbu t1, 3(t0)"
+just_tx,jit,82,53,context_read,152,0x98,0,0,1,03c30200,"lbu t1, 0(t0)"
+just_tx,jit,82,53,context_read,160,0xa0,0,1,1,03c31200,"lbu t1, 1(t0)"
+just_tx,jit,82,53,context_read,172,0xac,0,2,1,03c32200,"lbu t1, 2(t0)"
+just_tx,jit,82,53,context_read,184,0xb8,0,3,1,03c33200,"lbu t1, 3(t0)"
+just_tx,jit,82,19,packet_read,284,0x11c,0,12,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,19,packet_read,324,0x144,0,13,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,19,packet_read,364,0x16c,0,14,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,21,packet_read,404,0x194,0,23,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,21,packet_read,444,0x1bc,0,21,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,21,packet_read,468,0x1d4,0,20,1,03c70200,"lbu a4, 0(t0)"
+just_tx,jit,82,23,packet_read,540,0x21c,0,17,1,03c70200,"lbu a4, 0(t0)"
+just_tx,jit,82,23,packet_read,564,0x234,0,16,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,24,packet_read,712,0x2c8,0,38,1,03c60200,"lbu a2, 0(t0)"
+just_tx,jit,82,24,packet_read,744,0x2e8,0,39,1,03c70200,"lbu a4, 0(t0)"
+just_tx,jit,82,27,packet_read,812,0x32c,0,37,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,27,packet_read,836,0x344,0,36,1,03c60200,"lbu a2, 0(t0)"
+just_tx,jit,82,30,packet_read,896,0x380,0,42,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,30,packet_read,936,0x3a8,0,43,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,30,packet_read,976,0x3d0,0,44,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,30,packet_read,1016,0x3f8,0,45,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,31,packet_read,1056,0x420,0,46,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,31,packet_read,1096,0x448,0,47,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,31,packet_read,1136,0x470,0,48,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,31,packet_read,1176,0x498,0,49,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,58,helper_call,1360,0x550,0,,,e7000300,jalr t1
+just_tx,jit,82,58,map_lookup,1360,0x550,2,,,e7000300,jalr t1
+just_tx,jit,82,61,map_read,1428,0x594,0,0,1,03c30200,"lbu t1, 0(t0)"
+just_tx,jit,82,61,map_read,1436,0x59c,0,1,1,03c31200,"lbu t1, 1(t0)"
+just_tx,jit,82,61,map_read,1448,0x5a8,0,2,1,03c32200,"lbu t1, 2(t0)"
+just_tx,jit,82,61,map_read,1460,0x5b4,0,3,1,03c33200,"lbu t1, 3(t0)"
+just_tx,jit,82,61,map_write,1496,0x5d8,0,0,1,23806200,"sb t1, 0(t0)"
+just_tx,jit,82,61,map_write,1508,0x5e4,0,1,1,a3806200,"sb t1, 1(t0)"
+just_tx,jit,82,61,map_write,1520,0x5f0,0,2,1,23816200,"sb t1, 2(t0)"
+just_tx,jit,82,61,map_write,1532,0x5fc,0,3,1,a3816200,"sb t1, 3(t0)"
+just_tx,jit,82,37-39/62,packet_read,1552,0x610,0,6,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,37-39/62,packet_read,1576,0x628,0,0,1,03c60200,"lbu a2, 0(t0)"
+just_tx,jit,82,37-39/62,packet_write,1600,0x640,0,6,1,2380c200,"sb a2, 0(t0)"
+just_tx,jit,82,37-39/62,packet_write,1620,0x654,0,0,1,2380a200,"sb a0, 0(t0)"
+just_tx,jit,82,37-39/62,packet_read,1640,0x668,0,1,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,37-39/62,packet_read,1664,0x680,0,7,1,03c60200,"lbu a2, 0(t0)"
+just_tx,jit,82,37-39/62,packet_write,1688,0x698,0,1,1,2380c200,"sb a2, 0(t0)"
+just_tx,jit,82,37-39/62,packet_write,1708,0x6ac,0,7,1,2380a200,"sb a0, 0(t0)"
+just_tx,jit,82,37-39/62,packet_read,1728,0x6c0,0,2,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,37-39/62,packet_read,1752,0x6d8,0,8,1,03c60200,"lbu a2, 0(t0)"
+just_tx,jit,82,37-39/62,packet_write,1776,0x6f0,0,2,1,2380c200,"sb a2, 0(t0)"
+just_tx,jit,82,37-39/62,packet_write,1796,0x704,0,8,1,2380a200,"sb a0, 0(t0)"
+just_tx,jit,82,37-39/62,packet_read,1816,0x718,0,3,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,37-39/62,packet_read,1840,0x730,0,9,1,03c60200,"lbu a2, 0(t0)"
+just_tx,jit,82,37-39/62,packet_write,1864,0x748,0,3,1,2380c200,"sb a2, 0(t0)"
+just_tx,jit,82,37-39/62,packet_write,1884,0x75c,0,9,1,2380a200,"sb a0, 0(t0)"
+just_tx,jit,82,37-39/62,packet_read,1904,0x770,0,4,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,37-39/62,packet_read,1928,0x788,0,10,1,03c60200,"lbu a2, 0(t0)"
+just_tx,jit,82,37-39/62,packet_write,1952,0x7a0,0,4,1,2380c200,"sb a2, 0(t0)"
+just_tx,jit,82,37-39/62,packet_write,1972,0x7b4,0,10,1,2380a200,"sb a0, 0(t0)"
+just_tx,jit,82,37-39/62,packet_read,1992,0x7c8,0,11,1,03c50200,"lbu a0, 0(t0)"
+just_tx,jit,82,37-39/62,packet_read,2016,0x7e0,0,5,1,03c60200,"lbu a2, 0(t0)"
+just_tx,jit,82,37-39/62,packet_write,2040,0x7f8,0,11,1,2380c200,"sb a2, 0(t0)"
+just_tx,jit,82,37-39/62,packet_write,2060,0x80c,0,5,1,2380a200,"sb a0, 0(t0)"
+just_tx,jit,82,56/63,finish,2120,0x848,0,,,67800000,ret
+just_tx,llvm-aot,82,53,context_read,0,0x0,0,0,4,0c41,"lw a1, 0(a0)"
+just_tx,llvm-aot,82,54,context_read,2,0x2,0,4,4,5041,"lw a2, 4(a0)"
+just_tx,llvm-aot,82,19,packet_read,22,0x16,0,12,1,83c6c500,"lbu a3, 12(a1)"
+just_tx,llvm-aot,82,19,packet_read,32,0x20,0,13,1,83c6d500,"lbu a3, 13(a1)"
+just_tx,llvm-aot,82,19,packet_read,40,0x28,0,14,1,83c6e500,"lbu a3, 14(a1)"
+just_tx,llvm-aot,82,21,packet_read,52,0x34,0,23,1,83c67501,"lbu a3, 23(a1)"
+just_tx,llvm-aot,82,21,packet_read,62,0x3e,0,20,1,83c64501,"lbu a3, 20(a1)"
+just_tx,llvm-aot,82,21,packet_read,66,0x42,0,21,1,03c75501,"lbu a4, 21(a1)"
+just_tx,llvm-aot,82,23,packet_read,80,0x50,0,16,1,83c60501,"lbu a3, 16(a1)"
+just_tx,llvm-aot,82,23,packet_read,84,0x54,0,17,1,03c71501,"lbu a4, 17(a1)"
+just_tx,llvm-aot,82,24,packet_read,116,0x74,0,38,1,03c66502,"lbu a2, 38(a1)"
+just_tx,llvm-aot,82,24,packet_read,120,0x78,0,39,1,03c77502,"lbu a4, 39(a1)"
+just_tx,llvm-aot,82,27,packet_read,144,0x90,0,36,1,03c64502,"lbu a2, 36(a1)"
+just_tx,llvm-aot,82,27,packet_read,148,0x94,0,37,1,83c65502,"lbu a3, 37(a1)"
+just_tx,llvm-aot,82,30,packet_read,166,0xa6,0,42,1,03c6a502,"lbu a2, 42(a1)"
+just_tx,llvm-aot,82,30,packet_read,178,0xb2,0,43,1,03c6b502,"lbu a2, 43(a1)"
+just_tx,llvm-aot,82,30,packet_read,190,0xbe,0,44,1,03c6c502,"lbu a2, 44(a1)"
+just_tx,llvm-aot,82,30,packet_read,202,0xca,0,45,1,03c6d502,"lbu a2, 45(a1)"
+just_tx,llvm-aot,82,31,packet_read,216,0xd8,0,46,1,83c5e502,"lbu a1, 46(a1)"
+just_tx,llvm-aot,82,31,packet_read,228,0xe4,0,47,1,83c5f502,"lbu a1, 47(a1)"
+just_tx,llvm-aot,82,31,packet_read,236,0xec,0,48,1,83c50503,"lbu a1, 48(a1)"
+just_tx,llvm-aot,82,31,packet_read,244,0xf4,0,49,1,83c51503,"lbu a1, 49(a1)"
+just_tx,llvm-aot,82,58,helper_call,282,0x11a,0,,,e780a0ee,jalr -278(ra)
+just_tx,llvm-aot,82,58,map_lookup,282,0x11a,2,,,e780a0ee,jalr -278(ra)
+just_tx,llvm-aot,82,61,map_read,288,0x120,0,0,4,0c41,"lw a1, 0(a0)"
+just_tx,llvm-aot,82,61,map_write,292,0x124,0,0,4,0cc1,"sw a1, 0(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_read,296,0x128,0,0,1,83450500,"lbu a1, 0(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_read,300,0x12c,0,1,1,03461500,"lbu a2, 1(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_read,304,0x130,0,8,1,83468500,"lbu a3, 8(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_read,308,0x134,0,9,1,03479500,"lbu a4, 9(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_read,312,0x138,0,10,1,8347a500,"lbu a5, 10(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_read,316,0x13c,0,11,1,0348b500,"lbu a6, 11(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_read,320,0x140,0,4,1,83484500,"lbu a7, 4(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_read,324,0x144,0,5,1,83425500,"lbu t0, 5(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_read,328,0x148,0,6,1,03436500,"lbu t1, 6(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_read,332,0x14c,0,7,1,83437500,"lbu t2, 7(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_read,336,0x150,0,2,1,034e2500,"lbu t3, 2(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_read,340,0x154,0,3,1,834e3500,"lbu t4, 3(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_write,344,0x158,0,4,1,2302f500,"sb a5, 4(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_write,348,0x15c,0,5,1,a3020501,"sb a6, 5(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_write,352,0x160,0,6,1,2303b500,"sb a1, 6(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_write,356,0x164,0,7,1,a303c500,"sb a2, 7(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_write,360,0x168,0,0,1,23006500,"sb t1, 0(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_write,364,0x16c,0,1,1,a3007500,"sb t2, 1(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_write,368,0x170,0,2,1,2301d500,"sb a3, 2(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_write,372,0x174,0,3,1,a301e500,"sb a4, 3(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_write,376,0x178,0,8,1,2304c501,"sb t3, 8(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_write,380,0x17c,0,9,1,a304d501,"sb t4, 9(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_write,384,0x180,0,10,1,23051501,"sb a7, 10(a0)"
+just_tx,llvm-aot,82,37-39/62,packet_write,388,0x184,0,11,1,a3055500,"sb t0, 11(a0)"
+just_tx,llvm-aot,82,56/63,finish,400,0x190,0,,,8280,ret
+case_mark,ebpf,82,47,context_read,8,0x8,0,4,4,6112040000000000,r2 = *(u32 *)(r1 + 4)
+case_mark,ebpf,82,46,context_read,16,0x10,0,0,4,6111000000000000,r1 = *(u32 *)(r1 + 0)
+case_mark,ebpf,82,19,packet_read,48,0x30,0,12,1,71130c0000000000,r3 = *(u8 *)(r1 + 12)
+case_mark,ebpf,82,19,packet_read,64,0x40,0,13,1,71130d0000000000,r3 = *(u8 *)(r1 + 13)
+case_mark,ebpf,82,19,packet_read,80,0x50,0,14,1,71130e0000000000,r3 = *(u8 *)(r1 + 14)
+case_mark,ebpf,82,21,packet_read,96,0x60,0,23,1,7113170000000000,r3 = *(u8 *)(r1 + 23)
+case_mark,ebpf,82,21,packet_read,112,0x70,0,21,1,7113150000000000,r3 = *(u8 *)(r1 + 21)
+case_mark,ebpf,82,21,packet_read,120,0x78,0,20,1,7114140000000000,r4 = *(u8 *)(r1 + 20)
+case_mark,ebpf,82,23,packet_read,160,0xa0,0,17,1,7114110000000000,r4 = *(u8 *)(r1 + 17)
+case_mark,ebpf,82,23,packet_read,168,0xa8,0,16,1,7113100000000000,r3 = *(u8 *)(r1 + 16)
+case_mark,ebpf,82,24,packet_read,240,0xf0,0,38,1,7112260000000000,r2 = *(u8 *)(r1 + 38)
+case_mark,ebpf,82,24,packet_read,256,0x100,0,39,1,7114270000000000,r4 = *(u8 *)(r1 + 39)
+case_mark,ebpf,82,27,packet_read,296,0x128,0,37,1,7113250000000000,r3 = *(u8 *)(r1 + 37)
+case_mark,ebpf,82,27,packet_read,304,0x130,0,36,1,7114240000000000,r4 = *(u8 *)(r1 + 36)
+case_mark,ebpf,82,30,packet_read,336,0x150,0,42,1,71132a0000000000,r3 = *(u8 *)(r1 + 42)
+case_mark,ebpf,82,30,packet_read,352,0x160,0,43,1,71132b0000000000,r3 = *(u8 *)(r1 + 43)
+case_mark,ebpf,82,30,packet_read,368,0x170,0,44,1,71132c0000000000,r3 = *(u8 *)(r1 + 44)
+case_mark,ebpf,82,30,packet_read,384,0x180,0,45,1,71132d0000000000,r3 = *(u8 *)(r1 + 45)
+case_mark,ebpf,82,31,packet_read,400,0x190,0,46,1,71132e0000000000,r3 = *(u8 *)(r1 + 46)
+case_mark,ebpf,82,31,packet_read,416,0x1a0,0,47,1,71132f0000000000,r3 = *(u8 *)(r1 + 47)
+case_mark,ebpf,82,31,packet_read,432,0x1b0,0,48,1,7113300000000000,r3 = *(u8 *)(r1 + 48)
+case_mark,ebpf,82,31,packet_read,448,0x1c0,0,49,1,7113310000000000,r3 = *(u8 *)(r1 + 49)
+case_mark,ebpf,82,51,packet_read,472,0x1d8,0,74,1,71124a0000000000,r2 = *(u8 *)(r1 + 74)
+case_mark,ebpf,82,51,packet_read,488,0x1e8,0,75,1,71124b0000000000,r2 = *(u8 *)(r1 + 75)
+case_mark,ebpf,82,51,packet_read,504,0x1f8,0,76,1,71124c0000000000,r2 = *(u8 *)(r1 + 76)
+case_mark,ebpf,82,51,packet_read,520,0x208,0,77,1,71124d0000000000,r2 = *(u8 *)(r1 + 77)
+case_mark,ebpf,82,61,packet_write,544,0x220,0,81,1,7321510000000000,*(u8 *)(r1 + 81) = r2
+case_mark,ebpf,82,60,packet_write,560,0x230,0,80,1,7321500000000000,*(u8 *)(r1 + 80) = r2
+case_mark,ebpf,82,59,packet_write,576,0x240,0,79,1,73214f0000000000,*(u8 *)(r1 + 79) = r2
+case_mark,ebpf,82,58,packet_write,592,0x250,0,78,1,73214e0000000000,*(u8 *)(r1 + 78) = r2
+case_mark,ebpf,82,57,packet_write,608,0x260,0,77,1,73214d0000000000,*(u8 *)(r1 + 77) = r2
+case_mark,ebpf,82,63,packet_write,624,0x270,0,41,1,7321290000000000,*(u8 *)(r1 + 41) = r2
+case_mark,ebpf,82,62,packet_write,632,0x278,0,40,1,7321280000000000,*(u8 *)(r1 + 40) = r2
+case_mark,ebpf,82,37-39/64,packet_read,640,0x280,0,0,1,7112000000000000,r2 = *(u8 *)(r1 + 0)
+case_mark,ebpf,82,37-39/64,packet_read,648,0x288,0,6,1,7113060000000000,r3 = *(u8 *)(r1 + 6)
+case_mark,ebpf,82,37-39/64,packet_write,656,0x290,0,0,1,7331000000000000,*(u8 *)(r1 + 0) = r3
+case_mark,ebpf,82,37-39/64,packet_write,664,0x298,0,6,1,7321060000000000,*(u8 *)(r1 + 6) = r2
+case_mark,ebpf,82,37-39/64,packet_read,672,0x2a0,0,1,1,7112010000000000,r2 = *(u8 *)(r1 + 1)
+case_mark,ebpf,82,37-39/64,packet_read,680,0x2a8,0,7,1,7113070000000000,r3 = *(u8 *)(r1 + 7)
+case_mark,ebpf,82,37-39/64,packet_write,688,0x2b0,0,1,1,7331010000000000,*(u8 *)(r1 + 1) = r3
+case_mark,ebpf,82,37-39/64,packet_write,696,0x2b8,0,7,1,7321070000000000,*(u8 *)(r1 + 7) = r2
+case_mark,ebpf,82,37-39/64,packet_read,704,0x2c0,0,8,1,7112080000000000,r2 = *(u8 *)(r1 + 8)
+case_mark,ebpf,82,37-39/64,packet_read,712,0x2c8,0,2,1,7113020000000000,r3 = *(u8 *)(r1 + 2)
+case_mark,ebpf,82,37-39/64,packet_write,720,0x2d0,0,8,1,7331080000000000,*(u8 *)(r1 + 8) = r3
+case_mark,ebpf,82,37-39/64,packet_write,728,0x2d8,0,2,1,7321020000000000,*(u8 *)(r1 + 2) = r2
+case_mark,ebpf,82,37-39/64,packet_read,736,0x2e0,0,9,1,7112090000000000,r2 = *(u8 *)(r1 + 9)
+case_mark,ebpf,82,37-39/64,packet_read,744,0x2e8,0,3,1,7113030000000000,r3 = *(u8 *)(r1 + 3)
+case_mark,ebpf,82,37-39/64,packet_write,752,0x2f0,0,9,1,7331090000000000,*(u8 *)(r1 + 9) = r3
+case_mark,ebpf,82,37-39/64,packet_write,760,0x2f8,0,3,1,7321030000000000,*(u8 *)(r1 + 3) = r2
+case_mark,ebpf,82,37-39/64,packet_read,768,0x300,0,10,1,71120a0000000000,r2 = *(u8 *)(r1 + 10)
+case_mark,ebpf,82,37-39/64,packet_read,776,0x308,0,4,1,7113040000000000,r3 = *(u8 *)(r1 + 4)
+case_mark,ebpf,82,37-39/64,packet_write,784,0x310,0,10,1,73310a0000000000,*(u8 *)(r1 + 10) = r3
+case_mark,ebpf,82,37-39/64,packet_write,792,0x318,0,4,1,7321040000000000,*(u8 *)(r1 + 4) = r2
+case_mark,ebpf,82,37-39/64,packet_read,800,0x320,0,11,1,71120b0000000000,r2 = *(u8 *)(r1 + 11)
+case_mark,ebpf,82,37-39/64,packet_read,808,0x328,0,5,1,7113050000000000,r3 = *(u8 *)(r1 + 5)
+case_mark,ebpf,82,37-39/64,packet_write,816,0x330,0,11,1,73310b0000000000,*(u8 *)(r1 + 11) = r3
+case_mark,ebpf,82,37-39/64,packet_write,824,0x338,0,5,1,7321050000000000,*(u8 *)(r1 + 5) = r2
+case_mark,ebpf,82,50/52/65,finish,840,0x348,0,,,9500000000000000,exit
+case_mark,jit,82,47,context_read,84,0x54,0,4,1,03c30200,"lbu t1, 0(t0)"
+case_mark,jit,82,47,context_read,92,0x5c,0,5,1,03c31200,"lbu t1, 1(t0)"
+case_mark,jit,82,47,context_read,104,0x68,0,6,1,03c32200,"lbu t1, 2(t0)"
+case_mark,jit,82,47,context_read,116,0x74,0,7,1,03c33200,"lbu t1, 3(t0)"
+case_mark,jit,82,46,context_read,144,0x90,0,0,1,03c30200,"lbu t1, 0(t0)"
+case_mark,jit,82,46,context_read,152,0x98,0,1,1,03c31200,"lbu t1, 1(t0)"
+case_mark,jit,82,46,context_read,164,0xa4,0,2,1,03c32200,"lbu t1, 2(t0)"
+case_mark,jit,82,46,context_read,176,0xb0,0,3,1,03c33200,"lbu t1, 3(t0)"
+case_mark,jit,82,19,packet_read,252,0xfc,0,12,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,19,packet_read,284,0x11c,0,13,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,19,packet_read,316,0x13c,0,14,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,21,packet_read,348,0x15c,0,23,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,21,packet_read,380,0x17c,0,21,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,21,packet_read,396,0x18c,0,20,1,03c80200,"lbu a6, 0(t0)"
+case_mark,jit,82,23,packet_read,460,0x1cc,0,17,1,03c80200,"lbu a6, 0(t0)"
+case_mark,jit,82,23,packet_read,476,0x1dc,0,16,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,24,packet_read,608,0x260,0,38,1,03c60200,"lbu a2, 0(t0)"
+case_mark,jit,82,24,packet_read,632,0x278,0,39,1,03c80200,"lbu a6, 0(t0)"
+case_mark,jit,82,27,packet_read,692,0x2b4,0,37,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,27,packet_read,708,0x2c4,0,36,1,03c80200,"lbu a6, 0(t0)"
+case_mark,jit,82,30,packet_read,760,0x2f8,0,42,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,30,packet_read,792,0x318,0,43,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,30,packet_read,824,0x338,0,44,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,30,packet_read,856,0x358,0,45,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,31,packet_read,888,0x378,0,46,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,31,packet_read,920,0x398,0,47,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,31,packet_read,952,0x3b8,0,48,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,31,packet_read,984,0x3d8,0,49,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,51,packet_read,1032,0x408,0,74,1,03c60200,"lbu a2, 0(t0)"
+case_mark,jit,82,51,packet_read,1064,0x428,0,75,1,03c60200,"lbu a2, 0(t0)"
+case_mark,jit,82,51,packet_read,1096,0x448,0,76,1,03c60200,"lbu a2, 0(t0)"
+case_mark,jit,82,51,packet_read,1128,0x468,0,77,1,03c60200,"lbu a2, 0(t0)"
+case_mark,jit,82,61,packet_write,1168,0x490,0,81,1,2380c200,"sb a2, 0(t0)"
+case_mark,jit,82,60,packet_write,1188,0x4a4,0,80,1,2380c200,"sb a2, 0(t0)"
+case_mark,jit,82,59,packet_write,1208,0x4b8,0,79,1,2380c200,"sb a2, 0(t0)"
+case_mark,jit,82,58,packet_write,1228,0x4cc,0,78,1,2380c200,"sb a2, 0(t0)"
+case_mark,jit,82,57,packet_write,1248,0x4e0,0,77,1,2380c200,"sb a2, 0(t0)"
+case_mark,jit,82,63,packet_write,1268,0x4f4,0,41,1,2380c200,"sb a2, 0(t0)"
+case_mark,jit,82,62,packet_write,1280,0x500,0,40,1,2380c200,"sb a2, 0(t0)"
+case_mark,jit,82,37-39/64,packet_read,1292,0x50c,0,0,1,03c60200,"lbu a2, 0(t0)"
+case_mark,jit,82,37-39/64,packet_read,1308,0x51c,0,6,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,37-39/64,packet_write,1324,0x52c,0,0,1,2380e200,"sb a4, 0(t0)"
+case_mark,jit,82,37-39/64,packet_write,1336,0x538,0,6,1,2380c200,"sb a2, 0(t0)"
+case_mark,jit,82,37-39/64,packet_read,1348,0x544,0,1,1,03c60200,"lbu a2, 0(t0)"
+case_mark,jit,82,37-39/64,packet_read,1364,0x554,0,7,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,37-39/64,packet_write,1380,0x564,0,1,1,2380e200,"sb a4, 0(t0)"
+case_mark,jit,82,37-39/64,packet_write,1392,0x570,0,7,1,2380c200,"sb a2, 0(t0)"
+case_mark,jit,82,37-39/64,packet_read,1404,0x57c,0,8,1,03c60200,"lbu a2, 0(t0)"
+case_mark,jit,82,37-39/64,packet_read,1420,0x58c,0,2,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,37-39/64,packet_write,1436,0x59c,0,8,1,2380e200,"sb a4, 0(t0)"
+case_mark,jit,82,37-39/64,packet_write,1448,0x5a8,0,2,1,2380c200,"sb a2, 0(t0)"
+case_mark,jit,82,37-39/64,packet_read,1460,0x5b4,0,9,1,03c60200,"lbu a2, 0(t0)"
+case_mark,jit,82,37-39/64,packet_read,1476,0x5c4,0,3,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,37-39/64,packet_write,1492,0x5d4,0,9,1,2380e200,"sb a4, 0(t0)"
+case_mark,jit,82,37-39/64,packet_write,1504,0x5e0,0,3,1,2380c200,"sb a2, 0(t0)"
+case_mark,jit,82,37-39/64,packet_read,1516,0x5ec,0,10,1,03c60200,"lbu a2, 0(t0)"
+case_mark,jit,82,37-39/64,packet_read,1532,0x5fc,0,4,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,37-39/64,packet_write,1548,0x60c,0,10,1,2380e200,"sb a4, 0(t0)"
+case_mark,jit,82,37-39/64,packet_write,1560,0x618,0,4,1,2380c200,"sb a2, 0(t0)"
+case_mark,jit,82,37-39/64,packet_read,1572,0x624,0,11,1,03c60200,"lbu a2, 0(t0)"
+case_mark,jit,82,37-39/64,packet_read,1588,0x634,0,5,1,03c70200,"lbu a4, 0(t0)"
+case_mark,jit,82,37-39/64,packet_write,1604,0x644,0,11,1,2380e200,"sb a4, 0(t0)"
+case_mark,jit,82,37-39/64,packet_write,1616,0x650,0,5,1,2380c200,"sb a2, 0(t0)"
+case_mark,jit,82,50/52/65,finish,1676,0x68c,0,,,67800000,ret
+case_mark,llvm-aot,82,46,context_read,0,0x0,0,0,4,0c41,"lw a1, 0(a0)"
+case_mark,llvm-aot,82,47,context_read,2,0x2,0,4,4,5041,"lw a2, 4(a0)"
+case_mark,llvm-aot,82,19,packet_read,22,0x16,0,12,1,83c6c500,"lbu a3, 12(a1)"
+case_mark,llvm-aot,82,19,packet_read,32,0x20,0,13,1,83c6d500,"lbu a3, 13(a1)"
+case_mark,llvm-aot,82,19,packet_read,38,0x26,0,14,1,83c6e500,"lbu a3, 14(a1)"
+case_mark,llvm-aot,82,21,packet_read,50,0x32,0,23,1,83c67501,"lbu a3, 23(a1)"
+case_mark,llvm-aot,82,21,packet_read,60,0x3c,0,20,1,83c64501,"lbu a3, 20(a1)"
+case_mark,llvm-aot,82,21,packet_read,64,0x40,0,21,1,03c75501,"lbu a4, 21(a1)"
+case_mark,llvm-aot,82,23,packet_read,76,0x4c,0,16,1,83c60501,"lbu a3, 16(a1)"
+case_mark,llvm-aot,82,23,packet_read,80,0x50,0,17,1,03c71501,"lbu a4, 17(a1)"
+case_mark,llvm-aot,82,24,packet_read,110,0x6e,0,38,1,03c66502,"lbu a2, 38(a1)"
+case_mark,llvm-aot,82,24,packet_read,114,0x72,0,39,1,03c77502,"lbu a4, 39(a1)"
+case_mark,llvm-aot,82,27,packet_read,138,0x8a,0,36,1,83c64502,"lbu a3, 36(a1)"
+case_mark,llvm-aot,82,27,packet_read,142,0x8e,0,37,1,03c75502,"lbu a4, 37(a1)"
+case_mark,llvm-aot,82,30,packet_read,160,0xa0,0,42,1,83c6a502,"lbu a3, 42(a1)"
+case_mark,llvm-aot,82,30,packet_read,172,0xac,0,43,1,83c6b502,"lbu a3, 43(a1)"
+case_mark,llvm-aot,82,30,packet_read,184,0xb8,0,44,1,83c6c502,"lbu a3, 44(a1)"
+case_mark,llvm-aot,82,30,packet_read,196,0xc4,0,45,1,83c6d502,"lbu a3, 45(a1)"
+case_mark,llvm-aot,82,31,packet_read,208,0xd0,0,46,1,83c6e502,"lbu a3, 46(a1)"
+case_mark,llvm-aot,82,31,packet_read,218,0xda,0,47,1,83c6f502,"lbu a3, 47(a1)"
+case_mark,llvm-aot,82,31,packet_read,224,0xe0,0,48,1,83c60503,"lbu a3, 48(a1)"
+case_mark,llvm-aot,82,50/52/65,finish,236,0xec,0,,,8280,ret
+case_mark,llvm-aot,82,31,packet_read,238,0xee,0,49,1,83c61503,"lbu a3, 49(a1)"
+case_mark,llvm-aot,82,51,packet_read,258,0x102,0,74,1,03c6a504,"lbu a2, 74(a1)"
+case_mark,llvm-aot,82,51,packet_read,264,0x108,0,75,1,03c6b504,"lbu a2, 75(a1)"
+case_mark,llvm-aot,82,51,packet_read,270,0x10e,0,76,1,03c6c504,"lbu a2, 76(a1)"
+case_mark,llvm-aot,82,51,packet_read,276,0x114,0,77,1,03c6d504,"lbu a2, 77(a1)"
+case_mark,llvm-aot,82,62,packet_write,288,0x120,0,40,1,23840502,"sb zero, 40(a1)"
+case_mark,llvm-aot,82,63,packet_write,292,0x124,0,41,1,a3840502,"sb zero, 41(a1)"
+case_mark,llvm-aot,82,57,packet_write,296,0x128,0,77,1,a386a504,"sb a0, 77(a1)"
+case_mark,llvm-aot,82,58,packet_write,300,0x12c,0,78,1,2387c504,"sb a2, 78(a1)"
+case_mark,llvm-aot,82,59,packet_write,316,0x13c,0,79,1,a387a504,"sb a0, 79(a1)"
+case_mark,llvm-aot,82,60,packet_write,320,0x140,0,80,1,2388c504,"sb a2, 80(a1)"
+case_mark,llvm-aot,82,61,packet_write,324,0x144,0,81,1,a388d504,"sb a3, 81(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_read,328,0x148,0,0,1,03c50500,"lbu a0, 0(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_read,332,0x14c,0,1,1,03c61500,"lbu a2, 1(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_read,336,0x150,0,8,1,83c68500,"lbu a3, 8(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_read,340,0x154,0,9,1,03c79500,"lbu a4, 9(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_read,344,0x158,0,10,1,83c7a500,"lbu a5, 10(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_read,348,0x15c,0,11,1,03c8b500,"lbu a6, 11(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_read,352,0x160,0,4,1,83c84500,"lbu a7, 4(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_read,356,0x164,0,5,1,83c25500,"lbu t0, 5(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_read,360,0x168,0,6,1,03c36500,"lbu t1, 6(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_read,364,0x16c,0,7,1,83c37500,"lbu t2, 7(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_read,368,0x170,0,2,1,03ce2500,"lbu t3, 2(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_read,372,0x174,0,3,1,83ce3500,"lbu t4, 3(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_write,376,0x178,0,4,1,2382f500,"sb a5, 4(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_write,380,0x17c,0,5,1,a3820501,"sb a6, 5(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_write,384,0x180,0,6,1,2383a500,"sb a0, 6(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_write,388,0x184,0,7,1,a383c500,"sb a2, 7(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_write,392,0x188,0,0,1,23806500,"sb t1, 0(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_write,396,0x18c,0,1,1,a3807500,"sb t2, 1(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_write,400,0x190,0,2,1,2381d500,"sb a3, 2(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_write,404,0x194,0,3,1,a381e500,"sb a4, 3(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_write,408,0x198,0,8,1,2384c501,"sb t3, 8(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_write,412,0x19c,0,9,1,a384d501,"sb t4, 9(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_write,416,0x1a0,0,10,1,23851501,"sb a7, 10(a1)"
+case_mark,llvm-aot,82,37-39/64,packet_write,420,0x1a4,0,11,1,a3855500,"sb t0, 11(a1)"
+case_swap,ebpf,82,47,context_read,8,0x8,0,4,4,6112040000000000,r2 = *(u32 *)(r1 + 4)
+case_swap,ebpf,82,46,context_read,16,0x10,0,0,4,6111000000000000,r1 = *(u32 *)(r1 + 0)
+case_swap,ebpf,82,19,packet_read,48,0x30,0,12,1,71130c0000000000,r3 = *(u8 *)(r1 + 12)
+case_swap,ebpf,82,19,packet_read,64,0x40,0,13,1,71130d0000000000,r3 = *(u8 *)(r1 + 13)
+case_swap,ebpf,82,19,packet_read,80,0x50,0,14,1,71130e0000000000,r3 = *(u8 *)(r1 + 14)
+case_swap,ebpf,82,21,packet_read,96,0x60,0,23,1,7113170000000000,r3 = *(u8 *)(r1 + 23)
+case_swap,ebpf,82,21,packet_read,112,0x70,0,21,1,7113150000000000,r3 = *(u8 *)(r1 + 21)
+case_swap,ebpf,82,21,packet_read,120,0x78,0,20,1,7114140000000000,r4 = *(u8 *)(r1 + 20)
+case_swap,ebpf,82,23,packet_read,160,0xa0,0,17,1,7114110000000000,r4 = *(u8 *)(r1 + 17)
+case_swap,ebpf,82,23,packet_read,168,0xa8,0,16,1,7113100000000000,r3 = *(u8 *)(r1 + 16)
+case_swap,ebpf,82,24,packet_read,240,0xf0,0,38,1,7112260000000000,r2 = *(u8 *)(r1 + 38)
+case_swap,ebpf,82,24,packet_read,256,0x100,0,39,1,7114270000000000,r4 = *(u8 *)(r1 + 39)
+case_swap,ebpf,82,27,packet_read,296,0x128,0,37,1,7113250000000000,r3 = *(u8 *)(r1 + 37)
+case_swap,ebpf,82,27,packet_read,304,0x130,0,36,1,7114240000000000,r4 = *(u8 *)(r1 + 36)
+case_swap,ebpf,82,30,packet_read,336,0x150,0,42,1,71132a0000000000,r3 = *(u8 *)(r1 + 42)
+case_swap,ebpf,82,30,packet_read,352,0x160,0,43,1,71132b0000000000,r3 = *(u8 *)(r1 + 43)
+case_swap,ebpf,82,30,packet_read,368,0x170,0,44,1,71132c0000000000,r3 = *(u8 *)(r1 + 44)
+case_swap,ebpf,82,30,packet_read,384,0x180,0,45,1,71132d0000000000,r3 = *(u8 *)(r1 + 45)
+case_swap,ebpf,82,31,packet_read,400,0x190,0,46,1,71132e0000000000,r3 = *(u8 *)(r1 + 46)
+case_swap,ebpf,82,31,packet_read,416,0x1a0,0,47,1,71132f0000000000,r3 = *(u8 *)(r1 + 47)
+case_swap,ebpf,82,31,packet_read,432,0x1b0,0,48,1,7113300000000000,r3 = *(u8 *)(r1 + 48)
+case_swap,ebpf,82,31,packet_read,448,0x1c0,0,49,1,7113310000000000,r3 = *(u8 *)(r1 + 49)
+case_swap,ebpf,82,51,packet_read,472,0x1d8,0,74,1,71124a0000000000,r2 = *(u8 *)(r1 + 74)
+case_swap,ebpf,82,51,packet_read,488,0x1e8,0,75,1,71124b0000000000,r2 = *(u8 *)(r1 + 75)
+case_swap,ebpf,82,51,packet_read,504,0x1f8,0,76,1,71124c0000000000,r2 = *(u8 *)(r1 + 76)
+case_swap,ebpf,82,51,packet_read,520,0x208,0,77,1,71124d0000000000,r2 = *(u8 *)(r1 + 77)
+case_swap,ebpf,82,61,packet_write,544,0x220,0,81,1,7321510000000000,*(u8 *)(r1 + 81) = r2
+case_swap,ebpf,82,60,packet_write,560,0x230,0,80,1,7321500000000000,*(u8 *)(r1 + 80) = r2
+case_swap,ebpf,82,59,packet_write,576,0x240,0,79,1,73214f0000000000,*(u8 *)(r1 + 79) = r2
+case_swap,ebpf,82,58,packet_write,592,0x250,0,78,1,73214e0000000000,*(u8 *)(r1 + 78) = r2
+case_swap,ebpf,82,57,packet_write,608,0x260,0,77,1,73214d0000000000,*(u8 *)(r1 + 77) = r2
+case_swap,ebpf,82,63,packet_write,624,0x270,0,41,1,7321290000000000,*(u8 *)(r1 + 41) = r2
+case_swap,ebpf,82,62,packet_write,632,0x278,0,40,1,7321280000000000,*(u8 *)(r1 + 40) = r2
+case_swap,ebpf,82,37-39/64,packet_read,640,0x280,0,0,1,7112000000000000,r2 = *(u8 *)(r1 + 0)
+case_swap,ebpf,82,37-39/64,packet_read,648,0x288,0,6,1,7113060000000000,r3 = *(u8 *)(r1 + 6)
+case_swap,ebpf,82,37-39/64,packet_write,656,0x290,0,0,1,7331000000000000,*(u8 *)(r1 + 0) = r3
+case_swap,ebpf,82,37-39/64,packet_write,664,0x298,0,6,1,7321060000000000,*(u8 *)(r1 + 6) = r2
+case_swap,ebpf,82,37-39/64,packet_read,672,0x2a0,0,1,1,7112010000000000,r2 = *(u8 *)(r1 + 1)
+case_swap,ebpf,82,37-39/64,packet_read,680,0x2a8,0,7,1,7113070000000000,r3 = *(u8 *)(r1 + 7)
+case_swap,ebpf,82,37-39/64,packet_write,688,0x2b0,0,1,1,7331010000000000,*(u8 *)(r1 + 1) = r3
+case_swap,ebpf,82,37-39/64,packet_write,696,0x2b8,0,7,1,7321070000000000,*(u8 *)(r1 + 7) = r2
+case_swap,ebpf,82,37-39/64,packet_read,704,0x2c0,0,8,1,7112080000000000,r2 = *(u8 *)(r1 + 8)
+case_swap,ebpf,82,37-39/64,packet_read,712,0x2c8,0,2,1,7113020000000000,r3 = *(u8 *)(r1 + 2)
+case_swap,ebpf,82,37-39/64,packet_write,720,0x2d0,0,8,1,7331080000000000,*(u8 *)(r1 + 8) = r3
+case_swap,ebpf,82,37-39/64,packet_write,728,0x2d8,0,2,1,7321020000000000,*(u8 *)(r1 + 2) = r2
+case_swap,ebpf,82,37-39/64,packet_read,736,0x2e0,0,9,1,7112090000000000,r2 = *(u8 *)(r1 + 9)
+case_swap,ebpf,82,37-39/64,packet_read,744,0x2e8,0,3,1,7113030000000000,r3 = *(u8 *)(r1 + 3)
+case_swap,ebpf,82,37-39/64,packet_write,752,0x2f0,0,9,1,7331090000000000,*(u8 *)(r1 + 9) = r3
+case_swap,ebpf,82,37-39/64,packet_write,760,0x2f8,0,3,1,7321030000000000,*(u8 *)(r1 + 3) = r2
+case_swap,ebpf,82,37-39/64,packet_read,768,0x300,0,10,1,71120a0000000000,r2 = *(u8 *)(r1 + 10)
+case_swap,ebpf,82,37-39/64,packet_read,776,0x308,0,4,1,7113040000000000,r3 = *(u8 *)(r1 + 4)
+case_swap,ebpf,82,37-39/64,packet_write,784,0x310,0,10,1,73310a0000000000,*(u8 *)(r1 + 10) = r3
+case_swap,ebpf,82,37-39/64,packet_write,792,0x318,0,4,1,7321040000000000,*(u8 *)(r1 + 4) = r2
+case_swap,ebpf,82,37-39/64,packet_read,800,0x320,0,11,1,71120b0000000000,r2 = *(u8 *)(r1 + 11)
+case_swap,ebpf,82,37-39/64,packet_read,808,0x328,0,5,1,7113050000000000,r3 = *(u8 *)(r1 + 5)
+case_swap,ebpf,82,37-39/64,packet_write,816,0x330,0,11,1,73310b0000000000,*(u8 *)(r1 + 11) = r3
+case_swap,ebpf,82,37-39/64,packet_write,824,0x338,0,5,1,7321050000000000,*(u8 *)(r1 + 5) = r2
+case_swap,ebpf,82,50/52/65,finish,840,0x348,0,,,9500000000000000,exit
+case_swap,jit,82,47,context_read,84,0x54,0,4,1,03c30200,"lbu t1, 0(t0)"
+case_swap,jit,82,47,context_read,92,0x5c,0,5,1,03c31200,"lbu t1, 1(t0)"
+case_swap,jit,82,47,context_read,104,0x68,0,6,1,03c32200,"lbu t1, 2(t0)"
+case_swap,jit,82,47,context_read,116,0x74,0,7,1,03c33200,"lbu t1, 3(t0)"
+case_swap,jit,82,46,context_read,144,0x90,0,0,1,03c30200,"lbu t1, 0(t0)"
+case_swap,jit,82,46,context_read,152,0x98,0,1,1,03c31200,"lbu t1, 1(t0)"
+case_swap,jit,82,46,context_read,164,0xa4,0,2,1,03c32200,"lbu t1, 2(t0)"
+case_swap,jit,82,46,context_read,176,0xb0,0,3,1,03c33200,"lbu t1, 3(t0)"
+case_swap,jit,82,19,packet_read,252,0xfc,0,12,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,19,packet_read,284,0x11c,0,13,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,19,packet_read,316,0x13c,0,14,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,21,packet_read,348,0x15c,0,23,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,21,packet_read,380,0x17c,0,21,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,21,packet_read,396,0x18c,0,20,1,03c80200,"lbu a6, 0(t0)"
+case_swap,jit,82,23,packet_read,460,0x1cc,0,17,1,03c80200,"lbu a6, 0(t0)"
+case_swap,jit,82,23,packet_read,476,0x1dc,0,16,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,24,packet_read,608,0x260,0,38,1,03c60200,"lbu a2, 0(t0)"
+case_swap,jit,82,24,packet_read,632,0x278,0,39,1,03c80200,"lbu a6, 0(t0)"
+case_swap,jit,82,27,packet_read,692,0x2b4,0,37,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,27,packet_read,708,0x2c4,0,36,1,03c80200,"lbu a6, 0(t0)"
+case_swap,jit,82,30,packet_read,760,0x2f8,0,42,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,30,packet_read,792,0x318,0,43,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,30,packet_read,824,0x338,0,44,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,30,packet_read,856,0x358,0,45,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,31,packet_read,888,0x378,0,46,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,31,packet_read,920,0x398,0,47,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,31,packet_read,952,0x3b8,0,48,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,31,packet_read,984,0x3d8,0,49,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,51,packet_read,1032,0x408,0,74,1,03c60200,"lbu a2, 0(t0)"
+case_swap,jit,82,51,packet_read,1064,0x428,0,75,1,03c60200,"lbu a2, 0(t0)"
+case_swap,jit,82,51,packet_read,1096,0x448,0,76,1,03c60200,"lbu a2, 0(t0)"
+case_swap,jit,82,51,packet_read,1128,0x468,0,77,1,03c60200,"lbu a2, 0(t0)"
+case_swap,jit,82,61,packet_write,1168,0x490,0,81,1,2380c200,"sb a2, 0(t0)"
+case_swap,jit,82,60,packet_write,1188,0x4a4,0,80,1,2380c200,"sb a2, 0(t0)"
+case_swap,jit,82,59,packet_write,1208,0x4b8,0,79,1,2380c200,"sb a2, 0(t0)"
+case_swap,jit,82,58,packet_write,1228,0x4cc,0,78,1,2380c200,"sb a2, 0(t0)"
+case_swap,jit,82,57,packet_write,1248,0x4e0,0,77,1,2380c200,"sb a2, 0(t0)"
+case_swap,jit,82,63,packet_write,1268,0x4f4,0,41,1,2380c200,"sb a2, 0(t0)"
+case_swap,jit,82,62,packet_write,1280,0x500,0,40,1,2380c200,"sb a2, 0(t0)"
+case_swap,jit,82,37-39/64,packet_read,1292,0x50c,0,0,1,03c60200,"lbu a2, 0(t0)"
+case_swap,jit,82,37-39/64,packet_read,1308,0x51c,0,6,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,37-39/64,packet_write,1324,0x52c,0,0,1,2380e200,"sb a4, 0(t0)"
+case_swap,jit,82,37-39/64,packet_write,1336,0x538,0,6,1,2380c200,"sb a2, 0(t0)"
+case_swap,jit,82,37-39/64,packet_read,1348,0x544,0,1,1,03c60200,"lbu a2, 0(t0)"
+case_swap,jit,82,37-39/64,packet_read,1364,0x554,0,7,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,37-39/64,packet_write,1380,0x564,0,1,1,2380e200,"sb a4, 0(t0)"
+case_swap,jit,82,37-39/64,packet_write,1392,0x570,0,7,1,2380c200,"sb a2, 0(t0)"
+case_swap,jit,82,37-39/64,packet_read,1404,0x57c,0,8,1,03c60200,"lbu a2, 0(t0)"
+case_swap,jit,82,37-39/64,packet_read,1420,0x58c,0,2,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,37-39/64,packet_write,1436,0x59c,0,8,1,2380e200,"sb a4, 0(t0)"
+case_swap,jit,82,37-39/64,packet_write,1448,0x5a8,0,2,1,2380c200,"sb a2, 0(t0)"
+case_swap,jit,82,37-39/64,packet_read,1460,0x5b4,0,9,1,03c60200,"lbu a2, 0(t0)"
+case_swap,jit,82,37-39/64,packet_read,1476,0x5c4,0,3,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,37-39/64,packet_write,1492,0x5d4,0,9,1,2380e200,"sb a4, 0(t0)"
+case_swap,jit,82,37-39/64,packet_write,1504,0x5e0,0,3,1,2380c200,"sb a2, 0(t0)"
+case_swap,jit,82,37-39/64,packet_read,1516,0x5ec,0,10,1,03c60200,"lbu a2, 0(t0)"
+case_swap,jit,82,37-39/64,packet_read,1532,0x5fc,0,4,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,37-39/64,packet_write,1548,0x60c,0,10,1,2380e200,"sb a4, 0(t0)"
+case_swap,jit,82,37-39/64,packet_write,1560,0x618,0,4,1,2380c200,"sb a2, 0(t0)"
+case_swap,jit,82,37-39/64,packet_read,1572,0x624,0,11,1,03c60200,"lbu a2, 0(t0)"
+case_swap,jit,82,37-39/64,packet_read,1588,0x634,0,5,1,03c70200,"lbu a4, 0(t0)"
+case_swap,jit,82,37-39/64,packet_write,1604,0x644,0,11,1,2380e200,"sb a4, 0(t0)"
+case_swap,jit,82,37-39/64,packet_write,1616,0x650,0,5,1,2380c200,"sb a2, 0(t0)"
+case_swap,jit,82,50/52/65,finish,1676,0x68c,0,,,67800000,ret
+case_swap,llvm-aot,82,46,context_read,0,0x0,0,0,4,0c41,"lw a1, 0(a0)"
+case_swap,llvm-aot,82,47,context_read,2,0x2,0,4,4,5041,"lw a2, 4(a0)"
+case_swap,llvm-aot,82,19,packet_read,22,0x16,0,12,1,83c6c500,"lbu a3, 12(a1)"
+case_swap,llvm-aot,82,19,packet_read,32,0x20,0,13,1,83c6d500,"lbu a3, 13(a1)"
+case_swap,llvm-aot,82,19,packet_read,38,0x26,0,14,1,83c6e500,"lbu a3, 14(a1)"
+case_swap,llvm-aot,82,21,packet_read,50,0x32,0,23,1,83c67501,"lbu a3, 23(a1)"
+case_swap,llvm-aot,82,21,packet_read,60,0x3c,0,20,1,83c64501,"lbu a3, 20(a1)"
+case_swap,llvm-aot,82,21,packet_read,64,0x40,0,21,1,03c75501,"lbu a4, 21(a1)"
+case_swap,llvm-aot,82,23,packet_read,76,0x4c,0,16,1,83c60501,"lbu a3, 16(a1)"
+case_swap,llvm-aot,82,23,packet_read,80,0x50,0,17,1,03c71501,"lbu a4, 17(a1)"
+case_swap,llvm-aot,82,24,packet_read,110,0x6e,0,38,1,03c66502,"lbu a2, 38(a1)"
+case_swap,llvm-aot,82,24,packet_read,114,0x72,0,39,1,03c77502,"lbu a4, 39(a1)"
+case_swap,llvm-aot,82,27,packet_read,138,0x8a,0,36,1,83c64502,"lbu a3, 36(a1)"
+case_swap,llvm-aot,82,27,packet_read,142,0x8e,0,37,1,03c75502,"lbu a4, 37(a1)"
+case_swap,llvm-aot,82,30,packet_read,160,0xa0,0,42,1,83c6a502,"lbu a3, 42(a1)"
+case_swap,llvm-aot,82,30,packet_read,172,0xac,0,43,1,83c6b502,"lbu a3, 43(a1)"
+case_swap,llvm-aot,82,30,packet_read,184,0xb8,0,44,1,83c6c502,"lbu a3, 44(a1)"
+case_swap,llvm-aot,82,30,packet_read,196,0xc4,0,45,1,83c6d502,"lbu a3, 45(a1)"
+case_swap,llvm-aot,82,31,packet_read,208,0xd0,0,46,1,83c6e502,"lbu a3, 46(a1)"
+case_swap,llvm-aot,82,31,packet_read,218,0xda,0,47,1,83c6f502,"lbu a3, 47(a1)"
+case_swap,llvm-aot,82,31,packet_read,224,0xe0,0,48,1,83c60503,"lbu a3, 48(a1)"
+case_swap,llvm-aot,82,50/52/65,finish,236,0xec,0,,,8280,ret
+case_swap,llvm-aot,82,31,packet_read,238,0xee,0,49,1,83c61503,"lbu a3, 49(a1)"
+case_swap,llvm-aot,82,51,packet_read,258,0x102,0,74,1,03c6a504,"lbu a2, 74(a1)"
+case_swap,llvm-aot,82,51,packet_read,264,0x108,0,75,1,03c6b504,"lbu a2, 75(a1)"
+case_swap,llvm-aot,82,51,packet_read,270,0x10e,0,76,1,03c6c504,"lbu a2, 76(a1)"
+case_swap,llvm-aot,82,51,packet_read,276,0x114,0,77,1,03c6d504,"lbu a2, 77(a1)"
+case_swap,llvm-aot,82,62,packet_write,288,0x120,0,40,1,23840502,"sb zero, 40(a1)"
+case_swap,llvm-aot,82,63,packet_write,292,0x124,0,41,1,a3840502,"sb zero, 41(a1)"
+case_swap,llvm-aot,82,57,packet_write,296,0x128,0,77,1,a386a504,"sb a0, 77(a1)"
+case_swap,llvm-aot,82,58,packet_write,300,0x12c,0,78,1,2387c504,"sb a2, 78(a1)"
+case_swap,llvm-aot,82,59,packet_write,316,0x13c,0,79,1,a387a504,"sb a0, 79(a1)"
+case_swap,llvm-aot,82,60,packet_write,320,0x140,0,80,1,2388c504,"sb a2, 80(a1)"
+case_swap,llvm-aot,82,61,packet_write,324,0x144,0,81,1,a388d504,"sb a3, 81(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_read,328,0x148,0,0,1,03c50500,"lbu a0, 0(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_read,332,0x14c,0,1,1,03c61500,"lbu a2, 1(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_read,336,0x150,0,8,1,83c68500,"lbu a3, 8(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_read,340,0x154,0,9,1,03c79500,"lbu a4, 9(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_read,344,0x158,0,10,1,83c7a500,"lbu a5, 10(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_read,348,0x15c,0,11,1,03c8b500,"lbu a6, 11(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_read,352,0x160,0,4,1,83c84500,"lbu a7, 4(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_read,356,0x164,0,5,1,83c25500,"lbu t0, 5(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_read,360,0x168,0,6,1,03c36500,"lbu t1, 6(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_read,364,0x16c,0,7,1,83c37500,"lbu t2, 7(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_read,368,0x170,0,2,1,03ce2500,"lbu t3, 2(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_read,372,0x174,0,3,1,83ce3500,"lbu t4, 3(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_write,376,0x178,0,4,1,2382f500,"sb a5, 4(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_write,380,0x17c,0,5,1,a3820501,"sb a6, 5(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_write,384,0x180,0,6,1,2383a500,"sb a0, 6(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_write,388,0x184,0,7,1,a383c500,"sb a2, 7(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_write,392,0x188,0,0,1,23806500,"sb t1, 0(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_write,396,0x18c,0,1,1,a3807500,"sb t2, 1(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_write,400,0x190,0,2,1,2381d500,"sb a3, 2(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_write,404,0x194,0,3,1,a381e500,"sb a4, 3(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_write,408,0x198,0,8,1,2384c501,"sb t3, 8(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_write,412,0x19c,0,9,1,a384d501,"sb t4, 9(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_write,416,0x1a0,0,10,1,23851501,"sb a7, 10(a1)"
+case_swap,llvm-aot,82,37-39/64,packet_write,420,0x1a4,0,11,1,a3855500,"sb t0, 11(a1)"
+bsort,ebpf,0,216,context_read,8,0x8,0,0,4,6112000000000000,r2 = *(u32 *)(r1 + 0)
+bsort,ebpf,0,217,context_read,16,0x10,0,4,4,6111040000000000,r1 = *(u32 *)(r1 + 4)
+bsort,ebpf,0,219,finish,480,0x1e0,0,,,9500000000000000,exit
+bsort,jit,0,216,context_read,84,0x54,0,0,1,03c30200,"lbu t1, 0(t0)"
+bsort,jit,0,216,context_read,92,0x5c,0,1,1,03c31200,"lbu t1, 1(t0)"
+bsort,jit,0,216,context_read,104,0x68,0,2,1,03c32200,"lbu t1, 2(t0)"
+bsort,jit,0,216,context_read,116,0x74,0,3,1,03c33200,"lbu t1, 3(t0)"
+bsort,jit,0,217,context_read,144,0x90,0,4,1,03c30200,"lbu t1, 0(t0)"
+bsort,jit,0,217,context_read,152,0x98,0,5,1,03c31200,"lbu t1, 1(t0)"
+bsort,jit,0,217,context_read,164,0xa4,0,6,1,03c32200,"lbu t1, 2(t0)"
+bsort,jit,0,217,context_read,176,0xb0,0,7,1,03c33200,"lbu t1, 3(t0)"
+bsort,jit,0,219,finish,10260,0x2814,0,,,67800000,ret
+bsort,llvm-aot,0,216,context_read,2,0x2,0,0,4,0c41,"lw a1, 0(a0)"
+bsort,llvm-aot,0,217,context_read,4,0x4,0,4,4,4841,"lw a0, 4(a0)"
+bsort,llvm-aot,0,219,finish,378,0x17a,0,,,8280,ret
+copy,ebpf,0,191,context_read,8,0x8,0,0,4,6112000000000000,r2 = *(u32 *)(r1 + 0)
+copy,ebpf,0,192,context_read,16,0x10,0,4,4,6111040000000000,r1 = *(u32 *)(r1 + 4)
+copy,ebpf,0,194,finish,480,0x1e0,0,,,9500000000000000,exit
+copy,jit,0,191,context_read,84,0x54,0,0,1,03c30200,"lbu t1, 0(t0)"
+copy,jit,0,191,context_read,92,0x5c,0,1,1,03c31200,"lbu t1, 1(t0)"
+copy,jit,0,191,context_read,104,0x68,0,2,1,03c32200,"lbu t1, 2(t0)"
+copy,jit,0,191,context_read,116,0x74,0,3,1,03c33200,"lbu t1, 3(t0)"
+copy,jit,0,192,context_read,144,0x90,0,4,1,03c30200,"lbu t1, 0(t0)"
+copy,jit,0,192,context_read,152,0x98,0,5,1,03c31200,"lbu t1, 1(t0)"
+copy,jit,0,192,context_read,164,0xa4,0,6,1,03c32200,"lbu t1, 2(t0)"
+copy,jit,0,192,context_read,176,0xb0,0,7,1,03c33200,"lbu t1, 3(t0)"
+copy,jit,0,194,finish,6004,0x1774,0,,,67800000,ret
+copy,llvm-aot,0,191,context_read,2,0x2,0,0,4,0c41,"lw a1, 0(a0)"
+copy,llvm-aot,0,192,context_read,4,0x4,0,4,4,4841,"lw a0, 4(a0)"
+copy,llvm-aot,0,194,finish,366,0x16e,0,,,8280,ret
+fletcher32,ebpf,0,204,context_read,8,0x8,0,0,4,6112000000000000,r2 = *(u32 *)(r1 + 0)
+fletcher32,ebpf,0,205,context_read,16,0x10,0,4,4,6111040000000000,r1 = *(u32 *)(r1 + 4)
+fletcher32,ebpf,0,207,finish,480,0x1e0,0,,,9500000000000000,exit
+fletcher32,jit,0,204,context_read,84,0x54,0,0,1,03c30200,"lbu t1, 0(t0)"
+fletcher32,jit,0,204,context_read,92,0x5c,0,1,1,03c31200,"lbu t1, 1(t0)"
+fletcher32,jit,0,204,context_read,104,0x68,0,2,1,03c32200,"lbu t1, 2(t0)"
+fletcher32,jit,0,204,context_read,116,0x74,0,3,1,03c33200,"lbu t1, 3(t0)"
+fletcher32,jit,0,205,context_read,144,0x90,0,4,1,03c30200,"lbu t1, 0(t0)"
+fletcher32,jit,0,205,context_read,152,0x98,0,5,1,03c31200,"lbu t1, 1(t0)"
+fletcher32,jit,0,205,context_read,164,0xa4,0,6,1,03c32200,"lbu t1, 2(t0)"
+fletcher32,jit,0,205,context_read,176,0xb0,0,7,1,03c33200,"lbu t1, 3(t0)"
+fletcher32,jit,0,207,finish,6888,0x1ae8,0,,,67800000,ret
+fletcher32,llvm-aot,0,204,context_read,2,0x2,0,0,4,0c41,"lw a1, 0(a0)"
+fletcher32,llvm-aot,0,205,context_read,4,0x4,0,4,4,4841,"lw a0, 4(a0)"
+fletcher32,llvm-aot,0,207,finish,378,0x17a,0,,,8280,ret
+log2,ebpf,0,210,context_read,8,0x8,0,0,4,6112000000000000,r2 = *(u32 *)(r1 + 0)
+log2,ebpf,0,211,context_read,16,0x10,0,4,4,6111040000000000,r1 = *(u32 *)(r1 + 4)
+log2,ebpf,0,213,finish,480,0x1e0,0,,,9500000000000000,exit
+log2,jit,0,210,context_read,84,0x54,0,0,1,03c30200,"lbu t1, 0(t0)"
+log2,jit,0,210,context_read,92,0x5c,0,1,1,03c31200,"lbu t1, 1(t0)"
+log2,jit,0,210,context_read,104,0x68,0,2,1,03c32200,"lbu t1, 2(t0)"
+log2,jit,0,210,context_read,116,0x74,0,3,1,03c33200,"lbu t1, 3(t0)"
+log2,jit,0,211,context_read,144,0x90,0,4,1,03c30200,"lbu t1, 0(t0)"
+log2,jit,0,211,context_read,152,0x98,0,5,1,03c31200,"lbu t1, 1(t0)"
+log2,jit,0,211,context_read,164,0xa4,0,6,1,03c32200,"lbu t1, 2(t0)"
+log2,jit,0,211,context_read,176,0xb0,0,7,1,03c33200,"lbu t1, 3(t0)"
+log2,jit,0,213,finish,9296,0x2450,0,,,67800000,ret
+log2,llvm-aot,0,210,context_read,2,0x2,0,0,4,0c41,"lw a1, 0(a0)"
+log2,llvm-aot,0,211,context_read,4,0x4,0,4,4,4841,"lw a0, 4(a0)"
+log2,llvm-aot,0,213,finish,378,0x17a,0,,,8280,ret
+matmul,ebpf,0,272,context_read,8,0x8,0,0,4,6112000000000000,r2 = *(u32 *)(r1 + 0)
+matmul,ebpf,0,273,context_read,16,0x10,0,4,4,6111040000000000,r1 = *(u32 *)(r1 + 4)
+matmul,ebpf,0,279,finish,480,0x1e0,0,,,9500000000000000,exit
+matmul,jit,0,272,context_read,84,0x54,0,0,1,03c30200,"lbu t1, 0(t0)"
+matmul,jit,0,272,context_read,92,0x5c,0,1,1,03c31200,"lbu t1, 1(t0)"
+matmul,jit,0,272,context_read,104,0x68,0,2,1,03c32200,"lbu t1, 2(t0)"
+matmul,jit,0,272,context_read,116,0x74,0,3,1,03c33200,"lbu t1, 3(t0)"
+matmul,jit,0,273,context_read,144,0x90,0,4,1,03c30200,"lbu t1, 0(t0)"
+matmul,jit,0,273,context_read,152,0x98,0,5,1,03c31200,"lbu t1, 1(t0)"
+matmul,jit,0,273,context_read,164,0xa4,0,6,1,03c32200,"lbu t1, 2(t0)"
+matmul,jit,0,273,context_read,176,0xb0,0,7,1,03c33200,"lbu t1, 3(t0)"
+matmul,jit,0,279,finish,11804,0x2e1c,0,,,67800000,ret
+matmul,llvm-aot,0,272,context_read,2,0x2,0,0,4,0c41,"lw a1, 0(a0)"
+matmul,llvm-aot,0,273,context_read,4,0x4,0,4,4,4841,"lw a0, 4(a0)"
+matmul,llvm-aot,0,279,finish,376,0x178,0,,,8280,ret
+noop,ebpf,0,179,context_read,8,0x8,0,0,4,6112000000000000,r2 = *(u32 *)(r1 + 0)
+noop,ebpf,0,180,context_read,16,0x10,0,4,4,6111040000000000,r1 = *(u32 *)(r1 + 4)
+noop,ebpf,0,182,finish,472,0x1d8,0,,,9500000000000000,exit
+noop,jit,0,179,context_read,84,0x54,0,0,1,03c30200,"lbu t1, 0(t0)"
+noop,jit,0,179,context_read,92,0x5c,0,1,1,03c31200,"lbu t1, 1(t0)"
+noop,jit,0,179,context_read,104,0x68,0,2,1,03c32200,"lbu t1, 2(t0)"
+noop,jit,0,179,context_read,116,0x74,0,3,1,03c33200,"lbu t1, 3(t0)"
+noop,jit,0,180,context_read,144,0x90,0,4,1,03c30200,"lbu t1, 0(t0)"
+noop,jit,0,180,context_read,152,0x98,0,5,1,03c31200,"lbu t1, 1(t0)"
+noop,jit,0,180,context_read,164,0xa4,0,6,1,03c32200,"lbu t1, 2(t0)"
+noop,jit,0,180,context_read,176,0xb0,0,7,1,03c33200,"lbu t1, 3(t0)"
+noop,jit,0,182,finish,4188,0x105c,0,,,67800000,ret
+noop,llvm-aot,0,179,context_read,2,0x2,0,0,4,0c41,"lw a1, 0(a0)"
+noop,llvm-aot,0,180,context_read,4,0x4,0,4,4,4841,"lw a0, 4(a0)"
+noop,llvm-aot,0,182,finish,294,0x126,0,,,8280,ret
+prime,ebpf,0,190,context_read,8,0x8,0,0,4,6112000000000000,r2 = *(u32 *)(r1 + 0)
+prime,ebpf,0,191,context_read,16,0x10,0,4,4,6111040000000000,r1 = *(u32 *)(r1 + 4)
+prime,ebpf,0,193,finish,472,0x1d8,0,,,9500000000000000,exit
+prime,jit,0,190,context_read,84,0x54,0,0,1,03c30200,"lbu t1, 0(t0)"
+prime,jit,0,190,context_read,92,0x5c,0,1,1,03c31200,"lbu t1, 1(t0)"
+prime,jit,0,190,context_read,104,0x68,0,2,1,03c32200,"lbu t1, 2(t0)"
+prime,jit,0,190,context_read,116,0x74,0,3,1,03c33200,"lbu t1, 3(t0)"
+prime,jit,0,191,context_read,144,0x90,0,4,1,03c30200,"lbu t1, 0(t0)"
+prime,jit,0,191,context_read,152,0x98,0,5,1,03c31200,"lbu t1, 1(t0)"
+prime,jit,0,191,context_read,164,0xa4,0,6,1,03c32200,"lbu t1, 2(t0)"
+prime,jit,0,191,context_read,176,0xb0,0,7,1,03c33200,"lbu t1, 3(t0)"
+prime,jit,0,193,finish,5296,0x14b0,0,,,67800000,ret
+prime,llvm-aot,0,190,context_read,2,0x2,0,0,4,0c41,"lw a1, 0(a0)"
+prime,llvm-aot,0,191,context_read,4,0x4,0,4,4,4841,"lw a0, 4(a0)"
+prime,llvm-aot,0,193,finish,364,0x16c,0,,,8280,ret
+strcmp,ebpf,0,203,context_read,8,0x8,0,0,4,6112000000000000,r2 = *(u32 *)(r1 + 0)
+strcmp,ebpf,0,204,context_read,16,0x10,0,4,4,6111040000000000,r1 = *(u32 *)(r1 + 4)
+strcmp,ebpf,0,206,finish,480,0x1e0,0,,,9500000000000000,exit
+strcmp,jit,0,203,context_read,84,0x54,0,0,1,03c30200,"lbu t1, 0(t0)"
+strcmp,jit,0,203,context_read,92,0x5c,0,1,1,03c31200,"lbu t1, 1(t0)"
+strcmp,jit,0,203,context_read,104,0x68,0,2,1,03c32200,"lbu t1, 2(t0)"
+strcmp,jit,0,203,context_read,116,0x74,0,3,1,03c33200,"lbu t1, 3(t0)"
+strcmp,jit,0,204,context_read,144,0x90,0,4,1,03c30200,"lbu t1, 0(t0)"
+strcmp,jit,0,204,context_read,152,0x98,0,5,1,03c31200,"lbu t1, 1(t0)"
+strcmp,jit,0,204,context_read,164,0xa4,0,6,1,03c32200,"lbu t1, 2(t0)"
+strcmp,jit,0,204,context_read,176,0xb0,0,7,1,03c33200,"lbu t1, 3(t0)"
+strcmp,jit,0,206,finish,9344,0x2480,0,,,67800000,ret
+strcmp,llvm-aot,0,203,context_read,2,0x2,0,0,4,0c41,"lw a1, 0(a0)"
+strcmp,llvm-aot,0,204,context_read,4,0x4,0,4,4,4841,"lw a0, 4(a0)"
+strcmp,llvm-aot,0,206,finish,366,0x16e,0,,,8280,ret
