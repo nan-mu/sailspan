@@ -1,0 +1,125 @@
+# Stage 1 观测树核对：从 C 源码到三种机器码
+
+**39 个镜像的 688 个预期站点与推理树逐一匹配。** 13 个程序各有 eBPF、RV32 JIT 和 RV32 LLVM AOT 三个镜像。全部站点的种类、字节 PC 和事件序号都对得上，缺失、额外和重复均为 0。JIT 有 286 棵树，另外两种模式各有 201 棵。差额可由指令拆分逐项解释。
+
+**覆盖范围**　8 个 EXB2 程序的输入长度固定为 0，只覆盖短包退出路径。其余程序也按表中包长核对。这里没有验证任意包长、观测值、执行顺序或跨程序等价性。
+
+## 每个程序的预期数 / 实测数
+
+链接指向 [libbpf-mcu 的固定版本](https://github.com/nan-mu/libbpf-mcu/tree/917cceb77ec0016820a0b0092916873111004022/experiments)。每格左侧根据 C 和机器码推得，右侧来自推理。包长单位为字节。
+
+| C 入口 | 包长 | eBPF | JIT | LLVM AOT |
+| --- | --- | --- | --- | --- |
+| [just_drop](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/experiments/just_drop/just_drop.c#L6-L9) | 1 | 1 / 1 | 1 / 1 | 1 / 1 |
+| [firewall](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/experiments/firewall/firewall.c#L20-L48) | 82 | 9 / 9 | 22 / 22 | 9 / 9 |
+| [just_tx](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/experiments/just_tx/just_tx.c#L51-L63) | 82 | 51 / 51 | 63 / 63 | 51 / 51 |
+| [case_mark](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/experiments/case/case_mark.c#L43-L65) | 82 | 58 / 58 | 64 / 64 | 58 / 58 |
+| [case_swap](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/experiments/case/case_swap.c#L43-L65) | 82 | 58 / 58 | 64 / 64 | 58 / 58 |
+| [bsort](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/experiments/exec_bench/bsort.c#L216-L219) | 0 | 3 / 3 | 9 / 9 | 3 / 3 |
+| [copy](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/experiments/exec_bench/copy.c#L191-L194) | 0 | 3 / 3 | 9 / 9 | 3 / 3 |
+| [fletcher32](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/experiments/exec_bench/fletcher32.c#L204-L207) | 0 | 3 / 3 | 9 / 9 | 3 / 3 |
+| [log2](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/experiments/exec_bench/log2.c#L210-L213) | 0 | 3 / 3 | 9 / 9 | 3 / 3 |
+| [matmul](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/experiments/exec_bench/matmul.c#L272-L279) | 0 | 3 / 3 | 9 / 9 | 3 / 3 |
+| [noop](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/experiments/exec_bench/noop.c#L179-L182) | 0 | 3 / 3 | 9 / 9 | 3 / 3 |
+| [prime](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/experiments/exec_bench/prime.c#L190-L193) | 0 | 3 / 3 | 9 / 9 | 3 / 3 |
+| [strcmp](https://github.com/nan-mu/libbpf-mcu/blob/917cceb77ec0016820a0b0092916873111004022/experiments/exec_bench/strcmp.c#L203-L206) | 0 | 3 / 3 | 9 / 9 | 3 / 3 |
+
+## 先从 C 列出观测
+
+统计给定包长下各条可达路径的站点并集。一次执行可以因短路而只访问其中一部分。源码中的同一表达式经内联、宏展开、消除或拆分后，对应的机器指令数会变化。多条返回路径共享一条退出指令时只计一个 `finish`。
+
+| 程序 | C 中的读写、调用和退出 | 生成机器码时的变化 |
+| --- | --- | --- |
+| just_drop | 第 8 行忽略 ctx，第 9 行返回 DROP | 仅退出，保存和恢复寄存器不产生外部观测 |
+| firewall | 第 23–24 行读 data_end、data，第 33 行读以太类型，第 43 行调用 helper，以源 IPv4 地址为键查询黑名单，命中后第 45 行读写计数器，最后 PASS 或 DROP | 读键发生在调用指令上，与 helper 调用、成员查询共用 PC。计数器访问只在命中路径可达 |
+| just_tx | 第 53–54 行读上下文，17–31 行检查报文，57–58 行用栈上的键 17 查 256 项数组，61 行读写计数器，62 行交换 MAC，返回 PASS 或 TX | 数组键在界内。栈上键没有独立包读树。协议检查读 20 字节，MAC 交换再读 12、写 12 |
+| case_mark、case_swap | 第 46–47 行读上下文，49–51 行检查协议、长度和标记，54–63 行写标记与校验和，64 行交换 MAC，返回 PASS 或 TX | 展开后各有 38 个包字节读和 22 个写。两次 UDP 长度检查复用偏移 38–39 的读，偏移 74–76 已由检查确定为零，三次写零被消除，最终各有 36 读、19 写。两个程序在第 57 行分别写入 1 和 2 |
+| 8 个 EXB2 程序 | 入口读取 data、data_end，空包使二者相等，8258 字节的长度条件失败，返回 0 | 没有请求头读取、算法主体、结果写回或 helper 访问。下表逐个列出提前返回位置 |
+
+三个使用 JTX1 检查的程序（just_tx、case_mark、case_swap）都读取包偏移 12–14、23、20–21、16–17、38–39、36–37 和 42–49。MAC 交换使用偏移 0–11。后两个程序还读取 74–77，写入 77–81 和 40–41。偏移均从 0 起。
+
+## 每个程序有哪些树
+
+每格按 eBPF / JIT / LLVM AOT 排列。单个数字表示三种模式相同。每组数字按单个程序计算。
+
+| 程序 | 上下文读 | 包读 | 包写 | helper 调用 | 查表 | map 读 | map 写 | 退出 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| just_drop | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| firewall | 2 / 8 / 2 | 2 / 3 / 2 | 0 | 1 | 1 | 1 / 4 / 1 | 1 / 4 / 1 | 1 |
+| just_tx | 2 / 8 / 2 | 32 | 12 | 1 | 1 | 1 / 4 / 1 | 1 / 4 / 1 | 1 |
+| case_mark、case_swap | 2 / 8 / 2 | 36 | 19 | 0 | 0 | 0 | 0 | 1 |
+| EXB2 空包 | 2 / 8 / 2 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+
+## 按种类核对
+
+| 树种类 | eBPF | JIT | LLVM AOT | 合计 |
+| --- | --- | --- | --- | --- |
+| context_read | 24 | 96 | 24 | 144 |
+| packet_read | 106 | 107 | 106 | 319 |
+| packet_write | 50 | 50 | 50 | 150 |
+| helper_call | 2 | 2 | 2 | 6 |
+| map_lookup | 2 | 2 | 2 | 6 |
+| map_read | 2 | 8 | 2 | 12 |
+| map_write | 2 | 8 | 2 | 12 |
+| finish | 13 | 13 | 13 | 39 |
+| all | 201 | 286 | 201 | 688 |
+
+JIT 比 eBPF 或 LLVM AOT 各多 **85** 个站点，分为三部分。
+
+- 12 个读取上下文的程序各有两次 32 位读。JIT 把每次读拆成四条 `lbu`，共增加 12 × 2 × 3 = **72** 棵。
+- firewall 的 16 位以太类型读拆成两次字节读，增加 **1** 棵。helper 仍一次读完 4 字节键。
+- firewall 和 just_tx 各有一次 32 位 map 读和一次 32 位 map 写。JIT 每次使用四条字节指令，共增加 2 × 2 × 3 = **12** 棵。
+
+## 指令位置
+
+[逐站点清单](sites.csv) 的每一行给出 C 行号、事件、十进制及十六进制字节 PC、序号、对象内偏移、宽度、原始指令字节和反汇编。对象内偏移与宽度来自源码和指令分析，空白表示不适用。PC 相对镜像起点。eBPF 的十进制 slot 号乘 8 得到字节 PC。RV32 JIT 和 LLVM AOT 按真实指令边界读取，包括压缩指令。清单在每个镜像内按 PC 排列。一次访问的多条路径和同一棵树的多个叶只计一次。
+
+### 同一 PC 的多个事件
+
+下表取 firewall。用 `PC/ordinal` 区分同一机器指令产生的不同事件。PC 为十六进制，省略序号时默认为 0。
+
+| C 行 | 事件 | eBPF | JIT | LLVM AOT |
+| --- | --- | --- | --- | --- |
+| 23 | context_read · data_end | 08 | 54, 5c, 68, 74 | 02 |
+| 24 | context_read · data | 10 | 90, 98, a4, b0 | 00 |
+| 33 | packet_read · 以太类型 | 30 | 100, 108 | 16 |
+| 43 | helper_call | 70/0 | 1b0/0 | 3e/0 |
+| 43 | packet_read · 偏移 26 的键 | 70/1 | 1b0/1 | 3e/1 |
+| 43 | map_lookup | 70/2 | 1b0/2 | 3e/2 |
+| 45 | map_read | 90 | 1f4, 1fc, 208, 214 | 48 |
+| 45 | map_write | a0 | 238, 244, 250, 25c | 4c |
+| 35、46、48 | finish | b0 | 298 | 56 |
+
+just_tx 的对应调用位于 eBPF `0x200`、JIT `0x550`、LLVM AOT `0x11a`。它使用序号 0 和 2。只按 PC 去重会漏掉成员查询，强制序号连续则会凭空增加一次包读。
+
+### 三种模式的退出位置
+
+| 程序 | C 返回行 | eBPF exit | JIT ret | LLVM AOT ret |
+| --- | --- | --- | --- | --- |
+| just_drop | 9 | 0x8 | 0x78 | 0x10 |
+| firewall | 35/46/48 | 0xb0 | 0x298 | 0x56 |
+| just_tx | 56/63 | 0x300 | 0x848 | 0x190 |
+| case_mark | 50/52/65 | 0x348 | 0x68c | 0xec |
+| case_swap | 50/52/65 | 0x348 | 0x68c | 0xec |
+| bsort | 219 | 0x1e0 | 0x2814 | 0x17a |
+| copy | 194 | 0x1e0 | 0x1774 | 0x16e |
+| fletcher32 | 207 | 0x1e0 | 0x1ae8 | 0x17a |
+| log2 | 213 | 0x1e0 | 0x2450 | 0x17a |
+| matmul | 279 | 0x1e0 | 0x2e1c | 0x178 |
+| noop | 182 | 0x1d8 | 0x105c | 0x126 |
+| prime | 193 | 0x1d8 | 0x14b0 | 0x16c |
+| strcmp | 206 | 0x1e0 | 0x2480 | 0x16e |
+
+例如 matmul 的 AOT 短包分支从 `0x1e` 跳到 `0x176`，清零返回值，再执行 `0x178` 的 `ret`。镜像中另有 `0x604` 的 `ret`，空包不能到达。只搜索反汇编里的返回指令会多算一棵树。
+
+## 数据来源与复查
+
+1. [输入清单](inputs.csv) 锁定 13 份 C 源、39 个镜像及各自布局的 SHA-256。归档 C 与上面链接的版本逐字节相同。对每个程序先检查 C，再按布局读取三种 `images/*.bin` 的代码区，用 LLVM 23.1.1 反汇编定位观测，核对站点的原始字节。
+2. 推理版本为独立的 Route-B 实验提交 `aeaeaa82c2f72ff154c3bfb6467a8255b63ae18b`。本报告不包含该实验分支的实现。这里统计每个基准的目标镜像，三种模式共享的左侧 eBPF ELF 不重复计入。11 个镜像使用同一提交上轮报告的逐树索引。另 28 个上轮仅留总数，按相同输入、包长、预算和外部返回约定再次调用 `infer`，导出 `Inference.trees` 的键，并与上轮总数交叉检查。所有镜像的 pending、faults、unclassified 都为 0。
+3. [推理树索引](trees.csv) 每行按程序、模式、包长和事件种类分组，`pc_ordinal` 用十进制 `PC:序号` 表示。一次树匹配要求上述全部字段一致。多次访问或多个叶不会增加静态树数。
+4. 在本目录运行以下命令可复核两份清单。提供解压好的基准目录时还会核对输入哈希和每条指令的原始字节。脚本只复核归档证据，不运行推理器。
+
+```sh
+python3 check.py
+python3 check.py /path/to/artifacts
+```
