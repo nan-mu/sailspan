@@ -299,6 +299,24 @@ pub fn sample_paths(
     contract: &InputContract,
     seed: u64,
 ) -> Result<Vec<serde_json::Value>, String> {
+    finish_paths(index, contract, seed, None)
+}
+
+/// Re-evaluate finish histories under an exact, complete logical assignment.
+pub fn replay_paths(
+    index: &super::inference::Inference,
+    contract: &InputContract,
+    inputs: &BTreeMap<String, u64>,
+) -> Result<Vec<serde_json::Value>, String> {
+    finish_paths(index, contract, 0, Some(inputs))
+}
+
+fn finish_paths(
+    index: &super::inference::Inference,
+    contract: &InputContract,
+    seed: u64,
+    assignment: Option<&BTreeMap<String, u64>>,
+) -> Result<Vec<serde_json::Value>, String> {
     use super::inference::Inference;
     use serde_json::json;
     index.validate()?;
@@ -306,6 +324,9 @@ pub fn sample_paths(
     cfg.set_param_value("model", "true");
     let context = smt::Context::new(cfg);
     let mut engine = solver::Engine::new(&context, contract)?;
+    if let Some(inputs) = assignment {
+        engine.select(inputs)?;
+    }
     let mut scope = solver::Scope::new(index.entry().ok_or("missing entry")?);
     let mut paths = vec![];
     for (site, tree) in &index.trees {
@@ -326,7 +347,12 @@ pub fn sample_paths(
                     }
                     terms.push((event.observation_key(), fields));
                 }
-                if !engine.diversify(guard, seed)? {
+                let feasible = if assignment.is_some() {
+                    engine.sat(&guard)?
+                } else {
+                    engine.diversify(guard, seed)?
+                };
+                if !feasible {
                     continue;
                 }
                 let mut model = engine.model();

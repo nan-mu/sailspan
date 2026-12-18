@@ -106,9 +106,9 @@ fn scan_jit_jumps(bytes: &[u8], layout: &str) -> Vec<Value> {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.len() != 5 {
+    if args.len() != 5 && !(args.len() == 6 && args[4] == "--inputs") {
         return Err(
-            "usage: qemu_paths <host_inputs_dir> <pair_name> <packet_len> <out_json> <seed>".into(),
+            "usage: qemu_paths <host_inputs_dir> <pair_name> <packet_len> <out_json> (<seed> | --inputs <assignment.json>)".into(),
         );
     }
     let root = Path::new(&args[0]);
@@ -190,7 +190,11 @@ fn run() -> Result<(), String> {
     contract.min_packet_length = packet_len;
     contract.fixed_inputs = pins.clone();
 
-    let seed = args[4].parse::<u64>().map_err(|e| e.to_string())?;
+    let seed = if args.len() == 5 {
+        Some(args[4].parse::<u64>().map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
     let result = infer(
         &right_bytes,
         Some(&right_layout),
@@ -198,7 +202,13 @@ fn run() -> Result<(), String> {
         &limits,
         &pins,
     )?;
-    let paths = tree_verification::sample_paths(&result, &contract, seed)?;
+    let paths = if let Some(seed) = seed {
+        tree_verification::sample_paths(&result, &contract, seed)?
+    } else {
+        let bytes = fs::read(&args[5]).map_err(|e| e.to_string())?;
+        let inputs = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        tree_verification::replay_paths(&result, &contract, &inputs)?
+    };
     let doc = json!({"seed":seed,"map":limits.map,"binding":pair["right"]["binding"],"image":img_sha,"layout":lay_sha,"mode":mode,
         "packet_base":right_binding.packet_base,"ctx_base":right_binding.ctx_base,
         "stack_top":right_binding.stack_top,"trees":result.trees.keys().collect::<Vec<_>>(),"paths":paths});

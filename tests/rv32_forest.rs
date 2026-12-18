@@ -1344,7 +1344,7 @@ fn compressed_back_edge_and_jump_chain_have_no_empty_source() {
 
 #[test]
 fn sampled_finish_cases_retain_branch_guards_and_fixed_inputs() {
-    use whole_model::tree_verification::{InputContract, sample_paths};
+    use whole_model::tree_verification::{InputContract, replay_paths, sample_paths};
     let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     binding.code_base = 0x8000;
     let limits = Limits {
@@ -1360,6 +1360,23 @@ fn sampled_finish_cases_retain_branch_guards_and_fixed_inputs() {
     let paths = sample_paths(&result, &contract, 42).unwrap();
     assert_eq!(paths, sample_paths(&result, &contract, 42).unwrap());
     assert_ne!(paths, sample_paths(&result, &contract, 43).unwrap());
+    let assignment: BTreeMap<String, u64> =
+        serde_json::from_value(paths[0]["inputs"].clone()).unwrap();
+    let replay = replay_paths(&result, &contract, &assignment).unwrap();
+    assert_eq!(replay, paths[..1]);
+    let mut missing = assignment.clone();
+    missing.remove("packet_0");
+    assert!(replay_paths(&result, &contract, &missing).is_err());
+    for (name, value) in [
+        ("extra", 0),
+        ("packet_0", 256),
+        ("ctx_8", 18),
+        ("packet_length", 0),
+    ] {
+        let mut invalid = assignment.clone();
+        invalid.insert(name.into(), value);
+        assert!(replay_paths(&result, &contract, &invalid).is_err());
+    }
     let mut parities = BTreeSet::new();
     for path in &paths {
         let input = &path["inputs"];

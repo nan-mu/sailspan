@@ -6,7 +6,7 @@ case_id=${3:-0}
 mode=${pair#*-}
 mode=${mode%-short}
 program=${pair%%-*}
-out=.work/qemu
+out=${SAILSPAN_QEMU_OUT:-.work/qemu}
 cp "$root/artifacts/$program/images/$mode.bin" "$out/$pair.bin"
 cp "$root/artifacts/$program/images/$mode.json" "$out/$pair.layout.json"
 cp tools/qemu/trace.py "$out/"
