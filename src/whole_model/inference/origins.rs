@@ -3,7 +3,7 @@
 use isla_lib::smt::smtlib::{Exp, bits64};
 
 use super::{
-    Address, BoundAccess, Expression, Forest, GlobalRelation, InstanceId, MemoryKey,
+    Address, BoundAccess, Expression, Forest, GlobalRelation, InstanceId, InstanceRef, MemoryKey,
     ObservationRef, Value,
     ebpf::{Direction, LogicalObject},
 };
@@ -15,7 +15,8 @@ pub struct ReadHistory<'a> {
     pub value: &'a Value,
     pub prefix: &'a GlobalRelation,
     pub entry: &'a GlobalRelation,
-    writes: Vec<(InstanceId, &'a BoundAccess)>,
+    pub stack: Option<super::StackBinding<'a>>,
+    writes: Vec<(InstanceId, &'a BoundAccess, Option<super::StackFrameId>)>,
 }
 
 /// Evaluate in order under ReadHistory.prefix. The first matching write
@@ -45,36 +46,40 @@ impl Forest {
                 prefix,
             )
         };
-        if observation.helper.is_some() {
+        if observation.event.kind == "helper_call" {
             return self
-                .helper_key_projections(reference)
+                .helper_key_projections(reference)?
                 .iter()
                 .map(|key| history(&key.read.key, &key.read.value, &key.relation.global))
                 .collect();
         }
-        let (key, value) = if let Some(read) = &observation.helper_read {
-            (&read.key, &read.value)
-        } else if observation.event.kind.ends_with("_read") {
-            (
-                observation.key.as_ref()?,
-                observation.event.fields.get("value")?,
-            )
-        } else {
+        if let Some(key) = &observation.helper_key {
+            return Some(vec![history(
+                &key.read.key,
+                &key.read.value,
+                &key.relation.global,
+            )?]);
+        }
+        if !observation.event.kind.ends_with("_read") {
             return None;
-        };
-        Some(vec![history(key, value, &observation.relation.global)?])
+        }
+        Some(vec![history(
+            observation.key.as_ref()?,
+            observation.event.fields.get("value")?,
+            &observation.relation.global,
+        )?])
     }
 
     /// Inspect a completed path's operands, including private stack loads.
     /// This view is conditioned on the selected result of the segment.
-    pub fn access_history(&self, instance: InstanceId, index: usize) -> Option<ReadHistory<'_>> {
-        let node = self.instances.get(instance)?;
+    pub fn access_history(&self, instance: InstanceRef, index: usize) -> Option<ReadHistory<'_>> {
+        let node = self.resolve_instance(instance)?;
         let access = node.accesses.get(index)?;
-        if access.rule.direction == Direction::Write {
+        if access.direction == Direction::Write {
             return None;
         }
         self.read_before(
-            instance,
+            instance.index,
             access.instruction,
             access.memory_key()?,
             access.data.as_ref()?,
@@ -98,15 +103,23 @@ impl Forest {
             // reached through a back edge can have the very same PC.
             for access in node.accesses.iter().rev() {
                 if (id != instance || access.instruction < pc)
-                    && access.rule.direction == Direction::Write
+                    && access.direction == Direction::Write
                 {
-                    writes.push((id, access));
+                    let frame = self.stack_binding(node, access).and_then(|b| b.frame.ok());
+                    writes.push((id, access, frame));
                 }
             }
             current = node.predecessor.as_ref().map(|edge| edge.predecessor);
         }
+        let node = self.instances.get(instance)?;
+        let stack = node
+            .accesses
+            .iter()
+            .find(|a| a.instruction == pc && a.direction != Direction::Write)
+            .and_then(|a| self.stack_binding(node, a));
         Some(ReadHistory {
             key,
+            stack,
             value,
             prefix,
             entry: self.entry.as_deref()?,
@@ -132,7 +145,18 @@ impl<'a> ReadHistory<'a> {
         };
         let address = offset(&self.key.start, index)?;
         let mut sources = Vec::new();
-        for &(instance, access) in &self.writes {
+        let read_frame = if matches!(self.key.object, LogicalObject::Stack) {
+            Some(
+                self.stack
+                    .as_ref()
+                    .ok_or("stack read has no frame binding")?
+                    .frame
+                    .map_err(str::to_owned)?,
+            )
+        } else {
+            None
+        };
+        for &(instance, access, write_frame) in &self.writes {
             let write = access.memory_key().ok_or("write without object binding")?;
             let same_object = match (&self.key.object, &write.object) {
                 (
@@ -146,6 +170,15 @@ impl<'a> ReadHistory<'a> {
                     },
                 ) if id == other => {
                     Exp::Eq(Box::new(value_smt(a)?), Box::new(value_smt(b)?)).eval()
+                }
+                (LogicalObject::Stack, LogicalObject::Stack) => {
+                    if write_frame.is_none() {
+                        return Err("cannot exclude a write without its frame binding".into());
+                    }
+                    if read_frame != write_frame {
+                        continue;
+                    }
+                    Exp::Bool(true)
                 }
                 (a, b) if a == b => Exp::Bool(true),
                 _ => continue,

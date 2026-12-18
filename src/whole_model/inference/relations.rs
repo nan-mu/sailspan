@@ -14,8 +14,8 @@ use isla_lib::{
 };
 
 use super::{
-    BoundAccess, Frame, InputOperand, MachineState, NativeObservation, OperandInterface,
-    SailInterface, State, Value,
+    BoundAccess, Frame, InputOperand, LocalOutput, MachineState, OperandInterface, SailInterface,
+    Slot, State, Transfer, Value,
     ebpf::{PointerOrigin, Registers, StackWrite},
     fresh_domains, reg,
 };
@@ -36,10 +36,27 @@ pub struct GlobalSymbol {
 /// Checkpoints hold the trace alive while sibling results are being composed.
 #[derive(Default)]
 pub(super) struct Definitions {
-    scopes: HashMap<*const Event<B129>, usize>,
+    pub(super) scopes: HashMap<*const Event<B129>, usize>,
 }
 
 impl Definitions {
+    pub(super) fn reissued(
+        &mut self,
+        input: &Checkpoint<B129>,
+        output: &Checkpoint<B129>,
+        declared: &HashMap<Sym, usize>,
+    ) -> Result<(), String> {
+        for event in suffix(input, output)? {
+            if let Some(sym) = symbol(event) {
+                let scope = *declared
+                    .get(&sym)
+                    .ok_or("unassigned migration definition")?;
+                self.scopes.insert(event, scope);
+            }
+        }
+        Ok(())
+    }
+
     fn scope(&mut self, event: &Event<B129>, fallback: usize) -> usize {
         *self.scopes.entry(event).or_insert(fallback)
     }
@@ -56,6 +73,56 @@ pub struct GlobalRelation {
 }
 
 impl GlobalRelation {
+    pub(super) fn retains_state(&self, other: &Self) -> bool {
+        self.state == other.state && self.retains_environment(other)
+    }
+
+    pub(super) fn retains_environment(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.original, &other.original)
+            && self.retains_bindings(other)
+            && match (&self.provenance, &other.provenance) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.same_bindings(b),
+                _ => false,
+            }
+    }
+
+    // Replaying an expression gives its definition a fresh local scope.
+    // The two identifiers stay distinct in the forests. Only a deterministic
+    // abbreviation with the same ordered definition over the same free
+    // input declarations may have a different scope here.
+    fn retains_bindings(&self, other: &Self) -> bool {
+        let mut changed = HashSet::new();
+        for (&native, old) in &other.symbols {
+            let Some(new) = self.symbols.get(&native) else {
+                return false;
+            };
+            if new.native != native || old.native != native {
+                return false;
+            }
+            if new != old {
+                changed.insert(native);
+            }
+        }
+        if changed.is_empty() {
+            return true;
+        }
+        if !crate::whole_model::continuation::same_conditions(self.checkpoint(), other.checkpoint())
+        {
+            return false;
+        }
+        for def in other.definitions() {
+            if let Def::DefineConst(name, _) = def {
+                changed.remove(name);
+            }
+        }
+        changed.is_empty()
+    }
+
+    pub(super) fn bindings(&self) -> Option<&Registers> {
+        self.provenance.as_deref()
+    }
+
     /// Check a well-typed Boolean expression in this checkpoint's native IDs.
     /// Callers must establish their origin. Use `check_scoped` to verify identity.
     pub fn check(&self, condition: &Expression) -> Result<SmtResult, String> {
@@ -82,12 +149,23 @@ impl GlobalRelation {
         self.check(&native)
     }
 
-    pub fn constraints(&self) -> impl Iterator<Item = &Expression> {
+    /// All native declarations, definitions and assertions from entry to
+    /// this exact prefix, in solver order. Use `symbols` to distinguish
+    /// native names from different scopes when combining two prefixes.
+    pub fn definitions(&self) -> impl Iterator<Item = &Def> {
         let trace = fresh_domains::sat_prefix(&self.checkpoint);
         trace.into_iter().rev().filter_map(|event| match event {
-            Event::Smt(Def::Assert(condition), ..) => Some(condition),
+            Event::Smt(definition, ..) => Some(definition),
             _ => None,
         })
+    }
+
+    pub fn constraints(&self) -> impl Iterator<Item = &Expression> {
+        self.definitions()
+            .filter_map(|definition| match definition {
+                Def::Assert(condition) => Some(condition),
+                _ => None,
+            })
     }
 
     pub fn register_binding(&self, register: usize) -> Option<&super::ebpf::Register> {
@@ -96,14 +174,6 @@ impl GlobalRelation {
 
     pub fn register_dirty_mask(&self) -> Option<&Value> {
         self.state.get("ebpf_dirty_gprs").map(Arc::as_ref)
-    }
-
-    /// Initialization of the private eBPF frame in ascending R10-relative order.
-    pub fn stack_frame_initialized(&self) -> Option<&[Value]> {
-        let Value::Vector(initialized) = self.state.get("xdp_stack_initialized")?.as_ref() else {
-            return None;
-        };
-        initialized.get(initialized.len().checked_sub(512)?..)
     }
 
     /// Writes preceding this relation's state, newest first.
@@ -139,6 +209,7 @@ impl GlobalRelation {
 }
 
 /// Values and authority are jointly bound under one global checkpoint.
+#[derive(Clone)]
 pub enum BoundOperand {
     Value(Arc<Value>),
     Provenance(Arc<Registers>),
@@ -148,11 +219,15 @@ pub enum BoundOperand {
 
 /// One input interface is shared by all exits from the same evaluation. In
 /// particular a source and an observation do not allocate independent inputs.
+#[derive(Clone)]
 pub struct InputRelation {
+    /// Free native symbols of the bound operand values, before choosing an
+    /// exit. The global checkpoint and mapping still retain older names.
     pub i: HashSet<Sym>,
     pub global: Arc<GlobalRelation>,
     pub mapping: HashMap<Sym, GlobalSymbol>,
     pub operands: BTreeMap<InputOperand, BoundOperand>,
+    pub demands: Arc<BTreeMap<super::ObservationKey, super::AppliedDemand>>,
 }
 
 impl InputRelation {
@@ -171,7 +246,7 @@ impl InputRelation {
     }
 
     pub(super) fn bind(global: Arc<GlobalRelation>) -> Arc<Self> {
-        Self::with_operands(global, BTreeMap::new())
+        Self::with_operands(global, BTreeMap::new(), false, None)
     }
 
     pub(super) fn bind_operands(
@@ -212,19 +287,127 @@ impl InputRelation {
                 Ok((operand, value))
             })
             .collect::<Result<_, String>>()?;
-        Ok(Self::with_operands(global, operands))
+        let may_restore = interface
+            .selectors
+            .values()
+            .any(|rule| rule.width == 8 && matches!(rule.direction, super::ebpf::Direction::Read));
+        let gprs = entities
+            .registers
+            .iter()
+            .find_map(|&(entity, id)| (entity == "xdp_regs").then_some(id))
+            .ok_or("missing GPR vector")?;
+        let input = Self::with_operands(global, operands, may_restore, Some(gprs));
+        if let Some(missing) = input.i.iter().find(|s| !input.mapping.contains_key(s)) {
+            return Err(format!("unbound local input {missing}"));
+        }
+        Ok(input)
+    }
+
+    /// Before dispatch the static interface ranges over all possible source
+    /// objects. Publish only the operands that reach a selected alternative
+    /// at this arrival, taking the union *across* its sibling results. Keep
+    /// the whole incoming state and do not specialize using any later guard.
+    pub(super) fn at_arrival(
+        self: Arc<Self>,
+        factors: &[super::LocalStep],
+        interface: &OperandInterface,
+        exits: &[LocalOutput<'_>],
+        entities: &Entities,
+    ) -> Result<Arc<Self>, String> {
+        if exits.is_empty()
+            || exits
+                .iter()
+                .any(|e| matches!(e.transfer, Transfer::Unresolved { .. }))
+        {
+            // An open prefix does not certify a complete selection.
+            return Ok(self);
+        }
+        let mut selected = OperandInterface::default();
+        for exit in exits {
+            let p = super::SourceRelation::project_from(factors, interface, &exit.factors)
+                .ok_or("invalid local factor sequence at arrival")?;
+            selected.inputs.extend(p.i);
+            for choice in &exit.factors {
+                if let Some(&rule) = interface.selectors.get(&choice.pc) {
+                    selected.selectors.insert(choice.pc, rule);
+                }
+            }
+        }
+        // I7 must retain every possible object. I8 can discard array
+        // operands not read on any admitted arm of this arrival.
+        let mut used = HashSet::new();
+        for exit in exits {
+            for access in &exit.accesses {
+                used.insert(entities.storage(access.object.clone()).register);
+            }
+        }
+        selected.inputs.retain(|operand| match operand {
+            InputOperand::Frame(slot) if slot.array => {
+                used.contains(&slot.register)
+                    || matches!(
+                        entities.coordinate(slot.register),
+                        Some("xdp_map_keys" | "xdp_map_present" | "xdp_stack_initialized")
+                    )
+            }
+            _ => true,
+        });
+        if selected.inputs == interface.inputs && selected.selectors == interface.selectors {
+            return Ok(self);
+        }
+        if !selected.inputs.is_subset(&interface.inputs) {
+            return Err("arrival requires an unbound entry operand".into());
+        }
+        Self::bind_operands(Arc::clone(&self.global), &selected, entities)
     }
 
     fn with_operands(
         global: Arc<GlobalRelation>,
         operands: BTreeMap<InputOperand, BoundOperand>,
+        may_restore: bool,
+        gprs: Option<Name>,
     ) -> Arc<Self> {
         let mapping = global.symbols.clone();
+        let mut live = Default::default();
+        let mut include = |value: &Value| value.collect_symbolic_variables(&mut live);
+        fn pointer_terms(binding: &super::ebpf::Register) -> Option<&super::ebpf::Pointer> {
+            match binding {
+                super::ebpf::Register::Pointer(pointer) => Some(pointer),
+                _ => None,
+            }
+        }
+        for (role, binding) in &operands {
+            if let BoundOperand::Value(value) = binding {
+                include(value);
+            }
+            // Restoring a register's authority also restores the captured
+            // offset terms. A later write of the same GPR is unrelated.
+            if let InputOperand::Frame(slot) = role
+                && Some(slot.register) == gprs
+                && let Some(pointer) = slot
+                    .index
+                    .and_then(|i| global.register_binding(i))
+                    .and_then(pointer_terms)
+            {
+                pointer.sources().for_each(&mut include);
+            }
+        }
+        if may_restore && let Some(registers) = global.provenance.as_ref() {
+            // A full-width spill load depends on the intervening ranges
+            // and on any pointer that can still reach it, not on a second
+            // copy of stack bytes or on unrelated GPRs.
+            for write in registers.stack_writes() {
+                include(&write.offset);
+                if let Some(pointer) = write.binding.as_ref().and_then(pointer_terms) {
+                    pointer.sources().for_each(&mut include);
+                }
+            }
+        }
         Arc::new(Self {
-            i: mapping.keys().copied().collect(),
+            i: live.into_iter().collect(),
             global,
             mapping,
             operands,
+            demands: Default::default(),
         })
     }
 }
@@ -234,6 +417,7 @@ impl InputRelation {
 /// Constants stay in the corresponding state value or observation.
 #[derive(Clone)]
 pub struct OutputRelation {
+    pub(super) application: Option<usize>,
     pub o: HashSet<Sym>,
     pub p: HashMap<Sym, Expression>,
     pub guards: Vec<Expression>,
@@ -246,6 +430,7 @@ pub struct OutputRelation {
 impl OutputRelation {
     pub(super) fn identity(input: &InputRelation) -> Self {
         Self {
+            application: None,
             o: HashSet::new(),
             p: HashMap::new(),
             guards: Vec::new(),
@@ -256,91 +441,27 @@ impl OutputRelation {
         }
     }
 
-    pub(super) fn compose<'obs>(
+    pub(super) fn record_prefix<'value>(
         scope: usize,
         definitions_by_event: &mut Definitions,
         input: &InputRelation,
         checkpoint: &Checkpoint<B129>,
-        state_values: impl IntoIterator<Item = (&'static str, Arc<Value>)>,
+        state_values: &BTreeMap<&'static str, Arc<Value>>,
         provenance: Option<&Registers>,
-        observations: impl IntoIterator<Item = &'obs NativeObservation>,
-        accesses: &[BoundAccess],
+        projection: Option<(
+            impl IntoIterator<Item = &'value Value>,
+            &'value [BoundAccess],
+        )>,
     ) -> Result<Self, String> {
         let events = suffix(input.global.checkpoint(), checkpoint)?;
-        Self::compose_prefix(
-            scope,
-            definitions_by_event,
-            input,
-            checkpoint,
-            &events,
-            state_values,
-            provenance,
-            observations
-                .into_iter()
-                .flat_map(|event| event.fields.values()),
-            accesses,
-        )
-    }
-
-    pub(super) fn compose_prefix<'value>(
-        scope: usize,
-        definitions_by_event: &mut Definitions,
-        input: &InputRelation,
-        checkpoint: &Checkpoint<B129>,
-        events: &[&Event<B129>],
-        state_values: impl IntoIterator<Item = (&'static str, Arc<Value>)>,
-        provenance: Option<&Registers>,
-        projected_values: impl IntoIterator<Item = &'value Value>,
-        accesses: &[BoundAccess],
-    ) -> Result<Self, String> {
-        Self::record_prefix(
-            scope,
-            definitions_by_event,
-            input,
-            checkpoint,
-            events,
-            state_values,
-            provenance,
-            Some((projected_values, accesses)),
-        )
-    }
-
-    pub(super) fn pending_prefix(
-        scope: usize,
-        definitions_by_event: &mut Definitions,
-        input: &InputRelation,
-        checkpoint: &Checkpoint<B129>,
-        state_values: impl IntoIterator<Item = (&'static str, Arc<Value>)>,
-        provenance: Option<&Registers>,
-    ) -> Result<Self, String> {
-        let events = suffix(input.global.checkpoint(), checkpoint)?;
-        Self::record_prefix(
-            scope,
-            definitions_by_event,
-            input,
-            checkpoint,
-            &events,
-            state_values,
-            provenance,
-            None::<(std::iter::Empty<&Value>, &[BoundAccess])>,
-        )
-    }
-
-    fn record_prefix<'value>(
-        scope: usize,
-        definitions_by_event: &mut Definitions,
-        input: &InputRelation,
-        checkpoint: &Checkpoint<B129>,
-        events: &[&Event<B129>],
-        state_values: impl IntoIterator<Item = (&'static str, Arc<Value>)>,
-        provenance: Option<&Registers>,
-        projection: Option<(impl IntoIterator<Item = &'value Value>, &[BoundAccess])>,
-    ) -> Result<Self, String> {
         let mut mapping = input.mapping.clone();
         let mut definitions = Vec::new();
         let mut guards = Vec::new();
         let mut expressions = HashMap::new();
-        let mut closed = HashSet::new();
+        // A path guard may refer to a private choice introduced here,
+        // but cannot silently read a historical symbol outside the interface.
+        let mut hidden = HashSet::new();
+        let mut choices = HashSet::new();
         for &event in events.iter().rev() {
             let Event::Smt(def, ..) = event else { continue };
             if let Some(native) = symbol(event) {
@@ -354,15 +475,30 @@ impl OutputRelation {
                     Entry::Occupied(_) => return Err(format!("native symbol {native} redefined")),
                 }
             }
+            let missing = |v: &Sym| {
+                hidden.contains(v) || (!input.i.contains(v) && input.mapping.contains_key(v))
+            };
             match def {
-                Def::Assert(guard) => guards.push(guard.clone()),
-                Def::DefineConst(output, expression) => {
-                    if expression
-                        .variables()
-                        .iter()
-                        .all(|v| input.i.contains(v) || closed.contains(v))
+                Def::DeclareConst(name, _) => {
+                    choices.insert(*name);
+                }
+                Def::Assert(guard) => {
+                    if projection.is_some()
+                        && let Some(id) = guard.variables().iter().find(|v| missing(v))
                     {
-                        closed.insert(*output);
+                        return Err(format!(
+                            "Sail guard depends on {id} outside the local input"
+                        ));
+                    }
+                    guards.push(guard.clone());
+                }
+                Def::DefineConst(output, expression) => {
+                    let vars = expression.variables();
+                    if vars.iter().any(missing) {
+                        hidden.insert(*output);
+                    } else if vars.iter().all(|v| {
+                        input.i.contains(v) || choices.contains(v) || expressions.contains_key(v)
+                    }) {
                         expressions.insert(*output, expression);
                     }
                 }
@@ -373,10 +509,10 @@ impl OutputRelation {
 
         let mut state = input.global.state.clone();
         let mut updates = BTreeMap::new();
-        for (key, value) in state_values {
-            if state.get(key).is_none_or(|prior| prior != &value) {
-                state.insert(key, Arc::clone(&value));
-                updates.insert(key, value);
+        for (&key, value) in state_values {
+            if state.get(key).is_none_or(|prior| prior != value) {
+                state.insert(key, Arc::clone(value));
+                updates.insert(key, Arc::clone(value));
             }
         }
 
@@ -384,18 +520,23 @@ impl OutputRelation {
         let mut o = HashSet::new();
         if let Some((projected_values, accesses)) = projection {
             let mut used = Default::default();
-            for value in updates
-                .values()
-                .map(Arc::as_ref)
+            // A changed GPR vector also carries every untouched register.
+            // Only changed components contribute to this local expression.
+            for (&key, value) in &updates {
+                changed(input.global.state.get(key).map(Arc::as_ref), value, |v| {
+                    v.collect_symbolic_variables(&mut used)
+                });
+            }
+            for value in projected_values
+                .into_iter()
                 .chain(accesses.iter().flat_map(access_values))
             {
                 value.collect_symbolic_variables(&mut used);
             }
-            for value in projected_values {
-                value.collect_symbolic_variables(&mut used);
-            }
             for native in used {
-                if input.i.contains(&native) {
+                if input.i.contains(&native) || choices.contains(&native) {
+                    // Fresh declarations are bound once by the retained
+                    // ordered definitions, not by a cyclic assignment.
                     continue;
                 }
                 let expression = expressions.get(&native).ok_or_else(|| {
@@ -415,6 +556,7 @@ impl OutputRelation {
             checkpoint: checkpoint.clone(),
         });
         Ok(Self {
+            application: Some(scope),
             o,
             p,
             guards,
@@ -426,14 +568,38 @@ impl OutputRelation {
     }
 }
 
+fn changed(prior: Option<&Value>, value: &Value, mut use_value: impl FnMut(&Value)) {
+    match (prior, value) {
+        (Some(Value::Vector(old)), Value::Vector(new)) if old.len() == new.len() => {
+            for (before, after) in old.iter().zip(new) {
+                if before != after {
+                    use_value(after);
+                }
+            }
+        }
+        (Some(before), after) if before == after => (),
+        _ => use_value(value),
+    }
+}
+
 fn access_values(access: &BoundAccess) -> impl Iterator<Item = &Value> {
+    let native_address = match access.origin.as_ref() {
+        PointerOrigin::Native { address, .. } => Some(address),
+        _ => None,
+    };
     let lookup = match access.origin.as_ref() {
-        PointerOrigin::Lookup { key, result, .. } => Some([key, result]),
+        PointerOrigin::Lookup { key, result, .. }
+        | PointerOrigin::Native {
+            address: result,
+            business_key: Some(key),
+            ..
+        } => Some([key, result]),
         _ => None,
     };
     [&access.base, &access.offset]
         .into_iter()
         .chain(lookup.into_iter().flatten())
+        .chain(native_address)
         .chain(access.data.iter())
         .chain(access.key.iter())
         .chain(access.variable_offset.iter().map(|term| &term.operand))
@@ -449,46 +615,65 @@ fn symbol(event: &Event<B129>) -> Option<Sym> {
     }
 }
 
-pub(in crate::whole_model::local) fn suffix<'a>(
-    input: &Checkpoint<B129>,
-    output: &'a Checkpoint<B129>,
-) -> Result<Vec<&'a Event<B129>>, String> {
-    let prefix = fresh_domains::sat_prefix(input);
-    let mut trace = fresh_domains::sat_prefix(output);
-    let count = trace
-        .len()
-        .checked_sub(prefix.len())
-        .ok_or("short Isla exit trace")?;
-    if !trace[count..]
-        .iter()
-        .zip(prefix)
-        .all(|(&out, input)| std::ptr::eq(out, input))
-    {
-        return Err("Isla exit trace is not an extension of its bound input".into());
-    }
-    trace.truncate(count);
-    Ok(trace)
-}
+pub(in crate::whole_model::local) use crate::whole_model::fresh_domains::suffix;
 
-pub(in crate::whole_model::local) struct Entities {
-    pub(in crate::whole_model::local) interface: &'static SailInterface,
+pub(in crate::whole_model) struct Entities {
     registers: Vec<(&'static str, Name)>,
+    storage: BTreeMap<u64, Slot>,
 }
 
 impl Entities {
+    pub(super) fn storage(&self, object: crate::whole_model::access::ObjectId) -> Slot {
+        self.storage[&object.tag()]
+    }
+    pub(super) fn coordinate(&self, id: Name) -> Option<&'static str> {
+        self.registers
+            .iter()
+            .find_map(|&(label, key)| (key == id).then_some(label))
+    }
+
     pub(super) fn new(
         shared: &State<'_>,
         interface: &'static SailInterface,
+        access: &crate::whole_model::AccessTable,
     ) -> Result<Self, String> {
-        Ok(Self {
-            interface,
-            registers: interface
-                .entities
-                .iter()
-                .copied()
-                .map(|key| Ok((key, name(shared, key)?)))
-                .collect::<Result<_, String>>()?,
-        })
+        let mut registers = interface
+            .entities
+            .iter()
+            .copied()
+            .map(|key| Ok((key, name(shared, key)?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        // The keys are public display labels only. The numbered Sail
+        // accessors determined all the corresponding declaration IDs.
+        static LABELS: std::sync::LazyLock<[String; 32]> =
+            std::sync::LazyLock::new(|| std::array::from_fn(|n| format!("x{n}")));
+        for g in access.gprs() {
+            if g.transfer == Some(crate::whole_model::Transport::InitialAndMirrored) {
+                registers.push((
+                    LABELS[g.index].as_str(),
+                    g.root.ok_or("no physical register")?,
+                ));
+            }
+        }
+        let mut storage = BTreeMap::new();
+        for tag in 1..=5 {
+            let (key, width) = crate::whole_model::ebpf::storage::array(tag)?
+                .ok_or("absent XDP storage binding")?;
+            let register = name(shared, key)?;
+            if !registers.iter().any(|&(_, id)| id == register) {
+                return Err("storage register outside retained ABI".into());
+            }
+            storage.insert(
+                tag,
+                Slot {
+                    register,
+                    index: None,
+                    width,
+                    array: true,
+                },
+            );
+        }
+        Ok(Self { registers, storage })
     }
 
     fn read<'f>(&self, frame: &'f Frame<'_>) -> impl Iterator<Item = (&'static str, &'f Value)> {
@@ -497,7 +682,7 @@ impl Entities {
             .filter_map(|&(key, id)| Some((key, reg(frame, id)?)))
     }
 
-    pub(in crate::whole_model::local) fn snapshot(
+    pub(in crate::whole_model) fn snapshot(
         &self,
         frame: &Frame<'_>,
     ) -> BTreeMap<&'static str, Arc<Value>> {
@@ -506,7 +691,7 @@ impl Entities {
             .collect()
     }
 
-    pub(in crate::whole_model::local) fn apply_prefix_write(
+    pub(in crate::whole_model) fn apply_prefix_write(
         &self,
         state: &mut BTreeMap<&'static str, Arc<Value>>,
         register: Name,

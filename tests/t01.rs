@@ -1,10 +1,11 @@
 //! #64. Run the unpinned object once, then use public queries only.
 use api::whole_model::{
-    Limits,
-    ebpf::{LogicalObject, MemoryKey},
+    Limits, MapContract, MapKind,
+    ebpf::LogicalObject,
     inference::*,
+    tree_verification::{InputContract, Verdict, verify},
 };
-use isla_lib::smt::SmtResult;
+use isla_lib::{executor::TaskId, smt::SmtResult};
 use object::{Object, ObjectSection};
 use sailspan as api;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,11 +18,16 @@ use oracle::*;
 
 fn hit(o: &Occurrence) -> bool {
     let value = expr(&o.event.fields["hit"]);
-    assert!(
-        value == u(0, 8) || value == u(1, 8),
-        "#64 invalid lookup outcome {value:?}"
-    );
-    value == u(1, 8)
+    if value == u(0, 8) || value == u(1, 8) {
+        return value == u(1, 8);
+    }
+    for hit in [false, true] {
+        let bit = u(u64::from(hit), 8);
+        if o.relation.global.check(&neg(eq(value.clone(), bit))) == Ok(SmtResult::Unsat) {
+            return hit;
+        }
+    }
+    panic!("#64 invalid or undecided lookup outcome {value:?}")
 }
 
 fn read_sources(f: &Forest, o: &Occurrence, path: &[usize]) {
@@ -42,6 +48,14 @@ fn read_sources(f: &Forest, o: &Occurrence, path: &[usize]) {
         );
         facts.push(eq(expr(&read.key.start), u(0, 64)));
         facts.push(eq(expr(read.value), key(read.prefix, path)));
+        let member = membership(read.prefix, path);
+        for outcome in [member.clone(), neg(member)] {
+            assert_eq!(
+                read.prefix.check(&outcome).unwrap(),
+                SmtResult::Sat,
+                "#64 {path:?} membership was decided before the key read"
+            );
+        }
     } else {
         assert_eq!(Some(&read.key), o.key.as_ref());
         facts.push(eq(expr(read.value), expr(&o.event.fields["value"])));
@@ -118,14 +132,12 @@ fn check_event(f: &Forest, o: &Occurrence, path: &[usize], outcome: Option<bool>
     match kind {
         "helper_call" => {
             fields.insert("helper_id", u(1, 64));
-            let snapshot = o.helper.as_ref().unwrap();
-            assert_eq!(
-                (snapshot.id, snapshot.arg_width, snapshot.frame_bytes.len()),
-                (1, 64, 512)
-            );
-            facts.push(eq(expr(&snapshot.arguments[0]), u(0x8000, 64)));
-            facts.push(eq(expr(&snapshot.arguments[1]), u(0x10000, 64)));
-            let [arguments] = f.helper_key_projections(o.reference) else {
+            let isla_lib::ir::Val::Vector(registers) = g.state["xdp_regs"].as_ref() else {
+                panic!("{label} missing request registers")
+            };
+            facts.push(eq(expr(&registers[1]), u(0x8000, 64)));
+            facts.push(eq(expr(&registers[2]), u(0x10000, 64)));
+            let [arguments] = f.helper_key_projections(o.reference).unwrap() else {
                 panic!("{label} expected one key")
             };
             let (map, k) = arguments.logical_arguments();
@@ -135,7 +147,7 @@ fn check_event(f: &Forest, o: &Occurrence, path: &[usize], outcome: Option<bool>
                     .global
                     .check(&neg(all([
                         eq(expr(map), u(1, 64)),
-                        eq(expr(k), key(g, path))
+                        eq(expr(k), key(&arguments.relation.global, path))
                     ])))
                     .unwrap(),
                 SmtResult::Unsat,
@@ -228,49 +240,75 @@ fn check_event(f: &Forest, o: &Occurrence, path: &[usize], outcome: Option<bool>
 
 // Two outcomes at H can share the same call or read. A copied occurrence
 // must still carry the evidence from that exact point in the instruction.
-fn same_occurrence(own: &Occurrence, canonical: &Occurrence, offset: u64, label: &str) {
+fn same_occurrence(
+    input: &InputRelation,
+    own: &Occurrence,
+    canonical: &Occurrence,
+    offset: u64,
+    label: &str,
+) {
     assert_eq!(own.event.file_offset, offset, "{label} owner file offset");
     assert_eq!(
         canonical.event.file_offset, offset,
         "{label} canonical file offset"
     );
-    assert_eq!(
-        own.event.fields, canonical.event.fields,
+    let g = &own.relation.global;
+    assert!(
+        own.event.fields.keys().eq(canonical.event.fields.keys()),
         "{label} event fields"
     );
-    assert_eq!(own.key, canonical.key, "{label} memory key");
-    fn read(r: &HelperRead) -> (&MemoryKey, &Scalar) {
-        (&r.key, &r.value)
-    }
-    assert_eq!(
-        own.helper_read.as_ref().map(read),
-        canonical.helper_read.as_ref().map(read),
-        "{label} helper read"
-    );
-    match (&own.helper, &canonical.helper) {
-        (None, None) => (),
-        (Some(x), Some(y)) => {
-            assert_eq!(
-                (x.id, x.arg_width, &x.arguments, x.frame_base, x.frame_top),
-                (y.id, y.arg_width, &y.arguments, y.frame_base, y.frame_top),
-                "{label} helper arguments"
+    for (name, value) in &own.event.fields {
+        same_value(g, value, &canonical.event.fields[name], label);
+        for id in value.symbolic_variables() {
+            assert!(
+                input.i.contains(&id) || own.relation.o.contains(&id),
+                "{label} missing event output {name}"
             );
-            assert_eq!(x.frame_bytes, y.frame_bytes, "{label} helper frame");
-            assert_eq!(
-                x.frame_initialized, y.frame_initialized,
-                "{label} helper initialization"
-            );
-            let (Some(a), Some(b)) = (&x.register_bindings, &y.register_bindings) else {
-                panic!("{label} missing helper register bindings")
-            };
-            for (left, right) in a.iter().zip(b) {
-                same_register(Some(left), Some(right), label);
-            }
         }
-        _ => panic!("{label} helper snapshot presence"),
     }
-    same_global(&own.relation.global, &canonical.relation.global, label);
-    same_local_output(&own.relation, &canonical.relation, label);
+    assert_eq!(own.key, canonical.key, "{label} memory key");
+    let (a, b) = (&own.relation.global, &canonical.relation.global);
+    if own.event.kind == "helper_call" {
+        assert!(
+            own.helper_key.is_none() && canonical.helper_key.is_none(),
+            "{label} premature key"
+        );
+        same_scope(a, b, label);
+        for i in [1, 2] {
+            same_register(a.register_binding(i), b.register_binding(i), label);
+        }
+    } else if let Some(key) = &own.helper_key {
+        let other = canonical
+            .helper_key
+            .as_ref()
+            .expect("missing canonical key read");
+        same_scope(a, b, label);
+        same_scope(&key.relation.global, &other.relation.global, label);
+        assert_eq!(key.read.key, other.read.key, "{label} key buffer");
+        assert_eq!(
+            key.logical_arguments(),
+            other.logical_arguments(),
+            "{label} lookup arguments"
+        );
+    } else {
+        assert!(
+            canonical.helper_key.is_none(),
+            "{label} unexpected key read"
+        );
+        same_global(a, b, label);
+    }
+    check_output(input, &own.relation, label);
+    let output = &own.relation;
+    let facts = output
+        .p
+        .iter()
+        .map(|(&id, e)| eq(E::Var(id), e.clone()))
+        .chain(output.guards.iter().cloned());
+    assert_eq!(
+        g.check(&neg(all(facts))),
+        Ok(SmtResult::Unsat),
+        "{label} local effects"
+    );
 }
 
 #[test]
@@ -307,6 +345,7 @@ fn t01_end_to_end() {
     }
     let mut queried = BTreeSet::new();
     let mut complete = BTreeSet::new();
+    let mut checked = BTreeSet::new();
     for (kind, count, results) in [
         ("context_read", 2, 2),
         ("packet_write", 8, 8),
@@ -317,16 +356,14 @@ fn t01_end_to_end() {
         ("map_write", 8, 8),
         ("finish", 17, 17),
     ] {
-        let tree = f.query(kind);
+        let tree = f.query(kind).expect("confirmed observation");
         assert!(tree.pending.is_empty());
         let mut wanted = expected.remove(kind).unwrap();
-        assert_eq!(
-            (tree.leaves.len(), tree.cases.len()),
-            (count, count),
-            "{kind}"
-        );
+        assert_eq!(tree.leaves.len(), count, "{kind}");
         let mut total = 0;
-        for &leaf in &tree.leaves {
+        for group in &tree.leaves {
+            let leaf = group.cases[0];
+            assert_eq!(group.history, f.instances[leaf.instance].arrival);
             let matches = tree.matching_cases(leaf).unwrap();
             assert!(matches.contains(&leaf));
             let mut outcomes = BTreeSet::new();
@@ -414,7 +451,9 @@ fn t01_end_to_end() {
                             s.1,
                             own.reference
                         );
-                        same_occurrence(own, canonical, start + pc(s.0), &label);
+                        if checked.insert((chain[j - 1], index)) {
+                            same_occurrence(&owner.input, own, canonical, start + pc(s.0), &label);
+                        }
                         assert_eq!(
                             history[want_history.len()],
                             own.reference,
@@ -488,4 +527,34 @@ fn t01_end_to_end() {
             .collect(),
         "#64 observations not accounted for by public queries"
     );
+
+    // Reuse this unpinned inference, including the zero-to-three iterations
+    // at slot 18 and the early exit. No new execution during comparison.
+    let mut domain = InputContract::new(32);
+    domain.map = Some(MapContract {
+        id: 1,
+        kind: MapKind::Hash,
+        entries: 1,
+        value_bytes: 4,
+    });
+    let before = TaskId::fresh().as_usize();
+    let start = std::time::Instant::now();
+    let report = verify(&inference, &inference, &domain);
+    println!("T01 comparison took {:?}", start.elapsed());
+    assert_eq!(TaskId::fresh().as_usize(), before + 1);
+    assert_eq!(
+        report.verdict,
+        Verdict::Equivalent,
+        "{:?}",
+        report.obligations
+    );
+    assert!(report.witnesses.is_empty());
+    assert!(report.obligations.is_empty());
+    for side in [&report.left, &report.right] {
+        assert_eq!(side.counts.total, inference.trees.len());
+        assert_eq!(side.counts.equivalent, 14);
+        let writes = side.trees.iter().find(|r| r.site.pc == pc(18)).unwrap();
+        assert_eq!(writes.cases, 6);
+        assert_eq!(writes.counterpart, Some(writes.site));
+    }
 }

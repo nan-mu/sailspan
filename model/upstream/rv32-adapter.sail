@@ -35,25 +35,20 @@ function rv32_dispatch_helper(link : bits(64), word : bits(64)) -> unit = {
     if xdp_jit_frame then zero_extend(X(Regno(21)))
     else if rv32_frame_return == sail_zeros(64) then xdp_stack_top else rv32_frame_top;
   let frame_base = if xdp_jit_frame then sub_bits(frame_top,0x0000000000000200) else sp;
-  if not(rv32_frame_known) | sp[3..0] != 0x0 | unsigned(frame_base) < unsigned(rv32_dirty_stack_top) |
-     ((rv32_dirty_gprs & 0x0000fc00) != 0x00000000) |
+
+  // The only supported helper is lookup. It consumes a0 (ID), a1 (handle)
+  // and a2 (key pointer).
+  if not(rv32_frame_known) | sp[3..0] != 0x0 |
+     rv32_dirty_gprs[12..10] != 0b000 |
      (xdp_jit_frame & (frame_top != sub_bits(xdp_stack_top,0x0000000000000050) | frame_base != sp)) then {
     xdp_unsupported(word);
     return(())
   };
-  let args : vector(5,bits(64)) = [
-    zero_extend(X(Regno(15))), zero_extend(X(Regno(14))), zero_extend(X(Regno(13))),
-    zero_extend(X(Regno(12))), zero_extend(X(Regno(11)))];
-  let backing_base = sub_bits(xdp_stack_top,0x0000000000000400);
-  foreach (i from 0 to 4) {
-    if unsigned(args[i]) >= unsigned(backing_base) & unsigned(args[i]) < unsigned(rv32_dirty_stack_top) then {
-      xdp_unsupported(word);
-      return(())
-    }
-  };
   let id : bits(64) = zero_extend(X(Regno(10)));
-  let result = invoke_helper(id,args,frame_base,frame_top,0x20,word);
-  X(Regno(10)) = trunc(result);
+  let handle : bits(64) = zero_extend(X(Regno(11)));
+  let key_addr : bits(64) = zero_extend(X(Regno(12)));
+  rv32_call_boundary = struct {id = id, handle = handle, key_addr = key_addr, frame_base = frame_base, frame_top = frame_top};
+  X(Regno(10)) = zero_extend(rv32_helper_result);
   xdp_regs[10] = zero_extend(X(Regno(10)));
   // x1, t0–t6, and a1–a7 are caller-saved. x10 carries the helper return.
   rv32_dirty_gprs = 0xf003f8e2;
@@ -63,7 +58,7 @@ function rv32_dispatch_helper(link : bits(64), word : bits(64)) -> unit = {
 }
 
 function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
-  begin_xdp_step();
+  xdp_status = 0x00;
   if isa != 0x01 | base_E_enabled then { xdp_unsupported(word); return(()) };
   rv32_code_address = xdp_pc;
   rv32_code_word = word;
@@ -77,25 +72,25 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
   rv32_dirty_read = false;
   rv32_wrote_link = false;
   rv32_return_edge = false;
-  rv32_redirected = false;
+  xdp_redirected = false;
   rv32_observe_gprs = true;
   let waiting = try_step(0,false);
   rv32_observe_gprs = false;
   if waiting | rv32_dirty_read then xdp_unsupported(word);
 
-  if xdp_event.kind == 0x00 then {
+  if xdp_status == 0x00 then {
     let link : bits(64) = zero_extend(X(Regno(1)));
     let target : bits(64) = zero_extend(PC);
-    let called = rv32_wrote_link & rv32_redirected & (link == xdp_pc + extra);
+    let called = rv32_wrote_link & xdp_redirected & (link == xdp_pc + extra);
     // The checked upper instruction must actually retire immediately
     // before the paired JALR. Every other step consumes the token.
-    if rv32_zero_helper_upper & not(rv32_redirected) & extra == 0x0000000000000004
+    if rv32_zero_helper_upper & not(xdp_redirected) & extra == 0x0000000000000004
        & target == xdp_pc + extra then
       rv32_zero_helper_prepared = true;
     if target == 0x00000000fffffffe then {
-      if rv32_return_edge & rv32_redirected
+      if rv32_return_edge & xdp_redirected
          & (link & 0x00000000fffffffe) == target then
-        xdp_emit(0x01,sail_zeros(64),0,zero_extend(X(Regno(10))))
+        { xdp_action = zero_extend(X(Regno(10))); xdp_status = 0x01 }
       else xdp_unsupported(word)
     } else if rv32_zero_helper_site |
               (target == xdp_lookup_target & xdp_lookup_target != sail_zeros(64)) then {
@@ -114,4 +109,70 @@ function xdp_step(isa : bits(8), word : bits(64), extra : bits(64)) -> unit = {
     }
   };
   xdp_pc = zero_extend(PC)
+}
+
+function rv32_link(s : xdp_shape, target : bits(32), link : bool) -> xdp_shape = {
+  let address : bits(64) = zero_extend(target);
+  if link & address != sail_zeros(64) & address == xdp_lookup_target then {s with role = 0x03}
+  else {s with flow = 0x02, destination = address}
+}
+
+function rv32_indirect(s : xdp_shape, link : bool, returns : bool,
+                       zero_site : bool) -> xdp_shape = {
+  let helper = link & (zero_site | xdp_lookup_target != sail_zeros(64));
+  {s with flow = 0x03, role = if returns then 0x04 else if helper then 0x03 else 0x00}
+}
+
+// Decode uses the same initialized extension profile as try_step. Compressed
+// branch constructors omit bit zero until ExecuteAs expands them.
+function xdp_decode(address : bits(64), word : bits(64), extra : bits(64),
+                    zero_site : bool) -> option(xdp_shape) = {
+  let pc = address[31..0];
+  let fall : bits(64) = zero_extend(pc + extra[31..0]);
+  let op = if extra == 0x0000000000000002 then ext_decode_compressed(word[15..0])
+           else ext_decode(word[31..0]);
+  let s = xdp_shape_of(op,fall,fall,0x00,0x00);
+  Some(match op {
+    BTYPE(imm,_,_,_) => {s with flow = 0x01, destination = zero_extend(pc + sign_extend(imm))},
+    C_BEQZ(imm,_) => {s with flow = 0x01, destination = zero_extend(pc + sign_extend(imm @ 0b0))},
+    C_BNEZ(imm,_) => {s with flow = 0x01, destination = zero_extend(pc + sign_extend(imm @ 0b0))},
+    JAL(imm,rd) => rv32_link(s,pc + sign_extend(imm),rd == ra),
+    C_J(imm) => rv32_link(s,pc + sign_extend(imm @ 0b0),false),
+    C_JAL(imm) => rv32_link(s,pc + sign_extend(imm @ 0b0),true),
+    JALR(imm,rs,rd) => rv32_indirect(s,rd == ra,rd == zreg & rs == ra & imm == 0x000,zero_site),
+    C_JR(rs) => rv32_indirect(s,false,rs == ra,zero_site),
+    C_JALR(_) => rv32_indirect(s,true,false,zero_site),
+    LOAD(_,_,_,_,_) => {s with role = 0x01},
+    C_LW(_,_,_) => {s with role = 0x01},
+    C_LWSP(_,_) => {s with role = 0x01},
+    STORE(_,_,_,_) => {s with role = 0x02},
+    C_SW(_,_,_) => {s with role = 0x02},
+    C_SWSP(_,_) => {s with role = 0x02},
+    ITYPE(_,_,_,_) => s,
+    UTYPE(_,_,_) => s,
+    RTYPE(_,_,_,_) => s,
+    SHIFTIOP(_,_,_,_) => s,
+    MUL(_,_,_,_) => s,
+    DIV(_,_,_,_) => s,
+    REM(_,_,_,_) => s,
+    FENCE(_,_,_,_,_) => s,
+    FENCEI(_,_,_) => s,
+    C_ADD(_,_) => s,
+    C_ADDI(_,_) => s,
+    C_ADDI16SP(_) => s,
+    C_ADDI4SPN(_,_) => s,
+    C_AND(_,_) => s,
+    C_ANDI(_,_) => s,
+    C_LI(_,_) => s,
+    C_LUI(_,_) => s,
+    C_MV(_,_) => s,
+    C_NOP(_) => s,
+    C_OR(_,_) => s,
+    C_SLLI(_,_) => s,
+    C_SRAI(_,_) => s,
+    C_SRLI(_,_) => s,
+    C_SUB(_,_) => s,
+    C_XOR(_,_) => s,
+    _ => {s with flow = 0x05},
+  })
 }

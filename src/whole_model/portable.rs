@@ -78,6 +78,8 @@ pub(super) struct Bound {
     pub rodata: Option<Range<usize>>,
     pub jit_frame: bool,
     pub zero_helper_calls: BTreeSet<u64>,
+    pub helper_calls: BTreeSet<u64>,
+    pub relocated_words: BTreeSet<u64>,
 }
 
 pub(super) fn bind(
@@ -202,6 +204,8 @@ pub(super) fn bind(
     let mut image = machine.to_vec();
     let mut last_end = 0;
     let mut zero_helper_calls = BTreeSet::new();
+    let mut helper_calls = BTreeSet::new();
+    let mut relocated_words = BTreeSet::new();
     for fixup in &layout.fixups {
         let offset = fixup.offset;
         let (width, mode) = match fixup.kind {
@@ -258,12 +262,18 @@ pub(super) fn bind(
             return Err(format!("noncanonical {}", location()));
         }
         patch(fixup.kind, &mut words, bound);
-        if binding.lookup_target == Some(0)
-            && matches!(fixup.kind, FixupKind::CallPcrel | FixupKind::CallAbs)
-        {
+        relocated_words.extend(
+            (offset..end)
+                .step_by(4)
+                .map(|at| binding.code_base + at as u64),
+        );
+        if matches!(fixup.kind, FixupKind::CallPcrel | FixupKind::CallAbs) {
+            helper_calls.insert(binding.code_base + offset as u64 + 4);
             // The relocated JALR, rather than address zero alone, identifies
             // the host symbol. Slot offset zero remains normal code.
-            zero_helper_calls.insert(binding.code_base + offset as u64 + 4);
+            if binding.lookup_target == Some(0) {
+                zero_helper_calls.insert(binding.code_base + offset as u64 + 4);
+            }
         }
         for (bytes, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
             bytes.copy_from_slice(&word.to_le_bytes());
@@ -275,6 +285,8 @@ pub(super) fn bind(
         rodata,
         jit_frame: layout.mode == "jit",
         zero_helper_calls,
+        helper_calls,
+        relocated_words,
     })
 }
 
@@ -333,7 +345,7 @@ pub(super) fn ebpf_image(
     binding: &Binding,
     contract: Option<&MapContract>,
 ) -> Result<super::image::Image, String> {
-    use super::image::{Image, Instruction, Region as CodeRegion};
+    use super::image::{Image, Instruction};
     use std::collections::BTreeMap;
     let layout: Layout = serde_json::from_str(layout).map_err(|e| format!("eBPF layout: {e}"))?;
     let [code] = layout.regions.as_slice() else {
@@ -384,7 +396,6 @@ pub(super) fn ebpf_image(
     };
     let mut slots = machine.as_chunks::<8>().0.iter().enumerate();
     let mut instructions = BTreeMap::new();
-    let mut regions = BTreeMap::new();
     while let Some((slot, bytes)) = slots.next() {
         let offset = slot as u64 * 8;
         let mut word = u64::from_le_bytes(*bytes);
@@ -412,7 +423,6 @@ pub(super) fn ebpf_image(
                 read_only_offset: None,
             },
         );
-        regions.insert(offset, CodeRegion::Boundary);
     }
     let entry = layout.entry_offset as u64;
     if !instructions.contains_key(&entry) {
@@ -421,9 +431,12 @@ pub(super) fn ebpf_image(
     Ok(Image {
         entry,
         instructions,
-        regions,
         rodata: None,
         jit_frame: false,
+        pairs: Default::default(),
+        additional_entries: Default::default(),
+        link_errors: Vec::new(),
+        outer_exits: Default::default(),
         zero_helper_calls: BTreeSet::new(),
     })
 }

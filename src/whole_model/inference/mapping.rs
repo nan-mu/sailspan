@@ -1,6 +1,7 @@
 //! Small XDP objects with independent expectations for symbolic bindings.
 use super::super::*;
 use crate::relation::value_smt;
+use crate::whole_model::local_relation::LocalRelation;
 use Exp::*;
 use isla_lib::{
     bitvector::b129::B129,
@@ -65,8 +66,18 @@ fn project_respects_the_last_executed_instruction() {
         let exit = mov
             .exits
             .iter()
-            .position(|e| e.disposition == Some(0))
-            .unwrap();
+            .position(|e| e.disposition == Some(0) && e.origin.parent == Some(first));
+        assert_eq!(
+            exit.is_some(),
+            disposition == 0,
+            "{label} continued past a stop"
+        );
+        let exit = exit.unwrap_or_else(|| {
+            mov.exits
+                .iter()
+                .position(|e| e.disposition == Some(0))
+                .unwrap()
+        });
         let next = FactorChoice {
             pc: 8,
             case: 0,
@@ -250,9 +261,12 @@ impl Abi {
     fn get() -> Self {
         use isla_lib::{ir::Symtab, ir_lexer::new_ir_lexer, ir_parser::IrParser, zencode};
         let mut symbols = Symtab::new();
-        IrParser::new()
+        let mut declarations = IrParser::new()
             .parse::<B129, _, _>(&mut symbols, new_ir_lexer(ebpf::IR))
             .unwrap();
+        // The typed runtime owns the stack declarations outside the ISA.
+        assert!(symbols.get(&zencode::encode("xdp_stack")).is_none());
+        crate::whole_model::xdp::isla::declare(&mut declarations, &mut symbols, true).unwrap();
         let id = |entity| symbols.get(&zencode::encode(entity)).unwrap();
         let slot = |label, width, array| Slot {
             register: id(label),
@@ -295,7 +309,13 @@ fn operand_value_preserves_joint_successor_inputs() {
     let f = run(OVERLAP, &[("packet_length", 1)]);
     assert!(f.pending.is_empty());
     assert_eq!(f.instances.len(), 7);
-    assert_eq!(f.query("finish").leaves.len(), 2);
+    assert_eq!(
+        f.query("finish")
+            .expect("confirmed observation")
+            .leaves
+            .len(),
+        2
+    );
     assert!(
         f.instances
             .iter()
@@ -362,7 +382,7 @@ fn operand_value_preserves_joint_successor_inputs() {
         let Value::Vector(initialized) = operand(&node.input, abi.initialized) else {
             panic!("missing stack validity")
         };
-        let history = f.access_history(id, 0).unwrap();
+        let history = f.access_history(f.instance_ref(id).unwrap(), 0).unwrap();
         assert_eq!(history.key.object, ebpf::LogicalObject::Stack);
         assert_eq!(history.key.width, 4);
         assert_eq!(history.key.start, bv((-8i64) as u64, 64));
@@ -429,10 +449,10 @@ fn operand_value_preserves_joint_successor_inputs() {
                     .expect("write not in this history");
                     assert_eq!(instance, owner, "wrong writer instance for byte {i}");
                     assert_eq!(access.rule, recorded.rule);
-                    assert_eq!(access.rule.direction, ebpf::Direction::Write);
+                    assert_eq!(access.direction, ebpf::Direction::Write);
                     assert_eq!(access.memory_key(), recorded.memory_key());
                     assert_eq!(access.data, recorded.data);
-                    assert!(byte < access.rule.width);
+                    assert!(byte < access.width);
                     assert!(matches!(
                         access.origin.as_ref(),
                         ebpf::PointerOrigin::EntryRegister(10)
@@ -510,13 +530,26 @@ fn free_inputs_and_values_on_every_normal_alu_branch() {
             single(SignExtend(56, Extract(7, 0, Var(r6).into()).into())),
         ),
     ];
-    let words: Vec<_> = rows.iter().map(|r| r.1).chain([0x70bf, 0x95]).collect();
-    let f = run(&words, &[]);
-    assert!(f.pending.is_empty());
-    let factors = &f.program.sources[&0].factors;
-    for (i, (label, word, regs, dst, mut expected)) in rows.into_iter().enumerate() {
-        assert_eq!(factors[i].instruction.word, word);
-        let case = &factors[i].relation.as_ref().unwrap().cases[&0];
+    for (label, word, regs, dst, mut expected) in rows {
+        // Each equation quantifies over independently free source operands.
+        // A preceding constant write would specialize the denominator and
+        // eliminate one of the two division guards.
+        let program = with_xdp_sources(
+            &elf(&[word, 0x95]),
+            &Limits {
+                packet_capacity: 1,
+                ..Default::default()
+            },
+            None,
+            |mut src| {
+                src.compile_all();
+                Ok(src.into_parts().1)
+            },
+        )
+        .unwrap();
+        let step = &program.sources[&0].factors[0];
+        assert_eq!(step.instruction.word, word);
+        let case = &step.relation.as_ref().unwrap().cases[&0];
         let mask = regs
             .iter()
             .fold(0, |m, slot| m | (1 << slot.index.unwrap()));

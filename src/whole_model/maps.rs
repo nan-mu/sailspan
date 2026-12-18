@@ -2,29 +2,28 @@ use std::collections::BTreeMap;
 
 use isla_lib::{
     bitvector::b129::B129,
-    primop_util::smt_value,
     smt::{
-        Solver, Sym,
+        SmtResult, Solver, Sym,
         smtlib::{Exp, Ty, bits64},
     },
     source_loc::SourceLoc,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Binding, Frame, Inputs, State, Value, bv, name};
-use crate::equivalence::Input;
+use super::Input;
+use super::{Binding, Frame, Inputs, State, Value, as_u64, bv, name};
 
 const SLOTS: usize = 256;
 const STRIDE: u64 = 8;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MapKind {
     Array,
     Hash,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct MapContract {
     pub id: u64,
@@ -76,33 +75,56 @@ impl MapContract {
         })
     }
 
-    /// Present keys occupy the lower half of a 33-bit domain. Each empty
-    /// slot has its own tag in the upper half, so distinctness only constrains
-    /// the keys of simultaneously present slots.
-    pub fn predicate(&self) -> String {
-        if matches!(self.kind, MapKind::Array) || self.entries < 2 {
-            return "true".into();
+    fn hash_slots(&self, input: impl Fn(&str, u32) -> Value) -> Vec<(usize, Value, Value)> {
+        if self.kind != MapKind::Hash {
+            return Vec::new();
         }
-        let tags = (0..self.entries.min(SLOTS))
-            .map(|i| {
-                format!(
-                    "(ite (= {} #b1) (concat #b0 {}) (_ bv{} 33))",
-                    present(i),
-                    key(i),
-                    (1u64 << 32) + i as u64
-                )
+        (0..self.entries)
+            .filter_map(|i| {
+                let bit = input(&present(i), 1);
+                (as_u64(&bit) != Some(0)).then(|| (i, bit, input(&key(i), 32)))
             })
-            .collect::<Vec<_>>();
-        format!("(distinct {})", tags.join(" "))
+            .collect()
     }
 
-    pub(super) fn validate(&self, binding: &MapBinding) -> Result<(), String> {
+    /// One claim per potentially live slot. A single such slot cannot
+    /// conflict. Machine initialization asserts the returned predicate.
+    /// Verification can additionally prove an exclusion without using it.
+    pub(super) fn hash_ownership(
+        &self,
+        solver: &mut Solver<B129>,
+        input: impl Fn(&str, u32) -> Value,
+    ) -> Result<Option<Exp<Sym>>, String> {
+        let slots = self.hash_slots(input);
+        if slots.len() > 1 {
+            let owner = solver.declare_const(owner_sort(), SourceLoc::unknown());
+            return Ok(Some(ownership(owner, &slots)?));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn is_ownership(
+        &self,
+        owner: Sym,
+        inputs: &BTreeMap<String, Value>,
+        assertion: &Exp<Sym>,
+    ) -> Result<bool, String> {
+        let slots = self.hash_slots(|name, _| inputs[name].clone());
+        Ok(slots.len() > 1 && ownership(owner, &slots)? == *assertion)
+    }
+
+    pub(super) fn validate_shape(&self) -> Result<(), String> {
         if self.entries == 0 || self.entries > SLOTS || !matches!(self.value_bytes, 4 | 8) {
             return Err(format!(
                 "map contract requires 1–{} entries with 4 or 8 bytes per value",
                 SLOTS
             ));
         }
+        Ok(())
+    }
+
+    pub(super) fn validate(&self, binding: &MapBinding) -> Result<(), String> {
+        self.validate_shape()?;
         if binding.handle == 0
             || binding.values_base == 0
             || !binding.values_base.is_multiple_of(STRIDE)
@@ -131,21 +153,23 @@ pub(super) fn init<'a>(
     contract: Option<&MapContract>,
     inputs: &Inputs,
     concrete: Option<&BTreeMap<String, u64>>,
-    formal: bool,
 ) -> Result<(), String> {
     let pinned = |name: &str| concrete.and_then(|values| values.get(name)).copied();
     let map = contract.zip(binding.map.as_ref());
     let mut keys = vec![bv(0, 32); SLOTS];
     let mut values = vec![bv(0, 64); SLOTS];
     let mut presences = vec![bv(0, 1); SLOTS];
-    if let Some((contract, binding)) = map {
-        let sym = |key: &str| Exp::Var(inputs[key]);
+    if let Some((contract, _)) = map {
+        let input = |name: &str, width| match pinned(name) {
+            Some(value) => bv(value, width),
+            None => Value::Symbolic(inputs[name]),
+        };
         for i in 0..contract.entries {
             let val_name = value(i);
             values[i] = match pinned(&val_name) {
                 Some(value) => bv(value, 64),
                 None if contract.value_bytes == 4 => Value::Symbolic(solver.define_const(
-                    Exp::ZeroExtend(32, Box::new(sym(&val_name))),
+                    Exp::ZeroExtend(32, Box::new(Exp::Var(inputs[&val_name]))),
                     SourceLoc::unknown(),
                 )),
                 None => Value::Symbolic(inputs[&val_name]),
@@ -156,44 +180,17 @@ pub(super) fn init<'a>(
                     presences[i] = bv(1, 1);
                 }
                 MapKind::Hash => {
-                    keys[i] = match pinned(&key(i)) {
-                        Some(value) => bv(value, 32),
-                        None => Value::Symbolic(inputs[&key(i)]),
-                    };
-                    presences[i] = match pinned(&present(i)) {
-                        Some(value) => bv(value, 1),
-                        None => Value::Symbolic(inputs[&present(i)]),
-                    };
+                    keys[i] = input(&key(i), 32);
+                    presences[i] = input(&present(i), 1);
                 }
             }
         }
-        if formal && matches!(contract.kind, MapKind::Hash) {
-            let addresses = (0..contract.entries)
-                .map(|i| hash_address(i, &keys[i], &presences[i]))
-                .collect::<Result<Vec<_>, _>>()?;
-            if addresses.len() > 1 {
-                solver.assert(Exp::Distinct(addresses.clone()));
-            }
-            let loc = SourceLoc::unknown();
-            let base = solver.declare_const(hash_index_type(), loc);
-            let mut filled = base;
-            for (i, address) in addresses.into_iter().enumerate() {
-                let pointer = bits64(binding.values_base + i as u64 * STRIDE, 64);
-                let address = Box::new(address);
-                let original = Exp::Select(Box::new(Exp::Var(base)), address.clone());
-                filled = solver.define_const(
-                    Exp::Store(
-                        Box::new(Exp::Var(filled)),
-                        address,
-                        Box::new(Exp::Bvxor(Box::new(original), Box::new(pointer))),
-                    ),
-                    loc,
-                );
-            }
-            for (register, array) in [("xdp_hash_base", base), ("xdp_hash_filled", filled)] {
-                frame
-                    .regs_mut()
-                    .assign(name(shared, register)?, Value::Symbolic(array), shared);
+        if let Some(legal) = contract.hash_ownership(solver, input)? {
+            solver.assert(legal);
+            match solver.check_sat(SourceLoc::unknown()) {
+                SmtResult::Sat => (),
+                SmtResult::Unsat => return Err("inconsistent initial hash map".into()),
+                SmtResult::Unknown => return Err("could not establish hash map consistency".into()),
             }
         }
     }
@@ -236,22 +233,23 @@ pub(super) fn init<'a>(
     Ok(())
 }
 
-pub(super) fn hash_index_type() -> Ty {
-    Ty::Array(Box::new(Ty::BitVec(33)), Box::new(Ty::BitVec(64)))
+pub(super) fn owner_sort() -> Ty {
+    Ty::Array(Ty::BitVec(32).into(), Ty::BitVec(8).into())
 }
 
-/// Present slots are indexed by their business key. An absent slot's unique
-/// index lies in the other half of the domain and ignores its unused key.
-fn hash_address(slot: usize, key: &Value, present: &Value) -> Result<Exp<Sym>, String> {
-    let loc = SourceLoc::unknown();
-    let key = smt_value(key, loc).map_err(|err| err.to_string())?;
-    let present = smt_value(present, loc).map_err(|err| err.to_string())?;
-    let slot = bits64(slot as u64, 32);
-    let present_mask = Exp::SignExtend(31, Box::new(present.clone()));
-    let key_delta = Exp::Bvxor(Box::new(key), Box::new(slot.clone()));
-    let payload = Exp::Bvxor(
-        Box::new(slot),
-        Box::new(Exp::Bvand(Box::new(key_delta), Box::new(present_mask))),
-    );
-    Ok(Exp::Concat(Box::new(present), Box::new(payload)))
+/// A private function exists exactly when distinct live slots cannot
+/// claim the same business key. Holes place no constraints on it.
+fn ownership(owner: Sym, slots: &[(usize, Value, Value)]) -> Result<Exp<Sym>, String> {
+    use crate::relation::{combine, value_smt};
+    use Exp::{Eq, Or, Select, Var};
+    let mut terms = Vec::with_capacity(slots.len());
+    for (i, live, k) in slots {
+        let absent = Eq(value_smt(live)?.into(), bits64(0, 1).into());
+        let at = Select(Var(owner).into(), value_smt(k)?.into());
+        terms.push(Or(
+            absent.into(),
+            Eq(at.into(), bits64(*i as u64, 8).into()).into(),
+        ));
+    }
+    Ok(combine(terms, true))
 }

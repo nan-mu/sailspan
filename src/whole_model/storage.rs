@@ -1,46 +1,53 @@
 //! Locate a register in the current Sail vector using the instruction's solver.
 //! The Jib call supplies the actual vector after the model's access checks.
 use isla_lib::{
-    bitvector::b129::B129,
+    bitvector::{BV, b129::B129},
     error::ExecError,
     executor::LocalFrame,
-    ir::{Name, Symtab, Val},
+    ir::Val,
     primop::vector_update,
     smt::{
-        SmtResult, Solver,
+        Model, ModelVal, SmtResult, Solver,
         smtlib::{Exp, bits64},
     },
     source_loc::SourceLoc,
 };
 
 use super::{Value, vector};
-use crate::virtual_memory::{Location, locate};
-
-pub(super) fn consumers(symbols: &Symtab<'_>) -> Vec<Name> {
-    [
-        "zxdp_access",
-        "zxdp_access_object",
-        "zxdp_lookup",
-        "zxdp_stack_can_read",
-        "zxdp_commit_stack",
-        "zaccess",
-        "zlookup",
-    ]
-    .into_iter()
-    .filter_map(|name| symbols.get(name))
-    .collect()
-}
 
 pub(super) fn register(solver: &mut Solver<B129>, index: &Value, len: usize) -> Option<usize> {
-    // Jib uses a full 128-bit vector index. The shared locator checks the
+    // Jib uses a full 128-bit vector index. Check the
     // original expression against a second model before choosing a register.
     let index = match *index {
         Val::I128(index) => usize::try_from(index).ok()?,
         Val::Symbolic(index) if solver.length(index) == Some(128) => {
-            let Location::Fixed(index) = locate(solver, &Exp::Var(index), &Exp::Bool(true)) else {
+            let loc = SourceLoc::unknown();
+            if solver.check_sat(loc) != SmtResult::Sat {
                 return None;
+            }
+            let exp = Exp::Var(index);
+            let candidate = {
+                let mut model = Model::new(solver);
+                model.set_complete_model(true);
+                let ModelVal::Exp(value) = model.get_exp(&exp).ok()? else {
+                    return None;
+                };
+                value
             };
-            usize::try_from(index).ok()?
+            let offset = match &candidate {
+                Exp::Bits64(bits) => usize::try_from(bits.lower_u64()).ok()?,
+                Exp::Bits(bits) if !bits.iter().skip(usize::BITS as usize).any(|&b| b) => bits
+                    .iter()
+                    .take(usize::BITS as usize)
+                    .enumerate()
+                    .fold(0, |n, (i, b)| n | (usize::from(*b) << i)),
+                _ => return None,
+            };
+            let differs = Exp::Not(Box::new(Exp::Eq(Box::new(exp), Box::new(candidate))));
+            if solver.check_sat_with(&differs, loc) != SmtResult::Unsat {
+                return None;
+            }
+            offset
         }
         _ => return None,
     };

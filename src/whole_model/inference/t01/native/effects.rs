@@ -1,6 +1,7 @@
 //! Compare a factor with the T01 equation over fresh formal operands. In
 //! particular, no successor assumption can make a reversed arm pass.
 use super::*;
+use crate::whole_model::local_relation::LocalRelation;
 use Exp::*;
 
 fn b(t: Expression) -> Box<Expression> {
@@ -34,17 +35,13 @@ fn all(guards: Vec<Expression>) -> Expression {
         .unwrap_or(Bool(true))
 }
 
-fn ty(field: Field) -> Ty {
-    let value = Ty::BitVec(field.2);
-    if field.3 {
-        let width = if matches!(field, BASE | FILLED) {
-            33
-        } else {
-            128
-        };
-        Ty::Array(Box::new(Ty::BitVec(width)), Box::new(value))
-    } else {
-        value
+fn has_type(t: &Ty, field: Field) -> bool {
+    match t {
+        Ty::Array(index, value) if field.3 => {
+            matches!((&**index,&**value),(Ty::BitVec(128),Ty::BitVec(width)) if *width==field.2)
+        }
+        Ty::BitVec(width) => !field.3 && *width == field.2,
+        _ => false,
     }
 }
 
@@ -74,8 +71,17 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
     let ctx = smt::Context::new(smt::Config::new());
     let mut solver = Solver::<B129>::new(&ctx);
     let mut actual = vec![];
+    for def in exit.origin.inherited() {
+        solver.add(def.clone());
+    }
     for &field in row.reads {
-        solver.add(Def::DeclareConst(exit.reads[&slots[&field]], ty(field)));
+        let symbol = exit.origin.formal_inputs()[&slots[&field]];
+        assert!(
+            exit.origin.inherited().any(
+                |def| matches!(def, Def::DeclareConst(n,t) if *n==symbol && has_type(t,field))
+            ),
+            "{label} undeclared {field:?}"
+        );
     }
     for def in &exit.definitions {
         match def {
@@ -83,17 +89,21 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
             _ => solver.add(def.clone()),
         }
     }
-    let input = |field| Var(exit.reads[&slots[&field]]);
+    let input = |field| value_smt(&exit.operands[&slots[&field]]).unwrap();
     let g = |i| input(r(i));
-    // R10 in a stack range check and the unused call evidence are raw
-    // frame fields. Only actual X() operands contribute dirty-read checks.
+    // Map keys and presence flags also carry indices. Only the named
+    // architectural vector participates in the GPR validity mask.
+    let gpr = |f: &Field| match f {
+        Field("xdp_regs", Some(i), 64, false) => Some(*i),
+        _ => None,
+    };
+    // R10 in the stack range check is a raw frame field.
     let read_mask = match row.slot {
         15 => 1 << 9,
-        26 => 6,
         _ => row
             .reads
             .iter()
-            .filter_map(|f| f.1)
+            .filter_map(gpr)
             .fold(0, |mask, i| mask | (1 << i)),
     };
     let mut guards = vec![];
@@ -122,6 +132,7 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
     }
 
     let mut expected = BTreeMap::new();
+    let mut before_lookup = None;
     let mut data = None;
     let mut memory_checks = vec![];
     if let Some(rule) = row.access() {
@@ -129,16 +140,26 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
             .memory
             .as_ref()
             .unwrap_or_else(|| panic!("{label} missing memory"));
-        assert_eq!(memory.rule, rule, "{label}");
+        assert_eq!(memory.rule, Some(rule), "{label}");
         if row.tag != 3 {
             let ordinal = usize::from(row.slot == 26);
             let candidate = &exit.candidates[ordinal];
+            let key = candidate.key.as_ref().expect("access observation");
             assert_eq!(
-                candidate.key.as_ref(),
-                Some(&memory.key),
+                (&key.object, key.width),
+                (&memory.key.object, memory.key.width),
                 "{label} observation interval"
             );
-            assert_eq!(candidate.payload, memory.value, "{label} observation value");
+            memory_checks.push((
+                "observation start",
+                value_smt(&key.start).unwrap(),
+                value_smt(&memory.key.start).unwrap(),
+            ));
+            memory_checks.push((
+                "observation value",
+                value_smt(&candidate.payload).unwrap(),
+                value_smt(&memory.value).unwrap(),
+            ));
         }
         assert_eq!(memory.key.width, rule.width, "{label}");
         assert_eq!(memory.lookup_map, (row.slot == 26).then_some(1), "{label}");
@@ -173,7 +194,7 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
                 // Single map slot, four-byte element, exactly one legal start.
                 guards.push(eq(input(RESULT), u(0x9000)));
                 guards.push(eq(addr.clone(), u(0x9000)));
-                let key = Value::Symbolic(exit.reads[&slots[&BUSINESS]]);
+                let key = exit.operands[&slots[&BUSINESS]].clone();
                 let lane = Bvlshr(b(sub(addr.clone(), 0x9000)), b(u(3)));
                 (
                     LogicalObject::MapValue {
@@ -226,7 +247,7 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
     } else {
         assert!(exit.memory.is_none(), "{label} spurious memory action");
     }
-    if let Some(dst) = row.writes.iter().find_map(|f| f.1) {
+    if let Some(dst) = row.writes.iter().find_map(gpr) {
         let clear = bits64(0xffff ^ (1 << dst), 16);
         let dirty = if row.slot == 26 {
             Bvor(
@@ -254,12 +275,13 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
             26 => {
                 guards.push(eq(g(1), u(0x8000)));
                 let key = data.unwrap();
-                let at = b(Concat(b(bits64(1, 1)), b(key.clone())));
-                let ptr = Bvxor(
-                    b(Select(b(input(BASE)), at.clone())),
-                    b(Select(b(input(FILLED)), at)),
-                );
+                // The ELF declares one hash slot. This equation is over
+                // the logical entry, independent of any implementation index.
+                let present = eq(input(PRESENT), bits64(1, 1));
+                let matches = eq(input(SLOT_KEY), key.clone());
+                let ptr = Ite(b(And(b(present), b(matches))), b(u(0x9000)), b(u(0)));
                 let hit = exit.candidates.last().unwrap().hit.unwrap();
+                before_lookup = Some(all(guards.clone()));
                 guards.push(eq(Neq(b(ptr.clone()), b(u(0))), Bool(hit)));
                 let result = if hit { ptr } else { u(0) };
                 expected.insert(KEY, key);
@@ -288,6 +310,31 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
     }
     let guard = all(guards);
     equivalent(&mut solver, &label, "guard", all(actual), guard.clone());
+    if let Some(valid) = before_lookup {
+        // Both legal outcomes must still be possible at the request and
+        // the key read. Only membership commits the lookup direction.
+        for candidate in &exit.candidates {
+            let prefix = all(exit.definitions[..candidate.prefix_definitions]
+                .iter()
+                .filter_map(|def| match def {
+                    Def::Assert(condition) => Some(condition.clone()),
+                    _ => None,
+                })
+                .collect());
+            let want = if candidate.hit.is_some() {
+                &guard
+            } else {
+                &valid
+            };
+            equivalent(
+                &mut solver,
+                &label,
+                candidate.kind,
+                And(b(valid.clone()), b(prefix)),
+                want.clone(),
+            );
+        }
+    }
     solver.assert(guard);
     assert_eq!(
         solver.check_sat(SourceLoc::unknown()),
@@ -312,15 +359,37 @@ pub(super) fn verify(issue: &str, row: Row, slots: &Slots, exit: &NativeExit) {
             .output_expression(slots[&field])
             .unwrap_or_else(|| panic!("{label} missing {field:?}"));
         let want = expected.remove(&field).unwrap();
-        let symbols = want.variables();
-        let deps = exit
-            .reads
-            .iter()
-            .filter_map(|(&slot, s)| symbols.contains(s).then_some(slot))
-            .collect::<BTreeSet<_>>();
+        // The actual expression may have folded a path-constant operand,
+        // or mention a cancelling term. Check its own free names against the
+        // formal interface independently of the hand calculation's syntax.
+        let mut work = expr.variables().into_iter().collect::<Vec<_>>();
+        let mut seen = std::collections::HashSet::new();
+        let mut inputs = BTreeSet::new();
+        while let Some(id) = work.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some((&slot, _)) = exit
+                .origin
+                .formal_inputs()
+                .iter()
+                .find(|(_, sym)| **sym == id)
+            {
+                inputs.insert(slot);
+            } else {
+                let rhs = exit.origin.definitions()
+                    .find_map(|def| match def {
+                        Def::DefineConst(name, term) if *name == id => Some(term),
+                        Def::Assert(Eq(lhs,rhs)) if **lhs==Var(id) && exit.origin.prefix().any(|ev|matches!(ev, isla_lib::smt::Event::ReadMem{value:Value::Symbolic(name),..} if *name==id))=>Some(&**rhs),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{label} independent input {id}"));
+                work.extend(rhs.variables());
+            }
+        }
         assert_eq!(
             exit.free_inputs(&expr),
-            Some(deps),
+            Some(inputs),
             "{label} {field:?} free inputs"
         );
         equivalent(&mut solver, &label, field.0, expr, want);

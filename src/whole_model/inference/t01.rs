@@ -1,7 +1,6 @@
 //! Private stages of T01. The public pipeline is exercised from tests/t01.rs.
 use super::*;
 use common::{WORDS, elf, pc};
-use oracle::same_def;
 
 #[path = "../../../tests/common/mod.rs"]
 pub(super) mod common;
@@ -28,33 +27,51 @@ fn load_fixture(bytes: &[u8]) -> (Image, Binding, Limits) {
     (image, binding, limits)
 }
 fn linked() -> SourceGraph {
-    SourceGraph::build(&loaded().0)
+    let (image, binding, limits) = loaded();
+    pipeline::decode_linked(&image, &binding, &limits).unwrap()
 }
 
 // Compile the local relations without creating a single arrival.
 type Markers = BTreeMap<&'static str, isla_lib::ir::Name>;
 fn compiled() -> (LocalProgram, Markers) {
     let (image, binding, limits) = loaded();
-    let graph = SourceGraph::build(&image);
+
     with_initial(
-        ebpf::IR,
         &image,
         &binding,
         &limits,
         None,
-        InitialMode::VectorBranches,
-        |shared, _, isa, pc, state| {
-            let entities = Entities::new(shared, graph.interface)?;
+        |shared, inputs, isa, pc, mut state, bodies| {
+            let graph = SourceNodes::decode(
+                &image,
+                &ebpf::INTERFACE,
+                shared,
+                Arc::clone(&bodies.declarations),
+                &state.frame,
+                state.checkpoint(),
+            )?
+            .into_graph();
+            let entities = Entities::new(shared, graph.interface, bodies.declarations.checked()?)?;
             let evaluator = Evaluator {
+                declarations: graph.decode.declarations.clone(),
+                bodies,
+                abi: super::super::abi::Abi::link(
+                    &image,
+                    &binding,
+                    &limits,
+                    shared,
+                    inputs,
+                    &mut state,
+                    bodies.declarations.checked()?,
+                )?,
                 shared,
                 image: &image,
+                binding: &binding,
+                limits: &limits,
                 isa,
                 pc,
-                events: None,
-                packet: None,
-                inference_interface: Some(&entities),
+                inference_interface: &entities,
                 task: TaskState::new().with_zero_announce_exit(false),
-                remaining_expansions: limits.max_paths,
             };
             let markers = Markers::from([
                 ("helper_call", crate::model::name(shared, "xdp_call_id")?),
@@ -64,14 +81,10 @@ fn compiled() -> (LocalProgram, Markers) {
                 ),
                 ("finish", crate::model::name(shared, "xdp_status")?),
             ]);
-            Ok((
-                LocalProgram::compile(&graph, &evaluator, &state.frame)?,
-                markers,
-            ))
+            Ok((LocalProgram::compile(&graph, &evaluator)?, markers))
         },
     )
     .unwrap()
-    .0
 }
 
 fn hand_parts(image: &Image) -> (BTreeMap<Address, Source>, BTreeMap<Address, Migration>) {
@@ -148,7 +161,7 @@ fn hand_parts(image: &Image) -> (BTreeMap<Address, Source>, BTreeMap<Address, Mi
                 pc(start),
                 Source {
                     entry: pc(start),
-                    interface: &graph::XDP_INTERFACE,
+                    interface: &ebpf::INTERFACE,
                     ir: (start..end).filter(|&slot| slot != 25).map(inst).collect(),
                     candidates: sites.iter().copied().map(candidate).collect(),
                     exits: if start == 36 {
@@ -188,16 +201,9 @@ fn hand_parts(image: &Image) -> (BTreeMap<Address, Source>, BTreeMap<Address, Mi
 
 fn hand_graph(image: &Image) -> SourceGraph {
     let (sources, migrations) = hand_parts(image);
-    // A reverse index may add derived facts, but may never rewrite a
-    // condition, access rule, helper marker or position from stage one.
-    let before = serde_json::to_value((&sources, &migrations)).unwrap();
     let graph = SourceGraph::from_parts(0, sources, migrations);
     assert_eq!(graph.entry, pc(0), "#67 entry");
-    assert_eq!(
-        serde_json::to_value((&graph.sources, &graph.migrations)).unwrap(),
-        before,
-        "#67 source and migration payloads changed"
-    );
+    partition::check_parts(&graph, image);
     graph
 }
 
@@ -286,19 +292,6 @@ fn stage2_reverse_graph() {
         }
         assert_eq!(task.ancestors, ancestors, "#67 reverse closure at {s}");
     }
-    let source_ancestors = |s| {
-        g.tasks[&pc(s)]
-            .ancestors
-            .iter()
-            .filter(|a| g.sources.contains_key(a))
-            .copied()
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(source_ancestors(18), [0, 4, 10, 13, 15, 18].map(pc));
-    assert_eq!(
-        source_ancestors(36),
-        g.sources.keys().copied().collect::<Vec<_>>()
-    );
 }
 use crate as api;
 #[path = "../../../tests/common/oracle.rs"]

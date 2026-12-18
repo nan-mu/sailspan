@@ -1,7 +1,8 @@
-pub mod checker;
-pub mod equivalence;
-pub mod model;
-pub mod program;
-pub mod relation;
-pub mod virtual_memory;
+mod model;
+mod program;
+mod relation;
 pub mod whole_model;
+
+#[cfg(test)]
+#[path = "../tests/common/returns.rs"]
+mod returns;

@@ -3,7 +3,7 @@
 use super::{oracle::*, *};
 use Expression as E;
 use isla_lib::{
-    bitvector::{BV, b129::B129},
+    bitvector::b129::B129,
     smt::{
         self, Event, Model, Solver, Sym,
         smtlib::{Def, Ty},
@@ -12,31 +12,10 @@ use isla_lib::{
 };
 use std::collections::HashSet;
 
-// Isla introduces fresh, private sum-type discriminants. A restriction to a
-// nonempty list of constructors may be assumed only for a fresh non-input tag.
-fn tag_domain(mut term: &E) -> Option<Sym> {
-    let mut tag = None;
-    while let E::Or(head, tail) = term {
-        let E::Eq(lhs, rhs) = head.as_ref() else {
-            return None;
-        };
-        let (E::Var(id), E::Bits64(bits)) = (lhs.as_ref(), rhs.as_ref()) else {
-            return None;
-        };
-        if bits.len() != 32 || tag.is_some_and(|t| t != *id) {
-            return None;
-        }
-        tag = Some(*id);
-        term = tail;
-    }
-    if term == &E::Bool(false) { tag } else { None }
-}
-
 fn prove(g: &GlobalRelation, path: &[usize], outcome: Option<bool>, checks: Vec<(String, E)>) {
     let ctx = smt::Context::new(smt::Config::new());
     let mut solver = Solver::<B129>::new(&ctx);
     let mut assertions = Vec::new();
-    let mut tags = HashSet::new();
     let mut widths = HashMap::new();
     let external = g
         .original
@@ -51,8 +30,7 @@ fn prove(g: &GlobalRelation, path: &[usize], outcome: Option<bool>, checks: Vec<
         g.original.len(),
         "#69 two external inputs share a symbol"
     );
-    for event in fresh_domains::sat_prefix(g.checkpoint()).into_iter().rev() {
-        let Event::Smt(def, ..) = event else { continue };
+    for def in smt_prefix(g) {
         match def {
             Def::DeclareConst(id, Ty::BitVec(width)) => {
                 assert!(widths.insert(*id, *width).is_none());
@@ -60,12 +38,21 @@ fn prove(g: &GlobalRelation, path: &[usize], outcome: Option<bool>, checks: Vec<
             }
             Def::Assert(term) => {
                 assertions.push(term.clone());
-                if let Some(id) = tag_domain(term)
-                    && !external.contains(&id)
-                    && widths.get(&id) == Some(&32)
-                    && tags.insert(id)
-                {
-                    solver.add(def.clone());
+                // Isla can restrict private constructor tags. A satisfiable
+                // conjunction over raw, non-input declarations alone cannot
+                // narrow the original inputs. Derived names are not raw.
+                let mut conjuncts = vec![term];
+                while let Some(part) = conjuncts.pop() {
+                    if let E::And(left, right) = part {
+                        conjuncts.push(left);
+                        conjuncts.push(right);
+                    } else if part
+                        .variables()
+                        .iter()
+                        .all(|id| widths.contains_key(id) && !external.contains(id))
+                    {
+                        solver.assert(part.clone());
+                    }
                 }
             }
             _ => solver.add(def.clone()),
@@ -94,10 +81,6 @@ fn prove(g: &GlobalRelation, path: &[usize], outcome: Option<bool>, checks: Vec<
             .collect::<BTreeMap<_, _>>(),
         vocabulary,
         "#69 external inputs"
-    );
-    assert!(
-        g.constraints().eq(assertions.iter()),
-        "#69 {path:?} public constraints lost a guard"
     );
     let actual = all(assertions);
     let expected = condition(g, path, outcome);
@@ -128,6 +111,11 @@ fn prove(g: &GlobalRelation, path: &[usize], outcome: Option<bool>, checks: Vec<
         &mut solver,
         neg(eq(expected.clone(), actual)),
         "expected XOR actual domain",
+    );
+    reject(
+        &mut solver,
+        neg(eq(expected.clone(), all(g.constraints().cloned()))),
+        "public domain",
     );
     solver.assert(expected);
     if solver.check_sat_with(&neg(all(checks.iter().map(|(_, e)| e.clone()))), loc)
@@ -187,8 +175,6 @@ fn state(g: &GlobalRelation, done: &[usize], hit: Option<bool>) -> Vec<(String, 
             }
             21 => {
                 regs[8] = E::ZeroExtend(56, x(g, 8 + usize::from(done.contains(&10))).into());
-                regs[2] = regs[6].clone();
-                regs[1] = u(0x8000, 64);
                 regs[0] = u(if hit.unwrap() { 0x9000 } else { 0 }, 64);
                 check(
                     "lookup key".into(),
@@ -210,7 +196,16 @@ fn state(g: &GlobalRelation, done: &[usize], hit: Option<bool>) -> Vec<(String, 
             _ => unreachable!(),
         }
     }
+    if done.contains(&21) {
+        let dirty = g.register_dirty_mask().unwrap();
+        let expected = if done.contains(&28) { 0x3c } else { 0x3e };
+        check("post-lookup dirty mask".into(), dirty, u(expected, 16));
+    }
     for (i, r) in regs.into_iter().enumerate() {
+        // Lookup invalidates argument registers. Only the hit path writes R1 again.
+        if done.contains(&21) && (1..=5).contains(&i) && !(i == 1 && done.contains(&28)) {
+            continue;
+        }
         check(format!("R{i}"), &vector(g, "xdp_regs")[i], r);
     }
     for i in 8..16 {
@@ -235,7 +230,7 @@ fn state(g: &GlobalRelation, done: &[usize], hit: Option<bool>) -> Vec<(String, 
     );
     check(
         "initialized[-1]".into(),
-        g.stack_frame_initialized().unwrap().last().unwrap(),
+        vector(g, "xdp_stack_initialized").last().unwrap(),
         u((stack != 0) as u64, 1),
     );
     for (field, k) in [
@@ -253,86 +248,29 @@ fn state(g: &GlobalRelation, done: &[usize], hit: Option<bool>) -> Vec<(String, 
 }
 
 fn check_binding(input: &InputRelation, output: &OutputRelation, label: &str) {
-    assert_eq!(input.mapping, input.global.symbols, "{label} input binding");
-    assert_eq!(
-        input.i,
-        input.mapping.keys().copied().collect(),
-        "{label} input domain"
-    );
-    assert_eq!(
-        output.mapping, output.global.symbols,
-        "{label} output binding"
-    );
-    assert!(
-        input
-            .mapping
-            .iter()
-            .all(|(k, v)| output.mapping.get(k) == Some(v)),
-        "{label} invalidated binding"
-    );
-    assert_eq!(
-        output.o,
-        output.p.keys().copied().collect(),
-        "{label} output definitions"
-    );
-    let changes = output
-        .global
-        .state
-        .iter()
-        .filter(|(name, value)| input.global.state.get(**name) != Some(*value))
-        .map(|(&name, value)| (name, Arc::clone(value)))
-        .collect::<BTreeMap<_, _>>();
-    assert!(
-        input
-            .global
-            .state
-            .keys()
-            .all(|name| output.global.state.contains_key(name)),
-        "{label} dropped persistent entity"
-    );
-    assert_eq!(
-        output.updates.keys().collect::<Vec<_>>(),
-        changes.keys().collect::<Vec<_>>(),
-        "{label} local update set"
-    );
-    for (name, value) in changes {
-        assert_eq!(output.updates[name], value, "{label} local update {name}");
-    }
-    let mut used = Default::default();
-    for value in output.updates.values() {
-        value.collect_symbolic_variables(&mut used);
+    check_input(input, label);
+    check_output(input, output, label);
+    check_prefix(&output.global, &input.global, Some(output), label);
+}
+
+fn check_input(input: &InputRelation, label: &str) {
+    for (id, symbol) in &input.mapping {
+        assert_eq!(
+            *symbol, input.global.symbols[id],
+            "{label} input mapping {id}"
+        );
     }
     assert!(
-        used.iter()
-            .all(|id| input.i.contains(id) || output.o.contains(id)),
-        "{label} missing output"
+        input.i.iter().all(|id| input.mapping.contains_key(id)),
+        "{label} unmapped input"
     );
-    let defs = output
-        .definitions
-        .iter()
-        .filter_map(|d| {
-            if let Def::DefineConst(s, v) = d {
-                Some((*s, v))
-            } else {
-                None
+    for &key in input.operands.keys() {
+        if let Some(value) = input.operand_value(key) {
+            for id in value.symbolic_variables() {
+                assert!(input.i.contains(&id), "{label} unbound operand {key:?}");
             }
-        })
-        .collect::<HashMap<_, _>>();
-    for (id, term) in &output.p {
-        assert_eq!(term, defs[id], "{label} definition of {id}");
+        }
     }
-    check_prefix(&output.global, &input.global, &output.definitions, label);
-    assert!(
-        output
-            .definitions
-            .iter()
-            .filter_map(|d| match d {
-                Def::Assert(e) => Some(e),
-                _ => None,
-            })
-            .eq(output.guards.iter()),
-        "{label} guard order"
-    );
 }
 
 fn smt_prefix(g: &GlobalRelation) -> impl Iterator<Item = &Def> {
@@ -345,32 +283,117 @@ fn smt_prefix(g: &GlobalRelation) -> impl Iterator<Item = &Def> {
         })
 }
 
-// The same guards and local delta can hide a different inherited definition.
-// Compare the entire typed prefix, allowing only this step's own extension.
-fn check_prefix(actual: &GlobalRelation, base: &GlobalRelation, delta: &[Def], label: &str) {
-    let mut actual = smt_prefix(actual);
-    for (i, expected) in smt_prefix(base).chain(delta).enumerate() {
-        let got = actual.next();
-        assert!(
-            got.is_some_and(|d| same_def(d, expected)),
-            "{label} SMT prefix at {i}: expected {expected:?}, got {got:?}"
-        );
+// Replay each side with its own derived names. Only declarations from the
+// same scope denote a common free input. Do not assume either side's guards
+// until their conjunctions have been shown equivalent.
+fn renamed(term: &E, names: &HashMap<Sym, Sym>) -> E {
+    term.map_var(&mut |id| names.get(id).copied().map(E::Var).ok_or(*id))
+        .expect("unbound native expression")
+}
+
+fn check_prefix(
+    actual: &GlobalRelation,
+    base: &GlobalRelation,
+    delta: Option<&OutputRelation>,
+    label: &str,
+) {
+    let loc = SourceLoc::unknown();
+    let ctx = smt::Context::new(smt::Config::new());
+    let mut solver = Solver::<B129>::new(&ctx);
+    let mut free = HashMap::new();
+    let mut enums = HashMap::new();
+    let mut replay = |defs: Vec<&Def>, scope: &GlobalRelation| {
+        let mut names = HashMap::new();
+        let mut guards = vec![];
+        for def in defs {
+            let (id, value) = match def {
+                Def::DeclareConst(id, ty) => {
+                    let symbol = scope.symbols[id];
+                    let value = *free
+                        .entry(symbol)
+                        .or_insert_with(|| solver.declare_const(ty.clone(), loc));
+                    (*id, value)
+                }
+                Def::DefineConst(id, term) => {
+                    (*id, solver.define_const(renamed(term, &names), loc))
+                }
+                Def::Assert(term) => {
+                    guards.push(renamed(term, &names));
+                    continue;
+                }
+                Def::DefineEnum(name, size) => {
+                    if let Some(n) = enums.insert(*name, *size) {
+                        assert_eq!(n, *size, "{label} enum size");
+                    } else {
+                        solver.add(def.clone());
+                    }
+                    continue;
+                }
+                other => panic!("{label} unexpected T01 declaration {other:?}"),
+            };
+            assert!(names.insert(id, value).is_none(), "{label} redefined {id}");
+        }
+        (names, all(guards))
+    };
+    let (left, actual_domain) = replay(smt_prefix(actual).collect(), actual);
+    let (right, composed) = replay(
+        smt_prefix(base)
+            .chain(delta.into_iter().flat_map(|o| &o.definitions))
+            .collect(),
+        delta.map_or(base, |o| &o.global),
+    );
+    let mut domains = vec![eq(actual_domain.clone(), composed)];
+    let mut values = vec![];
+    if let Some(output) = delta {
+        let public = all(base.constraints().chain(&output.guards).cloned());
+        domains.push(eq(actual_domain.clone(), renamed(&public, &right)));
+        for (&id, expression) in &output.p {
+            assert!(
+                !expression.variables().contains(&id),
+                "{label} recursive output {id}"
+            );
+            values.push(eq(E::Var(left[&id]), renamed(expression, &right)));
+        }
     }
-    assert!(
-        actual.next().is_none(),
-        "{label} extra SMT definition or guard"
+    assert_eq!(
+        solver.check_sat_with(&neg(all(domains)), loc),
+        SmtResult::Unsat,
+        "{label} inherited definitions or guard changed the domain"
+    );
+    solver.assert(actual_domain);
+    assert_eq!(
+        solver.check_sat(loc),
+        SmtResult::Sat,
+        "{label} empty domain"
+    );
+    let mut live = Default::default();
+    for value in actual.state.values() {
+        value.collect_symbolic_variables(&mut live);
+    }
+    if let Some(output) = delta {
+        live.extend(&output.o);
+    }
+    for id in live {
+        values.push(eq(E::Var(left[&id]), E::Var(right[&id])));
+    }
+    assert_eq!(
+        solver.check_sat_with(&neg(all(values)), loc),
+        SmtResult::Unsat,
+        "{label} inherited state or local expression changed"
     );
 }
 
 fn same_version(a: &GlobalRelation, b: &GlobalRelation, label: &str) {
     same_global(a, b, label);
-    check_prefix(a, b, &[], label);
+    if !std::ptr::eq(a, b) {
+        check_prefix(a, b, None, label);
+    }
 }
 
 fn same_input(a: &InputRelation, b: &InputRelation, label: &str) {
     same_version(&a.global, &b.global, label);
-    assert_eq!(a.i, b.i, "{label} input symbols");
-    assert_eq!(a.mapping, b.mapping, "{label} input scope");
+    check_input(a, label);
+    check_input(b, label);
     assert!(a.operands.keys().eq(b.operands.keys()), "{label} operands");
     if let (Some(x), Some(y)) = (a.bindings(), b.bindings()) {
         for i in 0..=10 {
@@ -389,22 +412,24 @@ fn same_input(a: &InputRelation, b: &InputRelation, label: &str) {
         );
     }
     for &key in a.operands.keys() {
-        assert_eq!(
-            a.operand_value(key),
-            b.operand_value(key),
-            "{label} {key:?}"
-        );
+        match (a.operand_value(key), b.operand_value(key)) {
+            (Some(x), Some(y)) => same_value(&a.global, x, y, label),
+            (None, None) => (),
+            _ => panic!("{label} operand {key:?}"),
+        }
     }
 }
 
-fn same_output(a: &OutputRelation, b: &OutputRelation, label: &str) {
+fn same_output(input: &InputRelation, a: &OutputRelation, b: &OutputRelation, label: &str) {
     same_version(&a.global, &b.global, label);
-    same_local_output(a, b, label);
+    if !std::ptr::eq(a, b) {
+        check_binding(input, a, label);
+    }
 }
 
 // Compare the entire ordered prefix, including repeated visits to W.
 fn same_history(
-    program: &LocalProgram,
+    slots: &native::Slots,
     path: &[usize],
     mut a: Option<&MigrationStep>,
     mut b: Option<&MigrationStep>,
@@ -421,17 +446,19 @@ fn same_history(
         let (Some(x), Some(y)) = (a, b) else {
             panic!("{label} missing migration")
         };
-        native::check_migration(program, x, edge, &label);
-        native::check_migration(program, y, edge, &label);
-        assert_eq!(x.factor, y.factor, "{label} migration choice");
-        same_input(&x.input, &y.input, &label);
-        same_output(&x.output, &y.output, &label);
+        native::check_migration(slots, x, edge, &label);
+        if !std::ptr::eq(x, y) {
+            native::check_migration(slots, y, edge, &label);
+            same_input(&x.input, &y.input, &label);
+            same_output(&x.input, &x.output, &y.output, &label);
+        }
         (a, b) = (x.previous.as_deref(), y.previous.as_deref());
     }
     assert!(a.is_none() && b.is_none(), "{label} extra migration");
 }
 
 fn check_forest(f: &Forest, stop: Option<u64>) {
+    let slots = native::sail_slots();
     let entry = f.entry.as_ref().unwrap();
     prove(entry, &[], None, state(entry, &[], None));
     let mut expected = BTreeMap::<Vec<usize>, BTreeSet<Option<bool>>>::new();
@@ -447,9 +474,24 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                 .insert(path.contains(&21).then(|| exit.contains(&28)));
         }
     }
-    assert_eq!(f.first_arrivals, BTreeSet::from([0]), "#69 first arrival");
-    assert_eq!(f.arrivals[0].source, pc(0));
-    let mut paths: Vec<Vec<usize>> = Vec::new();
+    // Arrival IDs are handles. A predecessor may be stored after its child.
+    let paths = (0..f.arrivals.len())
+        .map(|id| {
+            let mut path = Vec::new();
+            let mut cursor = Some(id);
+            while let Some(i) = cursor {
+                assert!(path.len() < f.arrivals.len(), "#69 cyclic arrival {id}");
+                let arrival = &f.arrivals[i];
+                assert_eq!(arrival.source % 8, 0);
+                path.push((arrival.source / 8) as usize);
+                cursor = arrival.predecessor;
+            }
+            path.reverse();
+            path
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(f.first_arrivals.len(), 1, "#69 first arrival");
+    assert_eq!(paths[*f.first_arrivals.first().unwrap()], [0]);
     let mut seen = BTreeSet::new();
     assert_eq!(
         f.arrivals.len(),
@@ -458,14 +500,9 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
         f.pending.iter().map(|p| &p.detail).collect::<Vec<_>>()
     );
     for (id, a) in f.arrivals.iter().enumerate() {
-        let mut path = a
-            .predecessor
-            .map(|prev| paths[prev].clone())
-            .unwrap_or_default();
-        path.push((a.source / 8) as usize);
-        assert_eq!(pc(*path.last().unwrap()), a.source);
+        let path = paths[id].as_slice();
         let mut cases = expected
-            .remove(&path)
+            .remove(path)
             .unwrap_or_else(|| panic!("#69 extra arrival {path:?}"));
         let prior = &path[..path.len() - 1];
         assert_eq!(a.cases.len(), 1, "#69 {path:?}");
@@ -477,10 +514,12 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
             if let InputOperand::Frame(slot) = operand
                 && let Some(index) = slot.index
             {
-                assert_eq!(
-                    case.input.operand_value(operand),
-                    Some(&vector(g, "xdp_regs")[index]),
-                    "{label} successor R{index}"
+                let name = native::vector_name(&slots, slot);
+                same_value(
+                    g,
+                    case.input.operand_value(operand).unwrap(),
+                    &vector(g, name)[index],
+                    &format!("{label} successor {name}[{index}]"),
                 );
             }
         }
@@ -490,7 +529,7 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
             assert_eq!(a.predecessor, Some(previous.arrival));
             let m = case.migrations.as_deref().unwrap();
             same_history(
-                &f.program,
+                &slots,
                 prior,
                 m.previous.as_deref(),
                 previous.migrations.as_deref(),
@@ -515,11 +554,17 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                 if let Some(slot) = operand.slot()
                     && let Some(i) = slot.index
                 {
-                    bound.insert(i);
                     assert_eq!(
-                        m.input.operand_value(operand),
-                        Some(&vector(&previous.output.global, "xdp_regs")[i]),
-                        "{label} migration R{i}"
+                        native::vector_name(&slots, slot),
+                        "xdp_regs",
+                        "{label} migration"
+                    );
+                    bound.insert(i);
+                    same_value(
+                        &m.input.global,
+                        m.input.operand_value(operand).unwrap(),
+                        &vector(&previous.output.global, "xdp_regs")[i],
+                        &format!("{label} migration R{i}"),
                     );
                 }
             }
@@ -533,7 +578,7 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
             same_version(entry, g, &label);
             assert!(case.migrations.is_none());
         }
-        prove(g, &path, before, state(g, prior, before));
+        prove(g, path, before, state(g, prior, before));
         for &i in &case.results {
             assert!(seen.insert(i));
             let node = &f.instances[i];
@@ -543,8 +588,8 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
             );
             same_input(&node.input, &case.input, &label);
             same_history(
-                &f.program,
-                &path,
+                &slots,
+                path,
                 node.migrations.as_deref(),
                 case.migrations.as_deref(),
                 &label,
@@ -561,7 +606,12 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                 assert_eq!(p.edge, step.edge);
                 let incoming = format!("{label} Incoming at slot {}", p.edge.source / 8);
                 same_input(&p.input, &step.input, &format!("{incoming} input"));
-                same_output(&p.output, &step.output, &format!("{incoming} output"));
+                same_output(
+                    &p.input,
+                    &p.output,
+                    &step.output,
+                    &format!("{incoming} output"),
+                );
             }
             let actual = node
                 .observations
@@ -570,16 +620,20 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                 .collect::<Vec<_>>();
             assert_eq!(
                 actual,
-                sites(&path)
+                sites(path)
                     .into_iter()
                     .map(|(s, j, k)| (pc(s), j, k))
                     .collect::<Vec<_>>(),
                 "{label}"
             );
             let outcome = if a.source == pc(21) {
-                match node.output.global.state["xdp_last_map_hit"].as_ref() {
-                    Value::Bool(hit) => Some(*hit),
-                    v => panic!("{label} invalid hit {v:?}"),
+                let [next] = node.successors.as_slice() else {
+                    panic!("{label} expected one lookup continuation")
+                };
+                match f.instances[*next].source / 8 {
+                    28 => Some(true),
+                    31 => Some(false),
+                    _ => panic!("{label} invalid lookup continuation"),
                 }
             } else {
                 before
@@ -595,10 +649,11 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                     helper.native.candidates[2].hit, outcome,
                     "{label} local lookup branch"
                 );
-                assert_eq!(
-                    node.observations[3].event.fields["hit"],
-                    bv(u64::from(outcome.unwrap()), 8),
-                    "{label} lookup event"
+                same_value(
+                    &node.output.global,
+                    &node.output.global.state["xdp_last_map_hit"],
+                    &Value::Bool(outcome.unwrap()),
+                    &label,
                 );
             }
             check_binding(&case.input, &node.output, &label);
@@ -629,7 +684,7 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                     .collect(),
                 "{label} arrival successors"
             );
-            let mut checks = state(out, &path, outcome);
+            let mut checks = state(out, path, outcome);
             if a.source == pc(18) {
                 let write = &node.accesses[0];
                 assert_eq!(write.instruction, pc(18));
@@ -637,7 +692,7 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                     "old i".into(),
                     eq(
                         expr(write.data.as_ref().unwrap()),
-                        u(rounds(&path) as u64 - 1, 8),
+                        u(rounds(path) as u64 - 1, 8),
                     ),
                 ));
             }
@@ -646,11 +701,11 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                     "return".into(),
                     eq(
                         expr(&node.observations[0].event.fields["action"]),
-                        result(out, &path),
+                        result(out, path),
                     ),
                 ));
             }
-            prove(out, &path, outcome, checks);
+            prove(out, path, outcome, checks);
             for o in &node.observations {
                 let site = format!("{label} slot {}.{} {}", o.pc / 8, o.ordinal, o.event.kind);
                 check_binding(&case.input, &o.relation, &site);
@@ -665,6 +720,12 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                     "{label} replaced observation inputs"
                 );
                 let mut facts = vec![];
+                if o.event.kind == "map_lookup" {
+                    facts.push((
+                        "lookup hit".into(),
+                        eq(expr(&o.event.fields["hit"]), u(u64::from(hit.unwrap()), 8)),
+                    ));
+                }
                 if o.pc == pc(8) {
                     // A commits this write even when slot 9 cannot run.
                     facts.push((
@@ -676,9 +737,9 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                         eq(expr(&o.event.fields["value"]), u(0x33, 8)),
                     ));
                 }
-                prove(at, &path, hit, facts);
+                prove(at, path, hit, facts);
                 if o.event.kind == "helper_call" {
-                    let [projection] = f.helper_key_projections(o.reference) else {
+                    let [projection] = f.helper_key_projections(o.reference).unwrap() else {
                         panic!("{label} missing or ambiguous helper read")
                     };
                     check_binding(
@@ -695,13 +756,13 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
                     // request and lookup. It must admit both lookup outcomes.
                     prove(
                         read,
-                        &path,
+                        path,
                         None,
                         vec![
                             ("helper map".into(), eq(expr(&projection.map_id), u(1, 64))),
                             (
                                 "helper key".into(),
-                                eq(expr(&projection.read.value), key(read, &path)),
+                                eq(expr(&projection.read.value), key(read, path)),
                             ),
                         ],
                     );
@@ -709,7 +770,6 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
             }
         }
         assert!(cases.is_empty(), "{label} missing {cases:?}");
-        paths.push(path);
     }
     assert!(expected.is_empty());
     assert_eq!(seen.len(), f.instances.len());
@@ -729,7 +789,7 @@ fn check_forest(f: &Forest, stop: Option<u64>) {
         assert_eq!((node.arrival, node.source), (a, pc(4)));
         assert!(!node.terminated && node.successors.is_empty());
         same_history(
-            &f.program,
+            &slots,
             &[0, 4],
             pending.migrations.as_deref(),
             node.migrations.as_deref(),

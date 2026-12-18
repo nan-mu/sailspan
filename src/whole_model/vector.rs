@@ -1,47 +1,34 @@
-//! Lower ordinary symbolic lookups to balanced selection trees and use an SMT
-//! array for the free packet bytes at ranked entry and cutpoints.
+//! Project symbolic vector indices against the active Sail storage.
 use isla_lib::{
-    bitvector::BV,
     bitvector::b129::B129,
     error::ExecError,
     executor::LocalFrame,
-    ir::{Def, Instr, Name, Symtab, Ty, Val},
-    primop::vector_update,
+    ir::{Def, Exp as Expr, Instr, Loc, Name, Ty, Val},
     primop_util::{smt_i128, smt_value},
     smt::{
-        SmtResult, Solver, Sym,
-        smtlib::{self, Exp, bits64},
+        Event, Solver, Sym,
+        smtlib::{Exp, bits64},
     },
     source_loc::SourceLoc,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use super::{MAX_PACKET_LENGTH, storage};
+use super::storage;
 
 pub(super) fn install(
     defs: &mut [Def<Name, B129>],
-    array_packet: bool,
     formal_storage: bool,
     storage_consumers: &[Name],
+    marker: Name,
 ) {
-    let byte_vector =
-        |ty: &Ty<Name>| matches!(ty, Ty::Vector(item) if matches!(item.as_ref(), Ty::Bits(8)));
-    let mut byte_access = HashSet::new();
-    let mut byte_update = HashSet::new();
     let mut storage_update = HashSet::new();
     let access: HashSet<Name> = defs
         .iter()
         .filter_map(|def| match def {
-            Def::Extern(id, false, op, args, result)
+            Def::Extern(id, false, op, args, _)
                 if op == "vector_access"
                     && matches!(args.first(), Some(Ty::Vector(_) | Ty::FixedVector(..))) =>
             {
-                if array_packet
-                    && matches!(args.as_slice(), [vector, Ty::I128] if byte_vector(vector))
-                    && matches!(result, Ty::Bits(8))
-                {
-                    byte_access.insert(*id);
-                }
                 Some(*id)
             }
             Def::Extern(id, false, op, args, result) if op == "vector_update" => {
@@ -51,15 +38,15 @@ pub(super) fn install(
                 {
                     storage_update.insert(*id);
                 }
-                if array_packet
-                    && matches!(args.as_slice(), [vector, Ty::I128, Ty::Bits(8)]
-                        if byte_vector(vector))
-                    && byte_vector(result)
-                {
-                    byte_update.insert(*id);
-                }
                 None
             }
+            _ => None,
+        })
+        .collect();
+    let roots: HashSet<_> = defs
+        .iter()
+        .filter_map(|d| match d {
+            Def::Register(id, Ty::Vector(_) | Ty::FixedVector(..), _) => Some(*id),
             _ => None,
         })
         .collect();
@@ -69,85 +56,108 @@ pub(super) fn install(
         else {
             continue;
         };
-        for instr in instrs {
-            if let Instr::Call(dst, _, id, args, loc) = instr {
-                if access.contains(id)
-                    && let [vec, index] = args.as_slice()
-                {
-                    let op = match (byte_access.contains(id), storage) {
-                        (true, true) => packet_lookup::<true>,
-                        (true, false) => packet_lookup::<false>,
-                        (false, true) if formal_storage => formal_lookup,
-                        (false, true) => storage::read,
-                        (false, false) => lookup,
-                    };
-                    *instr = Instr::PrimopBinary(dst.clone(), op, vec.clone(), index.clone(), *loc);
-                } else if byte_update.contains(id) {
-                    let op = if storage {
-                        packet_update::<true>
-                    } else {
-                        packet_update::<false>
-                    };
-                    *instr = Instr::PrimopVariadic(dst.clone(), op, args.clone(), *loc);
-                } else if storage && storage_update.contains(id) {
-                    let op = if formal_storage {
-                        formal_update
-                    } else {
-                        storage::write
-                    };
-                    *instr = Instr::PrimopVariadic(dst.clone(), op, args.clone(), *loc);
+        // Jib often copies a vector to a temporary before evaluating the
+        // index expression. Follow only actual copies in a basic block.
+        // An ambiguous vector expression has no claimed root register.
+        let joins: HashSet<_> = instrs
+            .iter()
+            .filter_map(|i| match i {
+                Instr::Jump(_, to, _) | Instr::Goto(to) => Some(*to),
+                _ => None,
+            })
+            .collect();
+        let mut from = HashMap::<Name, Name>::new();
+        for (at, instr) in instrs.iter_mut().enumerate() {
+            if joins.contains(&at) {
+                from.clear();
+            }
+            let root = |e: &Expr<Name>| match e {
+                Expr::Id(v) if roots.contains(v) => Some(*v),
+                Expr::Id(v) => from.get(v).copied(),
+                _ => None,
+            };
+            let (dst, alias) = match &*instr {
+                Instr::Decl(id, ..) | Instr::Monomorphize(id, ..) => (*id, None),
+                Instr::Init(id, _, e, _) => (*id, root(e)),
+                Instr::Copy(Loc::Id(id), e, _) => (*id, root(e)),
+                Instr::Call(dst, _, id, args, loc) => {
+                    let result = dst.id();
+                    if (access.contains(id) && args.len() == 2)
+                        || (storage_update.contains(id) && args.len() == 3)
+                    {
+                        let source = root(&args[0]).map(Expr::Ref).unwrap_or(Expr::Unit);
+                        let mut measured = args.clone();
+                        measured.extend([Expr::Ref(marker), Expr::Ref(*id), source]);
+                        let op = match (storage, formal_storage) {
+                            (true, true) => indexed::<true, true>,
+                            (true, false) => indexed::<true, false>,
+                            (false, _) => indexed::<false, false>,
+                        };
+                        *instr = Instr::PrimopVariadic(dst.clone(), op, measured, *loc);
+                    }
+                    (result, None)
                 }
+                Instr::Copy(dst, ..)
+                | Instr::PrimopReset(dst, ..)
+                | Instr::PrimopUnary(dst, ..)
+                | Instr::PrimopBinary(dst, ..)
+                | Instr::PrimopVariadic(dst, ..) => (dst.id(), None),
+                _ => {
+                    from.clear();
+                    continue;
+                }
+            };
+            from.remove(&dst);
+            if let Some(src) = alias {
+                from.insert(dst, src);
             }
         }
     }
 }
 
-/// Only the fixed XDP relation uses the entry's business-key index. The
-/// unmodified Sail call remains the physical lookup for direct execution.
-pub(super) fn install_hash_lookup(
-    defs: &mut [Def<Name, B129>],
-    symbols: &Symtab<'_>,
-) -> Result<(), String> {
-    let lookup = symbols
-        .get("zxdp_lookup_hash")
-        .ok_or("model lacks xdp_lookup_hash")?;
-    for def in defs {
-        if let Def::Fn(_, _, instructions) = def {
-            for instruction in instructions {
-                if let Instr::Call(dst, _, id, args, loc) = instruction
-                    && *id == lookup
-                    && args.len() == 3
-                {
-                    *instruction =
-                        Instr::PrimopVariadic(dst.clone(), hash_lookup, args.clone(), *loc);
-                    return Ok(());
-                }
-            }
-        }
-    }
-    Err("model lacks the XDP hash lookup call".into())
-}
-
-fn hash_lookup(
-    args: Vec<Val<B129>>,
+// Keep the original operation, its evaluated index and the actual item on
+// the Isla trace. An update is a computation, not a register commit.
+fn indexed<const STORAGE: bool, const FORMAL: bool>(
+    mut args: Vec<Val<B129>>,
     solver: &mut Solver<B129>,
-    _frame: &mut LocalFrame<B129>,
+    frame: &mut LocalFrame<B129>,
     loc: SourceLoc,
 ) -> Result<Val<B129>, ExecError> {
-    let [key, Val::Symbolic(base), Val::Symbolic(filled)] = args.as_slice() else {
+    let (Some(source), Some(prim), Some(Val::Ref(marker))) = (args.pop(), args.pop(), args.pop())
+    else {
         return Err(ExecError::Type(
-            "expected the XDP hash index and key".into(),
+            "invalid vector access instrumentation".into(),
             loc,
         ));
     };
-    let key = crate::relation::value_smt(key).map_err(|err| ExecError::Type(err, loc))?;
-    let index = Box::new(Exp::Concat(Box::new(bits64(1, 1)), Box::new(key)));
-    let original = Exp::Select(Box::new(Exp::Var(*base)), index.clone());
-    let updated = Exp::Select(Box::new(Exp::Var(*filled)), index);
-    Ok(Val::Symbolic(solver.define_const(
-        Exp::Bvxor(Box::new(updated), Box::new(original)),
-        loc,
-    )))
+    let index = args[1].clone();
+    let update = args.get(2).cloned();
+    let result = if update.is_some() {
+        if FORMAL {
+            formal_update(args, solver, frame, loc)
+        } else if STORAGE {
+            storage::write(args, solver, frame, loc)
+        } else {
+            isla_lib::primop::vector_update(args, solver, frame, loc)
+        }
+    } else {
+        let mut iter = args.into_iter();
+        let read = if FORMAL {
+            formal_lookup
+        } else if STORAGE {
+            storage::read
+        } else {
+            lookup
+        };
+        read(iter.next().unwrap(), iter.next().unwrap(), solver, loc)
+    }?;
+    solver.add_event(Event::Abstract {
+        name: marker,
+        primitive: true,
+        args: vec![prim, source, index, Val::Bool(update.is_some())],
+        return_value: update.unwrap_or_else(|| result.clone()),
+    });
+    Ok(result)
 }
 
 fn formal_index(index: &Val<B129>, loc: SourceLoc) -> Result<Box<Exp<Sym>>, ExecError> {
@@ -186,107 +196,6 @@ fn formal_update(
         Box::new(smt_value(value, loc)?),
     );
     Ok(Val::Symbolic(solver.define_const(expression, loc)))
-}
-
-/// Only ranked execution of the reviewed IR installs an array symbol in the
-/// packet register. Its finite projection has exactly the free bytes of the
-/// original packet vector. All other vectors retain their normal representation.
-pub(super) fn arbitrary_packet(solver: &mut Solver<B129>) -> Val<B129> {
-    use smtlib::Ty::{Array, BitVec};
-    Val::Symbolic(solver.declare_const(
-        Array(Box::new(BitVec(128)), Box::new(BitVec(8))),
-        SourceLoc::unknown(),
-    ))
-}
-
-fn packet_index(
-    index: &Val<B129>,
-    solver: &mut Solver<B129>,
-    loc: SourceLoc,
-) -> Result<Box<Exp<Sym>>, ExecError> {
-    let limit = MAX_PACKET_LENGTH as u64;
-    match *index {
-        Val::I128(i) if (0..i128::from(limit)).contains(&i) => Ok(Box::new(bits64(i as u64, 128))),
-        Val::I128(_) => Err(ExecError::OutOfBounds("packet vector index")),
-        Val::Symbolic(i) if solver.length(i) == Some(128) => {
-            let index = Box::new(Exp::Var(i));
-            // The original Sail guards must imply the finite vector bound.
-            // Check the implication without adding a new path assumption.
-            let invalid = Exp::Bvuge(index.clone(), Box::new(bits64(limit, 128)));
-            match solver.check_sat_with(&invalid, loc) {
-                SmtResult::Unsat => Ok(index),
-                SmtResult::Sat => Err(ExecError::OutOfBounds("packet vector index")),
-                SmtResult::Unknown => Err(ExecError::Z3Unknown),
-            }
-        }
-        _ => Err(ExecError::Type(
-            "expected 128-bit Sail packet index".into(),
-            loc,
-        )),
-    }
-}
-
-fn packet_lookup<const LOCALIZE: bool>(
-    vec: Val<B129>,
-    index: Val<B129>,
-    solver: &mut Solver<B129>,
-    loc: SourceLoc,
-) -> Result<Val<B129>, ExecError> {
-    let Val::Symbolic(array) = vec else {
-        return if LOCALIZE {
-            storage::read(vec, index, solver, loc)
-        } else {
-            lookup(vec, index, solver, loc)
-        };
-    };
-    let index = array_index::<LOCALIZE>(&index, solver, loc)?;
-    Ok(Val::Symbolic(solver.define_const(
-        Exp::Select(Box::new(Exp::Var(array)), index),
-        loc,
-    )))
-}
-
-fn packet_update<const LOCALIZE: bool>(
-    args: Vec<Val<B129>>,
-    solver: &mut Solver<B129>,
-    frame: &mut LocalFrame<B129>,
-    loc: SourceLoc,
-) -> Result<Val<B129>, ExecError> {
-    let [Val::Symbolic(array), index, byte] = args.as_slice() else {
-        return if LOCALIZE {
-            storage::write(args, solver, frame, loc)
-        } else {
-            vector_update(args, solver, frame, loc)
-        };
-    };
-    let index = array_index::<LOCALIZE>(index, solver, loc)?;
-    if !match byte {
-        Val::Bits(bits) => bits.len() == 8,
-        Val::Symbolic(sym) => solver.length(*sym) == Some(8),
-        _ => false,
-    } {
-        return Err(ExecError::Type(
-            "expected 8-bit Sail packet value".into(),
-            loc,
-        ));
-    }
-    let byte = smt_value(byte, loc)?;
-    Ok(Val::Symbolic(solver.define_const(
-        Exp::Store(Box::new(Exp::Var(*array)), index, Box::new(byte)),
-        loc,
-    )))
-}
-
-fn array_index<const LOCALIZE: bool>(
-    value: &Val<B129>,
-    solver: &mut Solver<B129>,
-    loc: SourceLoc,
-) -> Result<Box<Exp<Sym>>, ExecError> {
-    let index = packet_index(value, solver, loc)?;
-    if LOCALIZE && let Some(offset) = storage::register(solver, value, MAX_PACKET_LENGTH) {
-        return Ok(Box::new(bits64(offset as u64, 128)));
-    }
-    Ok(index)
 }
 
 pub(super) fn lookup(

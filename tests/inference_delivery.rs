@@ -1,0 +1,123 @@
+//! The two inference commands and the native forest expose the same
+//! confirmed sites. A pending suffix carries its own evidence.
+#[allow(dead_code)]
+#[path = "common/assembly.rs"]
+mod assembly;
+use sailspan::whole_model::{
+    Limits,
+    inference::{ObservationKey, analyze_xdp},
+    tree_verification::ObservationIndex,
+};
+use serde_json::{Value, json};
+use std::{fs, process::Command};
+
+fn infer(dir: &std::path::Path, args: &[&str]) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_sailspan"))
+        .current_dir(dir)
+        .arg("infer")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn both_cli_forms_keep_a_skipped_exit_static_and_the_live_exit_nonempty() {
+    let bytes = assembly::xdp("r0=2\ngoto done\nr0=3\nexit\ndone: exit");
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("exits.o"), &bytes).unwrap();
+    let job = |steps| {
+        fs::write(
+            dir.join("job.json"),
+            json!({"left":{"program":"exits.o"},"packet_length":1,"max_steps":steps}).to_string(),
+        )
+        .unwrap();
+        infer(dir, &["job.json"])["result"].clone()
+    };
+    let direct = infer(dir, &["exits.o", "--length", "1"]);
+    let full = job(4);
+    assert_eq!(direct["trees"], full["trees"]);
+    let t = full["trees"].as_array().unwrap();
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0]["site"]["pc"], 32);
+    assert_eq!(t[0]["leaves"], 1);
+    assert_eq!(t[0]["cases"], 1);
+    assert_eq!(full["stops"], json!([]));
+    for steps in [0, 1, 2] {
+        let r = job(steps);
+        assert_eq!(r["trees"], json!([]));
+        assert_eq!(r["stops"].as_array().unwrap().len(), 1);
+        assert!(r["stops"][0].as_str().unwrap().contains("step budget"));
+    }
+    for args in [
+        &["infer", "missing.o", "--length", "1"][..],
+        &["infer", "exits.o", "--length", "invalid"],
+    ] {
+        let error = Command::new(env!("CARGO_BIN_EXE_sailspan"))
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!error.status.success() && error.stdout.is_empty() && !error.stderr.is_empty());
+    }
+}
+
+#[test]
+fn an_empty_direction_sequence_gives_one_leaf_and_its_reference_is_required() {
+    let bytes = assembly::xdp("r0=2\nexit");
+    let mut result = analyze_xdp(&bytes, &Limits::default(), None).unwrap();
+    let site = ObservationKey {
+        pc: 8,
+        ordinal: 0,
+        kind: "finish",
+    };
+    result.validate().unwrap();
+    let t = &result.trees[&site];
+    assert_eq!(t.leaves.len(), 1);
+    assert_eq!(t.leaves[0].cases.len(), 1);
+    let r = t.leaves[0].cases[0];
+    assert!(result.forest.migration_history(r).unwrap().is_empty());
+    let tree = result.trees.remove(&site).unwrap();
+    assert!(result.validate().is_err());
+    for bad in 0..7 {
+        let mut fake = tree.clone();
+        match bad {
+            0 => fake.leaves.clear(),
+            1 => fake.leaves[0].cases.clear(),
+            2 => fake.leaves[0].cases.push(r),
+            3 => fake.leaves[0].cases[0].event += 1,
+            4 => fake.leaves.push(tree.leaves[0].clone()),
+            5 => fake.pending.push(0),
+            _ => fake.leaves[0].history += 1,
+        }
+        result.trees.insert(site, fake);
+        assert!(result.validate().is_err(), "accepted mutation {bad}");
+    }
+    result.trees.insert(site, tree);
+    result.validate().unwrap();
+}
+
+#[test]
+fn no_confirmed_event_allows_an_empty_family_even_with_a_live_loop() {
+    let bytes = assembly::xdp("loop: goto loop");
+    let result = analyze_xdp(
+        &bytes,
+        &Limits {
+            max_steps: 3,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert!(result.trees.is_empty());
+    assert!(result.forest.query_where(|_, _| true).is_none());
+    assert_eq!(result.pending, [0]);
+    assert!(result.forest.pending[0].detail.contains("step budget"));
+    result.validate().unwrap();
+}

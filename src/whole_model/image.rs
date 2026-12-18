@@ -5,9 +5,12 @@ use object::{Object, ObjectSection, ObjectSymbol, SectionFlags, SectionIndex, Sy
 use super::{Binding, Isa, MAX_PACKET_LENGTH, MapContract, portable};
 use crate::program;
 
+pub(super) mod entries;
+pub(super) mod rv32;
 #[cfg(test)]
 mod tests;
 
+#[derive(serde::Serialize)]
 pub(crate) struct Instruction {
     pub word: u64,
     pub extra: u64,
@@ -16,15 +19,15 @@ pub(crate) struct Instruction {
     pub read_only_offset: Option<u64>,
 }
 
-pub(super) enum Region {
-    Node(Vec<u64>),
-    Boundary,
-}
-
+#[derive(serde::Serialize)]
 pub(crate) struct Image {
+    #[serde(skip)]
+    pub(super) outer_exits: BTreeMap<u64, String>,
+    pub(super) link_errors: Vec<String>,
+    pub(super) additional_entries: BTreeMap<u64, String>,
+    pub(super) pairs: BTreeMap<u64, rv32::LinkedPair>,
     pub entry: u64,
     pub instructions: BTreeMap<u64, Instruction>,
-    pub(super) regions: BTreeMap<u64, Region>,
     pub rodata: Option<(u64, Vec<u8>)>,
     pub(super) jit_frame: bool,
     pub(super) zero_helper_calls: BTreeSet<u64>,
@@ -94,10 +97,6 @@ fn read_only_base(binding: &Binding, size: u64) -> Result<u64, String> {
 }
 
 impl Image {
-    pub fn load(machine: &[u8], binding: &Binding) -> Result<Self, String> {
-        Self::load_with_layout(machine, binding, None, None)
-    }
-
     pub(super) fn load_with_layout(
         machine: &[u8],
         binding: &Binding,
@@ -158,11 +157,6 @@ impl Image {
                 format!("ambiguous eBPF entry `{entry}`")
             });
         };
-        let boundaries: BTreeMap<_, _> = object
-            .boundaries
-            .iter()
-            .map(|b| (b.instruction, b))
-            .collect();
         let mut instructions = BTreeMap::new();
         let mut read_only = None;
         let map_symbols = map_relocations(&elf, &object)?;
@@ -302,12 +296,7 @@ impl Image {
                     }
                     Err(error) => unresolved = Some(error),
                 }
-            } else if let [reloc] = inst.relocations.as_slice()
-                && let Some(boundary) = boundaries.get(&inst.id)
-                && matches!(boundary.kind, program::BoundaryKind::Call)
-                && reloc.kind == object::elf::R_BPF_64_32
-                && let Some(target) = boundary.target
-            {
+            } else if let Some(&target) = object.call_targets.get(&inst.id) {
                 let dest = address(&object.instructions[target]);
                 let delta = (i128::from(dest) - i128::from(pc)) / 8 - 1;
                 if let Ok(imm) = i32::try_from(delta) {
@@ -338,27 +327,15 @@ impl Image {
                 },
             );
         }
-        let mut regions = BTreeMap::new();
-        for node in &object.nodes {
-            let body: Vec<_> = node
-                .instructions
-                .iter()
-                .map(|&id| address(&object.instructions[id]))
-                .collect();
-            regions.insert(body[0], Region::Node(body));
-        }
-        for boundary in &object.boundaries {
-            regions.insert(
-                address(&object.instructions[boundary.instruction]),
-                Region::Boundary,
-            );
-        }
         Ok(Self {
             entry,
             instructions,
-            regions,
             rodata: read_only.map(|(_, base, data)| (base, data)),
             jit_frame: false,
+            pairs: BTreeMap::new(),
+            additional_entries: BTreeMap::new(),
+            link_errors: Vec::new(),
+            outer_exits: Default::default(),
             zero_helper_calls: BTreeSet::new(),
         })
     }
@@ -382,10 +359,7 @@ impl Image {
             .code_base
             .checked_add(machine.len() as u64)
             .ok_or("RV32 image end overflows")?;
-        if !machine.len().is_multiple_of(2)
-            || !binding.code_base.is_multiple_of(2)
-            || end > 0xfffffffe
-        {
+        if !binding.code_base.is_multiple_of(2) || end > 0xfffffffe {
             return Err(
                 "RV32 image must be halfword aligned and fit below the return sentinel".into(),
             );
@@ -412,11 +386,17 @@ impl Image {
                     .into(),
             );
         }
-        // The C extension permits a halfword-aligned PC. If control transfers
-        // into the second half of a word, the bytes at that new PC are fetched.
+        if let Some(proof) = &binding.rv32_entries {
+            proof.check(binding, machine, layout, map)?;
+        }
         let parsed = layout
             .map(|layout| portable::bind(layout, machine, binding, map, entry))
             .transpose()?;
+        let (format, jumps) = binding
+            .rv32
+            .as_ref()
+            .ok_or("missing RV32 encoding declaration")?
+            .verify(machine, layout, parsed.as_ref())?;
         let zero_helper_calls = parsed
             .as_ref()
             .map(|bound| bound.zero_helper_calls.clone())
@@ -438,48 +418,24 @@ impl Image {
             ),
             None => (fallback_code.as_slice(), machine, None),
         };
-        let instructions: BTreeMap<_, _> = code
-            .iter()
-            .flat_map(|range| {
-                range.clone().step_by(2).map(move |offset| {
-                    let file_offset = offset as u64;
-                    let low = u16::from_le_bytes(machine[offset..offset + 2].try_into().unwrap());
-                    let (word, unresolved) = if low & 3 != 3 {
-                        (u64::from(low), None)
-                    } else if offset + 4 <= range.end {
-                        (
-                            u64::from(u32::from_le_bytes(
-                                machine[offset..offset + 4].try_into().unwrap(),
-                            )),
-                            None,
-                        )
-                    } else {
-                        (
-                            u64::from(low),
-                            Some("truncated RV32 instruction fetch".into()),
-                        )
-                    };
-                    (
-                        binding.code_base + file_offset,
-                        Instruction {
-                            word,
-                            extra: if low & 3 != 3 { 2 } else { 4 },
-                            file_offset,
-                            unresolved,
-                            read_only_offset: None,
-                        },
-                    )
-                })
-            })
-            .collect();
+        let directory =
+            rv32::Directory::read(machine, code, format, binding, parsed.as_ref(), jumps)?;
+        if !directory
+            .instructions
+            .contains_key(&(binding.code_base + entry))
+        {
+            return Err(format!(
+                "RV32 entry offset {entry} is not an instruction start"
+            ));
+        }
         Ok(Self {
             entry: binding.code_base + entry,
-            regions: instructions
-                .keys()
-                .map(|&pc| (pc, Region::Boundary))
-                .collect(),
-            instructions,
+            instructions: directory.instructions,
+            pairs: directory.pairs,
+            additional_entries: directory.additional_entries,
+            link_errors: directory.link_errors,
             rodata,
+            outer_exits: Default::default(),
             jit_frame: parsed.as_ref().is_some_and(|bound| bound.jit_frame),
             zero_helper_calls,
         })

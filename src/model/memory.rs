@@ -8,69 +8,29 @@ use isla_lib::{
     memory::{MemoryCallbacks, Region},
     smt::{
         Event, ReadOpts, Solver, Sym, WriteOpts,
-        smtlib::{Exp, Ty, bits64},
+        smtlib::{Exp, bits64},
     },
     source_loc::SourceLoc,
 };
 
-use super::{Frame, State, Value, name};
+use super::{Frame, Value};
 use crate::relation::value_smt;
-
-/// Trace-only name for the flat array in the local instruction interface.
-pub(crate) const LOCAL: &str = "sailspan.local.memory";
-
-pub(super) fn install_local(
-    shared: &State,
-    frame: &mut Frame,
-    solver: &mut Solver<B129>,
-) -> Result<Sym, String> {
-    let register = shared
-        .symtab
-        .get(LOCAL)
-        .ok_or("missing local memory name")?;
-    let version = solver.declare_const(
-        Ty::Array(Box::new(Ty::BitVec(64)), Box::new(Ty::BitVec(8))),
-        SourceLoc::unknown(),
-    );
-    frame.memory_mut().set_client_info(Box::new(Sequential {
-        register,
-        version,
-        layout: Layout::Flat,
-    }));
-    Ok(version)
-}
-
-type Array = (&'static str, u32);
-
-fn xdp_storage(tag: u64) -> Result<Option<(Array, &'static str)>, String> {
-    Ok(match tag {
-        0 => None,
-        1 => Some((("xdp_packet", 8), "xdp_packet_base")),
-        2 => Some((("xdp_ctx_extra", 8), "xdp_ctx_base")),
-        3 => Some((("xdp_stack", 8), "xdp_stack_top")),
-        4 => Some((("xdp_rodata", 8), "xdp_rodata_base")),
-        5 => Some((("xdp_map_values", 64), "xdp_map_values_base")),
-        _ => return Err(format!("unknown XDP memory object {tag}")),
-    })
-}
-
-/// Formal storage register and element width for the selected object.
-pub(crate) fn xdp_array(tag: u64) -> Result<Option<Array>, String> {
-    Ok(xdp_storage(tag)?.map(|(array, _)| array))
-}
 
 /// Each formal XDP case binds the operand's object before Sail computes
 /// the address and checks the access. A fault before the primop has no effect.
-pub(crate) fn install_xdp(shared: &State, frame: &mut Frame, tag: u64) -> Result<(), String> {
-    let Some(((array, width), origin)) = xdp_storage(tag)? else {
-        return Ok(());
-    };
-    let register = name(shared, array)?;
+pub(crate) fn install_version(
+    frame: &mut Frame,
+    tag: u64,
+    register: Name,
+    origin: Name,
+    offset: Name,
+    width: u32,
+) -> Result<(), String> {
     let Some(&Val::Symbolic(version)) = frame.regs().get_last_if_initialized(register) else {
-        return Err(format!("missing formal array {array}"));
+        return Err(format!("missing formal array {register:?}"));
     };
-    let Some(Val::Bits(base)) = frame.regs().get_last_if_initialized(name(shared, origin)?) else {
-        return Err(format!("missing concrete XDP binding {origin}"));
+    let Some(Val::Bits(base)) = frame.regs().get_last_if_initialized(origin) else {
+        return Err(format!("missing concrete XDP binding {origin:?}"));
     };
     let base = base.lower_u64();
     let layout = match (tag, width) {
@@ -81,23 +41,30 @@ pub(crate) fn install_xdp(shared: &State, frame: &mut Frame, tag: u64) -> Result
         (_, 64) => Layout::MapValues(base),
         _ => Layout::Bytes(base),
     };
-    frame.memory_mut().set_client_info(Box::new(Sequential {
-        register,
-        version,
-        layout,
-    }));
+    frame
+        .memory_mut()
+        .set_client_info(Box::new(Flat::Typed(Formal {
+            register,
+            version,
+            layout,
+            offset,
+            base,
+            tag,
+        })));
     Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Layout {
-    Flat,
     Bytes(u64),
     MapValues(u64),
 }
 
 #[derive(Debug, Clone)]
-struct Sequential {
+struct Formal {
+    offset: Name,
+    base: u64,
+    tag: u64,
     register: Name,
     version: Sym,
     layout: Layout,
@@ -135,10 +102,6 @@ impl Layout {
             let offset = |base| Exp::Bvsub(Box::new(address.clone()), Box::new(bits64(base, 64)));
             let index = |offset| Exp::ZeroExtend(64, Box::new(offset));
             match self {
-                Self::Flat => Element {
-                    index: address,
-                    part: Part::Byte(i),
-                },
                 Self::Bytes(base) => Element {
                     index: index(offset(base)),
                     part: Part::Byte(i),
@@ -208,7 +171,43 @@ impl Element {
     }
 }
 
-impl MemoryCallbacks<B129> for Sequential {
+/// A typed formal witness preserves the upstream trace's read-after-write
+/// identities. Only the shared arrival layer commits an XDP effect.
+#[derive(Clone, Debug)]
+enum Flat {
+    Typed(Formal),
+    Physical { port: Name, version: Sym },
+}
+pub(crate) fn install_flat(frame: &mut Frame, port: Name, solver: &mut Solver<B129>) {
+    use isla_lib::smt::smtlib::Ty;
+    let version = solver.declare_const(
+        Ty::Array(Ty::BitVec(128).into(), Ty::BitVec(8).into()),
+        SourceLoc::unknown(),
+    );
+    frame
+        .memory_mut()
+        .set_client_info(Box::new(Flat::Physical { port, version }))
+}
+fn version_edge(solver: &mut Solver<B129>, name: Name, before: Sym, after: Sym) {
+    solver.add_event(Event::Abstract {
+        name,
+        primitive: true,
+        args: vec![Value::Symbolic(before)],
+        return_value: Value::Symbolic(after),
+    });
+}
+impl Formal {
+    fn offset(&self, solver: &mut Solver<B129>, addr: &Term) {
+        let expr = if self.tag == 5 {
+            Exp::Bvand(addr.clone().into(), bits64(7, 64).into())
+        } else {
+            Exp::Bvsub(addr.clone().into(), bits64(self.base, 64).into())
+        };
+        let off = solver.define_const(expr, SourceLoc::unknown());
+        solver.add_event(Event::WriteReg(self.offset, vec![], Val::Symbolic(off)));
+    }
+}
+impl MemoryCallbacks<B129> for Flat {
     fn symbolic_read(
         &self,
         _: &[Region<B129>],
@@ -221,11 +220,18 @@ impl MemoryCallbacks<B129> for Sequential {
         _: &ReadOpts,
     ) {
         assert!(tag.is_none(), "unexpected tagged eBPF read");
+        let formal = match self {
+            Flat::Physical { port, version } => {
+                return version_edge(solver, *port, *version, *version);
+            }
+            Flat::Typed(f) => f,
+        };
         let address = value_smt(address).expect("bitvector memory address");
-        let read = self
+        formal.offset(solver, &address);
+        let read = formal
             .layout
             .elements(address, bytes)
-            .map(|element| element.read(solver, self.version))
+            .map(|element| element.read(solver, formal.version))
             .reduce(|low, high| Exp::Concat(Box::new(high), Box::new(low)))
             .expect("nonempty eBPF read");
         solver.assert_eq(value_smt(value).expect("symbolic read result"), read);
@@ -247,20 +253,32 @@ impl MemoryCallbacks<B129> for Sequential {
             tag.is_none() && bytes > 0,
             "unexpected tagged or empty eBPF write"
         );
+        let formal = match self {
+            Flat::Physical { port, version } => {
+                let before = *version;
+                let address = value_smt(address).expect("RV address");
+                let data = value_smt(data).expect("RV store");
+                for element in Layout::Bytes(0).elements(address, bytes) {
+                    *version = element.store(solver, *version, &data);
+                }
+                return version_edge(solver, *port, before, *version);
+            }
+            Flat::Typed(f) => f,
+        };
         let address = value_smt(address).expect("bitvector memory address");
         let data = value_smt(data).expect("bitvector write data");
-        // The local interface has total flat memory. In XDP only a permitted
-        // in-bounds write reaches this callback. Neither has spurious failure.
+        formal.offset(solver, &address);
+        // Architectural RAM accepts this transfer. XDP may still reject at arrival.
         solver.assert_eq(Exp::Var(success), Exp::Bool(true));
-        for element in self.layout.elements(address, bytes) {
-            self.version = element.store(solver, self.version, &data);
+        for element in formal.layout.elements(address, bytes) {
+            formal.version = element.store(solver, formal.version, &data);
         }
         // Isla exposes no getter for the callback. Export only the committed
         // binding, before Isla emits WriteMem, for consumers of the trace.
         solver.add_event(Event::WriteReg(
-            self.register,
+            formal.register,
             Vec::new(),
-            Val::Symbolic(self.version),
+            Val::Symbolic(formal.version),
         ));
     }
 

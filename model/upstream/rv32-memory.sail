@@ -60,7 +60,7 @@ function rv32_end_request(expected : bits(64)) -> unit = {
     let width = rv32_request_width;
     if width < 1 then rv32_abort_request()
     else {
-      let _ = xdp_access(rv32_request_address,width,true,rv32_request_data,rv32_code_word);
+      rv32_write_commit = rv32_flat_write((),64,rv32_request_address,width,truncate(rv32_request_data,8 * width));
       ()
     }
   }
@@ -90,19 +90,12 @@ function rv32_read_ram(fetch, plain, addr, width) = {
         fragment
       } else {
         if first then {
-          let stack_base = sub_bits(xdp_stack_top,0x0000000000000400);
-          if unsigned(rv32_request_address) >= unsigned(stack_base)
-             & unsigned(rv32_request_address) < unsigned(rv32_dirty_stack_top) then {
-            rv32_abort_request();
-            return(sail_zeros(8 * width))
-          };
           let original_width = rv32_request_width;
           if original_width < 1 then {
             rv32_abort_request();
             return(sail_zeros(8 * width))
           };
-          rv32_request_data = xdp_access(rv32_request_address,original_width,false,
-                                          sail_zeros(64),rv32_code_word)
+          rv32_request_data = zero_extend(rv32_flat_read((),64,rv32_request_address,original_width))
         };
         truncate(rv32_request_data >> (8 * offset),8 * width)
       }
@@ -126,14 +119,14 @@ function rv32_write_ram(plain, addr, width, value) = {
   }
 }
 
-// The dispatcher has an ILP32 caller-save contract. Until an actual
-// instruction overwrites a caller-saved register, reading it is unresolved.
+// A dirty GPR has arbitrary contents. Only a full-width copy into another
+// scratch slot can defer the obligation until the value is consumed.
 register rv32_observe_gprs : bool = false
 register rv32_dirty_read : bool = false
 register rv32_dirty_gprs : bits(32) = 0x00000000
 register rv32_wrote_link : bool = false
 register rv32_return_edge : bool = false
-register rv32_redirected : bool = false
+register xdp_redirected : bool = false
 
 function rv32_read_gpr(index : int) -> unit = {
   if rv32_observe_gprs & (rv32_dirty_gprs & (0x00000001 << index)) != 0x00000000 then
@@ -145,5 +138,17 @@ function rv32_write_gpr(index : range(0,31), value : bits(64)) -> unit = {
     xdp_regs[index] = value;
     rv32_dirty_gprs = rv32_dirty_gprs & not_vec(0x00000001 << index);
     if index == 1 then rv32_wrote_link = true
+  }
+}
+
+// Called after upstream ADDI rd,rs1,0 has read its only operand and written
+// rd. The normal write callback cleared rd, including when rd == rs1.
+// Restore invalidity for t0-t6 or a3-a7 only. This excludes link, return,
+// frame and lookup inputs, and every destination that survives dispatch.
+function rv32_finish_copy(index : range(0,31)) -> unit = {
+  let scratch = (index >= 5 & index <= 7) | (index >= 13 & index <= 17) | index >= 28;
+  if rv32_observe_gprs & rv32_code_size == 4 & rv32_dirty_read & scratch then {
+    rv32_dirty_gprs = rv32_dirty_gprs | (0x00000001 << index);
+    rv32_dirty_read = false
   }
 }

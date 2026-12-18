@@ -9,12 +9,13 @@ use isla_lib::{bitvector::b129::B129, smt::Checkpoint};
 
 use super::image::{Image, map_relocations};
 use super::{
-    Binding, Frame, Isa, Limits, MapBinding, MapContract, MapKind, State, Value, as_u64, bv, name,
-    reg,
+    Binding, Frame, Isa, MapBinding, MapContract, MapKind, State, Value, as_u64, bv, name, reg,
 };
-use crate::{equivalence::Execution, program};
+use crate::program;
 
 mod bindings;
+pub(super) mod runtime;
+pub(crate) mod storage;
 
 /// Formal name for the business key carried by a lookup reference. It has
 /// no address in the ISA register file and is never written by Sail.
@@ -73,190 +74,56 @@ pub fn xdp_binding(machine: &[u8]) -> Result<(Binding, Option<MapContract>), Str
     Ok((binding, Some(map)))
 }
 
-/// Run the typed Sail model on an ELF XDP entry. Map identity and shape come
-/// from the ELF relocation and map declaration.
-pub fn execute_xdp(
-    machine: &[u8],
-    limits: &Limits,
-    pins: Option<&BTreeMap<String, u64>>,
-) -> Result<TypedExecution, String> {
-    let (binding, map) = xdp_binding(machine)?;
-    if limits.map.is_some() {
-        return Err("execute_xdp derives the map contract from the object".into());
-    }
-    let mut limits = limits.clone();
-    limits.map = map;
-    super::execute_typed(machine, &binding, &limits, pins)
-}
+pub use super::access::{
+    AccessRule, BoundAccess, Direction, LogicalObject, MemoryKey, ObjectId, OffsetTerm,
+    PointerOrigin,
+};
 
-/// Access operands are scoped by the Isla relation of the corresponding
-/// completed path. Stack accesses are evidence even when they emit no event.
-#[derive(Debug)]
-pub struct TypedExecution {
-    pub execution: Execution,
-    pub accesses: Vec<Vec<BoundAccess>>,
-}
+use super::inference::SailInterface;
+pub(super) static INTERFACE: SailInterface = SailInterface {
+    alignment: 8,
+    architectural_pc: None,
+    entities: &[
+        "xdp_pc",
+        "xdp_redirected",
+        "xdp_regs",
+        "xdp_len",
+        "xdp_packet",
+        "xdp_ctx_extra",
+        "xdp_stack",
+        "xdp_stack_initialized",
+        "xdp_packet_base",
+        "xdp_packet_extent",
+        "xdp_ctx_base",
+        "xdp_stack_top",
+        "xdp_map_keys",
+        "xdp_map_values",
+        "xdp_map_present",
+        "xdp_map_base",
+        "xdp_map_values_base",
+        "xdp_map_entries",
+        "xdp_map_id",
+        "xdp_map_is_array",
+        "xdp_map_value_width",
+        "xdp_last_map_ptr",
+        "xdp_last_map_key",
+        "xdp_last_map_hit",
+        "ebpf_helper_result",
+        "xdp_check_stack_initialization",
+        "xdp_lookup_target",
+        "xdp_rodata_base",
+        "xdp_rodata_len",
+        "xdp_rodata",
+        "host_endian",
+        "rax",
+        "runtime_control",
+        "tail_call_map_max_entries",
+        "probe_load_active",
+        "ebpf_dirty_gprs",
+    ],
+};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObjectId {
-    Packet,
-    Context,
-    Stack,
-    ReadOnly,
-    MapValue(u64),
-}
-
-impl ObjectId {
-    pub(super) fn tag(self) -> u64 {
-        match self {
-            Self::Packet => 1,
-            Self::Context => 2,
-            Self::Stack => 3,
-            Self::ReadOnly => 4,
-            Self::MapValue(_) => 5,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-pub enum Direction {
-    Read,
-    Write,
-    LookupKey,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct AccessRule {
-    pub base_register: usize,
-    pub displacement: i16,
-    pub width: u8,
-    pub direction: Direction,
-}
-
-impl AccessRule {
-    pub(super) fn decode(word: u64) -> Option<Self> {
-        let opcode = word as u8;
-        let class = opcode & 7;
-        if opcode == 0x85 && (word >> 32) == 1 && (word >> 12) & 0xf == 0 {
-            return Some(Self {
-                base_register: 2,
-                displacement: 0,
-                width: 4,
-                direction: Direction::LookupKey,
-            });
-        }
-        if !((opcode & 0xe0 == 0x60 && matches!(class, 1..=3))
-            || (opcode & 0xe0 == 0x80 && class == 1))
-        {
-            return None;
-        }
-        let (base_register, direction) = if class == 1 {
-            ((word >> 12) & 0xf, Direction::Read)
-        } else {
-            ((word >> 8) & 0xf, Direction::Write)
-        };
-        Some(Self {
-            base_register: base_register as usize,
-            displacement: (word >> 16) as i16,
-            width: match opcode & 0x18 {
-                0 => 4,
-                8 => 2,
-                16 => 1,
-                _ => 8,
-            },
-            direction,
-        })
-    }
-}
-
-#[derive(Clone, Debug)]
-pub enum PointerOrigin {
-    EntryRegister(usize),
-    ContextField {
-        instruction: u64,
-        offset: i64,
-    },
-    ReadOnlyRelocation {
-        instruction: u64,
-    },
-    Lookup {
-        instruction: u64,
-        key: Value,
-        result: Value,
-    },
-}
-
-#[derive(Clone, Debug)]
-pub struct OffsetTerm {
-    pub instruction: u64,
-    pub register: usize,
-    pub subtract: bool,
-    pub operand: Value,
-}
-
-#[derive(Clone, Debug)]
-pub struct BoundAccess {
-    pub instruction: u64,
-    pub file_offset: u64,
-    pub rule: AccessRule,
-    pub object: ObjectId,
-    pub origin: Arc<PointerOrigin>,
-    pub constant_offset: i128,
-    pub variable_offset: Vec<OffsetTerm>,
-    pub base: Value,
-    pub offset: Value,
-    /// Effective data in Sail's trace scope. A failed packet read has no data.
-    pub data: Option<Value>,
-    /// For lookup this is the submitted key. The identity of a map-backed
-    /// key buffer belongs to its earlier lookup in `origin`.
-    pub key: Option<Value>,
-}
-
-/// The map business key identifies a value object and is captured by lookup.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LogicalObject {
-    Packet,
-    Context,
-    Stack,
-    ReadOnly,
-    MapValue { id: u64, business_key: Value },
-}
-
-/// A byte interval [start, start + width) in a logical object. The start is
-/// a native value in the associated checkpoint, signed for the stack frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryKey {
-    pub object: LogicalObject,
-    pub start: Value,
-    pub width: u8,
-}
-
-impl BoundAccess {
-    pub fn memory_key(&self) -> Option<MemoryKey> {
-        let object = match self.object {
-            ObjectId::Packet => LogicalObject::Packet,
-            ObjectId::Context => LogicalObject::Context,
-            ObjectId::Stack => LogicalObject::Stack,
-            ObjectId::ReadOnly => LogicalObject::ReadOnly,
-            ObjectId::MapValue(id) => {
-                let PointerOrigin::Lookup { key, .. } = self.origin.as_ref() else {
-                    return None;
-                };
-                LogicalObject::MapValue {
-                    id,
-                    business_key: key.clone(),
-                }
-            }
-        };
-        Some(MemoryKey {
-            object,
-            start: self.offset.clone(),
-            width: self.rule.width,
-        })
-    }
-}
-
-#[derive(Clone, Debug)]
 pub struct Pointer {
     pub object: ObjectId,
     pub origin: Arc<PointerOrigin>,
@@ -268,6 +135,17 @@ pub struct Pointer {
 }
 
 impl Pointer {
+    pub(super) fn sources(&self) -> impl Iterator<Item = &Value> {
+        let lookup = match self.origin.as_ref() {
+            PointerOrigin::Lookup { key, result, .. } => Some([key, result]),
+            _ => None,
+        };
+        self.terms
+            .iter()
+            .map(|term| &term.operand)
+            .chain(lookup.into_iter().flatten())
+    }
+
     fn new(object: ObjectId, origin: PointerOrigin) -> Self {
         Self {
             object,
@@ -279,7 +157,7 @@ impl Pointer {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Register {
     Scalar(Option<i64>),
     Map(u64),
@@ -317,6 +195,15 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    pub(super) fn object(&self) -> Option<ObjectId> {
+        self.access.as_ref().map(|(_, p, _)| p.object)
+    }
+    pub(super) fn pointer(&self) -> Option<(&Value, &Value)> {
+        match self.access.as_ref()?.1.origin.as_ref() {
+            PointerOrigin::Lookup { result, key, .. } => Some((result, key)),
+            _ => None,
+        }
+    }
     /// A memory action can complete before a later refusal in this instruction.
     pub(super) fn bind_access(
         &self,
@@ -337,10 +224,12 @@ impl Prepared {
         Ok(BoundAccess {
             instruction: self.address,
             file_offset,
-            rule: *rule,
+            rule: Some(*rule),
+            width: rule.width,
+            direction: rule.direction,
             object: pointer.object,
             origin: Arc::clone(&pointer.origin),
-            constant_offset: offset,
+            constant_offset: Some(offset),
             variable_offset: pointer.terms.clone(),
             base: base.clone(),
             offset: effective_offset.clone(),
@@ -376,6 +265,20 @@ fn gprs<'a>(shared: &State<'_>, frame: &'a Frame<'_>) -> Result<&'a [Value], Str
 }
 
 impl Registers {
+    /// A common stack lineage is a sufficient witness for byte provenance.
+    /// A separate but equivalent write history can always be re-evaluated.
+    pub(super) fn same_bindings(&self, other: &Self) -> bool {
+        let same_writes = match (&self.stack_writes, &other.stack_writes) {
+            (None, None) => true,
+            (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+            _ => false,
+        };
+        same_writes
+            && self.gpr == other.gpr
+            && self.map == other.map
+            && self.read_only_loads == other.read_only_loads
+    }
+
     pub fn binding(&self, register: usize) -> Option<&Register> {
         self.gpr.get(register)
     }
@@ -480,8 +383,7 @@ impl Registers {
         &self,
         step: &Prepared,
         shared: &State<'_>,
-        before: &Frame<'_>,
-        after: &Frame<'_>,
+        (before, after): (&Frame<'_>, &Frame<'_>),
         access: Option<&BoundAccess>,
         lookup_hit: Option<bool>,
         checkpoint: &Checkpoint<B129>,

@@ -22,11 +22,11 @@ register xdp_map_id : bits(64)
 register xdp_map_entries : bits(32)
 register xdp_map_is_array : bool
 register xdp_map_value_width : bits(8)
+// Presence and key select an entry. The value is read separately,
+// through the object returned by a successful lookup.
 register xdp_map_keys : vector(256,bits(32))
 register xdp_map_values : vector(256,bits(64))
 register xdp_map_present : vector(256,bits(1))
-register xdp_hash_base : vector(1,bits(64)) = [0x0000000000000000]
-register xdp_hash_filled : vector(1,bits(64)) = [0x0000000000000000]
 register xdp_lookup_target : bits(64)
 register xdp_last_map_key : bits(32) = 0x00000000
 register xdp_last_map_hit : bool = false
@@ -40,6 +40,7 @@ register xdp_ebpf_map_pointer : bits(64) = 0x0000000000000000
 register xdp_object_offset : bits(64) = 0x0000000000000000
 register xdp_fault_width : bits(8) = 0x00
 register xdp_call_id : bits(64) = 0x0000000000000000
+register xdp_action : bits(64) = 0x0000000000000000
 register xdp_status : bits(8) = 0x00
 
 // Check the upstream sum before its conversion to the machine address.
@@ -114,24 +115,9 @@ function xdp_commit_stack(addr : bits(64), n : int) -> unit =
     }
   }
 
-// The Isla adapter may replace this call with the entry's 33-bit key index.
-// Distinct present keys make the selected slot unique.
-function xdp_lookup_hash(key : bits(32), _base : vector(1,bits(64)), _filled : vector(1,bits(64))) -> bits(64) = {
-  var slot : bits(8) = 0x00;
-  var found : bits(1) = 0b0;
-  foreach (i from 0 to 255) {
-    if i < unsigned(xdp_map_entries) then {
-      let delta : bits(32) = xor_vec(xdp_map_keys[i],key);
-      let nonzero : bits(32) = delta | sub_bits(0x00000000,delta);
-      let hit = xdp_map_present[i] & not_vec(nonzero[31..31]);
-      let mask : bits(8) = sub_bits(0x00,zero_extend(hit));
-      slot = slot | (get_slice_int(8,i,0) & mask);
-      found = found | hit
-    }
-  };
-  if found == 0b1 then xdp_map_values_base + sail_shiftleft(zero_extend(slot),3)
-  else sail_zeros(64)
-}
+// The loader enforces uniqueness of keys in present slots.
+// Keep the found bit independent of the slot index for slot zero.
+$include "xdp-hash.sail"
 
 function xdp_lookup(key : bits(32)) -> bits(64) = {
   xdp_last_map_key = key;
@@ -139,7 +125,7 @@ function xdp_lookup(key : bits(32)) -> bits(64) = {
     if unsigned(key) < unsigned(xdp_map_entries) then
       xdp_map_values_base + sail_shiftleft(zero_extend(key),3)
     else sail_zeros(64)
-  } else xdp_lookup_hash(key,xdp_hash_base,xdp_hash_filled);
+  } else xdp_lookup_hash(key);
   if ptr == sail_zeros(64) then xdp_last_map_hit = false else xdp_last_map_hit = true;
   xdp_last_map_ptr = if xdp_last_map_hit then ptr else sail_zeros(64);
   xdp_last_map_ptr
