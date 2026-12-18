@@ -886,6 +886,14 @@ impl Forest {
         self.collect_trees(|_, event| Some(event.observation_key()))
     }
 
+    /// One tree per instruction with confirmed observations. Each leaf
+    /// still identifies a site and a control history, so a helper's call,
+    /// public key read and membership result retain separate cutoffs.
+    /// Use history() on a case to recover the order of its events.
+    pub fn instruction_trees(&self) -> BTreeMap<Address, ObservationTree> {
+        self.collect_trees(|_, event| Some(event.pc))
+    }
+
     pub(crate) fn tree_predecessor(&self, id: InstanceId) -> (ArrivalId, Option<InstanceId>) {
         let node = &self.instances[id];
         (

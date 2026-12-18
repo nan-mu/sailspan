@@ -26,6 +26,49 @@ fn infer(dir: &std::path::Path, args: &[&str]) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
+#[allow(dead_code)]
+mod common;
+
+#[test]
+fn one_call_row_retains_key_and_membership_roles_without_a_value_load() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("lookup.o"), common::elf()).unwrap();
+    let report = infer(dir, &["lookup.o", "--length", "32"]);
+    let trees = report["trees"].as_array().unwrap();
+    let rows: Vec<_> = trees.iter().filter(|t| t["pc"] == common::pc(26)).collect();
+    let [call] = rows.as_slice() else {
+        panic!("expected one call tree")
+    };
+    let sites = call["sites"].as_array().unwrap();
+    let roles: Vec<_> = sites
+        .iter()
+        .map(|row| {
+            let site = &row["site"];
+            (
+                site["ordinal"].as_u64().unwrap(),
+                site["kind"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        roles,
+        [(0, "helper_call"), (1, "packet_read"), (2, "map_lookup")]
+    );
+    assert_eq!(sites[2]["cases"], 16);
+    assert_eq!(sites[2]["leaves"], 8);
+    assert!(
+        trees
+            .iter()
+            .any(|t| t["pc"] == common::pc(28) && t["site"]["kind"] == "map_read")
+    );
+    assert!(
+        trees
+            .iter()
+            .any(|t| t["pc"] == common::pc(30) && t["site"]["kind"] == "map_write")
+    );
+}
+
 #[test]
 fn both_cli_forms_keep_a_skipped_exit_static_and_the_live_exit_nonempty() {
     let bytes = assembly::xdp("r0=2\ngoto done\nr0=3\nexit\ndone: exit");

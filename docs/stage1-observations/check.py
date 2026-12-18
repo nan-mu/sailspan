@@ -62,9 +62,13 @@ def main():
         expected[key(r, r["pc"], r["ordinal"])] += 1
     for r in trees:
         pairs = r["pc_ordinal"].split()
-        if len(pairs) != int(r["count"]):
+        shapes = r["leaves_cases"].split()
+        if len(pairs) != int(r["count"]) or len(shapes) != len(pairs):
             raise SystemExit(f"Count mismatch in {r}")
-        for pair in pairs:
+        for pair, shape in zip(pairs, shapes):
+            leaves, cases = map(int, shape.split(":"))
+            if not 1 <= leaves <= cases:
+                raise SystemExit(f"Invalid leaf or case count in {r}")
             pc, ordinal = pair.split(":")
             actual[key(r, pc, ordinal)] += 1
     if any(n != 1 for n in expected.values()):
@@ -77,7 +81,9 @@ def main():
         raise SystemExit("Usage: python3 check.py [artifacts-directory]")
     print(f"{len(matrix)} images, {len(actual)} sites matched")
     for mode in ("ebpf", "jit", "llvm-aot"):
-        print(mode, sum(k[1] == mode for k in actual))
+        keys = [key for key in actual if key[1] == mode]
+        instructions = {(program, pc) for program, _, _, _, pc, _ in keys}
+        print(mode, len(instructions), "instruction PCs,", len(keys), "sites")
 
 
 if __name__ == "__main__":
