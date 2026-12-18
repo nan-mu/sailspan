@@ -103,17 +103,39 @@ impl Image {
     }
 }
 
-pub fn summary(index: &impl ObservationIndex) -> Result<Value> {
+pub fn summary(index: &inference::Inference) -> Result<Value> {
     index.validate().map_err(anyhow::Error::msg)?;
-    let trees: Vec<_> = index
-        .trees()
-        .map(|(site, t)| {
-            let (leaves, cases) = index
-                .leaves(t)
-                .fold((0, 0), |(l, c), leaf| (l + 1, c + leaf.len()));
-            json!({"site":site,"leaves":leaves,"cases":cases,"pending":index.pending(t)})
-        })
-        .collect();
+    let forest = &index.forest;
+    let mut trees = Vec::new();
+    for (pc, tree) in forest.instruction_trees() {
+        let mut roles = BTreeMap::new();
+        let mut cases = 0;
+        for leaf in &tree.leaves {
+            let occurrence = leaf
+                .cases
+                .first()
+                .and_then(|&r| forest.occurrence(r))
+                .context("missing instruction leaf occurrence")?;
+            let counts = roles
+                .entry(occurrence.observation_key())
+                .or_insert((0usize, 0usize));
+            counts.0 += 1;
+            counts.1 += leaf.cases.len();
+            cases += leaf.cases.len();
+        }
+        let sites: Vec<_> = roles
+            .into_iter()
+            .map(|(site, (leaves, cases))| json!({"site":site, "leaves":leaves, "cases":cases}))
+            .collect();
+        let mut row =
+            json!({"pc": pc, "leaves":tree.leaves.len(), "cases":cases, "pending":tree.pending});
+        // Keep the original field for instructions with a single role.
+        if let [only] = sites.as_slice() {
+            row["site"] = only["site"].clone();
+        }
+        row["sites"] = Value::Array(sites);
+        trees.push(row);
+    }
     let stops: Vec<_> = index.stops().map(|(_, detail)| detail).collect();
     Ok(json!({"trees":trees,"stops":stops,"unclassified":index.unclassified()}))
 }

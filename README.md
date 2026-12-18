@@ -109,6 +109,18 @@ target/release/sailspan replay pair.json report.json
 ```
 
 Use `infer single.json` with only the left program for a tree inventory.
+Both forms of `infer` return one row per observed instruction PC in `trees`.
+Read `row.sites` for the roles of that instruction and their individual
+leaf and case counts. Single-role rows also retain `row.site`. Consumers
+that previously iterated `trees[*].site` should iterate `trees[*].sites[*].site`.
+
+For example, a lookup using a packet key has call, key-read and membership
+roles in the same instruction tree. A private stack key has no public read.
+Returning the pointer does not read the map value. A later load or store
+has its own PC. Use `forest.instruction_trees()` for the grouped view and
+`forest.history(reference)` for event order. `Inference.trees` and
+`forest.input_trees()` keep the per-site index used by comparison and replay.
+
 The Rust API exposes the underlying guards and histories. Use
 `whole_model::inference::infer(machine, layout, binding, limits, pins)`
 once per image. The binding selects the Sail model. A self-describing eBPF

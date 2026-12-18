@@ -370,6 +370,34 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
     assert_eq!(reads.leaves[0].cases.len(), 1);
     assert_eq!(lookups.leaves.len(), 1);
     assert_eq!(lookups.leaves[0].cases.len(), 2);
+    let by_pc = forest.instruction_trees();
+    let pc = binding.code_base + 20;
+    let pooled = &by_pc[&pc];
+    assert_eq!(Some(pooled), forest.query_where(|_, o| o.pc == pc).as_ref());
+    assert_eq!(pooled.leaves.len(), 3);
+    assert_eq!(pooled.references().count(), 4);
+    assert_eq!(pooled.pending, requests.pending);
+    for site in [&requests, &reads, &lookups] {
+        for leaf in &site.leaves {
+            for &r in &leaf.cases {
+                assert_eq!(pooled.matching_cases(r), Some(leaf.cases.as_slice()));
+            }
+        }
+    }
+    for r in lookups.references() {
+        let prefix: Vec<_> = forest
+            .history(r)
+            .unwrap()
+            .into_iter()
+            .map(|reference| forest.occurrence(reference).unwrap())
+            .filter(|o| o.pc == pc)
+            .map(|o| (o.ordinal, o.event.kind))
+            .collect();
+        assert_eq!(
+            prefix,
+            [(0, "helper_call"), (1, "packet_read"), (2, "map_lookup")]
+        );
+    }
     let call = requests.leaves[0].cases[0];
     let read = reads.leaves[0].cases[0];
     let request = forest.occurrence(call).unwrap();
@@ -776,6 +804,21 @@ fn stack_keys_are_private_and_each_map_load_occurs_once() {
             "finish"
         ]
     );
+
+    let by_pc = forest.instruction_trees();
+    let pc = binding.code_base + 24;
+    let call = &by_pc[&pc];
+    assert_eq!(call.leaves.len(), 2);
+    assert_eq!(call.references().collect::<Vec<_>>(), history[..2]);
+    assert_eq!(forest.occurrence(history[1]).unwrap().ordinal, 2);
+    for (offset, reference) in [(28, history[2]), (36, history[3]), (40, history[4])] {
+        assert_eq!(
+            by_pc[&(binding.code_base + offset)]
+                .references()
+                .collect::<Vec<_>>(),
+            [reference]
+        );
+    }
 
     let [key] = forest.helper_key_projections(history[0]).unwrap() else {
         panic!()
