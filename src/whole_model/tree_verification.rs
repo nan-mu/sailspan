@@ -292,3 +292,86 @@ fn run(
     }
     report
 }
+
+/// Sample complete execution histories ending at real finish leaves.
+pub fn sample_paths(
+    index: &super::inference::Inference,
+    contract: &InputContract,
+    seed: u64,
+) -> Result<Vec<serde_json::Value>, String> {
+    use super::inference::Inference;
+    use serde_json::json;
+    index.validate()?;
+    let mut cfg = smt::Config::new();
+    cfg.set_param_value("model", "true");
+    let context = smt::Context::new(cfg);
+    let mut engine = solver::Engine::new(&context, contract)?;
+    let mut scope = solver::Scope::new(index.entry().ok_or("missing entry")?);
+    let mut paths = vec![];
+    for (site, tree) in &index.trees {
+        if site.kind != "finish" {
+            continue;
+        }
+        for (leaf_id, leaf) in tree.leaves.iter().enumerate() {
+            for (case_id, &reference) in leaf.cases.iter().enumerate() {
+                let mut terms = vec![];
+                let mut guard = super::inference::Expression::Bool(true);
+                for r in index.forest.history(reference).ok_or("missing history")? {
+                    let event = index.forest.occurrence(r).ok_or("missing event")?;
+                    let prefix = scope.import(&mut engine, Inference::prefix(event))?;
+                    guard = solver::and(guard, prefix.guard.clone());
+                    let mut fields = BTreeMap::new();
+                    for (k, v) in Inference::fields(event) {
+                        fields.insert(k, prefix.value(&mut engine, v)?);
+                    }
+                    terms.push((event.observation_key(), fields));
+                }
+                if !engine.diversify(guard, seed)? {
+                    continue;
+                }
+                let mut model = engine.model();
+                let inputs = engine.assignment(model.free_input()?)?;
+                let mut events = vec![];
+                for (key, fields) in terms {
+                    let mut values = BTreeMap::new();
+                    for (k, v) in fields {
+                        values.insert(k, model.scalar(&v)?);
+                    }
+                    events.push(json!({"site":key,"fields":values}));
+                }
+                let mut segments = vec![];
+                let mut id = Some(reference.instance);
+                while let Some(i) = id {
+                    let ins = &index.forest.instances[i];
+                    segments.push(
+                        ins.factors
+                            .iter()
+                            .map(|f| (f.pc, f.case, f.exit))
+                            .collect::<Vec<_>>(),
+                    );
+                    id = ins.predecessor.as_ref().map(|edge| edge.predecessor);
+                    // Control instructions live on migration edges between segments.
+                    let boundary = id.and_then(|j| index.forest.instances[j].migrations.as_deref());
+                    let mut cursor = ins.migrations.as_deref();
+                    while let Some(step) = cursor {
+                        if boundary.is_some_and(|prev| std::ptr::eq(prev, step)) {
+                            break;
+                        }
+                        if let Some(f) = step.factor {
+                            segments.push(vec![(f.pc, f.case, f.exit)]);
+                        }
+                        cursor = step.previous.as_deref();
+                    }
+                }
+                segments.reverse();
+                paths.push(json!({"site":site,"leaf":leaf_id,"case":case_id,"history":leaf.history,
+                    "instance":reference.instance,"inputs":inputs,"events":events,"segments":segments}));
+                break;
+            }
+        }
+    }
+    if paths.is_empty() {
+        return Err("no feasible finish".into());
+    }
+    Ok(paths)
+}

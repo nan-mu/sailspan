@@ -539,3 +539,37 @@ impl<'a, S: NativeScope> Scope<'a, S> {
         Ok(imported)
     }
 }
+
+impl Engine<'_> {
+    // Keep a seeded preference only if the entire path remains satisfiable.
+    pub(super) fn diversify(&mut self, mut guard: E, mut seed: u64) -> Result<bool, String> {
+        if !self.sat(&guard)? {
+            return Ok(false);
+        }
+        let choices = self
+            .free
+            .values()
+            .map(|&(sym, width)| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                eq(E::Var(sym), bits64(seed >> (64 - width), width))
+            })
+            .collect::<Vec<_>>();
+        // Most input bytes are unconstrained. Try a batch before splitting it.
+        let mut batches = vec![choices.as_slice()];
+        while let Some(batch) = batches.pop() {
+            if batch.is_empty() {
+                continue;
+            }
+            let query = and(guard.clone(), combine(batch.to_vec(), true));
+            if self.sat(&query)? {
+                guard = query;
+            } else if batch.len() > 1 {
+                let (left, right) = batch.split_at(batch.len() / 2);
+                batches.extend([right, left]);
+            }
+        }
+        self.sat(&guard)
+    }
+}
