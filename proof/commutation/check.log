@@ -1,0 +1,144 @@
+The Rocq Prover, version 9.2
+compiled with OCaml 5.2.1
+The Rocq Proof Checker, version 9.2
+933d2823c9029f6c10d1b159d918bf4c7376045343e11f2f338bc0563daab5be  check.sh
+d8bdd406715841e2021f96bcd23854c7df06d7515aadc36f798f0e909f217425  Traces.v
+1de93de6b177817c1e7de3bd8877850d309d266d76fc8f84bb0dadc7abfc0877  Occurrences.v
+6f940e31d5bd476bbbff720a176f0184dd81bc11b95fe1f7cf51e8e5d272a737  Memory.v
+5493c9b34c7309b7723aa7d7fc3595613969750dc60cbe440d8bc55b664fc861  Events.v
+390cf65a2388b2bc8224fa2c7ee3bb87e9c426320a229c394ebe2f03f730c4c6  Replay.v
+127592b571aabc7baf41de1d44f38558451e73d53457eea3bd0f97afb22100ea  Behaviors.v
+2e4818f09a2f19edb32527c0be451477b6e52445faa264c6d14d31874a31f0ad  Verdict.v
+48423857a14f5f707b2333cf97f7d4eaea0b0ac469b842ead25ce8ae3e298d2b  Certificates.v
+c4b3641ea077111a40c88326a1ace3d53878f7e5e33af9ae5b316215ec7a39f1  Differences.v
+1d7a5031da897b34994cd377f55fc9b39bc7d002756d1ce11d0f2b59e9733b1e  Examples.v
+Compiling Traces
+Compiling Occurrences
+Compiling Memory
+Compiling Events
+Compiling Replay
+Compiling Behaviors
+Compiling Verdict
+Compiling Certificates
+Compiling Differences
+Compiling Examples
+Print Assumptions
+Sailspan.commutation.Traces.swaps_sym	Closed under the global context
+Sailspan.commutation.Traces.kept	Closed under the global context
+Sailspan.commutation.Traces.swaps_ordered	Closed under the global context
+Sailspan.commutation.Traces.take_swap	Closed under the global context
+Sailspan.commutation.Traces.accepts_sound	Closed under the global context
+Sailspan.commutation.Traces.keep_left	Closed under the global context
+Sailspan.commutation.Traces.keep_right	Closed under the global context
+Sailspan.commutation.Traces.head_not_blocked	Closed under the global context
+Sailspan.commutation.Traces.accepts_complete	Closed under the global context
+Sailspan.commutation.Traces.accepts_iff_ordered	Closed under the global context
+Sailspan.commutation.Traces.accepts_iff_swaps	Closed under the global context
+Sailspan.commutation.Traces.swaps_count	Closed under the global context
+Sailspan.commutation.Occurrences.locate_valid	Closed under the global context
+Sailspan.commutation.Occurrences.locate_event	Closed under the global context
+Sailspan.commutation.Occurrences.locate_rank	Closed under the global context
+Sailspan.commutation.Occurrences.locate_at	Closed under the global context
+Sailspan.commutation.Occurrences.increasing	Closed under the global context
+Sailspan.commutation.Occurrences.strict_order	Closed under the global context
+Sailspan.commutation.Occurrences.filter_count	Closed under the global context
+Sailspan.commutation.Occurrences.filter_locate	Closed under the global context
+Sailspan.commutation.Occurrences.view_edge	Closed under the global context
+Sailspan.commutation.Occurrences.ordered_precedes	Closed under the global context
+Sailspan.commutation.Occurrences.swaps_poset	Closed under the global context
+Sailspan.commutation.Occurrences.poset_covers	Closed under the global context
+Sailspan.commutation.Occurrences.lift_fst	Closed under the global context
+Sailspan.commutation.Occurrences.lift_present	Closed under the global context
+Sailspan.commutation.Occurrences.lift_locate	Closed under the global context
+Sailspan.commutation.Occurrences.lift_edge	Closed under the global context
+Sailspan.commutation.Occurrences.covers_tail	Closed under the global context
+Sailspan.commutation.Occurrences.first_take	Closed under the global context
+Sailspan.commutation.Occurrences.covers_take	Closed under the global context
+Sailspan.commutation.Occurrences.covers_accepts	Closed under the global context
+Sailspan.commutation.Occurrences.accepts_iff_poset	Closed under the global context
+Sailspan.commutation.Memory.byte_index	Closed under the global context
+Sailspan.commutation.Memory.byte_range	Closed under the global context
+Sailspan.commutation.Memory.positive	Closed under the global context
+Sailspan.commutation.Memory.separate_spec	Closed under the global context
+Sailspan.commutation.Memory.separated_spec	Closed under the global context
+Sailspan.commutation.Memory.effect_origin	Closed under the global context
+Sailspan.commutation.Memory.exclusive	Closed under the global context
+Sailspan.commutation.Memory.reads_frame	Closed under the global context
+Sailspan.commutation.Memory.write_diamond	Closed under the global context
+Sailspan.commutation.Memory.check_bytes_spec	Closed under the global context
+Sailspan.commutation.Memory.check_reads_spec	Closed under the global context
+Sailspan.commutation.Events.independent_self	Closed under the global context
+Sailspan.commutation.Events.independent_sym	Closed under the global context
+Sailspan.commutation.Events.licensed_spec	Closed under the global context
+Sailspan.commutation.Events.clear_spec	Closed under the global context
+Sailspan.commutation.Events.independent_spec	Closed under the global context
+Sailspan.commutation.Events.compare_swaps	Closed under the global context
+Sailspan.commutation.Events.compare_views	Closed under the global context
+Sailspan.commutation.Events.compare_poset	Closed under the global context
+Sailspan.commutation.Replay.replay_cons	Closed under the global context
+Sailspan.commutation.Replay.stopped_final	Closed under the global context
+Sailspan.commutation.Replay.access_diamond	Closed under the global context
+Sailspan.commutation.Replay.step_diamond	Closed under the global context
+Sailspan.commutation.Replay.replay_swaps	Closed under the global context
+Sailspan.commutation.Replay.compare_replay	Closed under the global context
+Sailspan.commutation.Behaviors.included_spec	Closed under the global context
+Sailspan.commutation.Behaviors.included_sound	Closed under the global context
+Sailspan.commutation.Behaviors.family_sound	Closed under the global context
+Sailspan.commutation.Behaviors.included_complete	Closed under the global context
+Sailspan.commutation.Behaviors.family_exact	Closed under the global context
+Sailspan.commutation.Verdict.missing_none	Closed under the global context
+Sailspan.commutation.Verdict.classify_spec	Closed under the global context
+Sailspan.commutation.Verdict.decide_positive	Closed under the global context
+Sailspan.commutation.Verdict.missing_witness	Closed under the global context
+Sailspan.commutation.Verdict.decide_negative	Closed under the global context
+Sailspan.commutation.Verdict.decide_exact	Closed under the global context
+Sailspan.commutation.Certificates.swap_at_sound	Closed under the global context
+Sailspan.commutation.Certificates.execute_sound	Closed under the global context
+Sailspan.commutation.Certificates.verify_spec	Closed under the global context
+Sailspan.commutation.Certificates.execute_app	Closed under the global context
+Sailspan.commutation.Certificates.execute_under	Closed under the global context
+Sailspan.commutation.Certificates.execute_bubble	Closed under the global context
+Sailspan.commutation.Certificates.synthesize_sound	Closed under the global context
+Sailspan.commutation.Certificates.synthesize_exists	Closed under the global context
+Sailspan.commutation.Certificates.certificates_exact	Closed under the global context
+Sailspan.commutation.Differences.diagnose_none	Closed under the global context
+Sailspan.commutation.Differences.blocked	Closed under the global context
+Sailspan.commutation.Differences.diagnose_sound	Closed under the global context
+Sailspan.commutation.Differences.reject_iff_difference	Closed under the global context
+Sailspan.commutation.Examples.touching_ranges	Closed under the global context
+Sailspan.commutation.Examples.overlapping_reads	Closed under the global context
+Sailspan.commutation.Examples.same_offset_fresh_lifetime	Closed under the global context
+Sailspan.commutation.Examples.shared_is_ordered	Closed under the global context
+Sailspan.commutation.Examples.exclusive_instances	Closed under the global context
+Sailspan.commutation.Examples.overlap_changes_state	Closed under the global context
+Sailspan.commutation.Examples.transitive_blocker	Closed under the global context
+Sailspan.commutation.Examples.conflict_witness	Closed under the global context
+Sailspan.commutation.Examples.equal_write_values_do_not_erase_labels	Closed under the global context
+Sailspan.commutation.Examples.preserve_payload	Closed under the global context
+Sailspan.commutation.Examples.one_occurrence_per_match	Closed under the global context
+Sailspan.commutation.Examples.private_read_supplies_index	Closed under the global context
+Sailspan.commutation.Examples.private_read_is_not_silent	Closed under the global context
+Sailspan.commutation.Examples.index_within_block	Closed under the global context
+Sailspan.commutation.Examples.synthesized_moves	Closed under the global context
+Sailspan.commutation.Examples.stale_index	Closed under the global context
+Sailspan.commutation.Examples.no_successor	Closed under the global context
+Sailspan.commutation.Examples.blocked_after_first_move	Closed under the global context
+Sailspan.commutation.Examples.barriers	Closed under the global context
+Sailspan.commutation.Examples.no_steps_after_fault	Closed under the global context
+Sailspan.commutation.Examples.same_marginals_different_joint_results	Closed under the global context
+Sailspan.commutation.Examples.unordered_paths_preserve_repetitions	Closed under the global context
+Sailspan.commutation.Examples.repeated_event_index	Closed under the global context
+Sailspan.commutation.Examples.unresolved_and_empty	Closed under the global context
+Sailspan.commutation.Examples.missing_on_first_side	Closed under the global context
+Sailspan.commutation.Examples.equivalent_on_one_input	Closed under the global context
+Sailspan.commutation.Examples.private_index_execution	Closed under the global context
+Sailspan.commutation.Examples.helper_reads_packet	Closed under the global context
+rocqchk -silent -o -Q . Sailspan.commutation Sailspan.commutation.Traces Sailspan.commutation.Occurrences Sailspan.commutation.Memory Sailspan.commutation.Events Sailspan.commutation.Replay Sailspan.commutation.Behaviors Sailspan.commutation.Verdict Sailspan.commutation.Certificates Sailspan.commutation.Differences Sailspan.commutation.Examples
+CONTEXT SUMMARY
+===============
+* Theory: Set is predicative
+* Theory: Rewrite rules are not allowed
+* Axioms: <none>
+* Constants/Inductives relying on type-in-type: <none>
+* Constants/Inductives relying on unsafe (co)fixpoints: <none>
+* Inductives whose positivity is assumed: <none>
