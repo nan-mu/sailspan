@@ -537,6 +537,17 @@ fn t01_end_to_end() {
         entries: 1,
         value_bytes: 4,
     });
+    let (cases, paths) =
+        api::whole_model::tree_verification::all_leaf_paths(&inference, &domain, 42).unwrap();
+    assert_eq!((cases.len(), paths.len()), (85, 17));
+    assert_eq!(
+        inference
+            .trees
+            .values()
+            .map(|t| t.leaves.len())
+            .sum::<usize>(),
+        77
+    );
     let before = TaskId::fresh().as_usize();
     let start = std::time::Instant::now();
     let report = verify(&inference, &inference, &domain);
@@ -557,4 +568,24 @@ fn t01_end_to_end() {
         assert_eq!(writes.cases, 6);
         assert_eq!(writes.counterpart, Some(writes.site));
     }
+}
+
+#[path = "common/qemu_leaves.rs"]
+mod qemu_leaves;
+
+#[test]
+#[ignore = "requires an isolated QEMU/GDB guest, see tools/qemu/README.md"]
+fn qemu_all_t01_leaves() {
+    let bytes = elf();
+    let (binding, map) = api::whole_model::ebpf::xdp_binding(&bytes).unwrap();
+    let limits = Limits {
+        packet_capacity: 32,
+        ..Default::default()
+    };
+    let index = analyze_xdp(&bytes, &limits, None).unwrap();
+    let mut domain = InputContract::new(32);
+    domain.map = map;
+    let object = object::File::parse(bytes.as_slice()).unwrap();
+    let code = object.section_by_name("xdp").unwrap().data().unwrap();
+    qemu_leaves::run("t01", "ebpf", code, &binding, &index, &domain);
 }
