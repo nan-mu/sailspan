@@ -135,6 +135,6 @@ JIT 比 eBPF 或 LLVM AOT 各多 **85** 个站点，分为三部分。
 5. 以下脚本检查两份清单的键、计数和叶数格式。提供解压后的基准目录时，还检查输入哈希和站点的指令字节。脚本不运行推理器，不能独立验证 C 行号、对象偏移、宽度或路径可达性，也无法发现两份清单共同遗漏的站点。
 
 ```sh
-python3 check.py
-python3 check.py /path/to/artifacts
+cargo run --bin stage1_observations_check
+cargo run --bin stage1_observations_check -- /path/to/artifacts
 ```

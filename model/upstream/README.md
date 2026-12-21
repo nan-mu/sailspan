@@ -85,3 +85,15 @@ The supported environment tracks the current lookup result and its source
 business key. Key reads from a map value require a live binding and the
 full four-byte interval within that object. Calls with unresolved arguments,
 unsupported effects or ambiguous object ownership remain open obligations.
+
+## Normalization
+
+Both rebuild scripts run `cargo run --bin normalize_upstream -- jib FILE`
+to rename generated parameters in place. RV32 first runs the same tool
+with `rv32-config FILE` to correct PMA constants.
+
+The legacy environments still include `xdp-hash.sail`. Neither rebuild
+script uses them. To expand one for inspection, run
+`cargo run --bin normalize_upstream -- stage-environment ebpf-environment.sail /tmp/ebpf.sail`.
+Relative input paths for this command resolve under `model/upstream`.
+Relative output paths resolve from the caller's working directory.
