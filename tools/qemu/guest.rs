@@ -62,7 +62,10 @@ unsafe extern "C" fn run(size: usize, len: usize, packet: usize, ctx: usize, top
     unsafe {
         assert!((1..=0x100000).contains(&size));
         assert!(
-            matches!(packet, 0x1000 | 0x20000) && ctx == 0x2000 && top == 0x4000 && len <= 1518
+            matches!(packet, 0x1000 | 0x10000 | 0x20000)
+                && ctx == 0x2000
+                && top == 0x4000
+                && len <= 1518
         );
         let code = slice::from_raw_parts(0x80100000 as *const u8, size);
         let vm = EbpfVmMbuff::new(Some(code)).unwrap();
@@ -82,7 +85,7 @@ unsafe extern "C" fn run(size: usize, len: usize, packet: usize, ctx: usize, top
 // The debugger writes a header (handle, type, packet range, stack top) and
 // 256 (present, key) pairs. Values have the binding's eight-byte stride.
 const TABLE: usize = 0x80210000;
-const VALUES: usize = 0x6000;
+
 fn table(i: usize) -> u32 {
     unsafe { ((TABLE + 4 * i) as *const u32).read_volatile() }
 }
@@ -101,7 +104,9 @@ pub extern "C" fn lookup(id: u32, handle: u32, ptr: usize) -> usize {
         2 => (key < 256).then_some(key as usize),
         _ => panic!(),
     };
-    let addr = slot.map_or(0, |i| VALUES + 8 * i);
+    let base = table(6) as usize;
+    assert!(matches!(base, 0x6000 | 0x9000));
+    let addr = slot.map_or(0, |i| base + 8 * i);
     unsafe { ((TABLE + 20) as *mut usize).write_volatile(addr) };
     addr
 }

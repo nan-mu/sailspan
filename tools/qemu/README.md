@@ -1,5 +1,36 @@
 # Stage 1 path replay
 
+## Offline verification
+
+The all-leaves experiment stopped after attempt 3/3. Keep the archived
+directories intact. Partial indexes may be verified individually. They
+do not constitute a full report or authorize another attempt.
+
+Run these commands at the repository root. The independent Rust package
+uses its own lockfile and an offline Cargo cache. No guest, solver, debugger
+or container starts during verification.
+
+```sh
+cargo test --locked --offline --manifest-path tools/qemu/Cargo.toml
+sh tools/qemu/qemu.sh audit-tx .work/qemu .work/just-tx-replay/fresh
+sh tools/qemu/qemu.sh audit-leaves .work/leaves3 branch-rv32 loop-rv32 t01-ebpf
+sh tools/qemu/qemu.sh audit-leaves .work/leaves2 just_drop-ebpf
+```
+
+`audit-leaves DIR PAIR...` checks only the named completed indexes.
+It reconstructs events from the raw trace and checks the archived report,
+hashes, branch decisions, canonical prefixes and witnesses. `audit-tx`
+reconstructs both archived summaries from the three models and traces.
+Both commands are read-only. With the original input directory in `ROOT`,
+the following command recomputes coverage of the archived sweep. It compares
+an existing coverage summary in place and creates one only if absent.
+
+```sh
+sh tools/qemu/qemu.sh coverage "$ROOT" .work/qemu/stage1-results39.csv
+```
+
+## Live runner reference
+
 Run at the repository root. Use the host input directory and the Stage 1 CSV
 from the same sweep. The CSV supplies pair names and exact packet lengths. The
 archived outer-return grants in `examples/qemu_paths/authorized.rs` apply only
@@ -8,11 +39,13 @@ to those image, layout and model hashes.
 The guest requires Rust's riscv32imc-unknown-none-elf target and cached xpost
 dependencies. The host driver needs the same LLVM and Z3 installation as the
 repository tests. The container installs QEMU and GDB and publishes no ports.
+The host Rust process drives GDB/MI through Docker stdin and stdout.
+The shell entry points forward arguments to the same Rust package.
+Set `SAILSPAN_QEMU_OUT` to choose the evidence directory.
 For a new sweep, use a clean checkout with an empty `.work/qemu`. The sweep
 reuses existing pair JSON and actual traces by filename. It checks the saved
 seed and packet length but does not invalidate cached traces when the guest
-changes. The coverage command rechecks saved evidence and rewrites reports.
-Keep both commands away from the original archive during a fresh replay.
+changes. Keep fresh runs separate from the original archive.
 
 ```sh
 export ROOT=/Volumes/SSD/bs/sailspan/.work/finish-sailspan/host-inputs
@@ -21,27 +54,26 @@ export LIBRARY_PATH=/opt/homebrew/opt/z3/lib
 sh tools/qemu/setup.sh
 sh tools/qemu/build.sh /Volumes/SSD/bs/xpost
 cargo build --release --locked --offline --example qemu_paths
-python3 tools/qemu/sweep.py "$ROOT" "$CSV" 42 just_drop-ebpf just_drop-jit just_drop-llvm-aot
-python3 tools/qemu/sweep.py "$ROOT" "$CSV" 42 case_mark-ebpf case_mark-jit case_mark-llvm-aot
-python3 tools/qemu/sweep.py "$ROOT" "$CSV" 42
-python3 tools/qemu/coverage.py "$ROOT" "$CSV"
+sh tools/qemu/qemu.sh sweep "$ROOT" "$CSV" 42 just_drop-ebpf just_drop-jit just_drop-llvm-aot
+sh tools/qemu/qemu.sh sweep "$ROOT" "$CSV" 42 case_mark-ebpf case_mark-jit case_mark-llvm-aot
+sh tools/qemu/qemu.sh sweep "$ROOT" "$CSV" 42
+sh tools/qemu/qemu.sh coverage "$ROOT" "$CSV"
 docker rm -f "$(cat .work/qemu/container)"
 ```
 
-The optional `python3 tools/qemu/infer_batch.py "$ROOT" "$CSV" 42` precomputes
+The optional `sh tools/qemu/qemu.sh infer-batch "$ROOT" "$CSV" 42` precomputes
 the remaining short-packet cases with three workers. Wait for it to finish
 before sweeping the same names. A zero-length EXB2 run covers the short-packet
 guard only. The sampler chooses the first satisfiable case of each finish
 leaf, imports full SSA prefixes and checks seeded assignments against the
 legal input domain. A sweep fails if those histories leave a site uncovered.
-To execute one sampled path again, use its zero-based index while the
-container is running, before the removal command above. This runs QEMU
-again and overwrites the selected GDB log and actual trace. The checker
-rewrites the comparison. Use a disposable copy if preserving the originals.
+To execute an unrecorded sampled path, use its zero-based index while the
+container is running. The runner refuses existing traces, logs or checks.
+An independent check compares an existing report or creates a missing one.
 
 ```sh
 sh tools/qemu/run.sh "$ROOT" case_mark-ebpf 23
-python3 tools/qemu/check.py .work/qemu/case_mark-ebpf 23
+sh tools/qemu/qemu.sh check .work/qemu/case_mark-ebpf 23
 ```
 
 The pair JSON records the model, seed, PC sequence, leaf, case and event
@@ -93,7 +125,7 @@ LIBRARY_PATH set as above. The script creates and removes its own container.
 
 ```sh
 cargo build --release --locked --offline --example qemu_paths
-python3 tools/qemu/replay_tx.py "$ROOT" .work/qemu .work/tx-fresh
+sh tools/qemu/qemu.sh replay-tx "$ROOT" .work/qemu .work/tx-fresh
 ```
 
 The driver accepts `--inputs inputs.json` in place of a seed. Each image
@@ -105,3 +137,74 @@ counter values. Each per-image check verifies the two context pointers
 against the binding and compares the full trace to newly inferred events.
 The comparison establishes agreement on this one assignment. It provides
 no proof of equivalence over the full input domain.
+
+## Exhaustive leaf and case validation (paused)
+
+The separate all-leaves experiment uses the same ROOT, CSV and LIBRARY_PATH
+as above. Choose a new output directory. Its parent must exist. No previous
+model, guest or trace is needed. The command below documents the live
+entry point for a separately authorized experiment.
+
+```sh
+mkdir -p .work
+sh tools/qemu/all_leaves.sh "$ROOT" "$CSV" /Volumes/SSD/bs/xpost .work/new-leaves
+```
+
+This opt-in command builds a guest, starts a temporary container, runs
+three test fixtures, generates 39 model files with three inference workers
+and runs the debugger sequentially. Each case starts a fresh QEMU instance.
+The wrapper removes the container on exit. To audit the saved files without
+executing any guest, run the following command from the same source revision.
+
+```sh
+sh tools/qemu/qemu.sh leaf-report .work/new-leaves
+```
+
+The denominator comes from native Forest trees before sampling. The checker
+also compares every image and layout hash against the Stage 1 inputs CSV,
+then checks per-role leaf and case counts against the trees CSV. The expected
+39-image totals are 679 instruction PCs, 688 roles, 880 leaves and 892 cases.
+Of these, 231 finish leaves contain 240 cases. The original 24 short-packet
+images retain length zero. Results for those images apply only to their
+early exits.
+
+The driver option `42 --all-leaves` solves every finish case. The effective
+seed takes the low little-endian 64 bits of SHA-256 over the serialized
+base seed, site, ordered control edges and factor segments. Each complete
+assignment must satisfy its global guards and the legal domain. A missing
+native reference fails verification. The regular sample and replay formats
+do not include the extra inventory, references or effective seeds.
+
+For each image, `PAIR.json` records native cases, inputs and expectations.
+`PAIR.leaves.json` maps the image, role and native arrival to each canonical
+case and its witnesses. A witness locates the execution, event, instruction
+step and before/after state in `PAIR-N.actual.json`, `PAIR-N.check.json`
+and `PAIR-N.gdb.log`. Vector positions and canonical references are local
+to one inference. Use the image hash, site, ordered edges, factor choices
+and event prefix to correlate paths across runs. Conditional branch
+directions are recomputed from the instruction and GDB operands, including
+compressed branches. The full PC sequence checks jump destinations.
+Crediting an ancestor requires its exact canonical prefix and a successful
+complete trace with matching payloads and states. This samples one input
+per finish case. It does not prove equivalence for every input.
+
+### Native test fixtures
+
+The following checks run without Docker. They exercise the T01 hand-built
+graph and public inference, branch guards, seeded input replay and repeated
+loop visits. The Rust negative controls reject malformed evidence.
+
+```sh
+cargo test --locked --offline --lib stage3_symbolic_histories
+cargo test --locked --offline --test t01 t01_end_to_end
+cargo test --locked --offline --test rv32_forest -- sampled_finish_cases_retain_branch_guards_and_fixed_inputs loop_iterations_have_separate_cutoffs_and_writers
+cargo test --locked --offline --manifest-path tools/qemu/Cargo.toml
+```
+
+The ignored tests `qemu_all_t01_leaves` and `qemu_all_rv32_leaves` are
+explicitly enabled by the wrapper. T01 uses the ELF xdp section, a single
+hash entry, variable packet length, a relocated LDDW and repeated stores.
+The two RV32 programs use the assembled branch fixture at 0x8000 and
+the compressed loop at zero. Their native counts are reported separately.
+Partial, deliberately faulting or pending forests, synthetic solver-only
+tests and fixtures without a corresponding guest ABI are outside this run.
