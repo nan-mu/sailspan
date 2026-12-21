@@ -44,6 +44,6 @@ docker run --network none --rm -i "$(cat "$scratch/toolchain")" /bin/sh -ec '
     cat rv32-xdp.ir
 ' < "$scratch/adapted.tar" > "$scratch/rv32-xdp.ir"
 test -s "$scratch/rv32-xdp.ir"
-python3 "$model_dir/upstream/normalize-rv32-config.py" "$scratch/rv32-xdp.ir"
-python3 "$model_dir/upstream/normalize-jib.py" "$scratch/rv32-xdp.ir"
+cargo run --quiet --manifest-path "$model_dir/../Cargo.toml" --bin normalize_upstream -- rv32-config "$scratch/rv32-xdp.ir"
+cargo run --quiet --manifest-path "$model_dir/../Cargo.toml" --bin normalize_upstream -- jib "$scratch/rv32-xdp.ir"
 cp "$scratch/rv32-xdp.ir" "$model_dir/rv32-xdp.ir"

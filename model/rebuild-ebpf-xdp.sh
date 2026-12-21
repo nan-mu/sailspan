@@ -40,5 +40,5 @@ docker run --network none --rm -i "$(cat "$scratch/toolchain")" /bin/sh -ec '
     cat ebpf-xdp.ir
 ' < "$scratch/adapted.tar" > "$scratch/ebpf-xdp.ir"
 test -s "$scratch/ebpf-xdp.ir"
-python3 "$model_dir/upstream/normalize-jib.py" "$scratch/ebpf-xdp.ir"
+cargo run --quiet --manifest-path "$model_dir/../Cargo.toml" --bin normalize_upstream -- jib "$scratch/ebpf-xdp.ir"
 cp "$scratch/ebpf-xdp.ir" "$model_dir/ebpf-typed-xdp.ir"
