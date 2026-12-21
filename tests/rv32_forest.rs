@@ -22,6 +22,56 @@ use sailspan::whole_model::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+fn check_prefixes(result: &inference::Inference) {
+    let forest = &result.forest;
+    let old = forest.instruction_trees();
+    let trees = result.instruction_prefix_trees().unwrap();
+    assert!(trees.keys().eq(old.keys()));
+    for (&pc, tree) in &trees {
+        assert_eq!(tree.pc, pc);
+        assert_eq!(tree.root.entry, result.graph.entry);
+        assert!(std::ptr::eq(
+            tree.root.relation,
+            forest.entry.as_deref().unwrap()
+        ));
+        assert!(std::ptr::eq(tree.forest_pending, forest.pending.as_slice()));
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![(
+            &tree.root.node,
+            Vec::<(inference::Edge, &inference::PrefixBranch<'_>)>::new(),
+        )];
+        let mut leaves = 0;
+        while let Some((node, path)) = stack.pop() {
+            assert!(!node.terminals.is_empty() || !node.branches.is_empty());
+            for (&key, leaf) in &node.terminals {
+                leaves += 1;
+                assert_eq!(key, leaf.key);
+                assert_eq!(key.pc, pc);
+                assert!(!leaf.cases().is_empty());
+                for &r in leaf.cases() {
+                    assert!(seen.insert(r));
+                    assert_eq!(old[&pc].matching_cases(r), Some(leaf.cases()));
+                    let case = leaf.resolve(r).unwrap();
+                    assert_eq!(case.occurrence.observation_key(), key);
+                    assert!(std::ptr::eq(case.occurrence, forest.occurrence(r).unwrap()));
+                    assert_eq!(path.len(), case.migrations.len());
+                    for ((edge, branch), step) in path.iter().zip(case.migrations) {
+                        assert_eq!(*edge, step.edge);
+                        assert!(branch.migrations.iter().any(|&m| std::ptr::eq(m, step)));
+                    }
+                }
+            }
+            for (&edge, branch) in &node.branches {
+                let mut next = path.clone();
+                next.push((edge, branch));
+                stack.push((&branch.child, next));
+            }
+        }
+        assert_eq!(leaves, old[&pc].leaves.len());
+        assert_eq!(seen, old[&pc].references().collect());
+    }
+}
+
 fn load<'a>(
     ctx: &'a smt::Context,
     scope: &GlobalRelation,
@@ -126,6 +176,7 @@ fn branch_prefixes_and_rejoining_reads() {
     let binding = returns::leaf(&binding, &limits, &machine, &[28]);
     let graph = graph_for(&machine, &binding, &limits);
     let result = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
+    check_prefixes(&result);
     assert!(graph.decode.constructors == result.graph.decode.constructors);
     assert_eq!(graph.decode.roles, result.graph.decode.roles);
     let forest = &result.forest;
@@ -145,6 +196,16 @@ fn branch_prefixes_and_rejoining_reads() {
     let finish = at(forest, binding.code_base + 28, 0, "finish");
     let fault = &forest.instances[result.faults[0]];
     assert_eq!(ctx.leaves.len(), 1);
+    let entry_tree = result
+        .instruction_prefix_tree(binding.code_base)
+        .unwrap()
+        .unwrap();
+    let entry_ref = ctx.leaves[0].cases[0];
+    let root = &entry_tree.root.node;
+    assert!(root.branches.is_empty());
+    assert_eq!(root.terminals.len(), 1);
+    let entry_leaf = &root.terminals[&forest.occurrence(entry_ref).unwrap().observation_key()];
+    assert!(entry_leaf.resolve(entry_ref).unwrap().migrations.is_empty());
     assert_eq!(first.leaves.len(), 1);
     assert_eq!(fault.fault.as_ref().unwrap().kind, "runtime_packet_bounds");
     assert_eq!(write.leaves.len(), 1);
@@ -283,6 +344,7 @@ fn incomplete_arms_keep_their_inputs_and_prior_observations() {
     let machine = program();
     let binding = returns::leaf(&binding, &limits, &machine, &[28]);
     let inference = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
+    check_prefixes(&inference);
     let forest = inference.forest;
     assert_eq!(forest.pending.len(), 1);
     assert_eq!(ends(&forest).len(), 1);
@@ -358,6 +420,7 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
         "save ra at sp+12, dispatch reads the packet, restore ra at sp+12",
     );
     let mut result = inference::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    check_prefixes(&result);
     let forest = &result.forest;
     let requests = at(forest, binding.code_base + 20, 0, "helper_call");
     let reads = at(forest, binding.code_base + 20, 1, "packet_read");
@@ -372,6 +435,24 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
     assert_eq!(lookups.leaves[0].cases.len(), 2);
     let by_pc = forest.instruction_trees();
     let pc = binding.code_base + 20;
+    let single = result.instruction_prefix_tree(pc).unwrap().unwrap();
+    let mut node = &single.root.node;
+    for step in forest
+        .migration_history(requests.leaves[0].cases[0])
+        .unwrap()
+    {
+        node = &node.branches[&step.edge].child;
+    }
+    assert_eq!(node.terminals.len(), 3);
+    let lookup_key = forest
+        .occurrence(lookups.leaves[0].cases[0])
+        .unwrap()
+        .observation_key();
+    assert_eq!(node.terminals[&lookup_key].cases().len(), 2);
+    let request_leaf = &node.terminals[&forest
+        .occurrence(requests.leaves[0].cases[0])
+        .unwrap()
+        .observation_key()];
     let pooled = &by_pc[&pc];
     assert_eq!(Some(pooled), forest.query_where(|_, o| o.pc == pc).as_ref());
     assert_eq!(pooled.leaves.len(), 3);
@@ -510,6 +591,15 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
     assert_eq!(first, forest.instances[ends[1]].arrival);
     // Give a real path two distinct control identities, while keeping
     // every result reachable and regenerating the entire tree directory.
+    let original_request = requests.leaves[0].cases[0];
+    let request_key = request_leaf.key;
+    let request_path: Vec<_> = request_leaf
+        .resolve(original_request)
+        .unwrap()
+        .migrations
+        .into_iter()
+        .map(|m| m.edge)
+        .collect();
     let mut duplicate = inference::Arrival {
         source: forest.arrivals[first].source,
         predecessor: forest.arrivals[first].predecessor,
@@ -532,6 +622,7 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
     result.forest.arrivals.push(duplicate);
     result.trees = result.forest.input_trees();
     assert!(result.validate().is_err(), "one control word got two names");
+    assert!(result.instruction_prefix_trees().is_err());
     // Exhaust the frontier inside this call. The failing request and both
     // successful results survive without executing the following instruction.
     let limited = Limits {
@@ -545,9 +636,18 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
         &[32],
         "only packet is read by helper; save/restore ra at sp+12",
     );
-    let stopped = inference::infer(&machine, None, &binding, &limited, &BTreeMap::new())
-        .unwrap()
-        .forest;
+    let limited_result =
+        inference::infer(&machine, None, &binding, &limited, &BTreeMap::new()).unwrap();
+    check_prefixes(&limited_result);
+    let limited_tree = limited_result.instruction_prefix_tree(pc).unwrap().unwrap();
+    let mut node = &limited_tree.root.node;
+    for edge in request_path {
+        node = &node.branches[&edge].child;
+    }
+    let local = &node.terminals[&request_key];
+    assert!(local.resolve(local.cases()[0]).is_some());
+    assert!(local.resolve(original_request).is_none());
+    let stopped = limited_result.forest;
     assert!(common::ends(&stopped).is_empty());
     assert_eq!(stopped.pending.len(), 3);
     assert!(
@@ -606,9 +706,20 @@ fn loop_iterations_have_separate_cutoffs_and_writers() {
     };
     let pins = BTreeMap::from([("packet_length".into(), 1)]);
     let binding = returns::leaf(&binding, &limits, &machine, &[24]);
-    let forest = inference::infer(&machine, None, &binding, &limits, &pins)
+    let result = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
+    check_prefixes(&result);
+    let visits = result
+        .instruction_prefix_tree(binding.code_base + 8)
         .unwrap()
-        .forest;
+        .unwrap();
+    let mut visit = &visits.root.node;
+    while visit.terminals.is_empty() {
+        assert_eq!(visit.branches.len(), 1);
+        visit = &visit.branches.values().next().unwrap().child;
+    }
+    assert_eq!(visit.terminals.len(), 1);
+    assert!(!visit.branches.is_empty());
+    let forest = result.forest;
     let reads = at(&forest, binding.code_base + 8, 0, "packet_read");
     let stores = at(&forest, binding.code_base + 16, 0, "packet_write");
     assert_eq!(reads.leaves.len(), 2);
@@ -656,9 +767,9 @@ fn exhausted_fork_keeps_both_actual_directions() {
     let pins = BTreeMap::from([("packet_length".into(), 1)]);
     let machine = program();
     let binding = returns::leaf(&binding, &limits, &machine, &[28]);
-    let forest = inference::infer(&machine, None, &binding, &limits, &pins)
-        .unwrap()
-        .forest;
+    let result = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
+    check_prefixes(&result);
+    let forest = result.forest;
     assert_eq!(forest.pending.len(), 2);
     assert!(ends(&forest).is_empty());
     let mut targets = Vec::new();
@@ -702,8 +813,9 @@ fn equal_target_pcs_do_not_erase_the_taken_direction() {
         ..Limits::default()
     };
     let binding = returns::leaf(&binding, &limits, &machine, &[4]);
-    let inference::Inference { graph, forest, .. } =
-        inference::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    let result = inference::infer(&machine, None, &binding, &limits, &BTreeMap::new()).unwrap();
+    check_prefixes(&result);
+    let inference::Inference { graph, forest, .. } = result;
     let arms = graph.predecessors[&4]
         .iter()
         .filter(|e| e.source == 0)

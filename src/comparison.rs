@@ -104,31 +104,31 @@ impl Image {
 }
 
 pub fn summary(index: &inference::Inference) -> Result<Value> {
-    index.validate().map_err(anyhow::Error::msg)?;
-    let forest = &index.forest;
-    let mut trees = Vec::new();
-    for (pc, tree) in forest.instruction_trees() {
+    let prefixes = index
+        .instruction_prefix_trees()
+        .map_err(anyhow::Error::msg)?;
+    let mut trees = Vec::with_capacity(prefixes.len());
+    for (pc, tree) in prefixes {
         let mut roles = BTreeMap::new();
-        let mut cases = 0;
-        for leaf in &tree.leaves {
-            let occurrence = leaf
-                .cases
-                .first()
-                .and_then(|&r| forest.occurrence(r))
-                .context("missing instruction leaf occurrence")?;
-            let counts = roles
-                .entry(occurrence.observation_key())
-                .or_insert((0usize, 0usize));
-            counts.0 += 1;
-            counts.1 += leaf.cases.len();
-            cases += leaf.cases.len();
+        let mut leaves = 0usize;
+        let mut cases = 0usize;
+        let mut stack = vec![&tree.root.node];
+        while let Some(node) = stack.pop() {
+            for leaf in node.terminals.values() {
+                let counts = roles.entry(leaf.key).or_insert((0usize, 0usize));
+                counts.0 += 1;
+                counts.1 += leaf.cases().len();
+                leaves += 1;
+                cases += leaf.cases().len();
+            }
+            stack.extend(node.branches.values().map(|branch| &branch.child));
         }
+        let pending: Vec<_> = (0..tree.forest_pending.len()).collect();
         let sites: Vec<_> = roles
             .into_iter()
             .map(|(site, (leaves, cases))| json!({"site":site, "leaves":leaves, "cases":cases}))
             .collect();
-        let mut row =
-            json!({"pc": pc, "leaves":tree.leaves.len(), "cases":cases, "pending":tree.pending});
+        let mut row = json!({"pc": pc, "leaves":leaves, "cases":cases, "pending":pending});
         // Keep the original field for instructions with a single role.
         if let [only] = sites.as_slice() {
             row["site"] = only["site"].clone();

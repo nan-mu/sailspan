@@ -50,6 +50,10 @@ pub use locations::{LocatedAccess, StackBinding, StackFrameId};
 #[path = "inference/origins.rs"]
 mod origins;
 pub use origins::{ByteSource, ReadHistory};
+#[path = "inference/prefix.rs"]
+mod prefix;
+pub use prefix::{InstructionPrefixTree, ObservationLeaf, PrefixBranch, PrefixNode, PrefixRoot};
+
 #[path = "inference/references.rs"]
 mod references;
 pub use references::{InstanceRef, ObservationRef};

@@ -91,6 +91,7 @@ fn both_cli_forms_keep_a_skipped_exit_static_and_the_live_exit_nonempty() {
     assert_eq!(t[0]["site"]["pc"], 32);
     assert_eq!(t[0]["leaves"], 1);
     assert_eq!(t[0]["cases"], 1);
+    assert_eq!(t[0]["pending"], json!([]));
     assert_eq!(full["stops"], json!([]));
     for steps in [0, 1, 2] {
         let r = job(steps);
@@ -126,8 +127,23 @@ fn an_empty_direction_sequence_gives_one_leaf_and_its_reference_is_required() {
     assert_eq!(t.leaves[0].cases.len(), 1);
     let r = t.leaves[0].cases[0];
     assert!(result.forest.migration_history(r).unwrap().is_empty());
+    let prefixes = result.instruction_prefix_trees().unwrap();
+    assert_eq!(prefixes.len(), 1);
+    let root = &prefixes[&site.pc].root;
+    assert_eq!(root.entry, result.graph.entry);
+    assert_ne!(root.entry, site.pc);
+    assert!(std::ptr::eq(
+        root.relation,
+        result.forest.entry.as_deref().unwrap()
+    ));
+    assert!(root.node.branches.is_empty());
+    assert_eq!(root.node.terminals.len(), 1);
+    let leaf = &root.node.terminals[&site];
+    assert_eq!(leaf.cases(), &[r]);
+    assert!(leaf.resolve(r).unwrap().migrations.is_empty());
     let tree = result.trees.remove(&site).unwrap();
     assert!(result.validate().is_err());
+    assert!(result.instruction_prefix_trees().is_err());
     for bad in 0..7 {
         let mut fake = tree.clone();
         match bad {
@@ -141,6 +157,10 @@ fn an_empty_direction_sequence_gives_one_leaf_and_its_reference_is_required() {
         }
         result.trees.insert(site, fake);
         assert!(result.validate().is_err(), "accepted mutation {bad}");
+        assert!(
+            result.instruction_prefix_trees().is_err(),
+            "built mutation {bad}"
+        );
     }
     result.trees.insert(site, tree);
     result.validate().unwrap();
@@ -159,8 +179,51 @@ fn no_confirmed_event_allows_an_empty_family_even_with_a_live_loop() {
     )
     .unwrap();
     assert!(result.trees.is_empty());
+    assert!(result.instruction_prefix_trees().unwrap().is_empty());
+    assert!(
+        result
+            .instruction_prefix_tree(result.graph.entry)
+            .unwrap()
+            .is_none()
+    );
     assert!(result.forest.query_where(|_, _| true).is_none());
     assert_eq!(result.pending, [0]);
     assert!(result.forest.pending[0].detail.contains("step budget"));
     result.validate().unwrap();
+}
+
+#[test]
+fn every_cli_row_keeps_the_forest_pending_indices_after_confirmed_reads() {
+    let bytes = assembly::xdp("r2 = *(u32 *)(r1 + 0)\nr3 = *(u32 *)(r1 + 4)\nloop: goto loop");
+    let limits = Limits {
+        packet_capacity: 1,
+        max_steps: 5,
+        ..Limits::default()
+    };
+    let pins = std::collections::BTreeMap::from([("packet_length".into(), 1)]);
+    let result = analyze_xdp(&bytes, &limits, Some(&pins)).unwrap();
+    let forest = &result.forest;
+    let expected = forest.instruction_trees();
+    assert_eq!(expected.len(), 2);
+    assert!(!forest.pending.is_empty());
+    assert!(
+        result
+            .trees
+            .keys()
+            .all(|&site| forest.pending_for(site).is_empty())
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("reads.o"), bytes).unwrap();
+    let job = json!({"left":{"program":"reads.o"}, "packet_length":limits.packet_capacity, "max_steps":limits.max_steps});
+    fs::write(dir.join("job.json"), job.to_string()).unwrap();
+    let report = infer(dir, &["job.json"]);
+    let rows = report["result"]["trees"].as_array().unwrap();
+    assert_eq!(rows.len(), expected.len());
+    for (row, (pc, tree)) in rows.iter().zip(expected) {
+        assert_eq!(row["pc"], pc);
+        assert_eq!(tree.pending, (0..forest.pending.len()).collect::<Vec<_>>());
+        assert_eq!(row["pending"], json!(tree.pending));
+    }
 }
