@@ -823,4 +823,15 @@ fn stage3_symbolic_histories() {
     limits.max_steps = 9;
     let partial = analyze_linked(&graph, &image, &binding, &limits, None).unwrap();
     check_forest(&partial, Some(start + 9 * 8));
+    use crate::whole_model::tree_verification::{InputContract, all_leaf_paths};
+    let trees = full.input_trees();
+    let index = Inference {
+        graph,
+        forest: full,
+        trees,
+        pending: vec![],
+        faults: vec![],
+    };
+    let (cases, paths) = all_leaf_paths(&index, &InputContract::from_limits(&limits), 42).unwrap();
+    assert_eq!((cases.len(), paths.len()), (85, 17));
 }
