@@ -14,7 +14,7 @@
 
 ## 每个程序的站点数（预期 / 实测）
 
-链接指向 [libbpf-mcu 的固定版本](https://github.com/nan-mu/libbpf-mcu/tree/917cceb77ec0016820a0b0092916873111004022/experiments)。每格左侧根据 C 和机器码推得，右侧来自推理。包长单位为字节。
+本清单对应 [libbpf-mcu 固定版本 917cceb](https://github.com/nan-mu/libbpf-mcu/tree/917cceb77ec0016820a0b0092916873111004022/experiments)。每格左侧根据 C 和机器码推得，右侧来自推理。包长单位为字节。该版本的 `just_tx` 使用 `rxcnt` 计数器，后续提交 `2363761` 移除了该表。复查时请使用与清单哈希一致的产物，详见[版本与输入说明](../stage2/provenance.md)。
 
 | C 入口的相关行 | 包长 | eBPF | JIT | LLVM AOT |
 | --- | --- | --- | --- | --- |
