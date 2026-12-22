@@ -34,8 +34,29 @@ fn infer(object: &Path, length: &Path) -> Result<()> {
 
 fn dispatch(args: &[PathBuf]) -> Result<()> {
     match args {
-        [cmd, manifest] if cmd == Path::new("compare") => comparison::run(manifest, true),
-        [cmd, manifest] if cmd == Path::new("infer") => comparison::run(manifest, false),
+        [cmd, manifest] if cmd == Path::new("compare") => {
+            comparison::run(manifest, comparison::Mode::Compare(None))
+        }
+        [cmd, manifest] if cmd == Path::new("infer") => {
+            comparison::run(manifest, comparison::Mode::Infer)
+        }
+        [cmd, manifest] if cmd == Path::new("groups") => {
+            comparison::run(manifest, comparison::Mode::Groups)
+        }
+        [cmd, manifest, report] if cmd == Path::new("replay-groups") => {
+            comparison::replay_groups(manifest, report, comparison::Mode::Groups)
+        }
+        [cmd, manifest, edges] if cmd == Path::new("fixed-joint") => comparison::run(
+            manifest,
+            comparison::Mode::Fixed(serde_json::from_slice(&fs::read(edges)?)?),
+        ),
+        [cmd, manifest, edges, report] if cmd == Path::new("replay-fixed-joint") => {
+            comparison::replay_groups(
+                manifest,
+                report,
+                comparison::Mode::Fixed(serde_json::from_slice(&fs::read(edges)?)?),
+            )
+        }
         [cmd, manifest, report] if cmd == Path::new("replay") => {
             comparison::replay_report(manifest, report)
         }
@@ -45,7 +66,7 @@ fn dispatch(args: &[PathBuf]) -> Result<()> {
             infer(object, length)
         }
         _ => bail!(
-            "usage: sailspan infer OBJECT.o --length BYTES | infer JOB.json | compare JOB.json | replay JOB.json REPORT.json"
+            "usage: sailspan infer OBJECT.o --length BYTES | infer JOB.json | compare JOB.json | replay JOB.json REPORT.json | groups JOB.json | replay-groups JOB.json REPORT.json | fixed-joint JOB.json EDGES.json | replay-fixed-joint JOB.json EDGES.json REPORT.json"
         ),
     }
 }

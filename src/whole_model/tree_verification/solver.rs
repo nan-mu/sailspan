@@ -147,6 +147,18 @@ impl<'ctx> Engine<'ctx> {
             })
     }
 
+    pub fn map_slot(&self, i: usize, key: E) -> (E, E) {
+        let input = |name: String| E::Var(self.inputs[&name].0);
+        let selected = match self.map.as_ref().unwrap().kind {
+            crate::whole_model::MapKind::Array => eq(key, bits64(i as u64, 32)),
+            crate::whole_model::MapKind::Hash => and(
+                eq(input(format!("map_present_{i}")), bits64(1, 1)),
+                eq(key, input(format!("map_key_{i}"))),
+            ),
+        };
+        (selected, input(format!("map_value_{i}")))
+    }
+
     pub fn packet_length(&self) -> E {
         E::Var(self.inputs["packet_length"].0)
     }

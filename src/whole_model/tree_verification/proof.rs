@@ -1,5 +1,5 @@
-//! Prove that every legal input admits exactly one observation chain before
-//! making any per-tree comparisons. The chain comes from prefix references.
+//! Per-tree comparison requires one chain per legal input. Joint checks
+//! retain all explicitly enumerated chains, including overlapping guards.
 //! A later exit condition is never used to narrow an earlier observation.
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,7 +27,7 @@ pub(super) struct CaseProof {
     pub guard: E,
     pub fields: BTreeMap<String, E>,
     prior: BTreeMap<Site, usize>,
-    id: usize,
+    pub(super) id: usize,
     pointer: Result<E, String>,
 }
 
@@ -306,6 +306,25 @@ pub(super) fn initial_context_pair(
 
 impl ProofIndex {
     pub fn prove<I: ObservationIndex>(engine: &mut Engine<'_>, index: &I) -> Result<Self, String> {
+        Self::build(engine, index, None)
+    }
+
+    // Joint comparison admits explicitly enumerated overlapping alternatives.
+    // The ordinary verifier still requires the original deterministic partition.
+    pub(super) fn terminal<I: ObservationIndex>(
+        engine: &mut Engine<'_>,
+        index: &I,
+    ) -> Result<(Self, Vec<Option<usize>>), String> {
+        let mut parents = Vec::new();
+        let proof = Self::build(engine, index, Some(&mut parents))?;
+        Ok((proof, parents))
+    }
+
+    fn build<I: ObservationIndex>(
+        engine: &mut Engine<'_>,
+        index: &I,
+        mut parents: Option<&mut Vec<Option<usize>>>,
+    ) -> Result<Self, String> {
         index.validate()?;
         let root = index.entry().ok_or("missing entry")?;
         let mut scope = Scope::new(root);
@@ -348,6 +367,14 @@ impl ProofIndex {
         // Traverse only canonical edges from entry. Each reference has one
         // predecessor, so any unreachable component contains a cycle.
         // The producer need not enumerate parents before their children.
+        if let Some(ids) = parents.as_deref_mut() {
+            ids.resize(atoms.len(), None);
+            for (parent, next) in &children {
+                for r in next {
+                    ids[atoms[r].id] = parent.map(|p| atoms[&p].id);
+                }
+            }
+        }
         let mut frontier = vec![None];
         while let Some(parent) = frontier.pop() {
             let next = children.remove(&parent).unwrap_or_default();
@@ -367,7 +394,14 @@ impl ProofIndex {
                 (&entry.guard, BTreeMap::new(), "entry".into())
             };
             let guards: Vec<_> = next.iter().map(|r| atoms[r].guard.clone()).collect();
-            partition(engine, guard, &guards, &cut)?;
+            if parents.is_some() {
+                engine.exclude(
+                    not(eq(guard.clone(), combine(guards, false))),
+                    &format!("incomplete joint coverage at {cut}"),
+                )?;
+            } else {
+                partition(engine, guard, &guards, &cut)?;
+            }
             for r in next {
                 atoms.get_mut(&r).unwrap().prior = prior.clone();
                 frontier.push(Some(r));
