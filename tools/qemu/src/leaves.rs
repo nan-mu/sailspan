@@ -17,7 +17,7 @@ fn aligned(lengths: &[usize]) -> Result<()> {
     );
     Ok(())
 }
-fn manifest(pair: &str, doc: &Json, fixture: bool) -> Result<Counts> {
+fn manifest(docs: &Path, pair: &str, doc: &Json, fixture: bool) -> Result<Counts> {
     let mut counts = Counts::new();
     if fixture {
         for item in array(&doc["fixture_counts"])? {
@@ -29,7 +29,7 @@ fn manifest(pair: &str, doc: &Json, fixture: bool) -> Result<Counts> {
     } else {
         let name = pair.split_once('-').context("pair")?.0;
         let rows = |file: &str| -> Result<Vec<BTreeMap<String, String>>> {
-            let mut rows = csv::Reader::from_path(Path::new(DOCS).join(file))?
+            let mut rows = csv::Reader::from_path(docs.join(file))?
                 .deserialize()
                 .collect::<csv::Result<Vec<BTreeMap<String, String>>>>()?;
             rows.retain(|r| r["program"] == name && doc["mode"] == r["mode"]);
@@ -66,11 +66,28 @@ fn manifest(pair: &str, doc: &Json, fixture: bool) -> Result<Counts> {
 fn reference(r: &Json) -> Result<Reference> {
     Ok(serde_json::from_value(r.clone())?)
 }
+const CASE_SCHEMA: &str = "native-reference-v2";
+
+fn archive_ids(saved: &Json, refs: &mut Inventory) -> Result<()> {
+    if let Some(schema) = saved.get("case_schema") {
+        ensure!(schema == CASE_SCHEMA, "unknown case schema");
+    } else {
+        // Unversioned writers rejected collisions. Never accept an ambiguous legacy index.
+        let mut ids = BTreeSet::new();
+        for node in refs.values_mut() {
+            let id = identity(json!([node["leaf_id"], node["factors"]]))?;
+            ensure!(ids.insert(id.clone()), "ambiguous legacy case");
+            node["case_id"] = json!(id);
+        }
+    }
+    Ok(())
+}
+
 fn inventory(doc: &Json, counts: &Counts) -> Result<Inventory> {
     let mut refs = Inventory::new();
-    let mut groups = BTreeMap::<Site, BTreeMap<u64, usize>>::new();
+    let mut groups = BTreeMap::<Site, Vec<usize>>::new();
     let mut cases = BTreeSet::new();
-    let mut positions = BTreeSet::new();
+
     let mut by_index = BTreeMap::new();
     let mut by_history = BTreeMap::new();
     let mut by_edges = BTreeMap::new();
@@ -78,15 +95,39 @@ fn inventory(doc: &Json, counts: &Counts) -> Result<Inventory> {
         let k = site(&item["site"])?;
         let r = reference(&item["canonical"])?;
         let leaf = identity(json!([doc["image"], k, item["edges"]]))?;
-        let case = identity(json!([leaf, item["factors"]]))?;
+        let arrival = num(&item["arrival"])?;
+        let index = num(&item["leaf"])?;
+        let ordinal = num(&item["case"])?;
+        // all_leaf_paths enumerates leaves per role and cases per leaf from zero.
+        let leaves = groups.entry(k.clone()).or_default();
+        if index == leaves.len() as u64 {
+            leaves.push(0);
+        }
+        let by_role_index = leaves.len().checked_sub(1).context("missing native leaf")?;
+        let next = &mut leaves[by_role_index];
+        ensure!(
+            index == (by_role_index as u64) && ordinal == *next as u64,
+            "invalid native leaf/case at {k:?} {r:?}"
+        );
+        *next += 1;
+        // References are local to this model. Equal factors can describe distinct events.
+        let case = identity(json!([
+            CASE_SCHEMA,
+            doc["image"],
+            doc["layout"],
+            doc["mode"],
+            k,
+            index,
+            leaf,
+            ordinal,
+            r,
+            item["factors"]
+        ]))?;
         ensure!(
             cases.insert(case.clone()) && !refs.contains_key(&r),
             "duplicate case or reference {r:?}"
         );
-        let arrival = num(&item["arrival"])?;
-        let index = num(&item["leaf"])?;
         let native = (k.clone(), arrival);
-        ensure!(positions.insert((k.clone(), index, num(&item["case"])?)));
         ensure!(
             *by_index.entry((k.clone(), index)).or_insert(arrival) == arrival,
             "inconsistent arrival"
@@ -105,7 +146,6 @@ fn inventory(doc: &Json, counts: &Counts) -> Result<Inventory> {
                 == native
         );
         ensure!(array(&item["prefix"])?.last() == Some(&item["canonical"]));
-        *groups.entry(k).or_default().entry(arrival).or_default() += 1;
         let mut node = item.clone();
         node["leaf_id"] = json!(leaf);
         node["case_id"] = json!(case);
@@ -114,7 +154,7 @@ fn inventory(doc: &Json, counts: &Counts) -> Result<Inventory> {
     }
     let shapes = groups
         .into_iter()
-        .map(|(k, g)| (k, (g.len(), g.values().sum())))
+        .map(|(k, g)| (k, (g.len(), g.iter().sum())))
         .collect::<Counts>();
     ensure!(
         shapes == *counts,
@@ -179,6 +219,28 @@ fn direction(ins: &[u8], regs: &Json) -> Result<Option<bool>> {
 fn finish_ref(p: &Json) -> Result<Reference> {
     reference(array(&p["refs"])?.last().context("missing finish")?)
 }
+fn native_path<'a>(refs: &'a Inventory, p: &Json) -> Result<&'a [Json]> {
+    let path = array(&p["refs"])?;
+    let events = array(&p["events"])?;
+    aligned(&[path.len(), events.len()])?;
+    let finish = refs.get(&finish_ref(p)?).context("unknown finish")?;
+    ensure!(finish["factors"] == p["segments"] && finish["site"] == p["site"]);
+    ensure!(finish["arrival"] == p["history"] && finish["canonical"][0] == p["instance"]);
+    ensure!(finish["leaf"] == p["leaf"] && finish["case"] == p["case"]);
+    let edges = array(&finish["edges"])?;
+    for (i, r) in path.iter().enumerate() {
+        let node = refs
+            .get(&reference(r)?)
+            .context("unknown canonical reference")?;
+        ensure!(
+            array(&node["prefix"])? == &path[..=i] && edges.starts_with(array(&node["edges"])?),
+            "wrong prefix at {i}"
+        );
+        ensure!(node["site"] == events[i]["site"]);
+    }
+    Ok(edges)
+}
+
 fn verify_path(
     doc: &Json,
     refs: &Inventory,
@@ -200,10 +262,6 @@ fn verify_path(
     let path = array(&p["refs"])?;
     let events = array(&p["events"])?;
     aligned(&[observed.len(), path.len(), events.len()])?;
-    let finish = refs.get(&finish_ref(p)?).context("unknown finish")?;
-    ensure!(finish["factors"] == p["segments"] && finish["site"] == p["site"]);
-    ensure!(finish["arrival"] == p["history"] && finish["canonical"][0] == p["instance"]);
-    ensure!(finish["leaf"] == p["leaf"] && finish["case"] == p["case"]);
     let mut branches = vec![];
     for window in trace.windows(2) {
         let row = &window[0];
@@ -211,7 +269,7 @@ fn verify_path(
             branches.push(json!({"source":row["pc"],"target":window[1]["pc"],"arm":if taken{"taken"}else{"fallthrough"}}));
         }
     }
-    let edges = array(&finish["edges"])?;
+    let edges = native_path(refs, p)?;
     ensure!(
         branches.iter().eq(edges
             .iter()
@@ -222,16 +280,8 @@ fn verify_path(
         let node = refs
             .get(&reference(r)?)
             .context("unknown canonical reference")?;
-        ensure!(
-            array(&node["prefix"])? == &path[..=i] && edges.starts_with(array(&node["edges"])?),
-            "wrong prefix at {i}"
-        );
         let e = &observed[i];
-        ensure!(
-            node["site"] == events[i]["site"]
-                && node["site"] == e["site"]
-                && events[i]["fields"] == e["fields"]
-        );
+        ensure!(node["site"] == e["site"] && events[i]["fields"] == e["fields"]);
         ensure!(trace.get(num(&e["step"])? as usize).context("step")?["pc"] == node["site"]["pc"]);
     }
     Ok(branches)
@@ -245,6 +295,7 @@ fn validate_sampling(doc: &Json, refs: &Inventory) -> Result<()> {
     let mut sampled = BTreeSet::new();
     let mut covered = BTreeSet::new();
     for p in array(&doc["paths"])? {
+        native_path(refs, p)?;
         ensure!(sampled.insert(finish_ref(p)?), "duplicate finish");
         for r in array(&p["refs"])? {
             covered.insert(reference(r)?);
@@ -257,15 +308,38 @@ fn validate_sampling(doc: &Json, refs: &Inventory) -> Result<()> {
     Ok(())
 }
 
+fn verify_archive(pair: &str, saved: &Json, mut refs: Inventory, runs: &[Json]) -> Result<()> {
+    ensure!(
+        saved["runs"] == json!(runs),
+        "archived runs differ for {pair}"
+    );
+    let cases = array(&saved["cases"])?;
+    ensure!(cases.len() == refs.len());
+    for c in cases {
+        ensure!(
+            refs.remove(&reference(&c["canonical"])?).as_ref() == Some(c),
+            "witness mismatch for {pair}"
+        )
+    }
+    Ok(())
+}
+
 fn process(out: &Path, pair: &str, fixture: bool, fresh: Option<&Path>) -> Result<Json> {
     ensure_name(pair)?;
     let prefix = out.join(pair);
     let src = prefix.with_extension("json");
     let index = prefix.with_extension("leaves.json");
     let doc = load(&src)?;
-    let counts = manifest(pair, &doc, fixture)?;
+    let counts = manifest(Path::new(DOCS), pair, &doc, fixture)?;
     let mut refs = inventory(&doc, &counts)?;
     validate_sampling(&doc, &refs)?;
+    let saved = if fresh.is_none() {
+        let saved = load(&index)?;
+        archive_ids(&saved, &mut refs)?;
+        Some(saved)
+    } else {
+        None
+    };
     let guest = hash(out.join("guest.elf"))?;
     let mut runs = vec![];
     for (i, p) in array(&doc["paths"])?.iter().enumerate() {
@@ -318,30 +392,18 @@ fn process(out: &Path, pair: &str, fixture: bool, fresh: Option<&Path>) -> Resul
         save(
             &index,
             &json!({
-                "pair": pair, "image": doc["image"], "seed": doc["seed"],
+                "case_schema": CASE_SCHEMA, "pair": pair, "image": doc["image"], "seed": doc["seed"],
                 "source_sha256": hash(src)?, "runs": runs, "cases": cases, "missing": []
             }),
         )?;
-    } else {
-        let saved = load(&index)?;
+    } else if let Some(saved) = saved {
         ensure!(
             saved["missing"] == json!([])
                 && saved["pair"] == pair
                 && saved["source_sha256"] == hash(src)?
                 && saved["image"] == doc["image"]
         );
-        ensure!(
-            saved["runs"] == json!(runs),
-            "archived runs differ for {pair}"
-        );
-        let cases = array(&saved["cases"])?;
-        ensure!(cases.len() == refs.len());
-        for c in cases {
-            ensure!(
-                refs.remove(&reference(&c["canonical"])?).as_ref() == Some(c),
-                "witness mismatch for {pair}"
-            )
-        }
+        verify_archive(pair, &saved, refs, &runs)?;
     }
     let totals = Totals {
         pcs: counts.keys().map(|s| s.0).collect::<BTreeSet<_>>().len(),
