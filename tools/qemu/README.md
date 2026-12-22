@@ -2,9 +2,10 @@
 
 ## Offline verification
 
-The all-leaves experiment stopped after attempt 3/3. Keep the archived
-directories intact. Partial indexes may be verified individually. They
-do not constitute a full report or authorize another attempt.
+The [measured run](report.md) covers 39 fixed images and three test
+fixtures. Its [index](results/leaf-report.json) records the hashes of the
+individual case inventories. The older `leaves2` and `leaves3` directories
+are partial archives. Keep those intact and use a new directory for each run.
 
 Run these commands at the repository root. The independent Rust package
 uses its own lockfile and an offline Cargo cache. No guest, solver, debugger
@@ -12,6 +13,17 @@ or container starts during verification.
 
 ```sh
 cargo test --locked --offline --manifest-path tools/qemu/Cargo.toml
+sh tools/qemu/qemu.sh leaf-report "$BUNDLE/live"
+cmp "$BUNDLE/live/report.json" tools/qemu/results/leaf-report.json
+sh tools/qemu/qemu.sh audit-tx "$BUNDLE/reference-tx" "$BUNDLE/same-input"
+SAILSPAN_MI_SMOKE="$BUNDLE/same-input" cargo test --locked --offline --manifest-path tools/qemu/Cargo.toml replay_smoke -- --ignored
+```
+
+Set `BUNDLE` to the absolute path of the extracted evidence directory.
+The last command independently checks the three same-input GDB/MI logs.
+For the earlier archives, use their original directory names.
+
+```sh
 sh tools/qemu/qemu.sh audit-tx .work/qemu .work/just-tx-replay/fresh
 sh tools/qemu/qemu.sh audit-leaves .work/leaves3 branch-rv32 loop-rv32 t01-ebpf
 sh tools/qemu/qemu.sh audit-leaves .work/leaves2 just_drop-ebpf
@@ -49,7 +61,7 @@ changes. Keep fresh runs separate from the original archive.
 
 ```sh
 export ROOT=/Volumes/SSD/bs/sailspan/.work/finish-sailspan/host-inputs
-export CSV=/private/tmp/sailspan-sweep39-aeaeaa8.CrrgupnL/stage1-results39.csv
+export CSV="$BUNDLE/live/stage1-results39.csv"
 export LIBRARY_PATH=/opt/homebrew/opt/z3/lib
 sh tools/qemu/setup.sh
 sh tools/qemu/build.sh /Volumes/SSD/bs/xpost
@@ -138,12 +150,11 @@ against the binding and compares the full trace to newly inferred events.
 The comparison establishes agreement on this one assignment. It provides
 no proof of equivalence over the full input domain.
 
-## Exhaustive leaf and case validation (paused)
+## Leaf and case validation
 
 The separate all-leaves experiment uses the same ROOT, CSV and LIBRARY_PATH
 as above. Choose a new output directory. Its parent must exist. No previous
-model, guest or trace is needed. The command below documents the live
-entry point for a separately authorized experiment.
+model, guest or trace is needed.
 
 ```sh
 mkdir -p .work
@@ -187,6 +198,16 @@ compressed branches. The full PC sequence checks jump destinations.
 Crediting an ancestor requires its exact canonical prefix and a successful
 complete trace with matching payloads and states. This samples one input
 per finish case. It does not prove equivalence for every input.
+
+The `native-reference-v2` index includes the image, layout, mode, role,
+native leaf and case, canonical reference, factor choices and the lookup
+result when applicable. Two lookup results can have the same control edges
+and factors. Replay checks the hit bit against the observed event and the
+actual table. Each v2 run requires a full MI transcript. The checker
+replays the commands with the exact path inputs, verified code and layout,
+checks stop reasons and register snapshots, then reconstructs the trace
+and event report. Unversioned archives may contain legacy text logs, which
+cannot establish the same instruction-level evidence.
 
 ### Native test fixtures
 
