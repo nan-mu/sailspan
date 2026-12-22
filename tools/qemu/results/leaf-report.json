@@ -1,0 +1,566 @@
+{
+  "fixtures": [
+    {
+      "counts": {
+        "cases": 7,
+        "finish_leaves": 2,
+        "leaves": 7,
+        "pcs": 5,
+        "roles": 5,
+        "runs": 2
+      },
+      "image": "30870d823613928e48502dd32c8eff2710f751f79e0883dda852a9f838378a48",
+      "index_sha256": "e0544363d550fff69f7ffbe2c7b8faaec920bbc7fec0309c745cd5ebc2c07605",
+      "pair": "branch-rv32"
+    },
+    {
+      "counts": {
+        "cases": 6,
+        "finish_leaves": 1,
+        "leaves": 6,
+        "pcs": 4,
+        "roles": 4,
+        "runs": 1
+      },
+      "image": "0fd7e22b3152a4c0d6b28fdb58f25da23d7b76306957a38f70a7a5ba78e12150",
+      "index_sha256": "a8729ad87e34380b2a87a43f1005814ed24734982a8dbd22c67331d11cc3cfd6",
+      "pair": "loop-rv32"
+    },
+    {
+      "counts": {
+        "cases": 85,
+        "finish_leaves": 17,
+        "leaves": 77,
+        "pcs": 12,
+        "roles": 14,
+        "runs": 17
+      },
+      "image": "969cf662acbb3b796133816603707bed1307d598cfabfc5eb169d626c8271b6d",
+      "index_sha256": "3ee5c5848e0fd0b7259af32afc3d07e23c8114b1e1aa3e8dbc60ee498bbb39ff",
+      "pair": "t01-ebpf"
+    }
+  ],
+  "guest_sha256": "9c959a191b8151c3be746e375961abaaca58862bf9e82e6ecda1b5e45a2c5bb4",
+  "images": [
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
+      "index_sha256": "b86664cc332c964eaaaaddab5d9e33b2283c960a0745f80b981c5f0b8d8bad9f",
+      "pair": "bsort-ebpf-short"
+    },
+    {
+      "counts": {
+        "cases": 9,
+        "finish_leaves": 1,
+        "leaves": 9,
+        "pcs": 9,
+        "roles": 9,
+        "runs": 1
+      },
+      "image": "f2907e050496c3013d2f6cb91cb944343257ad9746248a939835ca727030f236",
+      "index_sha256": "4f6ea251cdbb5bb1858c131f56d139f4b82e9446ba9b7c6b92a82078ee019f56",
+      "pair": "bsort-jit-short"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "3aaa630ca23b4ed4b8a45f17f7c9318fd030d2ac7d4668b57f2b3c73ed1b50bb",
+      "index_sha256": "02bf2331f3915a84b535e41086456f6cde7e4527190d9516ef74b96233d6d11c",
+      "pair": "bsort-llvm-aot-short"
+    },
+    {
+      "counts": {
+        "cases": 81,
+        "finish_leaves": 24,
+        "leaves": 81,
+        "pcs": 58,
+        "roles": 58,
+        "runs": 24
+      },
+      "image": "c28116cc0955e5cd627fc084dbc313bcc918b9012c0e8ae8e51ad36c89954b52",
+      "index_sha256": "59fefd38df06f27fba5a625030722f80befe72ea68fea4eb8ed4fd87f364b3d5",
+      "pair": "case_mark-ebpf"
+    },
+    {
+      "counts": {
+        "cases": 87,
+        "finish_leaves": 24,
+        "leaves": 87,
+        "pcs": 64,
+        "roles": 64,
+        "runs": 24
+      },
+      "image": "dd45c395ddeca1c48063c31dede7e5e24834ee51f09481670b1d90ea4579c3b8",
+      "index_sha256": "1fb9cdf692c9db0fd75ad529a29169a323f9ebc9443a449389118c22c7c2337c",
+      "pair": "case_mark-jit"
+    },
+    {
+      "counts": {
+        "cases": 82,
+        "finish_leaves": 22,
+        "leaves": 79,
+        "pcs": 58,
+        "roles": 58,
+        "runs": 25
+      },
+      "image": "7d74289e391827fedef4a6d56f62412323de79ab34dd87037721c2fb7a7464f5",
+      "index_sha256": "e57670593ab7e83ae8a63aad24e8dc1b9b018d7bc5a00cc5d6bf5687789a4bc1",
+      "pair": "case_mark-llvm-aot"
+    },
+    {
+      "counts": {
+        "cases": 81,
+        "finish_leaves": 24,
+        "leaves": 81,
+        "pcs": 58,
+        "roles": 58,
+        "runs": 24
+      },
+      "image": "548d7905123915447f7db99c5d6fd603a624b5172e793b4c0f9d24796dd79b3c",
+      "index_sha256": "0ddec94bdefd3f91ac8f939df3277e586872349168ad85aa99270ca6784406cf",
+      "pair": "case_swap-ebpf"
+    },
+    {
+      "counts": {
+        "cases": 87,
+        "finish_leaves": 24,
+        "leaves": 87,
+        "pcs": 64,
+        "roles": 64,
+        "runs": 24
+      },
+      "image": "aabcc8ac02e7063cb3af147aba2e8fc0fbfce6ecb599f8ada40a665c3de583b3",
+      "index_sha256": "3d0c7f9c54083313e91ff3a1f443706a0e722331e3ffab5c370c1e712f365756",
+      "pair": "case_swap-jit"
+    },
+    {
+      "counts": {
+        "cases": 82,
+        "finish_leaves": 22,
+        "leaves": 79,
+        "pcs": 58,
+        "roles": 58,
+        "runs": 25
+      },
+      "image": "91a6278c06dca003a1a5c5029de84814d01f3a913fdde7d4a278b98083d536fd",
+      "index_sha256": "baa8091d318469476d5d70b6c29edc06f95f3db1ef94dc1b776f01812e43e39f",
+      "pair": "case_swap-llvm-aot"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
+      "index_sha256": "7847f52b30e3771ff1beef46fd924f3e15f264a3acef16cbb53e314ab493f60e",
+      "pair": "copy-ebpf-short"
+    },
+    {
+      "counts": {
+        "cases": 9,
+        "finish_leaves": 1,
+        "leaves": 9,
+        "pcs": 9,
+        "roles": 9,
+        "runs": 1
+      },
+      "image": "749f4db5282f16a414198c2db7e3dd2f5fd556a28c3edb7b46d12f58a09b2aaf",
+      "index_sha256": "ad5261d2b78559814fc70825dd6321486a9f8bd0378fb26a9d92a87c8bdc840d",
+      "pair": "copy-jit-short"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "e7b3c73c88408c321eaf46d1a1f3463abcb660172decbf13d62b98a3cd9b2c34",
+      "index_sha256": "d37e7319b6597d2f7d307e381ad4c7b7574fa51322dc88c54a0a17425d383faf",
+      "pair": "copy-llvm-aot-short"
+    },
+    {
+      "counts": {
+        "cases": 12,
+        "finish_leaves": 3,
+        "leaves": 11,
+        "pcs": 7,
+        "roles": 9,
+        "runs": 3
+      },
+      "image": "38771094f7a0095b9b7d155234d90388a4234aec24ec8cf269326e965e2d7a88",
+      "index_sha256": "6998bdcfd411bc0c46fd19f680ef7bc517f31a97af6bfc0dca15885fc8139c79",
+      "pair": "firewall-ebpf"
+    },
+    {
+      "counts": {
+        "cases": 25,
+        "finish_leaves": 3,
+        "leaves": 24,
+        "pcs": 20,
+        "roles": 22,
+        "runs": 3
+      },
+      "image": "3b79b49bd8e0dea39ca34560616970cb2292d706b8c81ed87379d85d4d4fb070",
+      "index_sha256": "4a61c2c278186ce766ca9b98b231e5ee54e85265d780edd3fd6415faeb3e4205",
+      "pair": "firewall-jit"
+    },
+    {
+      "counts": {
+        "cases": 12,
+        "finish_leaves": 3,
+        "leaves": 11,
+        "pcs": 7,
+        "roles": 9,
+        "runs": 3
+      },
+      "image": "8a7adcb5222f6c82d986e264f71eba2e721ec16a3e640f731f51e54eb8c0df99",
+      "index_sha256": "1c1c9ce4e5a7f72ff88344d416833f59ce08da054e7a7ee0487238ee7140fc9b",
+      "pair": "firewall-llvm-aot"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
+      "index_sha256": "cebc9b4a98e9895094e36460db96a6695cd035186080eae6ae2055b3c527300a",
+      "pair": "fletcher32-ebpf-short"
+    },
+    {
+      "counts": {
+        "cases": 9,
+        "finish_leaves": 1,
+        "leaves": 9,
+        "pcs": 9,
+        "roles": 9,
+        "runs": 1
+      },
+      "image": "7b5a8b6d9c42430f92c747953116669aef0cabfa12f9bc9fe6635958962e64be",
+      "index_sha256": "bc31a04b9f8603002e5ca03eb83d1e5cb7e5890bebbb3b72795ac336d4b5b29c",
+      "pair": "fletcher32-jit-short"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "e360752b545ef879a4dd75a6bc0d0d063355719fbbfafddd9faa772ac8a958c4",
+      "index_sha256": "3fdd9f59e1104ff8e5a80ca98adc4dde405f95f26f66cc5a0eb4925e968aa35d",
+      "pair": "fletcher32-llvm-aot-short"
+    },
+    {
+      "counts": {
+        "cases": 1,
+        "finish_leaves": 1,
+        "leaves": 1,
+        "pcs": 1,
+        "roles": 1,
+        "runs": 1
+      },
+      "image": "b30cf65b7e0fa9c76814028c8d2f39f93b3e66144a9ed2a7c6c74fd005ca41d6",
+      "index_sha256": "f3f9b276ee17324ac648c4c90b4d063a350d2949697ed4105cc10444a3b57507",
+      "pair": "just_drop-ebpf"
+    },
+    {
+      "counts": {
+        "cases": 1,
+        "finish_leaves": 1,
+        "leaves": 1,
+        "pcs": 1,
+        "roles": 1,
+        "runs": 1
+      },
+      "image": "e0098cb46d53dbcf7b36f967aab9eb299078ff78a8abace10e0b3ab0e48bd560",
+      "index_sha256": "e82dcb5196b4ede50427b94fbf6351ced33da75735afc1b2fd63075bfde73904",
+      "pair": "just_drop-jit"
+    },
+    {
+      "counts": {
+        "cases": 1,
+        "finish_leaves": 1,
+        "leaves": 1,
+        "pcs": 1,
+        "roles": 1,
+        "runs": 1
+      },
+      "image": "2115dc5e92108d9c43e1a1008ffac0ae448ac4f00758effbef073b6b25848ee8",
+      "index_sha256": "6cddbdf14a7ebdc41df680c62ae3e7358271d8a5783d88500924573b3ee7e1c0",
+      "pair": "just_drop-llvm-aot"
+    },
+    {
+      "counts": {
+        "cases": 69,
+        "finish_leaves": 19,
+        "leaves": 69,
+        "pcs": 50,
+        "roles": 51,
+        "runs": 19
+      },
+      "image": "ab9659d31da96867f742010f9556735b20c8fb09aaba8e20ec6a0943f099e43a",
+      "index_sha256": "08e0b06c34a47976cd7a5a4b60a9f31ed2735696fb2098659add889647751cc9",
+      "pair": "just_tx-ebpf"
+    },
+    {
+      "counts": {
+        "cases": 81,
+        "finish_leaves": 19,
+        "leaves": 81,
+        "pcs": 62,
+        "roles": 63,
+        "runs": 19
+      },
+      "image": "4184f3b94fa9a2760929eb4a5556ee2937a033f5ae42b012e82839cdb061c367",
+      "index_sha256": "5b5ca5dd71aa4727caa79ce4bc5f04e2fae39abd0c0e5d68018ed6dcf5a58b81",
+      "pair": "just_tx-jit"
+    },
+    {
+      "counts": {
+        "cases": 70,
+        "finish_leaves": 17,
+        "leaves": 67,
+        "pcs": 50,
+        "roles": 51,
+        "runs": 20
+      },
+      "image": "3ba0d01648febaeb9a8b1e4e304cb064c56d1d87e3248683b3e7b669096b8a6e",
+      "index_sha256": "6520d5648946727ed42ad3f0679bb4d224dda2e04d38a4de9809a1d3debeb98c",
+      "pair": "just_tx-llvm-aot"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
+      "index_sha256": "a13450f2927e4226a0590c4b7156b304c976a32b2588280d83fb244898666e55",
+      "pair": "log2-ebpf-short"
+    },
+    {
+      "counts": {
+        "cases": 9,
+        "finish_leaves": 1,
+        "leaves": 9,
+        "pcs": 9,
+        "roles": 9,
+        "runs": 1
+      },
+      "image": "285026633f92b946de162aa4c62afb3ebb7d6cf1cab7e6c28017a65a7c02fe7e",
+      "index_sha256": "4b43e4c6e0d98094f90ca07b4520ca4702c9b871e933e26cb6f9b106936a6865",
+      "pair": "log2-jit-short"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "9e9434c45afe5d0bf96d3d4857fb9c3750bd8fe93de6b931550eaf43ae31e90d",
+      "index_sha256": "df9f1a3d1411a4092a3e438db6c364eccb664420fa2438a3b55d8ee4fd98e086",
+      "pair": "log2-llvm-aot-short"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
+      "index_sha256": "82dae86b0c0b16917e057564a41cb62a397105d61493724ce442898106302fcb",
+      "pair": "matmul-ebpf-short"
+    },
+    {
+      "counts": {
+        "cases": 9,
+        "finish_leaves": 1,
+        "leaves": 9,
+        "pcs": 9,
+        "roles": 9,
+        "runs": 1
+      },
+      "image": "b03f8a25c0faa538ab7aa07a6b81244607ddc71d26b8ef7d5aa45c46d2541866",
+      "index_sha256": "96f2c865d7b617ed28f02ecfe5ddc078f9f06eb5d15e10d0dd7f86fb63c4ec59",
+      "pair": "matmul-jit-short"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "e13ff56dcc297ae6f4f134080faf9b1f53b810d09ee08754879f72882a391098",
+      "index_sha256": "8c738c88bf1c3df5bfd8ebb83a028dc411153134d5ada5061ab177fffaecf215",
+      "pair": "matmul-llvm-aot-short"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
+      "index_sha256": "34872f0654cbf4c960750bebd5a6fd43f374164d14923c09b75cc8031cd351bb",
+      "pair": "noop-ebpf-short"
+    },
+    {
+      "counts": {
+        "cases": 9,
+        "finish_leaves": 1,
+        "leaves": 9,
+        "pcs": 9,
+        "roles": 9,
+        "runs": 1
+      },
+      "image": "14055df4d7c2371ce74e7c0d15b388f4fd1f2c3d01e1ae004aee706c6a1fa518",
+      "index_sha256": "94b38efd59b50e944b98a9c36a4b1d62976a2940e30828ac43e9c4358daf73f2",
+      "pair": "noop-jit-short"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "b23b10ed3c6201de7bd1c848871a1b692caf1f6b66945b76f256ffcf85857fe0",
+      "index_sha256": "04d172c95ea0e1954ae169611356805ecd70d28cda2652d8897ed9498a430209",
+      "pair": "noop-llvm-aot-short"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
+      "index_sha256": "b8101a9393ecea1fa6a479b60d5d8d61af35334774ab3a30be5e89bcc0d24fea",
+      "pair": "prime-ebpf-short"
+    },
+    {
+      "counts": {
+        "cases": 9,
+        "finish_leaves": 1,
+        "leaves": 9,
+        "pcs": 9,
+        "roles": 9,
+        "runs": 1
+      },
+      "image": "a4fdd95248b839e0ee3e7f79967b7b7810af8cf0a2dd212176c6b863418defca",
+      "index_sha256": "d00623cef7d74c9620364c1a82c009e7dcc6177bf0f3ab935571d165e58009c0",
+      "pair": "prime-jit-short"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "dd5249397364e2af9e00fe9edac3d135eaf01fd974838801b540bf7e2ab57aba",
+      "index_sha256": "ca5d4fbb9d8e0321f464683be22ce33ba2d1af7e33bbbddbda9358fcd20a13e8",
+      "pair": "prime-llvm-aot-short"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
+      "index_sha256": "de9824d4fb1cebf097918d8fb217cad6e41769df5b6046715c5e4c23c04e3631",
+      "pair": "strcmp-ebpf-short"
+    },
+    {
+      "counts": {
+        "cases": 9,
+        "finish_leaves": 1,
+        "leaves": 9,
+        "pcs": 9,
+        "roles": 9,
+        "runs": 1
+      },
+      "image": "c88172b314b33207fa54a5cfcea283a5c238833641f050be6beade623ed71b12",
+      "index_sha256": "d761b4d12f6806f93fc2c9c4fa0c17097eb93cb122ef6792bb20926f5e748f2a",
+      "pair": "strcmp-jit-short"
+    },
+    {
+      "counts": {
+        "cases": 3,
+        "finish_leaves": 1,
+        "leaves": 3,
+        "pcs": 3,
+        "roles": 3,
+        "runs": 1
+      },
+      "image": "260030ce1ed2428b10c263aac92b53ca3a8073a56843098d432836f1e87aebf0",
+      "index_sha256": "a3d8c1eb173280379f84a109ac02c310742e167fc52460f51b5bf3515bd2b822",
+      "pair": "strcmp-llvm-aot-short"
+    }
+  ],
+  "manifests": {
+    "inputs.csv": "1446fd7bf412151524a2f7a097cbfedf26cb1db006406f94456291075b5a0cca",
+    "trees.csv": "f04db39011c7f841bc2fd1d3f17557d0400e553095de0ddd0d01027cd71c1f11"
+  },
+  "missing": [],
+  "totals": {
+    "cases": 892,
+    "finish_leaves": 231,
+    "leaves": 880,
+    "pcs": 679,
+    "roles": 688,
+    "runs": 240
+  }
+}

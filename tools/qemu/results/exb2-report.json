@@ -1,0 +1,759 @@
+{
+  "guest_sha256": "235f50c04e694dbcb1c73afe81cb8776e4a8e8889a0ca2d5bfb6f47a8fcf103b",
+  "images": [
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319369,
+        "hi": 0,
+        "lo": 0,
+        "output_sha256": "fad157d736e3510b25d22a12342aab6e15923fd18298d042f995cefa8597ba82",
+        "packet_sha256": "eaa228cb8f4b284b2dcde121432a451bd1d8c3e81a3232e2d64f47edb23ff18c",
+        "rounds": 1,
+        "status": 0,
+        "steps": 200
+      },
+      "counts": {
+        "cases": 91,
+        "finish_leaves": 1,
+        "leaves": 91,
+        "pcs": 91,
+        "roles": 91,
+        "runs": 1
+      },
+      "image": "4d8a5f63fb30a8441eb4c8cbd933a12472be6b2e7385ae7d34cd73afc20d776b",
+      "index_sha256": "1d372f0caa17ba5f132893b9921caf1d20fdbc209a1c10d63e7c5ec6deb6081e",
+      "inference": {
+        "faults": 0,
+        "max_steps": 2048,
+        "model_sha256": "ad2383428dcba2ceb335b86d659c0a2fa72874cd557040a468616bb3d035cd6b",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "noop-ebpf"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319369,
+        "hi": 0,
+        "lo": 0,
+        "output_sha256": "fad157d736e3510b25d22a12342aab6e15923fd18298d042f995cefa8597ba82",
+        "packet_sha256": "eaa228cb8f4b284b2dcde121432a451bd1d8c3e81a3232e2d64f47edb23ff18c",
+        "rounds": 1,
+        "status": 0,
+        "steps": 894
+      },
+      "counts": {
+        "cases": 97,
+        "finish_leaves": 1,
+        "leaves": 97,
+        "pcs": 97,
+        "roles": 97,
+        "runs": 1
+      },
+      "image": "14055df4d7c2371ce74e7c0d15b388f4fd1f2c3d01e1ae004aee706c6a1fa518",
+      "index_sha256": "215d5175595b6d81190d952076a32ff5a243d2f1faf03cc7bfa68d4a1a8181b4",
+      "inference": {
+        "faults": 0,
+        "max_steps": 2048,
+        "model_sha256": "d9096a1b36927b0f7c84f1b7f201c108bbac2eeaf0e4d17c935152f2a1ce2049",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "noop-jit"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319369,
+        "hi": 0,
+        "lo": 0,
+        "output_sha256": "fad157d736e3510b25d22a12342aab6e15923fd18298d042f995cefa8597ba82",
+        "packet_sha256": "eaa228cb8f4b284b2dcde121432a451bd1d8c3e81a3232e2d64f47edb23ff18c",
+        "rounds": 1,
+        "status": 0,
+        "steps": 194
+      },
+      "counts": {
+        "cases": 91,
+        "finish_leaves": 1,
+        "leaves": 91,
+        "pcs": 91,
+        "roles": 91,
+        "runs": 1
+      },
+      "image": "b23b10ed3c6201de7bd1c848871a1b692caf1f6b66945b76f256ffcf85857fe0",
+      "index_sha256": "382795b7572443b7c0ff163ff2bdee4edd06eb5461b559232ce18acceb54e3f7",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "bf4f4bdc973ab52347250db496c8cd54d2d14a25a606f34575eb3d832309dcd5",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "noop-llvm-aot"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319378,
+        "hi": 7,
+        "lo": 4,
+        "output_sha256": "42ce881807a888c8a289dd9676f453aaab8b9deaa430c19686a60ef0f93778f9",
+        "packet_sha256": "e9d520b1ab9cf62605d55f4ff1774cbfcb8e8f2555da49f39a0ee2a98780afd7",
+        "rounds": 1,
+        "status": 0,
+        "steps": 313
+      },
+      "counts": {
+        "cases": 91,
+        "finish_leaves": 1,
+        "leaves": 91,
+        "pcs": 91,
+        "roles": 91,
+        "runs": 1
+      },
+      "image": "d31a9e8c12746aaff31b48dbbaa584b0a3308814fd8fdc86664008e6fae061c1",
+      "index_sha256": "b104bfd5da637455da30677720cd01321d4fbbf63dab45d09fad2b57f592d2c9",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "8dc696d91c092852d528d5fe2e0fab0c0cee31bd2f95b37e826527d3e295778b",
+        "pending": 0,
+        "source": "export"
+      },
+      "pair": "prime-ebpf"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319378,
+        "hi": 7,
+        "lo": 4,
+        "output_sha256": "42ce881807a888c8a289dd9676f453aaab8b9deaa430c19686a60ef0f93778f9",
+        "packet_sha256": "e9d520b1ab9cf62605d55f4ff1774cbfcb8e8f2555da49f39a0ee2a98780afd7",
+        "rounds": 1,
+        "status": 0,
+        "steps": 1316
+      },
+      "counts": {
+        "cases": 97,
+        "finish_leaves": 1,
+        "leaves": 97,
+        "pcs": 97,
+        "roles": 97,
+        "runs": 1
+      },
+      "image": "a4fdd95248b839e0ee3e7f79967b7b7810af8cf0a2dd212176c6b863418defca",
+      "index_sha256": "58070cc3a21577a16a0d7dd36a6d1376a013c0a9d7e388e00fac339d82468871",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "8e171d97fd2a714d8a06e82b531988907dcb17b1dbf19aefc6247d96f2d6e959",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "prime-jit"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319378,
+        "hi": 7,
+        "lo": 4,
+        "output_sha256": "42ce881807a888c8a289dd9676f453aaab8b9deaa430c19686a60ef0f93778f9",
+        "packet_sha256": "e9d520b1ab9cf62605d55f4ff1774cbfcb8e8f2555da49f39a0ee2a98780afd7",
+        "rounds": 1,
+        "status": 0,
+        "steps": 296
+      },
+      "counts": {
+        "cases": 91,
+        "finish_leaves": 1,
+        "leaves": 91,
+        "pcs": 91,
+        "roles": 91,
+        "runs": 1
+      },
+      "image": "dd5249397364e2af9e00fe9edac3d135eaf01fd974838801b540bf7e2ab57aba",
+      "index_sha256": "51372f69269caed724c74377670f05ff523f10529c8b2b10310d2980593e056c",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "d7fae0a3f3d03362dde4c17c8bc42b653ea4b1120bf83f128ab789de9659c763",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "prime-llvm-aot"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319415,
+        "hi": 103,
+        "lo": 9,
+        "output_sha256": "35cff1b585719ac9b1407ba271e9dc1d4c1922795278048f98586c12d1a9a728",
+        "packet_sha256": "b37dc82f6c1e4990abc3fbcadcf801b1d7fd5cef6df8e02b0b2423fd58576ab6",
+        "rounds": 1,
+        "status": 0,
+        "steps": 388
+      },
+      "counts": {
+        "cases": 99,
+        "finish_leaves": 1,
+        "leaves": 99,
+        "pcs": 95,
+        "roles": 95,
+        "runs": 1
+      },
+      "image": "97438b0b3e3357910a96a1d12b2ec3e1ec961e310158a4fd6a9f5b92368828dc",
+      "index_sha256": "b14aad911d4c343af99c4334015681fd495d37cafde49149d774e597079a30b8",
+      "inference": {
+        "faults": 0,
+        "max_steps": 2048,
+        "model_sha256": "98e9ebdb186ccc2cd126f8ba00a733e185b18899374e039725bc7b009ceaaf30",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "log2-ebpf"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319415,
+        "hi": 103,
+        "lo": 9,
+        "output_sha256": "35cff1b585719ac9b1407ba271e9dc1d4c1922795278048f98586c12d1a9a728",
+        "packet_sha256": "b37dc82f6c1e4990abc3fbcadcf801b1d7fd5cef6df8e02b0b2423fd58576ab6",
+        "rounds": 1,
+        "status": 0,
+        "steps": 1813
+      },
+      "counts": {
+        "cases": 105,
+        "finish_leaves": 1,
+        "leaves": 105,
+        "pcs": 101,
+        "roles": 101,
+        "runs": 1
+      },
+      "image": "285026633f92b946de162aa4c62afb3ebb7d6cf1cab7e6c28017a65a7c02fe7e",
+      "index_sha256": "8d356db23ff0b2e0d4f1e4f5ec7937003ad27652635461d1723492e94ce7fd95",
+      "inference": {
+        "faults": 0,
+        "max_steps": 2048,
+        "model_sha256": "2a7ec49c2a23f0bd0c0055e1bd0c6aadee89c21f5848b75cb766e822fe92e7ce",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "log2-jit"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319415,
+        "hi": 103,
+        "lo": 9,
+        "output_sha256": "35cff1b585719ac9b1407ba271e9dc1d4c1922795278048f98586c12d1a9a728",
+        "packet_sha256": "b37dc82f6c1e4990abc3fbcadcf801b1d7fd5cef6df8e02b0b2423fd58576ab6",
+        "rounds": 1,
+        "status": 0,
+        "steps": 349
+      },
+      "counts": {
+        "cases": 99,
+        "finish_leaves": 1,
+        "leaves": 99,
+        "pcs": 95,
+        "roles": 95,
+        "runs": 1
+      },
+      "image": "9e9434c45afe5d0bf96d3d4857fb9c3750bd8fe93de6b931550eaf43ae31e90d",
+      "index_sha256": "016dfc764d3b062844c3aa5e715d7e6103dd64dc3cb70c0c18ce9909ace927b3",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "52e2491f081a49ebedd1516a3bd18563d64b2f53f329272739b9725bb8e51964",
+        "pending": 0,
+        "source": "export"
+      },
+      "pair": "log2-llvm-aot"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 2448418905,
+        "hi": 0,
+        "lo": 4,
+        "output_sha256": "24fd27d20768044d3f853b15708515ebe941dbd16c0ec889fab09b2798750c16",
+        "packet_sha256": "c6c4cf978a4e9243d2985f5dd141b88a6f6bb606ddf51261db103a19f64a8b8a",
+        "rounds": 3,
+        "status": 0,
+        "steps": 524
+      },
+      "counts": {
+        "cases": 123,
+        "finish_leaves": 1,
+        "leaves": 123,
+        "pcs": 93,
+        "roles": 93,
+        "runs": 1
+      },
+      "image": "4266a8e15094ed6d07d1885a0c4a9b3ccc8fdcf5c9dc5314908f57d1e3bc185b",
+      "index_sha256": "93373594cf02ed6ba6051f5af54c4248629989cdbd23181ae64a25c3ca641085",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "7f968250812f6f9ed104716ed1b340e7abbbf052361d89a8e2241b7094b1a905",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "copy-ebpf"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 2448418905,
+        "hi": 0,
+        "lo": 4,
+        "output_sha256": "24fd27d20768044d3f853b15708515ebe941dbd16c0ec889fab09b2798750c16",
+        "packet_sha256": "c6c4cf978a4e9243d2985f5dd141b88a6f6bb606ddf51261db103a19f64a8b8a",
+        "rounds": 3,
+        "status": 0,
+        "steps": 2754
+      },
+      "counts": {
+        "cases": 129,
+        "finish_leaves": 1,
+        "leaves": 129,
+        "pcs": 99,
+        "roles": 99,
+        "runs": 1
+      },
+      "image": "749f4db5282f16a414198c2db7e3dd2f5fd556a28c3edb7b46d12f58a09b2aaf",
+      "index_sha256": "bb5aa6099583e70b55fc8b563e578a102b208c8a609752b9261c509b23f1fae8",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "b52b56af1f0cb5a0889c55bbd174adb829b0485c75b1b2afef30d09318750c83",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "copy-jit"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 2448418905,
+        "hi": 0,
+        "lo": 4,
+        "output_sha256": "24fd27d20768044d3f853b15708515ebe941dbd16c0ec889fab09b2798750c16",
+        "packet_sha256": "c6c4cf978a4e9243d2985f5dd141b88a6f6bb606ddf51261db103a19f64a8b8a",
+        "rounds": 3,
+        "status": 0,
+        "steps": 435
+      },
+      "counts": {
+        "cases": 123,
+        "finish_leaves": 1,
+        "leaves": 123,
+        "pcs": 93,
+        "roles": 93,
+        "runs": 1
+      },
+      "image": "e7b3c73c88408c321eaf46d1a1f3463abcb660172decbf13d62b98a3cd9b2c34",
+      "index_sha256": "df48307f21623f982bb2e0870899e140132ce4f3f30878011133210582ffe9b5",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "6ab25ee9c636889ee392d5ea05f040fde731348450f19744de9ee7b8479326fc",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "copy-llvm-aot"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3318625357,
+        "hi": 0,
+        "lo": 67437060,
+        "output_sha256": "98a53bfc4472990b8eea9a570236fad46aa816a43807f876d658970985d3d1a9",
+        "packet_sha256": "3fef97eb69e7223c85d6275c58de6d76c958c3694eee4602c309772b61774a34",
+        "rounds": 1,
+        "status": 0,
+        "steps": 315
+      },
+      "counts": {
+        "cases": 94,
+        "finish_leaves": 1,
+        "leaves": 94,
+        "pcs": 94,
+        "roles": 94,
+        "runs": 1
+      },
+      "image": "a9fa35f3068c56fd098c4a7316592f6ff8860fe17a7bba04d976599e4ed26b46",
+      "index_sha256": "63407a1beb32b1388f7f79270c6b26d4a35bbfdde66f54908642425286b2cf74",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "179ac51d53bd1edc294bc1a67f72ed574bb19e9adc3dbcc8e10f6808728fc8c1",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "fletcher32-ebpf"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3318625357,
+        "hi": 0,
+        "lo": 67437060,
+        "output_sha256": "98a53bfc4472990b8eea9a570236fad46aa816a43807f876d658970985d3d1a9",
+        "packet_sha256": "3fef97eb69e7223c85d6275c58de6d76c958c3694eee4602c309772b61774a34",
+        "rounds": 1,
+        "status": 0,
+        "steps": 1493
+      },
+      "counts": {
+        "cases": 100,
+        "finish_leaves": 1,
+        "leaves": 100,
+        "pcs": 100,
+        "roles": 100,
+        "runs": 1
+      },
+      "image": "7b5a8b6d9c42430f92c747953116669aef0cabfa12f9bc9fe6635958962e64be",
+      "index_sha256": "f482e0b34e6e7fd23ce4219c7daa36ca573d1d05b31f359d90ba944238bcb126",
+      "inference": {
+        "faults": 0,
+        "max_steps": 2048,
+        "model_sha256": "8e137bf9e4702a96dfd2b2462d7a6793de208ea4bd0f446122029e309ef4ec85",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "fletcher32-jit"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3318625357,
+        "hi": 0,
+        "lo": 67437060,
+        "output_sha256": "98a53bfc4472990b8eea9a570236fad46aa816a43807f876d658970985d3d1a9",
+        "packet_sha256": "3fef97eb69e7223c85d6275c58de6d76c958c3694eee4602c309772b61774a34",
+        "rounds": 1,
+        "status": 0,
+        "steps": 297
+      },
+      "counts": {
+        "cases": 94,
+        "finish_leaves": 1,
+        "leaves": 94,
+        "pcs": 94,
+        "roles": 94,
+        "runs": 1
+      },
+      "image": "e360752b545ef879a4dd75a6bc0d0d063355719fbbfafddd9faa772ac8a958c4",
+      "index_sha256": "1aeb02d6f637cc0ab758d72bf474edd049334c625074f288bd8cd8815d1384ff",
+      "inference": {
+        "faults": 0,
+        "max_steps": 2048,
+        "model_sha256": "4178079fc5dff1900754d8b7a0d37aa4f19cff2d566feb27b15106947bf4cd90",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "fletcher32-llvm-aot"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319362,
+        "hi": 9,
+        "lo": 2,
+        "output_sha256": "b3956c8ef4cd449205eaca840dd72fa383d7c74055ba76c51f97e4857da1e0da",
+        "packet_sha256": "a4e65b9dec710b384b83b2b2002d5b68b171bde4e1593eff4f94225155e87df3",
+        "rounds": 1,
+        "status": 0,
+        "steps": 585
+      },
+      "counts": {
+        "cases": 163,
+        "finish_leaves": 1,
+        "leaves": 163,
+        "pcs": 123,
+        "roles": 123,
+        "runs": 1
+      },
+      "image": "f755a0aa48bb5a0c114198cb430c3308e7c27a4bcfb6bf4c61f4deb5ecfce510",
+      "index_sha256": "3fb420e7f29524d1c926af3c681aa5ef52d51803234d0175bdf8112274d0bbee",
+      "inference": {
+        "faults": 0,
+        "max_steps": 2048,
+        "model_sha256": "5afb33b68323d48c6851b702bd6c5f3d92f5d2717df7c90276ae00ac0f6e4065",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "bsort-ebpf"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319362,
+        "hi": 9,
+        "lo": 2,
+        "output_sha256": "b3956c8ef4cd449205eaca840dd72fa383d7c74055ba76c51f97e4857da1e0da",
+        "packet_sha256": "a4e65b9dec710b384b83b2b2002d5b68b171bde4e1593eff4f94225155e87df3",
+        "rounds": 1,
+        "status": 0,
+        "steps": 3686
+      },
+      "counts": {
+        "cases": 169,
+        "finish_leaves": 1,
+        "leaves": 169,
+        "pcs": 129,
+        "roles": 129,
+        "runs": 1
+      },
+      "image": "f2907e050496c3013d2f6cb91cb944343257ad9746248a939835ca727030f236",
+      "index_sha256": "aabff43f5ef5fb9ceb8e7dbf022554f9bc1af8ed701342cde02779f45a832f6f",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "31fb7b9bee81014dcd6efa9e2122947419ccd91d4eb706763de99da26830276e",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "bsort-jit"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319362,
+        "hi": 9,
+        "lo": 2,
+        "output_sha256": "b3956c8ef4cd449205eaca840dd72fa383d7c74055ba76c51f97e4857da1e0da",
+        "packet_sha256": "a4e65b9dec710b384b83b2b2002d5b68b171bde4e1593eff4f94225155e87df3",
+        "rounds": 1,
+        "status": 0,
+        "steps": 521
+      },
+      "counts": {
+        "cases": 163,
+        "finish_leaves": 1,
+        "leaves": 163,
+        "pcs": 123,
+        "roles": 123,
+        "runs": 1
+      },
+      "image": "3aaa630ca23b4ed4b8a45f17f7c9318fd030d2ac7d4668b57f2b3c73ed1b50bb",
+      "index_sha256": "17a8140d67deae742bc5d60fa288e411526041421e19a076a04e1fa1bdbe5ff3",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "54a83029c898d9b290177c1d01a1804972e9dd10214f4d740eb2043009242dad",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "bsort-llvm-aot"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 2057552170,
+        "hi": 2,
+        "lo": 4294967295,
+        "output_sha256": "b5c98e7f75f9d2bd4ec2a135d0f4accd29aeb6b8b225425a7f6e3e1468322c3b",
+        "packet_sha256": "229e12c9cab2f2cefa10a225e2030bcd39ce671d8255809b332de906765bf086",
+        "rounds": 1,
+        "status": 0,
+        "steps": 334
+      },
+      "counts": {
+        "cases": 97,
+        "finish_leaves": 1,
+        "leaves": 97,
+        "pcs": 95,
+        "roles": 95,
+        "runs": 1
+      },
+      "image": "dce195e0b7671fe1a6ebe4382182090838e0baab2b87116e084fa01cce5032ef",
+      "index_sha256": "3ee4a5177ac56e235e157ae680b83010e7528049811d3f0ae70b776b0dbf79d4",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "bafe520ce36324541d27dd72376a9296041184f6f3091105a249d2399c38bcef",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "strcmp-ebpf"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 2057552170,
+        "hi": 2,
+        "lo": 4294967295,
+        "output_sha256": "b5c98e7f75f9d2bd4ec2a135d0f4accd29aeb6b8b225425a7f6e3e1468322c3b",
+        "packet_sha256": "229e12c9cab2f2cefa10a225e2030bcd39ce671d8255809b332de906765bf086",
+        "rounds": 1,
+        "status": 0,
+        "steps": 1986
+      },
+      "counts": {
+        "cases": 103,
+        "finish_leaves": 1,
+        "leaves": 103,
+        "pcs": 101,
+        "roles": 101,
+        "runs": 1
+      },
+      "image": "c88172b314b33207fa54a5cfcea283a5c238833641f050be6beade623ed71b12",
+      "index_sha256": "3170d4e2635acef840d6351ec10bd9e74b9adcc7cb65d12958dd39d885fc4ad5",
+      "inference": {
+        "faults": 0,
+        "max_steps": 2048,
+        "model_sha256": "59b46bc6d2f656041f0519d8ed2367bae66944c8bdd2bc53ae6762fa403ad89c",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "strcmp-jit"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 2057552170,
+        "hi": 2,
+        "lo": 4294967295,
+        "output_sha256": "b5c98e7f75f9d2bd4ec2a135d0f4accd29aeb6b8b225425a7f6e3e1468322c3b",
+        "packet_sha256": "229e12c9cab2f2cefa10a225e2030bcd39ce671d8255809b332de906765bf086",
+        "rounds": 1,
+        "status": 0,
+        "steps": 282
+      },
+      "counts": {
+        "cases": 97,
+        "finish_leaves": 1,
+        "leaves": 97,
+        "pcs": 95,
+        "roles": 95,
+        "runs": 1
+      },
+      "image": "260030ce1ed2428b10c263aac92b53ca3a8073a56843098d432836f1e87aebf0",
+      "index_sha256": "a998c8acd5d3dae45f056e6ff9ac7809234b20579317eb3ae8392d5722d53e48",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "b6e0df6c5ca30a086e4be3026d92ea82d3ca228539d004f65fc199aace79ae6e",
+        "pending": 0,
+        "source": "export"
+      },
+      "pair": "strcmp-llvm-aot"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319310,
+        "hi": 50,
+        "lo": 19,
+        "output_sha256": "05efb58846122bf0a98ec45c045767c40f6808ca5359a6841c3917bcc02b45fd",
+        "packet_sha256": "4cba7f52befb3a06473c061fa30af360c7df025d314381d15a2c63a556df01b3",
+        "rounds": 1,
+        "status": 0,
+        "steps": 996
+      },
+      "counts": {
+        "cases": 203,
+        "finish_leaves": 1,
+        "leaves": 203,
+        "pcs": 114,
+        "roles": 114,
+        "runs": 1
+      },
+      "image": "f9ef05959144444859416da9d2d226e301c15a3227b81bb0184f617b6c6b48ad",
+      "index_sha256": "2ef00e5405d3e9cf5506788211c9a7fefd9d27a4b4f6b7b22805538837cef406",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "ae449ca221d306573f80d0c97012469580987fa2c8af4950d5540585010669eb",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "matmul-ebpf"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319310,
+        "hi": 50,
+        "lo": 19,
+        "output_sha256": "05efb58846122bf0a98ec45c045767c40f6808ca5359a6841c3917bcc02b45fd",
+        "packet_sha256": "4cba7f52befb3a06473c061fa30af360c7df025d314381d15a2c63a556df01b3",
+        "rounds": 1,
+        "status": 0,
+        "steps": 5644
+      },
+      "counts": {
+        "cases": 209,
+        "finish_leaves": 1,
+        "leaves": 209,
+        "pcs": 120,
+        "roles": 120,
+        "runs": 1
+      },
+      "image": "b03f8a25c0faa538ab7aa07a6b81244607ddc71d26b8ef7d5aa45c46d2541866",
+      "index_sha256": "bd35b831ddfd5d987cd3c83ac9a10a5d4c874be80804c6960441525975eb89f4",
+      "inference": {
+        "faults": 0,
+        "max_steps": 8192,
+        "model_sha256": "3c8340a508d37bbbcaf15bc8ddc5e7392dcb4a9f17a3790d399f700175e24bf6",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "matmul-jit"
+    },
+    {
+      "body": {
+        "action": 2,
+        "digest": 3251319310,
+        "hi": 50,
+        "lo": 19,
+        "output_sha256": "05efb58846122bf0a98ec45c045767c40f6808ca5359a6841c3917bcc02b45fd",
+        "packet_sha256": "4cba7f52befb3a06473c061fa30af360c7df025d314381d15a2c63a556df01b3",
+        "rounds": 1,
+        "status": 0,
+        "steps": 825
+      },
+      "counts": {
+        "cases": 203,
+        "finish_leaves": 1,
+        "leaves": 203,
+        "pcs": 114,
+        "roles": 114,
+        "runs": 1
+      },
+      "image": "e13ff56dcc297ae6f4f134080faf9b1f53b810d09ee08754879f72882a391098",
+      "index_sha256": "83e21f5843682ca556d41ab3b1c4edf3bc8aa7a564a0a6eb552fad6ce5a575ec",
+      "inference": {
+        "faults": 0,
+        "max_steps": 2048,
+        "model_sha256": "35be3e1cab9b01a7b0f49c6b515f3eb686860fbedbd17751bd8c5578356c13f2",
+        "pending": 0,
+        "source": "archived run log and successful all_leaf_paths export"
+      },
+      "pair": "matmul-llvm-aot"
+    }
+  ],
+  "missing": [],
+  "packet_length": 8258,
+  "totals": {
+    "cases": 2931,
+    "finish_leaves": 24,
+    "leaves": 2931,
+    "pcs": 2436,
+    "roles": 2436,
+    "runs": 24
+  }
+}

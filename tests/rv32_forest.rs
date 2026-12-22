@@ -682,9 +682,8 @@ fn lookup_request_is_shared_before_key_validation_and_hit_testing() {
     assert_eq!(lengths, [1, 3, 3]);
 }
 
-#[test]
-fn loop_iterations_have_separate_cutoffs_and_writers() {
-    let machine = assemble(
+fn loop_machine() -> Vec<u8> {
+    assemble(
         "
         lw t0, 0(a0)
         li a3, 2
@@ -698,7 +697,12 @@ fn loop_iterations_have_separate_cutoffs_and_writers() {
         .option rvc
         c.jr ra
     ",
-    );
+    )
+}
+
+#[test]
+fn loop_iterations_have_separate_cutoffs_and_writers() {
+    let machine = loop_machine();
     let binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
     let limits = Limits {
         packet_capacity: 1,
@@ -707,6 +711,11 @@ fn loop_iterations_have_separate_cutoffs_and_writers() {
     let pins = BTreeMap::from([("packet_length".into(), 1)]);
     let binding = returns::leaf(&binding, &limits, &machine, &[24]);
     let result = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
+    let mut contract = whole_model::tree_verification::InputContract::fixed_length(1);
+    contract.fixed_inputs = pins;
+    let (cases, paths) =
+        whole_model::tree_verification::all_leaf_paths(&result, &contract, 42).unwrap();
+    assert_eq!((cases.len(), paths.len()), (6, 1));
     check_prefixes(&result);
     let visits = result
         .instruction_prefix_tree(binding.code_base + 8)
@@ -1452,4 +1461,108 @@ fn compressed_back_edge_and_jump_chain_have_no_empty_source() {
             .iter()
             .any(|site| site.kind == "finish")
     );
+}
+
+#[test]
+fn sampled_finish_cases_retain_branch_guards_and_fixed_inputs() {
+    use whole_model::tree_verification::{InputContract, replay_paths, sample_paths};
+    let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
+    binding.code_base = 0x8000;
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    let machine = program();
+    let binding = returns::leaf(&binding, &limits, &machine, &[28]);
+    let mut contract = InputContract::fixed_length(1);
+    contract.fixed_inputs = BTreeMap::from([("packet_length".into(), 1), ("ctx_8".into(), 17)]);
+    let result =
+        inference::infer(&machine, None, &binding, &limits, &contract.fixed_inputs).unwrap();
+    let (cases, all) =
+        whole_model::tree_verification::all_leaf_paths(&result, &contract, 42).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(
+        cases.len(),
+        result
+            .trees
+            .values()
+            .map(|tree| tree.references().count())
+            .sum::<usize>()
+    );
+    let paths = sample_paths(&result, &contract, 42).unwrap();
+    assert_eq!(paths, sample_paths(&result, &contract, 42).unwrap());
+    assert_ne!(paths, sample_paths(&result, &contract, 43).unwrap());
+    let assignment: BTreeMap<String, u64> =
+        serde_json::from_value(paths[0]["inputs"].clone()).unwrap();
+    let replay = replay_paths(&result, &contract, &assignment).unwrap();
+    assert_eq!(replay, paths[..1]);
+    for key in ["effective_seed", "refs"] {
+        assert!(paths.iter().all(|p| p.get(key).is_none()));
+        assert!(all.iter().all(|p| p.get(key).is_some()));
+    }
+    assert_ne!(all[0]["effective_seed"], all[1]["effective_seed"]);
+    let mut missing = assignment.clone();
+    missing.remove("packet_0");
+    assert!(replay_paths(&result, &contract, &missing).is_err());
+    for (name, value) in [
+        ("extra", 0),
+        ("packet_0", 256),
+        ("ctx_8", 18),
+        ("packet_length", 0),
+    ] {
+        let mut invalid = assignment.clone();
+        invalid.insert(name.into(), value);
+        assert!(replay_paths(&result, &contract, &invalid).is_err());
+    }
+    let mut parities = BTreeSet::new();
+    for path in &paths {
+        let input = &path["inputs"];
+        assert_eq!(input["packet_length"], 1);
+        assert_eq!(input["ctx_8"], 17);
+        let byte = input["packet_0"].as_u64().unwrap();
+        parities.insert(byte % 2);
+        let pcs = path["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|s| s.as_array().unwrap())
+            .map(|f| f[0].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(pcs.iter().filter(|&&pc| pc == 0x800c).count(), 1);
+        assert_eq!(pcs.contains(&0x8014), byte % 2 == 1);
+        let events = path["events"].as_array().unwrap();
+        assert_eq!(
+            events.last().unwrap()["fields"]["action"],
+            (byte + byte % 2) & 255
+        );
+    }
+    assert_eq!(parities, BTreeSet::from([0, 1]));
+}
+
+#[path = "common/qemu_leaves.rs"]
+mod qemu_leaves;
+
+#[test]
+#[ignore = "requires an isolated QEMU/GDB guest, see tools/qemu/README.md"]
+fn qemu_all_rv32_leaves() {
+    for (name, machine, base, ret) in [
+        ("branch", program(), 0x8000, 28),
+        ("loop", loop_machine(), 0, 24),
+    ] {
+        let mut binding = Binding::rv32_raw("0".into(), Rv32Format::Imc);
+        binding.code_base = base;
+        let limits = Limits {
+            packet_capacity: 1,
+            ..Default::default()
+        };
+        let binding = returns::leaf(&binding, &limits, &machine, &[ret]);
+        let mut domain = whole_model::tree_verification::InputContract::fixed_length(1);
+        domain.fixed_inputs.insert("packet_length".into(), 1);
+        if name == "branch" {
+            domain.fixed_inputs.insert("ctx_8".into(), 17);
+        }
+        let index =
+            inference::infer(&machine, None, &binding, &limits, &domain.fixed_inputs).unwrap();
+        qemu_leaves::run(name, "rv32", &machine, &binding, &index, &domain);
+    }
 }
