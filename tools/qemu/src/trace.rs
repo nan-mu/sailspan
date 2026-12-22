@@ -196,13 +196,7 @@ impl Guest<'_> {
         ensure!(regs[32] == RETURN, "native step limit");
         Ok((regs[10], regs[32]))
     }
-    fn collect(
-        &self,
-        g: &mut impl Session,
-        p: &Json,
-        layout: &Json,
-        guest: &str,
-    ) -> Result<Json> {
+    fn collect(&self, g: &mut impl Session, p: &Json, layout: &Json, guest: &str) -> Result<Json> {
         let ready = g.symbol("ready")?;
         let id = g.stop(ready)?;
         ensure!(g.resume()?[32] == ready);
