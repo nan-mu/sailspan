@@ -26,6 +26,10 @@ pub fn build(out: &Path, xpost: &Path) -> Result<()> {
     fs::create_dir(dir.join("rbpf"))?;
     fs::copy(xpost.join("Cargo.lock"), dir.join("Cargo.lock"))?;
     fs::copy("tools/qemu/guest.rs", dir.join("src/main.rs"))?;
+    fs::copy(
+        "tools/qemu/guest_bounds.rs",
+        dir.join("src/guest_bounds.rs"),
+    )?;
     let mut cp = Command::new("cp");
     cp.arg("-R");
     for file in ["examples", "README.md", "src", "Cargo.toml"] {

@@ -2,7 +2,8 @@ use super::*;
 #[derive(Deserialize)]
 pub struct Row {
     pub pair: String,
-    packet_length: u64,
+    pub packet_length: u64,
+    pub mode: String,
     right_trees: usize,
     right_ms: u64,
 }

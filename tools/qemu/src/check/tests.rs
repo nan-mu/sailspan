@@ -96,6 +96,8 @@ fn native_return_requires_ret_and_preserved_action() -> Result<()> {
         let state = json!({"packet":"","ctx":"00100000001000000000000000000000"});
         let mut actual = json!({"image":doc["image"],"initial":state,"final":state,"action":8192,"return_pc":4294967294u64,
             "trace":[{"pc":0,"before":regs,"after":regs,"post":state}]});
+        actual["trace"][0]["ctx"] = state["ctx"].clone();
+        actual["trace"][0]["packet"] = state["packet"].clone();
         passed(&compare(&doc, &p, &actual, code)?)?;
         assert_eq!(
             compare(&doc, &p, &actual, &[1, 0])?["checks"]["returned"],

@@ -251,9 +251,49 @@ fn events(doc: &Json, p: &Json, actual: &Json, code: &[u8]) -> Result<Vec<Json>>
     Ok(events)
 }
 
+// Replay the measured writes on a private snapshot. A transient change to
+// any other byte must be detected even if a later step restores it.
+fn continuity(actual: &Json, events: &[Json], ebpf: bool) -> Result<()> {
+    let mut packet = string(&actual["initial"]["packet"])?.as_bytes().to_vec();
+    let mut ctx = string(&actual["initial"]["ctx"])?.as_bytes().to_vec();
+    let same = |s: &Json, pkt: &[u8], md: &[u8]| -> Result<bool> {
+        Ok(string(&s["packet"])?.as_bytes() == pkt && string(&s["ctx"])?.as_bytes() == md)
+    };
+    let mut events = events.iter().peekable();
+    for (i, row) in array(&actual["trace"])?.iter().enumerate() {
+        ensure!(same(row, &packet, &ctx)?, "memory before step {i}");
+        while events.peek().is_some_and(|e| e["step"] == i) {
+            let e = events.next().unwrap();
+            let bytes = match string(&e["site"]["kind"])? {
+                "packet_write" => &mut packet,
+                "context_write" => &mut ctx,
+                _ => continue,
+            };
+            let f = &e["fields"];
+            let off = usize::try_from(num(&f["offset"])?)? * 2;
+            let width = usize::try_from(num(&f["width"])?)?;
+            hex::encode_to_slice(
+                &num(&f["value"])?.to_le_bytes()[..width],
+                bytes
+                    .get_mut(off..off + 2 * width)
+                    .context("invalid write range")?,
+            )?;
+        }
+        if !ebpf {
+            ensure!(same(&row["post"], &packet, &ctx)?, "memory after step {i}");
+        }
+    }
+    ensure!(
+        events.next().is_none() && same(&actual["final"], &packet, &ctx)?,
+        "memory after return"
+    );
+    Ok(())
+}
+
 pub fn compare(doc: &Json, p: &Json, actual: &Json, code: &[u8]) -> Result<Json> {
     let trace = array(&actual["trace"])?;
     let events = events(doc, p, actual, code)?;
+    continuity(actual, &events, doc["mode"] == "ebpf")?;
     let observed = events
         .iter()
         .map(|e| json!({"site":e["site"],"fields":e["fields"]}))
@@ -378,6 +418,9 @@ fn load_uses_pre_state_memory_and_next_dispatch_registers() -> Result<()> {
     });
     let report = compare(&doc, &p, &actual, &code)?;
     passed(&report)?;
+    let mut transient = actual.clone();
+    transient["trace"][1]["ctx"] = json!("00100000001000000303030303030304");
+    assert!(compare(&doc, &p, &transient, &code).is_err());
     let mut bad_exit = code;
     bad_exit[8] = 0xb7;
     assert_eq!(

@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+mod guest_bounds;
 use core::{
     arch::{asm, global_asm},
     slice,
@@ -92,12 +93,14 @@ fn table(i: usize) -> u32 {
 
 #[unsafe(no_mangle)]
 #[inline(never)]
-pub extern "C" fn lookup(id: u32, handle: u32, ptr: usize) -> usize {
+pub extern "C" fn lookup(id: u32, handle: u32, ptr: u32) -> usize {
     assert!(id == 1 && handle != 0 && handle == table(0));
-    let packet = table(2) as usize;
-    let end = packet + table(3) as usize;
-    let top = table(4) as usize;
-    assert!((ptr >= packet && ptr + 4 <= end) || (ptr >= top - 1024 && ptr + 4 <= top));
+    assert!(guest_bounds::key_in_bounds(
+        ptr,
+        table(2),
+        table(3),
+        table(4)
+    ));
     let key = unsafe { (ptr as *const u32).read_unaligned() };
     let slot = match table(1) {
         1 => (0..256).find(|i| table(8 + 2 * i) == 1 && table(9 + 2 * i) == key),
@@ -112,7 +115,8 @@ pub extern "C" fn lookup(id: u32, handle: u32, ptr: usize) -> usize {
 }
 
 fn helper(id: u32, args: [u64; 5]) -> u64 {
-    lookup(id, args[0] as u32, args[1] as usize) as u64
+    let (handle, ptr) = guest_bounds::arguments(args[0], args[1]).unwrap();
+    lookup(id, handle, ptr) as u64
 }
 
 fn permitted(addr: u64, len: usize) -> bool {

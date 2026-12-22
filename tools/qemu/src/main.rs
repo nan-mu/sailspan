@@ -13,6 +13,9 @@ use std::{
 
 mod check;
 mod exb2;
+#[cfg(test)]
+#[path = "../guest_bounds.rs"]
+mod guest_bounds;
 mod leaves;
 mod mi;
 mod runner;
@@ -114,7 +117,14 @@ fn main() -> Result<()> {
         ["replay-tx", root, archive, dest] => {
             tx::replay(Path::new(root), Path::new(archive), Path::new(dest))
         }
-        ["audit-tx", archive, dest] => tx::audit(Path::new(archive), Path::new(dest)),
+        ["audit-tx", archive, dest] => {
+            tx::audit(Path::new(archive), Path::new(dest), trace::LogFormat::Mi)
+        }
+        ["audit-tx-legacy", archive, dest] => tx::audit(
+            Path::new(archive),
+            Path::new(dest),
+            trace::LogFormat::Unversioned,
+        ),
         ["leaves", "--fixture", root, names @ ..] => {
             leaves::run(&out, Path::new(root), names, true)
         }
@@ -125,7 +135,8 @@ fn main() -> Result<()> {
         }
         ["audit-exb2", dir] => leaves::exb2_report(Path::new(dir)),
         ["leaf-report", dir] => leaves::report(Path::new(dir)),
-        ["audit-leaves", dir, names @ ..] => leaves::audit(Path::new(dir), names),
+        ["audit-leaves", dir, names @ ..] => leaves::audit(Path::new(dir), names, false),
+        ["audit-leaves-legacy", dir, names @ ..] => leaves::audit(Path::new(dir), names, true),
         ["all-leaves", root, csv, xpost, dest] => runner::all(root, csv, xpost, Path::new(dest)),
         _ => bail!("expected a QEMU subcommand and arguments (see tools/qemu/README.md)"),
     }

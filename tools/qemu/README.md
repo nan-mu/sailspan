@@ -24,15 +24,19 @@ The last command independently checks the three same-input GDB/MI logs.
 For the earlier archives, use their original directory names.
 
 ```sh
-sh tools/qemu/qemu.sh audit-tx .work/qemu .work/just-tx-replay/fresh
-sh tools/qemu/qemu.sh audit-leaves .work/leaves3 branch-rv32 loop-rv32 t01-ebpf
-sh tools/qemu/qemu.sh audit-leaves .work/leaves2 just_drop-ebpf
+sh tools/qemu/qemu.sh audit-tx-legacy .work/qemu .work/just-tx-replay/fresh
+sh tools/qemu/qemu.sh audit-leaves-legacy .work/leaves3 branch-rv32 loop-rv32 t01-ebpf
+sh tools/qemu/qemu.sh audit-leaves-legacy .work/leaves2 just_drop-ebpf
 ```
 
 `audit-leaves DIR PAIR...` checks only the named completed indexes.
 It reconstructs events from the raw trace and checks the archived report,
 hashes, branch decisions, canonical prefixes and witnesses. `audit-tx`
-reconstructs both archived summaries from the three models and traces.
+checks all three images and layouts against the pinned Stage 1 manifest,
+replays each MI transcript with its own inputs, then reconstructs both
+archived summaries. Only the explicit
+`-legacy` commands accept historical plain-text logs. Formal reports require
+v2 indexes and full MI records, including for the three test fixtures.
 Both commands are read-only. With the original input directory in `ROOT`,
 the following command recomputes coverage of the archived sweep. It compares
 an existing coverage summary in place and creates one only if absent.
@@ -40,6 +44,12 @@ an existing coverage summary in place and creates one only if absent.
 ```sh
 sh tools/qemu/qemu.sh coverage "$ROOT" .work/qemu/stage1-results39.csv
 ```
+
+The archived guest hashes identify the builds used for those measurements.
+The current guest adds checked RV32 helper argument conversions and key
+range arithmetic. For a byte-identical historical rebuild, use the source
+in the corresponding evidence bundle. For current validation, use this
+checkout's Rust verifier with the extracted evidence directories.
 
 ## Live runner reference
 

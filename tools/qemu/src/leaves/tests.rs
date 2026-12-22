@@ -110,7 +110,11 @@ fn signed_and_compressed_branches() {
 #[ignore = "requires SAILSPAN_QEMU_OUT with 39 exported models and three fixtures"]
 fn offline_inventories() -> Result<()> {
     let out = PathBuf::from(std::env::var("SAILSPAN_QEMU_OUT")?);
-    for pair in names39(&out)?.iter().map(String::as_str).chain(FIXTURES) {
+    for pair in names39(&out, &Path::new("../..").join(DOCS))?
+        .iter()
+        .map(String::as_str)
+        .chain(FIXTURES)
+    {
         let doc = load(out.join(format!("{pair}.json")))?;
         let counts = manifest(
             &Path::new("../..").join(DOCS),
@@ -120,6 +124,21 @@ fn offline_inventories() -> Result<()> {
         )?;
         let refs = inventory(&doc, &counts).context(pair.to_owned())?;
         validate_sampling(&doc, &refs).context(pair.to_owned())?;
+        if pair == "loop-rv32" && out.join("loop-rv32.leaves.json").is_file() {
+            let mut swapped = refs.clone();
+            let path = indexed(&doc, 0)?;
+            let actual = load(out.join("loop-rv32-0.actual.json"))?;
+            let report = load(out.join("loop-rv32-0.check.json"))?;
+            let code = read(out.join("loop-rv32.bin"))?;
+            let verify = |items| verify_path(&doc, items, path, &actual, &report, &code);
+            verify(&refs)?;
+            for field in ["factors", "edges"] {
+                for (a, b) in [([1, 0], [2, 0]), ([2, 0], [1, 0])] {
+                    swapped.get_mut(&a).unwrap()[field] = refs[&b][field].clone();
+                }
+            }
+            assert!(verify(&swapped).is_err());
+        }
         let (pc, hit, miss) = match pair {
             "firewall-jit" => (432, [9, 2], [10, 2]),
             "firewall-llvm-aot" => (62, [5, 2], [6, 2]),
@@ -256,8 +275,10 @@ fn measured_lookup_must_match_expected_hit() -> Result<()> {
     let mut f = Fixture::new();
     let site = json!({"pc":0,"ordinal":1,"kind":"map_lookup"});
     let event = json!({"site":site,"fields":{"hit":1},"step":0});
-    f.refs
-        .insert([9, 2], json!({"site":site,"prefix":[[9,2]],"edges":[]}));
+    f.refs.insert(
+        [9, 2],
+        json!({"site":site,"prefix":[[9,2]],"edges":[],"factors":f.path["segments"]}),
+    );
     f.path["refs"] = json!([[9, 2], [0, 0]]);
     f.refs.get_mut(&[0, 0]).unwrap()["prefix"] = f.path["refs"].clone();
     f.path["events"]
@@ -380,4 +401,57 @@ fn exb2_rejects_wrong_layout_and_unfinished_contracts() {
             .to_string()
             .contains("memory layout")
     );
+}
+
+#[test]
+fn visit_cannot_borrow_a_later_loop_iteration() -> Result<()> {
+    let segments = json!([
+        [[0], [4]],
+        [[8], [12], [16], [20]],
+        [[22]],
+        [[8], [12], [16], [20]]
+    ]);
+    let segments = array(&segments)?;
+    let back = json!({"source":22,"target":8,"arm":"taken"});
+    let first = json!({"site":{"pc":8},"edges":[],"factors": &segments[..2]});
+    let second = json!({"site":{"pc":8},"edges":[back],"factors":segments});
+    let history = [back];
+    verify_visit(&first, 2, &[], segments)?;
+    verify_visit(&second, 7, &history, segments)?;
+    assert!(verify_visit(&second, 2, &[], segments).is_err());
+    assert!(verify_visit(&first, 7, &history, segments).is_err());
+    assert!(verify_visit(&second, 2, &history, segments).is_err());
+    assert!(verify_visit(&first, 2, &history, segments).is_err());
+    Ok(())
+}
+
+#[test]
+fn sweep_cannot_substitute_an_equal_sized_mode_or_change_length() -> Result<()> {
+    let docs = Path::new("../..").join(DOCS);
+    let mut rows = BTreeSet::new();
+    for row in
+        csv::Reader::from_path(docs.join("trees.csv"))?.deserialize::<BTreeMap<String, String>>()
+    {
+        let r = row?;
+        let len = r["packet_bytes"].parse::<u64>()?;
+        let pair = pair_name(&r["program"], &r["mode"], len);
+        rows.insert(format!("{pair},{len},{},1,1\n", r["mode"]));
+    }
+    let mut csv = String::from("pair,packet_length,mode,right_trees,right_ms\n");
+    csv.extend(rows);
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("stage1-results39.csv");
+    fs::write(&file, &csv)?;
+    names39(dir.path(), &docs)?;
+    for bad in [
+        "bsort-ebpf,0,ebpf",
+        "bsort-llvm-aot-short,1,llvm-aot",
+        "bsort-llvm-aot-short,0,ebpf",
+    ] {
+        let wrong = csv.replace("bsort-llvm-aot-short,0,llvm-aot", bad);
+        assert_ne!(wrong, csv);
+        fs::write(&file, wrong)?;
+        assert!(names39(dir.path(), &docs).is_err());
+    }
+    Ok(())
 }

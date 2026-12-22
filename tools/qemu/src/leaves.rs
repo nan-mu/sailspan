@@ -17,6 +17,10 @@ fn aligned(lengths: &[usize]) -> Result<()> {
     );
     Ok(())
 }
+fn pair_name(program: &str, mode: &str, length: u64) -> String {
+    let suffix = if length == 0 { "-short" } else { "" };
+    format!("{program}-{mode}{suffix}")
+}
 fn manifest(docs: &Path, pair: &str, doc: &Json, fixture: bool) -> Result<Counts> {
     let mut counts = Counts::new();
     if fixture {
@@ -42,6 +46,10 @@ fn manifest(docs: &Path, pair: &str, doc: &Json, fixture: bool) -> Result<Counts
         ensure!(doc["image"] == source["image_sha256"] && doc["layout"] == source["layout_sha256"]);
         for row in rows("trees.csv")? {
             let len = row["packet_bytes"].parse::<u64>()?;
+            ensure!(
+                pair == pair_name(name, string(&doc["mode"])?, len),
+                "pair and model disagree: {pair}"
+            );
             ensure!(
                 array(&doc["paths"])?
                     .iter()
@@ -291,9 +299,11 @@ fn verify_path(
     let events = array(&p["events"])?;
     aligned(&[observed.len(), path.len(), events.len()])?;
     let mut branches = vec![];
-    for window in trace.windows(2) {
+    let mut branch_steps = vec![];
+    for (step, window) in trace.windows(2).enumerate() {
         let row = &window[0];
         if let Some(taken) = direction(check::instruction(doc, row, code)?, &row["before"])? {
+            branch_steps.push(step);
             branches.push(json!({"source":row["pc"],"target":window[1]["pc"],"arm":if taken{"taken"}else{"fallthrough"}}));
         }
     }
@@ -310,9 +320,43 @@ fn verify_path(
             .context("unknown canonical reference")?;
         let e = &observed[i];
         ensure!(node["site"] == e["site"] && events[i]["fields"] == e["fields"]);
-        ensure!(trace.get(num(&e["step"])? as usize).context("step")?["pc"] == node["site"]["pc"]);
+        let step = num(&e["step"])? as usize;
+        ensure!(trace.get(step).context("step")?["pc"] == node["site"]["pc"]);
+        let before = branch_steps.partition_point(|&s| s < step);
+        verify_visit(node, step, &branches[..before], array(&p["segments"])?)?;
     }
     Ok(branches)
+}
+
+// A static PC can be visited repeatedly. Bind this occurrence to its exact
+// dynamic step, ignoring the exit selected after a shared observation.
+fn verify_visit(node: &Json, step: usize, branches: &[Json], segments: &[Json]) -> Result<()> {
+    ensure!(
+        array(&node["edges"])?
+            .iter()
+            .filter(|e| matches!(e["arm"].as_str(), Some("taken" | "fallthrough")))
+            .eq(branches),
+        "different branch history at step {step}"
+    );
+    factor_prefix(node, segments)?;
+    let (current, prior) = array(&node["factors"])?
+        .split_last()
+        .context("missing segment")?;
+    let start = prior
+        .iter()
+        .try_fold(0usize, |n, s| Ok::<_, anyhow::Error>(n + array(s)?.len()))?;
+    let current = array(current)?;
+    let offset = step
+        .checked_sub(start)
+        .context("observation before its segment")?;
+    ensure!(
+        current
+            .get(offset)
+            .context("observation after its segment")?[0]
+            == node["site"]["pc"],
+        "wrong factor position at step {step}"
+    );
+    Ok(())
 }
 
 // A shared event can precede different exits in the same instance. Match
@@ -385,6 +429,7 @@ fn process(out: &Path, pair: &str, fixture: bool, fresh: Option<&Path>) -> Resul
 
 enum Domain {
     Original { fixture: bool },
+    Legacy,
     Exb2,
 }
 
@@ -396,18 +441,17 @@ fn verify(out: &Path, pair: &str, fresh: Option<&Path>, domain: Domain) -> Resul
     let doc = load(&src)?;
     let counts = match domain {
         Domain::Original { fixture } => manifest(Path::new(DOCS), pair, &doc, fixture)?,
+        Domain::Legacy => manifest(Path::new(DOCS), pair, &doc, FIXTURES.contains(&pair))?,
         Domain::Exb2 => body_counts(pair, &doc)?,
     };
     let mut refs = inventory(&doc, &counts)?;
     validate_sampling(&doc, &refs)?;
     let (saved, format) = if fresh.is_none() {
         let saved = load(&index)?;
-        if matches!(domain, Domain::Exb2) {
-            ensure!(
-                saved["case_schema"] == CASE_SCHEMA,
-                "EXB2 requires a native MI index"
-            );
-        }
+        ensure!(
+            matches!(domain, Domain::Legacy) || saved["case_schema"] == CASE_SCHEMA,
+            "native MI index required for {pair}"
+        );
         let format = archive_ids(&saved, &mut refs)?;
         (Some(saved), format)
     } else {
@@ -513,16 +557,56 @@ struct Totals {
     finish_leaves: usize,
     runs: usize,
 }
-fn names39(out: &Path) -> Result<Vec<String>> {
+fn names39(out: &Path, docs: &Path) -> Result<Vec<String>> {
     let rows = sweep::rows(&out.join("stage1-results39.csv"))?;
-    ensure!(rows.len() == 39, "expected 39 distinct images");
+    let mut expected = BTreeMap::new();
+    for input in
+        csv::Reader::from_path(docs.join("inputs.csv"))?.deserialize::<BTreeMap<String, String>>()
+    {
+        let input = input?;
+        let key = (input["program"].clone(), input["mode"].clone());
+        ensure!(
+            expected.insert(key, None).is_none(),
+            "duplicate program and mode"
+        );
+    }
+    ensure!(
+        expected.len() == 39 && rows.len() == 39,
+        "expected 39 distinct images"
+    );
+    for item in
+        csv::Reader::from_path(docs.join("trees.csv"))?.deserialize::<BTreeMap<String, String>>()
+    {
+        let item = item?;
+        let length = item["packet_bytes"].parse::<u64>()?;
+        let slot = expected
+            .get_mut(&(item["program"].clone(), item["mode"].clone()))
+            .context("unlisted program or mode")?;
+        ensure!(
+            slot.replace(length).is_none_or(|old| old == length),
+            "inconsistent tree packet length"
+        );
+    }
+    for r in &rows {
+        let program = r.pair.split_once('-').context("invalid pair")?.0;
+        let len = expected
+            .remove(&(program.into(), r.mode.clone()))
+            .flatten()
+            .context("duplicate or unlisted program and mode")?;
+        ensure!(
+            r.packet_length == len && r.pair == pair_name(program, &r.mode, len),
+            "noncanonical pair or length: {}",
+            r.pair
+        );
+    }
+    ensure!(expected.is_empty(), "missing program and mode");
     Ok(rows.into_iter().map(|r| r.pair).collect())
 }
 pub fn run(out: &Path, root: &Path, names: &[&str], fixture: bool) -> Result<()> {
     ensure!(!names.is_empty(), "missing pair");
     let all;
     let names = if !fixture && names == ["--all"] {
-        all = names39(out)?;
+        all = names39(out, Path::new(DOCS))?;
         all.iter().map(String::as_str).collect::<Vec<_>>()
     } else {
         names.to_vec()
@@ -532,17 +616,21 @@ pub fn run(out: &Path, root: &Path, names: &[&str], fixture: bool) -> Result<()>
     }
     Ok(())
 }
-pub fn audit(out: &Path, names: &[&str]) -> Result<()> {
+pub fn audit(out: &Path, names: &[&str], legacy: bool) -> Result<()> {
     ensure!(!names.is_empty(), "specify completed pairs");
     for pair in names {
-        process(out, pair, FIXTURES.contains(pair), None)?;
+        if legacy {
+            verify(out, pair, None, Domain::Legacy)?;
+        } else {
+            process(out, pair, FIXTURES.contains(pair), None)?;
+        }
     }
     Ok(())
 }
 pub fn report(out: &Path) -> Result<()> {
     let mut rows = vec![];
     let mut totals = BTreeMap::<String, u64>::new();
-    for pair in names39(out)? {
+    for pair in names39(out, Path::new(DOCS))? {
         let row = process(out, &pair, false, None)?;
         for (k, v) in row["counts"].as_object().context("counts")? {
             *totals.entry(k.clone()).or_default() += num(v)?

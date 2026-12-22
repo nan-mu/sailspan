@@ -138,12 +138,14 @@ impl Guest<'_> {
         let finished = g.symbol("finished")?;
         g.stop(observe)?;
         g.stop(finished)?;
-        for _ in 0..self.step_limit() {
+        // The final stop at finished is not a bytecode dispatch.
+        for _ in 0..=self.step_limit() {
             let regs = g.resume()?;
             if regs[32] == finished {
                 return Ok((regs[10] | regs[11] << 32, finished));
             }
             ensure!(regs[32] == observe, "unexpected stop {:#x}", regs[32]);
+            ensure!(trace.len() < self.step_limit(), "interpreter step limit");
             let pc = regs[10] as usize;
             let before = g
                 .read(regs[11], 88)?
