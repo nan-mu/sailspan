@@ -380,16 +380,34 @@ fn verify_archive(pair: &str, saved: &Json, mut refs: Inventory, runs: &[Json]) 
 }
 
 fn process(out: &Path, pair: &str, fixture: bool, fresh: Option<&Path>) -> Result<Json> {
+    verify(out, pair, fresh, Domain::Original { fixture })
+}
+
+enum Domain {
+    Original { fixture: bool },
+    Exb2,
+}
+
+fn verify(out: &Path, pair: &str, fresh: Option<&Path>, domain: Domain) -> Result<Json> {
     ensure_name(pair)?;
     let prefix = out.join(pair);
     let src = prefix.with_extension("json");
     let index = prefix.with_extension("leaves.json");
     let doc = load(&src)?;
-    let counts = manifest(Path::new(DOCS), pair, &doc, fixture)?;
+    let counts = match domain {
+        Domain::Original { fixture } => manifest(Path::new(DOCS), pair, &doc, fixture)?,
+        Domain::Exb2 => body_counts(pair, &doc)?,
+    };
     let mut refs = inventory(&doc, &counts)?;
     validate_sampling(&doc, &refs)?;
     let (saved, format) = if fresh.is_none() {
         let saved = load(&index)?;
+        if matches!(domain, Domain::Exb2) {
+            ensure!(
+                saved["case_schema"] == CASE_SCHEMA,
+                "EXB2 requires a native MI index"
+            );
+        }
         let format = archive_ids(&saved, &mut refs)?;
         (Some(saved), format)
     } else {
@@ -424,6 +442,10 @@ fn process(out: &Path, pair: &str, fixture: bool, fresh: Option<&Path>) -> Resul
         );
         let branches =
             verify_path(&doc, &refs, p, &actual, &report, &code).with_context(|| stem.clone())?;
+        if matches!(domain, Domain::Exb2) {
+            check_body(pair, &actual)?;
+            body_accesses(pair, array(&report["actual"])?)?;
+        }
         runs.push(json!({
             "path": i, "effective_seed": p["effective_seed"],
             "case_id": refs[&finish_ref(p)?]["case_id"], "branches": branches,
@@ -555,3 +577,280 @@ pub fn report(out: &Path) -> Result<()> {
 }
 #[cfg(test)]
 mod tests;
+
+pub const PROGRAMS: [&str; 8] = [
+    "noop",
+    "prime",
+    "log2",
+    "copy",
+    "fletcher32",
+    "bsort",
+    "strcmp",
+    "matmul",
+];
+pub const MODES: [&str; 3] = ["ebpf", "jit", "llvm-aot"];
+
+fn task(pair: &str) -> Result<(&str, &str)> {
+    let (program, mode) = pair.split_once('-').context("expected program-mode")?;
+    ensure!(
+        PROGRAMS.contains(&program) && MODES.contains(&mode),
+        "unknown EXB2 pair {pair}"
+    );
+    Ok((program, mode))
+}
+
+// The short-packet trees.csv describes a different input domain. Here the
+// denominator is the exported forest. Cross-check its sites against the
+// entire event word of the single fully specified request.
+fn body_counts(pair: &str, doc: &Json) -> Result<Counts> {
+    let (program, mode) = task(pair)?;
+    let (binding, ctx, stack) = exb2::layout(pair).map_err(anyhow::Error::msg)?;
+    ensure!(
+        doc["binding"] == binding
+            && doc["packet_base"] == 0x20000
+            && doc["ctx_base"] == ctx
+            && doc["stack_top"] == stack,
+        "wrong EXB2 memory layout"
+    );
+    if let Some(contract) = doc.get("exb2") {
+        ensure!(
+            contract["pending"] == 0
+                && contract["faults"] == 0
+                && contract["packet_length"] == exb2::LENGTH
+                && contract["max_steps"] == exb2::STEP_LIMIT,
+            "wrong or incomplete EXB2 inference contract"
+        );
+    }
+    let rows = csv::Reader::from_path(Path::new(DOCS).join("inputs.csv"))?
+        .deserialize::<BTreeMap<String, String>>()
+        .collect::<csv::Result<Vec<_>>>()?;
+    let mut sources = rows
+        .iter()
+        .filter(|r| r["program"] == program && r["mode"] == mode);
+    let source = sources.next().context("missing image")?;
+    ensure!(
+        sources.next().is_none()
+            && doc["seed"] == 42
+            && doc["map"].is_null()
+            && doc["mode"] == mode
+            && doc["image"] == source["image_sha256"]
+            && doc["layout"] == source["layout_sha256"],
+        "wrong EXB2 image"
+    );
+    let [p] = array(&doc["paths"])? else {
+        bail!("expected one finish for {pair}")
+    };
+    let (req, _) = exb2::vector(program).map_err(anyhow::Error::msg)?;
+    ensure!(
+        p["inputs"]["packet_length"] == exb2::LENGTH && check::memory(doc, p)?.0 == req,
+        "wrong EXB2 request"
+    );
+    let mut counts = Counts::new();
+    for tree in array(&doc["trees"])? {
+        ensure!(
+            counts.insert(site(tree)?, (0, 0)).is_none(),
+            "duplicate site"
+        );
+    }
+    for event in array(&p["events"])? {
+        let count = counts
+            .get_mut(&site(&event["site"])?)
+            .context("unknown EXB2 event")?;
+        count.1 += 1;
+    }
+    for c in array(&doc["inventory"])? {
+        let count = counts
+            .get_mut(&site(&c["site"])?)
+            .context("unknown EXB2 case")?;
+        if c["case"] == 0 {
+            count.0 += 1;
+        }
+    }
+    ensure!(
+        !counts.is_empty() && counts.values().all(|&(l, c)| l > 0 && c >= l),
+        "empty tree"
+    );
+    Ok(counts)
+}
+
+fn check_body(pair: &str, actual: &Json) -> Result<()> {
+    let (program, _) = task(pair)?;
+    let (request, expected) = exb2::vector(program).map_err(anyhow::Error::msg)?;
+    ensure!(actual["action"] == 2, "{pair} did not return XDP_PASS");
+    ensure!(
+        actual["initial"]["packet"] == hex::encode(request),
+        "{pair} initial buffer mismatch"
+    );
+    let got = hex::decode(string(&actual["final"]["packet"])?)?;
+    ensure!(got.len() == expected.len());
+    if let Some(i) = got.iter().zip(&expected).position(|(a, b)| a != b) {
+        bail!(
+            "{pair} wrong output byte {i}, expected {} got {}",
+            expected[i],
+            got[i]
+        );
+    }
+    Ok(())
+}
+
+// A correct end buffer alone cannot establish that the measured instructions
+// read the operand bytes or performed all three repeated copies.
+fn body_accesses(pair: &str, events: &[Json]) -> Result<()> {
+    let (program, _) = task(pair)?;
+    let (req, _) = exb2::vector(program).map_err(anyhow::Error::msg)?;
+    let field = |i: usize| u32::from_le_bytes(req[i..i + 4].try_into().unwrap()) as usize;
+    let scratch = 64 + field(28);
+    let end = scratch + field(32);
+    let mut reads = vec![0; end];
+    let mut writes = vec![0; end];
+    let mut round_reads = BTreeSet::new();
+    let mut round_writes = BTreeSet::new();
+    let mut completed = 0;
+    for e in events {
+        let write = match string(&e["site"]["kind"])? {
+            "packet_read" => false,
+            "packet_write" => true,
+            _ => continue,
+        };
+        let offset = usize::try_from(num(&e["fields"]["offset"])?)?;
+        let width = usize::try_from(num(&e["fields"]["width"])?)?;
+        let stop = offset.checked_add(width).context("access overflow")?;
+        ensure!(
+            width > 0 && stop <= end,
+            "{pair} access outside request data"
+        );
+        if write {
+            ensure!(
+                (36..56).contains(&offset) && stop <= 56 || offset >= scratch,
+                "{pair} unexpected write to byte {offset}"
+            );
+        } else if offset >= scratch {
+            ensure!(
+                writes[offset..stop].iter().all(|&n| n > 0),
+                "read before scratch initialization"
+            );
+        }
+        if program == "copy" {
+            // Each iteration reloads the volatile scale field at offset 12.
+            if !write && offset == 12 && !round_reads.is_empty() {
+                ensure!(round_writes.len() == scratch - 64, "incomplete copy round");
+                completed += 1;
+                round_reads.clear();
+                round_writes.clear();
+            }
+            for addr in offset.max(64)..stop {
+                let src = if write { 64 + addr - scratch } else { addr };
+                ensure!(src < scratch && width <= 8);
+                let value = num(&e["fields"]["value"])?;
+                ensure!(
+                    (value >> (8 * (addr - offset))) as u8 == req[src],
+                    "wrong copied value"
+                );
+                if write {
+                    ensure!(
+                        round_reads.contains(&src) && round_writes.insert(src),
+                        "unpaired copy write"
+                    );
+                } else {
+                    ensure!(round_reads.insert(src), "duplicate read in copy round");
+                }
+            }
+        }
+        let hits = if write { &mut writes } else { &mut reads };
+        for n in &mut hits[offset..stop] {
+            *n += 1;
+        }
+    }
+    let repetitions = if program == "copy" { field(16) } else { 1 };
+    if program == "copy" {
+        ensure!(
+            round_writes.len() == scratch - 64 && completed + 1 == repetitions,
+            "wrong number of copy rounds"
+        );
+    }
+    ensure!(
+        reads[64..scratch].iter().all(|&n| n >= repetitions),
+        "{pair} missing input read"
+    );
+    ensure!(
+        writes[36..56].iter().all(|&n| n > 0),
+        "{pair} missing result write"
+    );
+    ensure!(
+        writes[scratch..end].iter().all(|&n| n >= repetitions),
+        "{pair} missing scratch write"
+    );
+    Ok(())
+}
+
+pub fn exb2_run(out: &Path, root: &Path, names: &[&str]) -> Result<()> {
+    ensure!(!names.is_empty());
+    for name in names {
+        task(name)?;
+        verify(out, name, Some(root), Domain::Exb2)?;
+    }
+    Ok(())
+}
+
+pub fn exb2_report(out: &Path) -> Result<()> {
+    let mut images = Vec::new();
+    let mut totals = BTreeMap::<String, u64>::new();
+    for program in PROGRAMS {
+        for mode in MODES {
+            let name = format!("{program}-{mode}");
+            let mut row = verify(out, &name, None, Domain::Exb2)?;
+            let path = out.join(format!("{name}.json"));
+            let model_hash = hash(&path)?;
+            let model = load(path)?;
+            let (steps, source) = if let Some(contract) = model.get("exb2") {
+                (num(&contract["max_steps"])?, "export")
+            } else {
+                // Original runs predate the inline metadata. Keep their JSON untouched.
+                let mut rows = csv::Reader::from_path(out.join("budgets.csv"))?;
+                let mut budgets = Vec::new();
+                for record in rows.deserialize::<(String, String, u64)>() {
+                    let (pair, sha, budget) = record?;
+                    if pair == name {
+                        ensure!(sha == model_hash, "budget source mismatch for {name}");
+                        budgets.push(budget);
+                    }
+                }
+                let [budget] = budgets.as_slice() else {
+                    bail!("missing or duplicate budget for {name}")
+                };
+                ensure!(matches!(budget, 2048 | 8192));
+                (
+                    *budget,
+                    "archived run log and successful all_leaf_paths export",
+                )
+            };
+            let evidence = load(out.join(format!("{name}-0.actual.json")))?;
+            ensure!(
+                array(&evidence["trace"])?.len() as u64 <= steps,
+                "{name} exceeded recorded budget"
+            );
+            row["inference"] = json!({"model_sha256":model_hash,"max_steps":steps,"source":source,"pending":0,"faults":0});
+            let output = hex::decode(string(&evidence["final"]["packet"])?)?;
+            let word = |i: usize| u32::from_le_bytes(output[i..i + 4].try_into().unwrap());
+            row["body"] = json!({
+                "steps": array(&evidence["trace"])?.len(), "action": evidence["action"],
+                "status": word(36), "rounds": word(40), "lo": word(44), "hi": word(48),
+                "digest": word(52), "output_sha256": digest(&output),
+                "packet_sha256": digest(&hex::decode(string(&evidence["initial"]["packet"])?)?)
+            });
+            for (key, value) in row["counts"].as_object().context("missing counts")? {
+                *totals.entry(key.clone()).or_default() += num(value)?;
+            }
+            images.push(row);
+        }
+    }
+    let summary = json!({"images":images,"totals":totals,"guest_sha256":hash(out.join("guest.elf"))?,"packet_length":exb2::LENGTH,"missing":[]});
+    let path = out.join("exb2-report.json");
+    if path.exists() {
+        ensure!(load(&path)? == summary, "changed EXB2 summary")
+    } else {
+        save(&path, &summary)?
+    }
+    println!("{totals:?}");
+    Ok(())
+}

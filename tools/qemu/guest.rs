@@ -65,7 +65,7 @@ unsafe extern "C" fn run(size: usize, len: usize, packet: usize, ctx: usize, top
             matches!(packet, 0x1000 | 0x10000 | 0x20000)
                 && ctx == 0x2000
                 && top == 0x4000
-                && len <= 1518
+                && (len <= 1518 || (packet == 0x20000 && len == 8258))
         );
         let code = slice::from_raw_parts(0x80100000 as *const u8, size);
         let vm = EbpfVmMbuff::new(Some(code)).unwrap();

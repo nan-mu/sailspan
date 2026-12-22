@@ -4,6 +4,8 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, path::Path};
 
 mod authorized;
+#[path = "../../tools/qemu/src/exb2.rs"]
+mod exb2;
 
 fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -106,17 +108,26 @@ fn scan_jit_jumps(bytes: &[u8], layout: &str) -> Vec<Value> {
 
 fn run() -> Result<(), String> {
     let mut args: Vec<String> = env::args().skip(1).collect();
+    let body = args.last().is_some_and(|s| s == "--exb2");
+    if body {
+        args.pop();
+    }
     let all = args.last().is_some_and(|s| s == "--all-leaves");
     if all {
         args.pop();
     }
     if args.len() != 5 && !(args.len() == 6 && args[4] == "--inputs") {
         return Err(
-            "usage: qemu_paths <host_inputs_dir> <pair_name> <packet_len> <out_json> (<seed> [--all-leaves] | --inputs <assignment.json>)".into(),
+            "usage: qemu_paths <host_inputs_dir> <pair_name> <packet_len> <out_json> (<seed> [--all-leaves [--exb2]] | --inputs <assignment.json>)".into(),
         );
     }
     let root = Path::new(&args[0]);
     let pair_name = &args[1];
+    if body {
+        let (task, _) = pair_name.split_once('-').ok_or("expected program-mode")?;
+        exb2::layout(pair_name)?;
+        exb2::vector(task)?;
+    }
     let packet_len: usize = args[2].parse().map_err(|e| format!("bad len: {e}"))?;
     let out_path = Path::new(&args[3]);
 
@@ -175,12 +186,35 @@ fn run() -> Result<(), String> {
 
     let limits = Limits {
         packet_capacity: packet_len,
-        max_steps: pair["max_steps"].as_u64().unwrap_or(2048) as usize,
+        max_steps: if body {
+            exb2::STEP_LIMIT
+        } else {
+            pair["max_steps"].as_u64().unwrap_or(2048) as usize
+        },
         max_paths: pair["max_paths"].as_u64().unwrap_or(16384) as usize,
         map: elf_map.clone(),
         ..Limits::default()
     };
-    let pins = BTreeMap::from([("packet_length".to_string(), packet_len as u64)]);
+    let mut pins = BTreeMap::from([("packet_length".to_string(), packet_len as u64)]);
+    if body {
+        if !all
+            || packet_len != exb2::LENGTH
+            || pair["contract"]["max_packet_length"] != packet_len
+            || pair["right"]["binding"] != exb2::layout(pair_name)?.0
+            || args[4] != "42"
+        {
+            return Err(
+                "expected archived EXB2 binding, full length and 42 --all-leaves --exb2".into(),
+            );
+        }
+        let (request, _) = exb2::vector(pair_name.split_once('-').ok_or("pair name")?.0)?;
+        pins.extend(
+            request
+                .into_iter()
+                .enumerate()
+                .map(|(i, b)| (format!("packet_{i}"), u64::from(b))),
+        );
+    }
 
     if is_rv32 {
         let cert = GrantCert {
@@ -208,6 +242,19 @@ fn run() -> Result<(), String> {
     )?;
     let mut inventory = Vec::new();
     let paths = if all {
+        if !result.pending.is_empty() || !result.faults.is_empty() {
+            let example = result
+                .pending
+                .first()
+                .and_then(|i| result.forest.pending.get(*i))
+                .map(|p| format!("PC {} {}", p.location, p.detail));
+            return Err(format!(
+                "incomplete forest for {pair_name}, max_steps={}, pending={}, first={example:?}, fault instances={:?}",
+                limits.max_steps,
+                result.pending.len(),
+                result.faults
+            ));
+        }
         let (cases, paths) = tree_verification::all_leaf_paths(
             &result,
             &contract,
@@ -227,6 +274,10 @@ fn run() -> Result<(), String> {
         "stack_top":right_binding.stack_top,"trees":result.trees.keys().collect::<Vec<_>>(),"paths":paths});
     if all {
         doc["inventory"] = json!(inventory);
+    }
+    if body {
+        doc["exb2"] = json!({"max_steps": limits.max_steps, "pending": result.pending.len(),
+            "faults": result.faults.len(), "packet_length":packet_len});
     }
     fs::write(out_path, serde_json::to_vec_pretty(&doc).unwrap()).map_err(|e| e.to_string())
 }

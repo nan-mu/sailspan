@@ -15,7 +15,7 @@ pub struct Gdb {
 // this guest without a shell, a second TCP listener or a shared PID file.
 struct Qemu(Child);
 impl Qemu {
-    fn start(container: &str) -> Result<Self> {
+    fn start(container: &str, timeout_secs: u64) -> Result<Self> {
         let child = Command::new("docker")
             .args([
                 "exec",
@@ -24,7 +24,7 @@ impl Qemu {
                 "/evidence",
                 container,
                 "timeout",
-                "100",
+                &(timeout_secs + 10).to_string(),
                 "qemu-system-riscv32",
                 "-machine",
                 "virt",
@@ -177,8 +177,8 @@ impl Session for Replay<'_> {
     }
 }
 impl Gdb {
-    pub fn start(container: &str, log: File) -> Result<Self> {
-        let guest = Qemu::start(container)?;
+    pub fn start(container: &str, log: File, timeout_secs: u64) -> Result<Self> {
+        let guest = Qemu::start(container, timeout_secs)?;
         let mut child = Command::new("docker")
             .args([
                 "exec",
@@ -187,7 +187,7 @@ impl Gdb {
                 "/evidence",
                 container,
                 "timeout",
-                "90",
+                &timeout_secs.to_string(),
                 "gdb-multiarch",
                 "-nx",
                 "-q",

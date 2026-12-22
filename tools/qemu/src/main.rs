@@ -12,6 +12,7 @@ use std::{
 };
 
 mod check;
+mod exb2;
 mod leaves;
 mod mi;
 mod runner;
@@ -118,6 +119,11 @@ fn main() -> Result<()> {
             leaves::run(&out, Path::new(root), names, true)
         }
         ["leaves", root, names @ ..] => leaves::run(&out, Path::new(root), names, false),
+        ["exb2", root, names @ ..] => leaves::exb2_run(&out, Path::new(root), names),
+        ["exb2-all", root, xpost, dir] => {
+            runner::exb2_all(Path::new(root), Path::new(xpost), Path::new(dir))
+        }
+        ["audit-exb2", dir] => leaves::exb2_report(Path::new(dir)),
         ["leaf-report", dir] => leaves::report(Path::new(dir)),
         ["audit-leaves", dir, names @ ..] => leaves::audit(Path::new(dir), names),
         ["all-leaves", root, csv, xpost, dest] => runner::all(root, csv, xpost, Path::new(dest)),

@@ -237,3 +237,44 @@ fn unique_hook() {
             .contains("observe(insn_ptr * 8, reg.as_ptr());")
     );
 }
+
+// Keep inference and debugger lifetimes separate. Only one QEMU instance
+// can use the container's loopback stub at a time.
+pub fn exb2_all(root: &Path, xpost: &Path, out: &Path) -> Result<()> {
+    fs::create_dir(out)?;
+    logged(
+        Command::new("cargo").args([
+            "build",
+            "--release",
+            "--locked",
+            "--offline",
+            "--example",
+            "qemu_paths",
+        ]),
+        &out.join("build.log"),
+    )?;
+    build(out, xpost)?;
+    let mut pairs = Vec::new();
+    for mode in leaves::MODES {
+        for program in leaves::PROGRAMS {
+            let pair = format!("{program}-{mode}");
+            let status = sweep::infer(
+                root,
+                out,
+                &pair,
+                exb2::LENGTH as u64,
+                &["42", "--all-leaves", "--exb2"],
+            )?
+            .wait()?;
+            ensure!(status.success(), "{pair} inference failed");
+            pairs.push(pair);
+        }
+    }
+    let names = pairs.iter().map(String::as_str).collect::<Vec<_>>();
+    with_container(
+        out,
+        &format!("sailspan-exb2-{}", std::process::id()),
+        || leaves::exb2_run(out, root, &names),
+    )?;
+    leaves::exb2_report(out)
+}

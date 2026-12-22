@@ -68,6 +68,13 @@ fn link(image: &[u8], handle: u32) -> Result<Vec<u8>> {
     Ok(linked)
 }
 impl Guest<'_> {
+    fn step_limit(&self) -> usize {
+        if self.len == exb2::LENGTH {
+            exb2::STEP_LIMIT
+        } else {
+            LIMIT
+        }
+    }
     fn bind(&self, g: &mut impl Session, layout: &Json) -> Result<BTreeSet<u64>> {
         let mut calls = BTreeSet::new();
         if self.doc["map"].is_null() {
@@ -131,7 +138,7 @@ impl Guest<'_> {
         let finished = g.symbol("finished")?;
         g.stop(observe)?;
         g.stop(finished)?;
-        for _ in 0..LIMIT {
+        for _ in 0..self.step_limit() {
             let regs = g.resume()?;
             if regs[32] == finished {
                 return Ok((regs[10] | regs[11] << 32, finished));
@@ -168,7 +175,7 @@ impl Guest<'_> {
         }
         g.set("pc", self.base)?;
         let mut regs = g.regs()?;
-        while trace.len() < LIMIT && regs[32] != RETURN {
+        while trace.len() < self.step_limit() && regs[32] != RETURN {
             let pc = regs[32];
             ensure!(
                 (self.base..self.base + self.image.len() as u64).contains(&pc),
@@ -353,6 +360,7 @@ pub fn run(root: &Path, out: &Path, pair: &str, i: usize) -> Result<()> {
     let mut g = Gdb::start(
         container.trim(),
         create(&out.join(format!("{stem}.gdb.log")))?,
+        if probe.len == exb2::LENGTH { 360 } else { 90 },
     )?;
     let result = probe.collect(&mut g, p, &layout, &guest)?;
     g.finish()?;

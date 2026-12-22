@@ -270,3 +270,114 @@ fn measured_lookup_must_match_expected_hit() -> Result<()> {
     assert!(f.verify().is_err());
     Ok(())
 }
+
+#[test]
+fn exb2_checks_aborted_runs_and_every_buffer_region() -> Result<()> {
+    let (request, output) = exb2::vector("matmul").unwrap();
+    let mut sample = json!({"action":2,"initial":{"packet":hex::encode(&request)},"final":{"packet":hex::encode(&output)}});
+    let check = |s: &Json| check_body("matmul-llvm-aot", s);
+    check(&sample)?;
+    assert!(check_body("matmul-llvm-aot-short", &sample).is_err());
+    sample["action"] = json!(0);
+    assert!(check(&sample).is_err());
+    sample["action"] = json!(2);
+    for offset in [36, 40, 44, 48, 52, 64, 96, 103, 111, 8257] {
+        let mut corrupt = output.clone();
+        corrupt[offset] ^= 1;
+        sample["final"]["packet"] = json!(hex::encode(corrupt));
+        assert!(check(&sample).is_err(), "accepted changed byte {offset}");
+    }
+    sample["final"]["packet"] = json!(hex::encode(output));
+    sample["initial"]["packet"] = json!("");
+    assert!(check(&sample).is_err());
+    Ok(())
+}
+
+#[test]
+fn exb2_copy_matches_published_three_round_example() {
+    let (request, output) = exb2::vector("copy").unwrap();
+    assert_eq!(request.len(), 8258);
+    assert_eq!(&request[..8], b"EXB2\x02\0\x40\0");
+    assert_eq!(
+        &request[64..72],
+        &[0x44, 0x20, 0x82, 0x3c, 0xa5, 0xa5, 0xa5, 0xa5]
+    );
+    assert_eq!(
+        hex::encode(&output[36..56]),
+        "0000000003000000040000000000000059e8ef91"
+    );
+    assert_eq!(&output[68..72], &request[64..68]);
+    assert_eq!(&output[72..], &request[72..]);
+}
+
+#[test]
+fn exb2_published_tasks_have_distinct_headers_and_nonzero_round_counts() {
+    for (i, p) in PROGRAMS.iter().enumerate() {
+        let (req, expected) = exb2::vector(p).unwrap();
+        assert_eq!(&req[8..12], &(i as u32).to_le_bytes());
+        assert_ne!(&req[16..20], &[0; 4]);
+        assert_eq!(&expected[40..44], &req[16..20]);
+        assert_eq!(&req[36..40], &[255; 4]);
+        assert_eq!(&expected[36..40], &[0; 4]);
+        assert_ne!(req, expected);
+    }
+}
+
+#[test]
+fn exb2_missing_copy_round_or_illegal_write() {
+    let event = |kind: &str, offset: usize| json!({"site":{"kind":kind},"fields":{"width":4,"offset":offset}});
+    let mut events = (36..56)
+        .step_by(4)
+        .map(|i| event("packet_write", i))
+        .collect::<Vec<_>>();
+    for _ in 0..3 {
+        events.push(event("packet_read", 12));
+        for (kind, offset) in [("packet_read", 64), ("packet_write", 68)] {
+            let mut e = event(kind, offset);
+            e["fields"]["value"] = json!(0x3c822044);
+            events.push(e);
+        }
+    }
+    assert!(body_accesses("copy-jit", &events).is_ok());
+    let mut merged = events.clone();
+    merged.retain(|e| e["fields"]["offset"] != 12);
+    assert!(body_accesses("copy-jit", &merged).is_err());
+    assert!(body_accesses("copy-jit", &events[..events.len() - 1]).is_err());
+    events.push(event("packet_write", 64));
+    assert!(body_accesses("copy-jit", &events).is_err());
+}
+
+#[test]
+fn exb2_rejects_wrong_layout_and_unfinished_contracts() {
+    assert!(exb2::layout("noop-ebpf-short").is_err());
+    let (binding, ctx, stack) = exb2::layout("noop-jit").unwrap();
+    let mut doc = json!({"binding":binding,"ctx_base":ctx,"stack_top":stack,"packet_base":0x20000,
+        "exb2":{"pending":0,"faults":0,"max_steps":8192,"packet_length":8258}});
+    for key in ["ctx_base", "stack_top", "packet_base", "binding"] {
+        let mut bad = doc.clone();
+        bad[key] = json!(0);
+        assert!(
+            body_counts("noop-jit", &bad)
+                .unwrap_err()
+                .to_string()
+                .contains("memory layout")
+        );
+    }
+    for key in ["pending", "faults", "max_steps", "packet_length"] {
+        let mut bad = doc.clone();
+        bad["exb2"][key] = json!(1);
+        assert!(
+            body_counts("noop-jit", &bad)
+                .unwrap_err()
+                .to_string()
+                .contains("inference contract")
+        );
+    }
+    doc["binding"]["code_base"] = json!(1024);
+    assert!(
+        body_counts("noop-jit", &doc)
+            .unwrap_err()
+            .to_string()
+            .contains("memory layout")
+    );
+}
