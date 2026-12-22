@@ -83,7 +83,28 @@ fn archive_ids(saved: &Json, refs: &mut Inventory) -> Result<()> {
     Ok(())
 }
 
+fn lookup_hits(doc: &Json) -> Result<BTreeMap<Reference, u64>> {
+    let mut hits = BTreeMap::new();
+    for path in array(&doc["paths"])? {
+        let refs = array(&path["refs"])?;
+        let events = array(&path["events"])?;
+        aligned(&[refs.len(), events.len()])?;
+        for (r, event) in refs.iter().zip(events) {
+            if event["site"]["kind"] == "map_lookup" {
+                let r = reference(r)?;
+                let hit = num(&event["fields"]["hit"])?;
+                ensure!(
+                    hit <= 1 && *hits.entry(r).or_insert(hit) == hit,
+                    "invalid or conflicting lookup hit at {r:?}"
+                );
+            }
+        }
+    }
+    Ok(hits)
+}
+
 fn inventory(doc: &Json, counts: &Counts) -> Result<Inventory> {
+    let hits = lookup_hits(doc)?;
     let mut refs = Inventory::new();
     let mut groups = BTreeMap::<Site, Vec<usize>>::new();
     let mut cases = BTreeSet::new();
@@ -111,6 +132,11 @@ fn inventory(doc: &Json, counts: &Counts) -> Result<Inventory> {
         );
         *next += 1;
         // References are local to this model. Equal factors can describe distinct events.
+        let hit = if k.2 == "map_lookup" {
+            Some(*hits.get(&r).context("missing lookup hit")?)
+        } else {
+            None
+        };
         let case = identity(json!([
             CASE_SCHEMA,
             doc["image"],
@@ -121,6 +147,7 @@ fn inventory(doc: &Json, counts: &Counts) -> Result<Inventory> {
             leaf,
             ordinal,
             r,
+            hit,
             item["factors"]
         ]))?;
         ensure!(
@@ -287,6 +314,30 @@ fn verify_path(
     Ok(branches)
 }
 
+// A shared event can precede different exits in the same instance. Match
+// completed segments and the instruction prefix through the observation,
+// allowing the observation instruction itself to select another exit.
+fn factor_prefix(node: &Json, segments: &[Json]) -> Result<bool> {
+    let factors = array(&node["factors"])?;
+    let (last, prior) = factors.split_last().context("missing factor segment")?;
+    if segments.starts_with(factors) {
+        return Ok(true);
+    }
+    ensure!(segments.starts_with(prior), "different preceding segments");
+    let actual = array(segments.get(prior.len()).context("short path")?)?;
+    let expected = array(last)?;
+    let i = expected
+        .iter()
+        .position(|f| f[0] == node["site"]["pc"])
+        .context("missing observation pc")?;
+    let at = actual.get(i).context("short factor segment")?;
+    ensure!(
+        actual[..i] == expected[..i] && at[0] == expected[i][0] && at[1] == expected[i][1],
+        "different factors before observation"
+    );
+    Ok(false)
+}
+
 fn validate_sampling(doc: &Json, refs: &Inventory) -> Result<()> {
     let finishes = refs
         .iter()
@@ -298,7 +349,10 @@ fn validate_sampling(doc: &Json, refs: &Inventory) -> Result<()> {
         native_path(refs, p)?;
         ensure!(sampled.insert(finish_ref(p)?), "duplicate finish");
         for r in array(&p["refs"])? {
-            covered.insert(reference(r)?);
+            let r = reference(r)?;
+            if factor_prefix(&refs[&r], array(&p["segments"])?)? {
+                covered.insert(r);
+            }
         }
     }
     ensure!(
@@ -349,13 +403,16 @@ fn process(out: &Path, pair: &str, fixture: bool, fresh: Option<&Path>) -> Resul
             check::files(&prefix, i, true)?;
         }
         let mut hashes = json!({});
-        for ext in [".actual.json", ".check.json", ".gdb.log"] {
+        for ext in [".actual.json", ".check.json"] {
             hashes[ext] = json!(hash(out.join(format!("{stem}{ext}")))?);
         }
         let actual = load(out.join(format!("{stem}.actual.json")))?;
         let report = load(out.join(format!("{stem}.check.json")))?;
         ensure!(actual["guest"] == guest && actual["image"] == doc["image"]);
         let code = read(prefix.with_extension("bin"))?;
+        let log = read(out.join(format!("{stem}.gdb.log")))?;
+        hashes[".gdb.log"] = json!(digest(&log));
+        trace::audit_mi(&doc, &actual, &code, &log).with_context(|| format!("MI audit {stem}"))?;
         ensure!(
             digest(&code) == doc["image"]
                 && hash(prefix.with_extension("layout.json"))? == doc["layout"]

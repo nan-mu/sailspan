@@ -18,7 +18,7 @@ impl Fixture {
     fn new() -> Self {
         let site = json!({"pc":0,"ordinal":0,"kind":"finish"});
         let nodes=(0..2).map(|i|json!({"site":site,"arrival":7,"leaf":0,"case":i,"canonical":[i,0],"prefix":[[i,0]],"edges":[],"factors":[[[0,0,i]]]})).collect::<Vec<_>>();
-        let doc = json!({"image":"fixture","mode":"ebpf","inventory":nodes});
+        let doc = json!({"image":"fixture","mode":"ebpf","paths":[],"inventory":nodes});
         let counts = Counts::from([((0, 0, "finish".into()), (1, 2))]);
         let refs = inventory(&doc, &counts).unwrap();
         let path = json!({"segments":[[[0,0,0]]],"site":site,"history":7,"instance":0,"leaf":0,"case":0,"refs":[[0,0]],"events":[{"site":site,"fields":{"action":3}}]});
@@ -120,12 +120,27 @@ fn offline_inventories() -> Result<()> {
         )?;
         let refs = inventory(&doc, &counts).context(pair.to_owned())?;
         validate_sampling(&doc, &refs).context(pair.to_owned())?;
-        if pair == "firewall-jit" {
-            let (a, b) = (&refs[&[9, 2]], &refs[&[10, 2]]);
-            assert_eq!(a["leaf_id"], b["leaf_id"]);
-            assert_eq!(a["factors"], b["factors"]);
-            assert_ne!(a["case_id"], b["case_id"]);
+        let (pc, hit, miss) = match pair {
+            "firewall-jit" => (432, [9, 2], [10, 2]),
+            "firewall-llvm-aot" => (62, [5, 2], [6, 2]),
+            _ => continue,
+        };
+        let (a, b) = (&refs[&hit], &refs[&miss]);
+        assert_eq!(a["site"]["pc"], pc);
+        assert_eq!(a["leaf_id"], b["leaf_id"]);
+        assert_eq!(a["factors"], b["factors"]);
+        assert_ne!(a["case_id"], b["case_id"]);
+        let hits = lookup_hits(&doc)?;
+        assert_eq!((hits[&hit], hits[&miss]), (1, 0));
+        let mut changed = doc.clone();
+        for p in changed["paths"].as_array_mut().unwrap() {
+            if let Some(i) = array(&p["refs"])?.iter().position(|r| *r == json!(hit)) {
+                p["events"][i]["fields"]["hit"] = json!(0);
+            }
         }
+        let changed = inventory(&changed, &counts)?;
+        assert_ne!(a["case_id"], changed[&hit]["case_id"]);
+        assert_eq!(b["case_id"], changed[&miss]["case_id"]);
     }
     Ok(())
 }
@@ -204,5 +219,52 @@ fn archive_schema_binds_cases_runs_and_exact_witnesses() -> Result<()> {
         saved["case_schema"] = json!("unknown");
         assert!(audit(&saved).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn shared_lookup_requires_consistent_binary_hit() -> Result<()> {
+    let path = json!({"refs":[[9,2]],"events":[{"site":{"kind":"map_lookup"},"fields":{"hit":1}}]});
+    let mut doc = json!({"paths":[path,path]});
+    assert_eq!(lookup_hits(&doc)?[&[9, 2]], 1);
+    for hit in [json!(0), json!(2), Json::Null] {
+        doc["paths"][1]["events"][0]["fields"]["hit"] = hit;
+        assert!(lookup_hits(&doc).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_factor_exit_preserves_observation_prefix() -> Result<()> {
+    let node = json!({"site":{"pc":112},"factors":[[[0,0,1]],[[96,0,0],[112,1,2],[120,0,1]]]});
+    let mut segments = node["factors"].clone();
+    assert!(factor_prefix(&node, array(&segments)?)?);
+    segments[1] = json!([[96, 0, 0], [112, 1, 0], [120, 0, 0]]);
+    assert!(!factor_prefix(&node, array(&segments)?)?);
+    for pointer in ["/0/0/2", "/1/0/2", "/1/1/1"] {
+        let mut bad = segments.clone();
+        *bad.pointer_mut(pointer).unwrap() = json!(8);
+        assert!(factor_prefix(&node, array(&bad)?).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn measured_lookup_must_match_expected_hit() -> Result<()> {
+    let mut f = Fixture::new();
+    let site = json!({"pc":0,"ordinal":1,"kind":"map_lookup"});
+    let event = json!({"site":site,"fields":{"hit":1},"step":0});
+    f.refs
+        .insert([9, 2], json!({"site":site,"prefix":[[9,2]],"edges":[]}));
+    f.path["refs"] = json!([[9, 2], [0, 0]]);
+    f.refs.get_mut(&[0, 0]).unwrap()["prefix"] = f.path["refs"].clone();
+    f.path["events"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, event.clone());
+    f.report["actual"].as_array_mut().unwrap().insert(0, event);
+    f.verify()?;
+    f.report["actual"][0]["fields"]["hit"] = json!(0);
+    assert!(f.verify().is_err());
     Ok(())
 }
