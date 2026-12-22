@@ -68,12 +68,10 @@ fn link(image: &[u8], handle: u32) -> Result<Vec<u8>> {
     Ok(linked)
 }
 impl Guest<'_> {
-    fn bind(&self, g: &mut impl Session, layout: Option<&Json>) -> Result<BTreeSet<u64>> {
+    fn bind(&self, g: &mut impl Session, layout: &Json) -> Result<BTreeSet<u64>> {
         let mut calls = BTreeSet::new();
         if self.doc["map"].is_null() {
-            if let Some(layout) = layout {
-                ensure!(array(&layout["maps"])?.is_empty());
-            }
+            ensure!(array(&layout["maps"])?.is_empty());
             return Ok(calls);
         }
         let binding = &self.doc["binding"]["map"];
@@ -88,7 +86,7 @@ impl Guest<'_> {
                     g.write(self.base + pc as u64, &linked[pc..pc + 16])?
                 }
             }
-        } else if let Some(layout) = layout {
+        } else {
             ensure!(
                 layout["maps"][0]["offset"] == handle && self.doc["binding"]["lookup_target"] == 0
             );
@@ -162,7 +160,7 @@ impl Guest<'_> {
     fn native(
         &self,
         g: &mut impl Session,
-        calls: Option<&BTreeSet<u64>>,
+        calls: &BTreeSet<u64>,
         trace: &mut Vec<Json>,
     ) -> Result<(u64, u64)> {
         for (i, v) in check::registers(self.doc)?.into_iter().enumerate().skip(1) {
@@ -179,11 +177,7 @@ impl Guest<'_> {
             let before = regs;
             let mut row = self.state(g)?;
             regs = g.step()?;
-            // Replay has no layout. The guest redirects a lookup through address zero.
-            if calls.map_or_else(
-                || !self.doc["map"].is_null() && regs[32] == 0 && regs[1] == pc + 4,
-                |sites| sites.contains(&pc),
-            ) {
+            if calls.contains(&pc) {
                 ensure!(regs[32] == 0 && regs[1] == pc + 4);
                 row["helper"] = self.helper(g, before[10], before[11], before[12])?;
                 let ret = g.stop(pc + 4)?;
@@ -206,7 +200,7 @@ impl Guest<'_> {
         &self,
         g: &mut impl Session,
         p: &Json,
-        layout: Option<&Json>,
+        layout: &Json,
         guest: &str,
     ) -> Result<Json> {
         let ready = g.symbol("ready")?;
@@ -248,16 +242,31 @@ impl Guest<'_> {
         let (action, return_pc) = if self.ebpf {
             self.interpreter(g, &mut trace)?
         } else {
-            self.native(g, layout.map(|_| &calls), &mut trace)?
+            self.native(g, &calls, &mut trace)?
         };
         Ok(
             json!({"image":image,"linked":linked,"guest":guest,"initial":initial,"trace":trace,"final":self.state(g)?,"action":action,"return_pc":return_pc}),
         )
     }
 }
-pub(crate) fn audit_mi(doc: &Json, actual: &Json, code: &[u8], log: &[u8]) -> Result<()> {
+#[derive(Clone, Copy)]
+pub(crate) enum LogFormat {
+    Mi,
+    Unversioned,
+}
+
+pub(crate) fn audit_mi(
+    doc: &Json,
+    p: &Json,
+    actual: &Json,
+    code: &[u8],
+    layout: &Json,
+    log: &[u8],
+    format: LogFormat,
+) -> Result<()> {
     let text = std::str::from_utf8(log)?;
-    if text.starts_with("0x80000000 in _start ()\nHardware assisted breakpoint 1 at ")
+    if matches!(format, LogFormat::Unversioned)
+        && text.starts_with("0x80000000 in _start ()\nHardware assisted breakpoint 1 at ")
         && text.contains(" in ready ()\n")
         && text.contains("[Inferior 1 (process 1) detached]")
         && !text.lines().any(|l| l.starts_with(['>', '^', '*']))
@@ -274,37 +283,22 @@ pub(crate) fn audit_mi(doc: &Json, actual: &Json, code: &[u8], log: &[u8]) -> Re
         return Ok(());
     }
     let ebpf = doc["mode"] == "ebpf";
-    let packet = hex::decode(string(&actual["initial"]["packet"])?)?;
-    let ctx = hex::decode(string(&actual["initial"]["ctx"])?)?;
-    let mut failure = None;
-    for p in array(&doc["paths"])? {
-        let (data, context) = check::memory(doc, p)?;
-        if data != packet || context != ctx {
-            continue;
-        }
-        let probe = Guest {
-            doc,
-            inputs: &p["inputs"],
-            image: code,
-            packet: num(&doc["packet_base"])?,
-            ctx: num(&doc["ctx_base"])?,
-            len: packet.len(),
-            top: num(&doc["stack_top"])?,
-            ebpf,
-            base: if ebpf { EBPF_BASE } else { code_base(doc)? },
-        };
-        let mut g = mi::Replay::new(log)?;
-        // Paths with identical packet and context can initialize different maps.
-        match probe.collect(&mut g, p, None, string(&actual["guest"])?) {
-            Ok(observed) => {
-                g.finish()?;
-                ensure!(&observed == actual, "MI replay differs from trace");
-                return Ok(());
-            }
-            Err(e) => failure = Some(e),
-        }
-    }
-    Err(failure.unwrap_or_else(|| anyhow::anyhow!("no matching MI inputs")))
+    let probe = Guest {
+        doc,
+        inputs: &p["inputs"],
+        image: code,
+        packet: num(&doc["packet_base"])?,
+        ctx: num(&doc["ctx_base"])?,
+        len: num(&p["inputs"]["packet_length"])? as usize,
+        top: num(&doc["stack_top"])?,
+        ebpf,
+        base: if ebpf { EBPF_BASE } else { code_base(doc)? },
+    };
+    let mut g = mi::Replay::new(log)?;
+    let observed = probe.collect(&mut g, p, layout, string(&actual["guest"])?)?;
+    g.finish()?;
+    ensure!(&observed == actual, "MI replay differs from trace");
+    Ok(())
 }
 fn stage(src: &Path, dest: &Path, expected: &Json) -> Result<Vec<u8>> {
     let bytes = read(src)?;
@@ -366,7 +360,7 @@ pub fn run(root: &Path, out: &Path, pair: &str, i: usize) -> Result<()> {
         container.trim(),
         create(&out.join(format!("{stem}.gdb.log")))?,
     )?;
-    let result = probe.collect(&mut g, p, Some(&layout), &guest)?;
+    let result = probe.collect(&mut g, p, &layout, &guest)?;
     g.finish()?;
     save(&dest, &result)
 }
@@ -385,12 +379,17 @@ mod tests {
             let Some(stem) = name.to_str().unwrap().strip_suffix(".gdb.log") else {
                 continue;
             };
-            let (pair, _) = stem.rsplit_once('-').unwrap();
+            let (pair, i) = stem.rsplit_once('-').unwrap();
             let doc = load(dir.join(format!("{pair}.json")))?;
+            let p = indexed(&doc, i.parse()?)?;
+            let layout = load(dir.join(format!("{pair}.layout.json")))?;
             let code = fs::read(dir.join(format!("{pair}.bin")))?;
             let actual = load(dir.join(format!("{stem}.actual.json")))?;
             let log = fs::read_to_string(dir.join(&name))?;
-            let audit = |a: &Json, l: &str| audit_mi(&doc, a, &code, l.as_bytes());
+            let replay = |path: &Json, a: &Json, layout: &Json, l: &str| {
+                audit_mi(&doc, path, a, &code, layout, l.as_bytes(), LogFormat::Mi)
+            };
+            let audit = |a: &Json, l: &str| replay(p, a, &layout, l);
             audit(&actual, &log).with_context(|| stem.to_string())?;
             for (from, to) in [
                 ("reason=\"breakpoint-hit\"", "reason=\"signal-received\""),
@@ -410,6 +409,19 @@ mod tests {
             assert!(audit(&bad, &log).is_err());
             if log.contains("&lookup") {
                 helper = true;
+                let mut other = p.clone();
+                other["inputs"]["map_value_0"] = json!(num(&p["inputs"]["map_value_0"])? ^ 1);
+                assert_eq!(check::memory(&doc, p)?, check::memory(&doc, &other)?);
+                assert!(replay(&other, &actual, &layout, &log).is_err());
+                let mut forged = layout.clone();
+                let call = forged["fixups"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|f| matches!(f["kind"].as_str(), Some("call-abs" | "call-pcrel")))
+                    .unwrap();
+                call["offset"] = json!(num(&call["offset"])? + 4);
+                assert!(replay(p, &actual, &forged, &log).is_err());
                 let bad = log.replacen("&lookup", "&ready", 1);
                 assert!(audit(&actual, &bad).is_err());
                 let mut bad = actual.clone();
@@ -430,14 +442,19 @@ mod tests {
     #[test]
     fn legacy_format() {
         let legacy = "0x80000000 in _start ()\nHardware assisted breakpoint 1 at 0x80000070\n\nBreakpoint 1, 0x80000070 in ready ()\n[Inferior 1 (process 1) detached]\n";
-        let audit = |s: &str| {
+        let audit = |s: &str, format| {
             audit_mi(
+                &Json::Null,
                 &Json::Null,
                 &json!({"linked":digest(&[])}),
                 &[],
+                &Json::Null,
                 s.as_bytes(),
+                format,
             )
         };
+        assert!(audit(legacy, LogFormat::Mi).is_err());
+        let audit = |s: &str| audit(s, LogFormat::Unversioned);
         assert!(audit(legacy).is_ok());
         assert!(audit(&format!("{legacy}> -exec-continue\n")).is_err());
         assert!(audit("").is_err());
@@ -452,11 +469,22 @@ mod tests {
                         .unwrap()
                         .strip_suffix(".gdb.log")
                         .unwrap();
-                    let pair = stem.rsplit_once("-").unwrap().0;
+                    let (pair, i) = stem.rsplit_once('-').unwrap();
                     let doc = load(path.with_file_name(format!("{pair}.json"))).unwrap();
                     let actual = load(path.with_file_name(format!("{stem}.actual.json"))).unwrap();
                     let code = fs::read(path.with_file_name(format!("{pair}.bin"))).unwrap();
-                    audit_mi(&doc, &actual, &code, &fs::read(&path).unwrap()).unwrap();
+                    let layout = load(path.with_file_name(format!("{pair}.layout.json"))).unwrap();
+                    let p = indexed(&doc, i.parse().unwrap()).unwrap();
+                    audit_mi(
+                        &doc,
+                        p,
+                        &actual,
+                        &code,
+                        &layout,
+                        &fs::read(&path).unwrap(),
+                        LogFormat::Unversioned,
+                    )
+                    .unwrap();
                 }
             }
         }

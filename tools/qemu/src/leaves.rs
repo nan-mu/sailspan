@@ -68,9 +68,10 @@ fn reference(r: &Json) -> Result<Reference> {
 }
 const CASE_SCHEMA: &str = "native-reference-v2";
 
-fn archive_ids(saved: &Json, refs: &mut Inventory) -> Result<()> {
+fn archive_ids(saved: &Json, refs: &mut Inventory) -> Result<trace::LogFormat> {
     if let Some(schema) = saved.get("case_schema") {
         ensure!(schema == CASE_SCHEMA, "unknown case schema");
+        Ok(trace::LogFormat::Mi)
     } else {
         // Unversioned writers rejected collisions. Never accept an ambiguous legacy index.
         let mut ids = BTreeSet::new();
@@ -79,8 +80,8 @@ fn archive_ids(saved: &Json, refs: &mut Inventory) -> Result<()> {
             ensure!(ids.insert(id.clone()), "ambiguous legacy case");
             node["case_id"] = json!(id);
         }
+        Ok(trace::LogFormat::Unversioned)
     }
-    Ok(())
 }
 
 fn lookup_hits(doc: &Json) -> Result<BTreeMap<Reference, u64>> {
@@ -387,12 +388,12 @@ fn process(out: &Path, pair: &str, fixture: bool, fresh: Option<&Path>) -> Resul
     let counts = manifest(Path::new(DOCS), pair, &doc, fixture)?;
     let mut refs = inventory(&doc, &counts)?;
     validate_sampling(&doc, &refs)?;
-    let saved = if fresh.is_none() {
+    let (saved, format) = if fresh.is_none() {
         let saved = load(&index)?;
-        archive_ids(&saved, &mut refs)?;
-        Some(saved)
+        let format = archive_ids(&saved, &mut refs)?;
+        (Some(saved), format)
     } else {
-        None
+        (None, trace::LogFormat::Mi)
     };
     let guest = hash(out.join("guest.elf"))?;
     let mut runs = vec![];
@@ -412,11 +413,11 @@ fn process(out: &Path, pair: &str, fixture: bool, fresh: Option<&Path>) -> Resul
         let code = read(prefix.with_extension("bin"))?;
         let log = read(out.join(format!("{stem}.gdb.log")))?;
         hashes[".gdb.log"] = json!(digest(&log));
-        trace::audit_mi(&doc, &actual, &code, &log).with_context(|| format!("MI audit {stem}"))?;
-        ensure!(
-            digest(&code) == doc["image"]
-                && hash(prefix.with_extension("layout.json"))? == doc["layout"]
-        );
+        let layout = read(prefix.with_extension("layout.json"))?;
+        ensure!(digest(&code) == doc["image"] && digest(&layout) == doc["layout"]);
+        let layout = serde_json::from_slice(&layout)?;
+        trace::audit_mi(&doc, p, &actual, &code, &layout, &log, format)
+            .with_context(|| format!("MI audit {stem}"))?;
         ensure!(
             check::compare(&doc, p, &actual, &code)? == report,
             "{stem} check mismatch"
@@ -457,6 +458,7 @@ fn process(out: &Path, pair: &str, fixture: bool, fresh: Option<&Path>) -> Resul
         ensure!(
             saved["missing"] == json!([])
                 && saved["pair"] == pair
+                && saved["seed"] == doc["seed"]
                 && saved["source_sha256"] == hash(src)?
                 && saved["image"] == doc["image"]
         );

@@ -188,6 +188,8 @@ fn archive_schema_binds_cases_runs_and_exact_witnesses() -> Result<()> {
                 .map(|n| json!({"case_id":n["case_id"]}))
                 .collect::<Vec<_>>()
         );
+        let format = archive_ids(&saved, &mut f.refs.clone())?;
+        assert_eq!(matches!(format, trace::LogFormat::Unversioned), legacy);
         let audit = |index: &Json| -> Result<()> {
             let mut refs = f.refs.clone();
             archive_ids(index, &mut refs)?;
