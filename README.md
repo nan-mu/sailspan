@@ -111,13 +111,28 @@ target/release/sailspan replay pair.json report.json
 Use `infer single.json` with only the left program for a tree inventory.
 Both forms of `infer` return one row per observed instruction PC in `trees`.
 Read `row.sites` for the roles of that instruction and their individual
-leaf and case counts. Single-role rows also retain `row.site`. Consumers
+leaf and case counts. Single-role rows also retain `row.site`.
+Every CLI `row.pending` lists the same forest-wide indices in
+`0..forest.pending.len()`. Use `Forest::pending_for(site)` to filter by role.
+Consumers
 that previously iterated `trees[*].site` should iterate `trees[*].sites[*].site`.
 
 For example, a lookup using a packet key has call, key-read and membership
 roles in the same instruction tree. A private stack key has no public read.
 Returning the pointer does not read the map value. A later load or store
-has its own PC. Use `forest.instruction_trees()` for the grouped view and
+has its own PC.
+
+`Inference::instruction_prefix_trees()` builds the trees used by the CLI.
+Use `inference.instruction_prefix_tree(pc)?` for one observed instruction.
+Each `InstructionPrefixTree` starts at the program entry and borrows the
+original `GlobalRelation`. Start at `tree.root.node` and follow each
+`Edge` through `branch.child`. Inspect `node.terminals` at every node,
+including the root. Each `ObservationLeaf` groups one role's cases for that
+path. Pass an `ObservationRef` from `leaf.cases()` to `leaf.resolve(r)`
+for the event, its relation and the exact migration sequence.
+`tree.forest_pending` lists all unresolved cuts.
+
+Use `forest.instruction_trees()` for the grouped index and
 `forest.history(reference)` for event order. `Inference.trees` and
 `forest.input_trees()` keep the per-site index used by comparison and replay.
 
