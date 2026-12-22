@@ -229,3 +229,43 @@ The two RV32 programs use the assembled branch fixture at 0x8000 and
 the compressed loop at zero. Their native counts are reported separately.
 Partial, deliberately faulting or pending forests, synthetic solver-only
 tests and fixtures without a corresponding guest ABI are outside this run.
+
+## EXB2 algorithm bodies
+
+The original 39-image sweep includes 24 zero-length early returns. Keep the
+original evidence intact. The [EXB2 experiment](exb2.md) uses the same
+machine images and a separate complete request for each of eight programs.
+It measures every request on eBPF, RV32 JIT and RV32 LLVM AOT.
+
+From the repository root with the same installation as the live runner,
+choose a **new** output directory. ROOT must contain the full pair files
+(e.g. `matmul-jit.pair.json`) as well as the images. EXB2 needs the
+8258-byte contract. The command builds the example and guest, solves the
+24 fixed requests, collects fresh MI transcripts and verifies them offline.
+The output parent must exist. The default command runs serially.
+
+```sh
+mkdir -p .work
+export RUST_MIN_STACK=33554432
+sh tools/qemu/qemu.sh exb2-all "$ROOT" /Volumes/SSD/bs/xpost .work/exb2-new
+sh tools/qemu/qemu.sh audit-exb2 .work/exb2-new
+```
+
+For one image in a separate directory, with the guest and container already
+prepared via `build` and `setup`, use the two underlying Rust commands.
+Set `SAILSPAN_QEMU_OUT` before setup. Each QEMU process reads the guest from
+that directory. Stop the temporary container after the last image.
+
+```sh
+target/release/examples/qemu_paths "$ROOT" matmul-llvm-aot 8258 \
+  "$SAILSPAN_QEMU_OUT/matmul-llvm-aot.json" 42 --all-leaves --exb2
+sh tools/qemu/qemu.sh exb2 "$ROOT" matmul-llvm-aot
+docker rm -f "$(cat "$SAILSPAN_QEMU_OUT/container")"
+```
+
+`audit-exb2` requires all 24 pairs. It compares an existing summary or writes
+one if absent. It requires a native v2 index and MI records, checks the
+image and layout against inputs.csv, and validates the full buffer, action,
+data accesses and every referenced observation. The exported trees and
+canonical inventory supply the denominator for the fixed request. The
+short-packet trees.csv describes different histories.
