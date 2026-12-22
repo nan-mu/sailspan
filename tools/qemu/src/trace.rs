@@ -1,5 +1,5 @@
 use super::*;
-use mi::Gdb;
+use mi::{Gdb, Session};
 
 const TABLE: u64 = 0x8021_0000;
 const EBPF_BASE: u64 = 0x8010_0000;
@@ -68,10 +68,12 @@ fn link(image: &[u8], handle: u32) -> Result<Vec<u8>> {
     Ok(linked)
 }
 impl Guest<'_> {
-    fn bind(&self, g: &mut Gdb, layout: &Json) -> Result<BTreeSet<u64>> {
+    fn bind(&self, g: &mut impl Session, layout: Option<&Json>) -> Result<BTreeSet<u64>> {
         let mut calls = BTreeSet::new();
         if self.doc["map"].is_null() {
-            ensure!(array(&layout["maps"])?.is_empty());
+            if let Some(layout) = layout {
+                ensure!(array(&layout["maps"])?.is_empty());
+            }
             return Ok(calls);
         }
         let binding = &self.doc["binding"]["map"];
@@ -86,7 +88,7 @@ impl Guest<'_> {
                     g.write(self.base + pc as u64, &linked[pc..pc + 16])?
                 }
             }
-        } else {
+        } else if let Some(layout) = layout {
             ensure!(
                 layout["maps"][0]["offset"] == handle && self.doc["binding"]["lookup_target"] == 0
             );
@@ -99,7 +101,7 @@ impl Guest<'_> {
         }
         Ok(calls)
     }
-    fn state(&self, g: &mut Gdb) -> Result<Json> {
+    fn state(&self, g: &mut impl Session) -> Result<Json> {
         let mut s = json!({"packet":hex::encode(g.read(self.packet,self.len)?),"ctx":hex::encode(g.read(self.ctx,16)?)});
         if !self.doc["map"].is_null() {
             let addr = le(&g.read(TABLE + 20, 4)?)?;
@@ -110,11 +112,11 @@ impl Guest<'_> {
         }
         Ok(s)
     }
-    fn helper(&self, g: &mut Gdb, id: u64, handle: u64, ptr: u64) -> Result<Json> {
+    fn helper(&self, g: &mut impl Session, id: u64, handle: u64, ptr: u64) -> Result<Json> {
         ensure!(id == 1 && self.doc["binding"]["map"]["handle"] == handle);
         Ok(json!({"id":id,"handle":handle,"ptr":ptr,"key":le(&g.read(ptr,4)?)?}))
     }
-    fn interpreter(&self, g: &mut Gdb, trace: &mut Vec<Json>) -> Result<(u64, u64)> {
+    fn interpreter(&self, g: &mut impl Session, trace: &mut Vec<Json>) -> Result<(u64, u64)> {
         for (i, v) in [
             self.image.len() as u64,
             self.len as u64,
@@ -159,8 +161,8 @@ impl Guest<'_> {
     }
     fn native(
         &self,
-        g: &mut Gdb,
-        calls: &BTreeSet<u64>,
+        g: &mut impl Session,
+        calls: Option<&BTreeSet<u64>>,
         trace: &mut Vec<Json>,
     ) -> Result<(u64, u64)> {
         for (i, v) in check::registers(self.doc)?.into_iter().enumerate().skip(1) {
@@ -177,7 +179,11 @@ impl Guest<'_> {
             let before = regs;
             let mut row = self.state(g)?;
             regs = g.step()?;
-            if calls.contains(&pc) {
+            // Replay has no layout. The guest redirects a lookup through address zero.
+            if calls.map_or_else(
+                || !self.doc["map"].is_null() && regs[32] == 0 && regs[1] == pc + 4,
+                |sites| sites.contains(&pc),
+            ) {
                 ensure!(regs[32] == 0 && regs[1] == pc + 4);
                 row["helper"] = self.helper(g, before[10], before[11], before[12])?;
                 let ret = g.stop(pc + 4)?;
@@ -196,7 +202,13 @@ impl Guest<'_> {
         ensure!(regs[32] == RETURN, "native step limit");
         Ok((regs[10], regs[32]))
     }
-    fn collect(&self, g: &mut Gdb, p: &Json, layout: &Json, guest: &str) -> Result<Json> {
+    fn collect(
+        &self,
+        g: &mut impl Session,
+        p: &Json,
+        layout: Option<&Json>,
+        guest: &str,
+    ) -> Result<Json> {
         let ready = g.symbol("ready")?;
         let id = g.stop(ready)?;
         ensure!(g.resume()?[32] == ready);
@@ -217,18 +229,82 @@ impl Guest<'_> {
         let image = digest(&g.read(self.base, self.image.len())?);
         ensure!(self.doc["image"] == image);
         let calls = self.bind(g, layout)?;
-        let linked = digest(&g.read(self.base, self.image.len())?);
+        let bytes = g.read(self.base, self.image.len())?;
+        if self.ebpf && !self.doc["map"].is_null() {
+            ensure!(
+                bytes
+                    == link(
+                        self.image,
+                        num(&self.doc["binding"]["map"]["handle"])?.try_into()?
+                    )?,
+                "linked eBPF mismatch"
+            );
+        } else {
+            ensure!(bytes == self.image, "linked image mismatch");
+        }
+        let linked = digest(&bytes);
         let initial = self.state(g)?;
         let mut trace = Vec::new();
         let (action, return_pc) = if self.ebpf {
             self.interpreter(g, &mut trace)?
         } else {
-            self.native(g, &calls, &mut trace)?
+            self.native(g, layout.map(|_| &calls), &mut trace)?
         };
         Ok(
             json!({"image":image,"linked":linked,"guest":guest,"initial":initial,"trace":trace,"final":self.state(g)?,"action":action,"return_pc":return_pc}),
         )
     }
+}
+pub(crate) fn audit_mi(doc: &Json, actual: &Json, code: &[u8], log: &[u8]) -> Result<()> {
+    let text = std::str::from_utf8(log)?;
+    if text.starts_with("0x80000000 in _start ()\nHardware assisted breakpoint 1 at ")
+        && text.contains(" in ready ()\n")
+        && text.contains("[Inferior 1 (process 1) detached]")
+        && !text.lines().any(|l| l.starts_with(['>', '^', '*']))
+    {
+        let expected = if doc["mode"] == "ebpf" && !doc["map"].is_null() {
+            digest(&link(
+                code,
+                num(&doc["binding"]["map"]["handle"])?.try_into()?,
+            )?)
+        } else {
+            digest(code)
+        };
+        ensure!(actual["linked"] == expected, "legacy linked image mismatch");
+        return Ok(());
+    }
+    let ebpf = doc["mode"] == "ebpf";
+    let packet = hex::decode(string(&actual["initial"]["packet"])?)?;
+    let ctx = hex::decode(string(&actual["initial"]["ctx"])?)?;
+    let mut failure = None;
+    for p in array(&doc["paths"])? {
+        let (data, context) = check::memory(doc, p)?;
+        if data != packet || context != ctx {
+            continue;
+        }
+        let probe = Guest {
+            doc,
+            inputs: &p["inputs"],
+            image: code,
+            packet: num(&doc["packet_base"])?,
+            ctx: num(&doc["ctx_base"])?,
+            len: packet.len(),
+            top: num(&doc["stack_top"])?,
+            ebpf,
+            base: if ebpf { EBPF_BASE } else { code_base(doc)? },
+        };
+        let mut g = mi::Replay::new(log)?;
+        // Paths with identical packet and context can initialize different maps.
+        match probe.collect(&mut g, p, None, string(&actual["guest"])?) {
+            Ok(observed) => {
+                g.finish()?;
+                ensure!(&observed == actual, "MI replay differs from trace");
+                return Ok(());
+            }
+            Err(e) => failure = Some(e),
+        }
+    }
+    Err(failure.unwrap_or_else(|| anyhow::anyhow!("no matching MI inputs")))
 }
 fn stage(src: &Path, dest: &Path, expected: &Json) -> Result<Vec<u8>> {
     let bytes = read(src)?;
@@ -290,7 +366,7 @@ pub fn run(root: &Path, out: &Path, pair: &str, i: usize) -> Result<()> {
         container.trim(),
         create(&out.join(format!("{stem}.gdb.log")))?,
     )?;
-    let result = probe.collect(&mut g, p, &layout, &guest)?;
+    let result = probe.collect(&mut g, p, Some(&layout), &guest)?;
     g.finish()?;
     save(&dest, &result)
 }
@@ -298,6 +374,93 @@ pub fn run(root: &Path, out: &Path, pair: &str, i: usize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "set SAILSPAN_MI_SMOKE to a Rust MI smoke directory"]
+    fn replay_smoke() -> Result<()> {
+        let dir = PathBuf::from(env::var("SAILSPAN_MI_SMOKE")?);
+        let mut count = 0;
+        let mut helper = false;
+        for file in fs::read_dir(&dir)? {
+            let name = file?.file_name();
+            let Some(stem) = name.to_str().unwrap().strip_suffix(".gdb.log") else {
+                continue;
+            };
+            let (pair, _) = stem.rsplit_once('-').unwrap();
+            let doc = load(dir.join(format!("{pair}.json")))?;
+            let code = fs::read(dir.join(format!("{pair}.bin")))?;
+            let actual = load(dir.join(format!("{stem}.actual.json")))?;
+            let log = fs::read_to_string(dir.join(&name))?;
+            let audit = |a: &Json, l: &str| audit_mi(&doc, a, &code, l.as_bytes());
+            audit(&actual, &log).with_context(|| stem.to_string())?;
+            for (from, to) in [
+                ("reason=\"breakpoint-hit\"", "reason=\"signal-received\""),
+                ("frame={addr=\"0x80000070", "frame={addr=\"0x80000071"),
+                ("> -exec-continue", "> -exec-step-instruction"),
+                ("^exit", "^done"),
+            ] {
+                let bad = log.replacen(from, to, 1);
+                assert_ne!(bad, log);
+                assert!(audit(&actual, &bad).is_err());
+            }
+            let mut bad = actual.clone();
+            bad["linked"] = json!("wrong");
+            assert!(audit(&bad, &log).is_err());
+            let mut bad = actual.clone();
+            bad["trace"][0]["before"][1] = json!(null);
+            assert!(audit(&bad, &log).is_err());
+            if log.contains("&lookup") {
+                helper = true;
+                let bad = log.replacen("&lookup", "&ready", 1);
+                assert!(audit(&actual, &bad).is_err());
+                let mut bad = actual.clone();
+                let row = bad["trace"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|r| !r["helper"].is_null())
+                    .unwrap();
+                row["after"][10] = Json::Null;
+                assert!(audit(&bad, &log).is_err());
+            }
+            count += 1;
+        }
+        assert!(count > 0 && helper);
+        Ok(())
+    }
+    #[test]
+    fn legacy_format() {
+        let legacy = "0x80000000 in _start ()\nHardware assisted breakpoint 1 at 0x80000070\n\nBreakpoint 1, 0x80000070 in ready ()\n[Inferior 1 (process 1) detached]\n";
+        let audit = |s: &str| {
+            audit_mi(
+                &Json::Null,
+                &json!({"linked":digest(&[])}),
+                &[],
+                s.as_bytes(),
+            )
+        };
+        assert!(audit(legacy).is_ok());
+        assert!(audit(&format!("{legacy}> -exec-continue\n")).is_err());
+        assert!(audit("").is_err());
+        if let Ok(dir) = env::var("SAILSPAN_LEGACY_SMOKE") {
+            for f in fs::read_dir(dir).unwrap() {
+                let path = f.unwrap().path();
+                if path.to_string_lossy().ends_with(".gdb.log") {
+                    let stem = path
+                        .file_name()
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .strip_suffix(".gdb.log")
+                        .unwrap();
+                    let pair = stem.rsplit_once("-").unwrap().0;
+                    let doc = load(path.with_file_name(format!("{pair}.json"))).unwrap();
+                    let actual = load(path.with_file_name(format!("{stem}.actual.json"))).unwrap();
+                    let code = fs::read(path.with_file_name(format!("{pair}.bin"))).unwrap();
+                    audit_mi(&doc, &actual, &code, &fs::read(&path).unwrap()).unwrap();
+                }
+            }
+        }
+    }
     #[test]
     fn map_header_and_lddw() {
         let doc = json!({"map":{"entries":1,"kind":"hash","value_bytes":4},"binding":{"map":{"handle":12,"values_base":0x9000}},"packet_base":0x10000,"stack_top":0x4000});

@@ -15,7 +15,7 @@ pub struct Gdb {
 // this guest without a shell, a second TCP listener or a shared PID file.
 struct Qemu(Child);
 impl Qemu {
-    fn start(container: &str, log: &File) -> Result<Self> {
+    fn start(container: &str) -> Result<Self> {
         let child = Command::new("docker")
             .args([
                 "exec",
@@ -47,8 +47,8 @@ impl Qemu {
                 "loader,file=guest.elf,cpu-num=0",
             ])
             .stdin(Stdio::piped())
-            .stdout(log.try_clone()?)
-            .stderr(log.try_clone()?)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
             .spawn()?;
         Ok(Self(child))
     }
@@ -91,33 +91,94 @@ fn registers(record: &str) -> Result<[u64; 33]> {
     ensure!(count == 33, "incomplete RV32 register file");
     Ok(regs)
 }
-fn response(mut lines: impl BufRead, mut log: impl Write) -> Result<String> {
+fn response(cmd: &str, mut lines: impl BufRead, mut log: impl Write) -> Result<String> {
+    let expected = match cmd {
+        "-exec-continue" => Some("breakpoint-hit"),
+        "-exec-step-instruction" => Some("end-stepping-range"),
+        _ => None,
+    };
     let mut running = false;
+    let mut connected_stop = false;
     let mut line = String::new();
     loop {
         line.clear();
         ensure!(lines.read_line(&mut line)? > 0, "GDB closed connection");
         log.write_all(line.as_bytes())?;
         let s = line.trim_end();
-        if s.starts_with("^error") || s.starts_with("*stopped,reason=\"exited") {
-            bail!("GDB: {s}")
+        ensure!(!s.starts_with("> "), "missing MI response");
+        if s.starts_with("*stopped") {
+            if cmd.starts_with("-target-select ")
+                && !connected_stop
+                && s.starts_with("*stopped,frame=")
+                && !s.contains("reason=")
+            {
+                connected_stop = true;
+                continue;
+            }
+            ensure!(
+                running
+                    && s.starts_with(&format!(
+                        "*stopped,reason=\"{}\"",
+                        expected.context("unexpected stop")?
+                    )),
+                "unexpected GDB stop: {s}"
+            );
+            return Ok(s.into());
         }
-        if s.starts_with("^running") {
-            running = true;
-            continue;
-        }
-        if s.starts_with("^done")
-            || s.starts_with("^connected")
-            || s.starts_with("^exit")
-            || (running && s.starts_with("*stopped"))
-        {
+        if s.starts_with('^') {
+            let result = s.split(',').next().unwrap();
+            if expected.is_some() {
+                ensure!(
+                    !running && result == "^running",
+                    "unexpected GDB result: {s}"
+                );
+                running = true;
+                continue;
+            }
+            let want = if cmd.starts_with("-target-select ") {
+                "^connected"
+            } else if cmd == "-gdb-exit" {
+                "^exit"
+            } else {
+                "^done"
+            };
+            ensure!(result == want, "unexpected GDB result: {s}");
             return Ok(s.into());
         }
     }
 }
+
+pub struct Replay<'a>(&'a [u8]);
+impl<'a> Replay<'a> {
+    pub fn new(log: &'a [u8]) -> Result<Self> {
+        let mut g = Self(log);
+        g.connect()?;
+        Ok(g)
+    }
+    pub fn finish(mut self) -> Result<()> {
+        self.disconnect()?;
+        for line in std::str::from_utf8(self.0)?.lines() {
+            // Early Rust logs also captured the monitor echo of "quit".
+            ensure!(
+                line.is_empty() || line.starts_with("q\x1b[K") && line.ends_with("quit\x1b[K"),
+                "trailing MI data"
+            );
+        }
+        Ok(())
+    }
+}
+impl Session for Replay<'_> {
+    fn cmd(&mut self, cmd: &str) -> Result<String> {
+        self.0 = self
+            .0
+            .strip_prefix(format!("> {cmd}\n").as_bytes())
+            .with_context(|| format!("expected MI command {cmd}"))?;
+        response(cmd, &mut self.0, std::io::sink())
+    }
+}
 impl Gdb {
     pub fn start(container: &str, log: File) -> Result<Self> {
-        let guest = Qemu::start(container, &log)?;
+        let guest = Qemu::start(container)?;
         let mut child = Command::new("docker")
             .args([
                 "exec",
@@ -137,7 +198,7 @@ impl Gdb {
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(log.try_clone()?)
+            .stderr(Stdio::inherit())
             .spawn()?;
         let mut g = Self {
             guest,
@@ -146,6 +207,26 @@ impl Gdb {
             child,
             log,
         };
+        g.connect()?;
+        Ok(g)
+    }
+    pub fn finish(mut self) -> Result<()> {
+        self.disconnect()?;
+        ensure!(self.child.wait()?.success(), "GDB process failed");
+        self.guest.quit()
+    }
+}
+impl Session for Gdb {
+    fn cmd(&mut self, cmd: &str) -> Result<String> {
+        writeln!(self.log, "> {cmd}")?;
+        writeln!(self.input, "{cmd}")?;
+        self.input.flush()?;
+        response(cmd, &mut self.output, &mut self.log).with_context(|| cmd.to_string())
+    }
+}
+pub trait Session {
+    fn cmd(&mut self, cmd: &str) -> Result<String>;
+    fn connect(&mut self) -> Result<()> {
         for cmd in [
             "-gdb-set pagination off",
             "-gdb-set confirm off",
@@ -153,17 +234,11 @@ impl Gdb {
             "-gdb-set tcp auto-retry on",
             "-target-select remote 127.0.0.1:1234",
         ] {
-            g.cmd(cmd)?;
+            self.cmd(cmd)?;
         }
-        Ok(g)
+        Ok(())
     }
-    fn cmd(&mut self, cmd: &str) -> Result<String> {
-        writeln!(self.log, "> {cmd}")?;
-        writeln!(self.input, "{cmd}")?;
-        self.input.flush()?;
-        response(&mut self.output, &mut self.log).with_context(|| cmd.to_string())
-    }
-    pub fn symbol(&mut self, name: &str) -> Result<u64> {
+    fn symbol(&mut self, name: &str) -> Result<u64> {
         number(field(
             &self.cmd(&format!(
                 "-data-evaluate-expression \"(unsigned int)&{name}\""
@@ -171,26 +246,36 @@ impl Gdb {
             "value",
         )?)
     }
-    pub fn set(&mut self, name: &str, value: u64) -> Result<()> {
-        self.cmd(&format!(
+    fn set(&mut self, name: &str, value: u64) -> Result<()> {
+        let reply = self.cmd(&format!(
             "-data-evaluate-expression \"${name} = 0x{value:x}\""
         ))?;
+        if name == "pc" {
+            ensure!(
+                number(field(&reply, "value")?)? == value,
+                "PC assignment mismatch"
+            );
+        }
         Ok(())
     }
-    pub fn regs(&mut self) -> Result<[u64; 33]> {
+    fn regs(&mut self) -> Result<[u64; 33]> {
         let nums = (0..33).map(|i| i.to_string()).collect::<Vec<_>>().join(" ");
         registers(&self.cmd(&format!("-data-list-register-values x {nums}"))?)
     }
-    pub fn read(&mut self, addr: u64, len: usize) -> Result<Vec<u8>> {
+    fn read(&mut self, addr: u64, len: usize) -> Result<Vec<u8>> {
         if len == 0 {
             return Ok(vec![]);
         }
         let reply = self.cmd(&format!("-data-read-memory-bytes 0x{addr:x} {len}"))?;
+        ensure!(
+            number(field(&reply, "begin")?)? == addr,
+            "MI read address mismatch"
+        );
         let data = hex::decode(field(&reply, "contents")?)?;
         ensure!(data.len() == len, "short read at {addr:#x}");
         Ok(data)
     }
-    pub fn write(&mut self, addr: u64, bytes: &[u8]) -> Result<()> {
+    fn write(&mut self, addr: u64, bytes: &[u8]) -> Result<()> {
         for (i, chunk) in bytes.chunks(4096).enumerate() {
             let base = addr + (i * 4096) as u64;
             self.cmd(&format!(
@@ -204,29 +289,33 @@ impl Gdb {
         }
         Ok(())
     }
-    pub fn stop(&mut self, addr: u64) -> Result<u64> {
+    fn stop(&mut self, addr: u64) -> Result<u64> {
         number(field(
             &self.cmd(&format!("-break-insert -h *0x{addr:x}"))?,
             "number",
         )?)
     }
-    pub fn delete(&mut self, id: u64) -> Result<()> {
+    fn delete(&mut self, id: u64) -> Result<()> {
         self.cmd(&format!("-break-delete {id}"))?;
         Ok(())
     }
-    pub fn resume(&mut self) -> Result<[u64; 33]> {
-        self.cmd("-exec-continue")?;
-        self.regs()
+    fn execute(&mut self, cmd: &str) -> Result<[u64; 33]> {
+        let stop = self.cmd(cmd)?;
+        let pc = number(field(&stop, "frame={addr")?)?;
+        let regs = self.regs()?;
+        ensure!(regs[32] == pc, "MI stop PC differs from register PC");
+        Ok(regs)
     }
-    pub fn step(&mut self) -> Result<[u64; 33]> {
-        self.cmd("-exec-step-instruction")?;
-        self.regs()
+    fn resume(&mut self) -> Result<[u64; 33]> {
+        self.execute("-exec-continue")
     }
-    pub fn finish(mut self) -> Result<()> {
+    fn step(&mut self) -> Result<[u64; 33]> {
+        self.execute("-exec-step-instruction")
+    }
+    fn disconnect(&mut self) -> Result<()> {
         self.cmd("-target-detach")?;
         self.cmd("-gdb-exit")?;
-        ensure!(self.child.wait()?.success(), "GDB process failed");
-        self.guest.quit()
+        Ok(())
     }
 }
 impl Drop for Gdb {
@@ -246,7 +335,7 @@ mod tests {
         let transcript =
             b"^running\n*running,thread-id=\"all\"\n(gdb) \n*stopped,reason=\"breakpoint-hit\"\n";
         assert!(
-            response(&transcript[..], std::io::sink())
+            response("-exec-continue", &transcript[..], std::io::sink())
                 .unwrap()
                 .starts_with("*stopped")
         );
@@ -255,7 +344,23 @@ mod tests {
             "^running\n",
             "^running\n*stopped,reason=\"exited-normally\"\n",
         ] {
-            assert!(response(s.as_bytes(), std::io::sink()).is_err())
+            assert!(response("-exec-continue", s.as_bytes(), std::io::sink()).is_err())
+        }
+    }
+    #[test]
+    fn step_reason() {
+        for reason in [
+            "end-stepping-range",
+            "signal-received",
+            "exited",
+            "breakpoint-hit",
+            "unknown",
+        ] {
+            let s = format!("^running\n*stopped,reason=\"{reason}\"\n");
+            assert_eq!(
+                response("-exec-step-instruction", s.as_bytes(), std::io::sink()).is_ok(),
+                reason == "end-stepping-range"
+            );
         }
     }
     #[test]
