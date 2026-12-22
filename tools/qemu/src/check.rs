@@ -1,4 +1,7 @@
 use super::*;
+mod maps;
+#[cfg(test)]
+mod tests;
 
 pub fn memory(doc: &Json, p: &Json) -> Result<(Vec<u8>, Vec<u8>)> {
     let inputs = &p["inputs"];
@@ -33,6 +36,15 @@ struct Transfer {
     width: usize,
     reg: usize,
     imm: Option<u64>,
+}
+
+impl Transfer {
+    fn operand(&self, regs: &Json) -> Result<u64> {
+        match self.imm {
+            Some(v) => Ok(v),
+            None => num(&regs[self.reg]),
+        }
+    }
 }
 
 pub fn instruction<'a>(doc: &Json, row: &Json, code: &'a [u8]) -> Result<&'a [u8]> {
@@ -121,13 +133,20 @@ fn events(doc: &Json, p: &Json, actual: &Json, code: &[u8]) -> Result<Vec<Json>>
     let trace = array(&actual["trace"])?;
     let ebpf = doc["mode"] == "ebpf";
     let mut events = vec![];
-    let mut lookup = None;
+    let mut maps = maps::Maps::default();
+    maps.snapshot(&actual["initial"])?;
     for (i, row) in trace.iter().enumerate() {
         let pc = num(&row["pc"])?;
-        let post = row
-            .get("post")
-            .or_else(|| trace.get(i + 1))
-            .unwrap_or(&actual["final"]);
+        maps.snapshot(row)?;
+        let ins = instruction(doc, row, code)?;
+        let post = if ebpf {
+            trace.get(i + 1).unwrap_or(&actual["final"])
+        } else {
+            &row["post"]
+        };
+        if ebpf {
+            ensure!((ins[0] == 0x85) == row.get("helper").is_some());
+        }
         let after = if ebpf { &post["before"] } else { &row["after"] };
         let event = |ordinal: u64, kind: &str, fields: Json, timing: &str| {
             json!({
@@ -138,6 +157,10 @@ fn events(doc: &Json, p: &Json, actual: &Json, code: &[u8]) -> Result<Vec<Json>>
         if let Some(h) = row.get("helper") {
             let key = num(&h["key"])?;
             let returned = num(&after[if ebpf { 0 } else { 10 }])?;
+            if ebpf {
+                ensure!(le(&ins[4..])? == 1);
+            }
+            let packet_off = maps.lookup(doc, &p["inputs"], row, returned)?;
             ensure!(post["address"] == returned, "helper return address at {pc}");
             events.push(event(
                 0,
@@ -145,9 +168,7 @@ fn events(doc: &Json, p: &Json, actual: &Json, code: &[u8]) -> Result<Vec<Json>>
                 json!({"helper_id":h["id"]}),
                 "before",
             ));
-            if let Some(off) = num(&h["ptr"])?.checked_sub(num(&doc["packet_base"])?)
-                && off < string(&row["packet"])?.len() as u64 / 2
-            {
+            if let Some(off) = packet_off {
                 events.push(event(
                     1,
                     "packet_read",
@@ -161,30 +182,19 @@ fn events(doc: &Json, p: &Json, actual: &Json, code: &[u8]) -> Result<Vec<Json>>
                 json!({"map_id":doc["map"]["id"],"key":key,"hit":u8::from(returned!=0)}),
                 "after",
             ));
-            if returned != 0 {
-                let slot = returned
-                    .checked_sub(num(&doc["binding"]["map"]["values_base"])?)
-                    .context("invalid lookup")?
-                    / 8;
-                let inputs = &p["inputs"];
-                ensure!(
-                    slot < 256 && default_num(inputs, &format!("map_key_{slot}"), slot)? == key
-                );
-                ensure!(default_num(inputs, &format!("map_present_{slot}"), 1)? == 1);
-                ensure!(
-                    inputs[format!("map_value_{slot}")]
-                        == le(&hex::decode(string(&post["value"])?)?)?
-                );
-                lookup = Some(key)
-            }
         }
-        let Some(Transfer {
-            store,
-            addr,
-            width,
-            reg,
-            imm,
-        }) = transfer(instruction(doc, row, code)?, &row["before"])?
+        let transfer = transfer(ins, &row["before"])?;
+        if let Some(t) = &transfer {
+            maps.transfer(doc, t, &row["before"])?;
+        }
+        if !ebpf && !doc["map"].is_null() {
+            maps.snapshot(post)?;
+        }
+        let Some(
+            t @ Transfer {
+                store, addr, width, ..
+            },
+        ) = transfer
         else {
             continue;
         };
@@ -213,17 +223,14 @@ fn events(doc: &Json, p: &Json, actual: &Json, code: &[u8]) -> Result<Vec<Json>>
                 .context("truncated transfer")?;
             let value = le(&hex::decode(data)?)?;
             let regs = if store { &row["before"] } else { after };
-            let operand = match imm {
-                Some(v) if role != "map" => v,
-                _ => num(&regs[reg])?,
-            };
+            let operand = t.operand(regs)?;
             ensure!(
                 value == operand & (u64::MAX >> (64 - width * 8)),
                 "{role} transfer mismatch at {pc}"
             );
             let mut fields = json!({"offset":off,"width":width,"value":value});
             if role == "map" {
-                fields["key"] = json!(lookup.context("map access without hit")?);
+                fields["key"] = json!(maps.key()?);
                 fields["map_id"] = doc["map"]["id"].clone()
             }
             let kind = format!("{role}_{}", if store { "write" } else { "read" });
@@ -232,6 +239,10 @@ fn events(doc: &Json, p: &Json, actual: &Json, code: &[u8]) -> Result<Vec<Json>>
             events.push(e);
         }
     }
+    if !doc["map"].is_null() {
+        num(&actual["final"]["address"])?;
+    }
+    maps.snapshot(&actual["final"])?;
     let last = trace.last().context("empty trace")?;
     events.push(json!({
         "site": {"pc": last["pc"], "ordinal": 0, "kind": "finish"},
@@ -275,10 +286,17 @@ pub fn compare(doc: &Json, p: &Json, actual: &Json, code: &[u8]) -> Result<Json>
     let end = snapshot(&packet, &ctx);
     let matches =
         |state: &Json, s: &Json| state["packet"] == s["packet"] && state["ctx"] == s["ctx"];
+    let last = trace.last().context("empty trace")?;
+    let ins = instruction(doc, last, code)?;
+    let action = num(&actual["action"])?;
     let returned = if doc["mode"] == "ebpf" {
-        actual["action"] == trace.last().unwrap()["before"][0]
+        le(ins)? == 0x95 && last["before"][0] == action
     } else {
-        actual["return_pc"] == 0xffff_fffeu64
+        matches!(ins, [0x82, 0x80] | [0x67, 0x80, 0, 0])
+            && last["before"][1] == 0xffff_ffffu64
+            && actual["return_pc"] == 0xffff_fffeu64
+            && last["after"][10] == action
+            && last["before"][10] == action
     };
     let checks = json!({
         "image": actual["image"] == doc["image"] && doc["image"] == digest(code),
@@ -360,6 +378,12 @@ fn load_uses_pre_state_memory_and_next_dispatch_registers() -> Result<()> {
     });
     let report = compare(&doc, &p, &actual, &code)?;
     passed(&report)?;
+    let mut bad_exit = code;
+    bad_exit[8] = 0xb7;
+    assert_eq!(
+        compare(&doc, &p, &actual, &bad_exit)?["checks"]["returned"],
+        false
+    );
     assert_eq!(report["actual"][0]["address"], 8200);
     assert_eq!(report["actual"][0]["timing"], "before");
     actual["trace"][1]["before"][0] = json!(4);
