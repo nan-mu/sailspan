@@ -1,5 +1,8 @@
 # Checking complete observation histories
 
+[Discover all ordered relations](discovery.md) with `sailspan discover pair.json`
+when an explicit edges file is unavailable.
+
 Use the same two-image manifest as `compare`. These checks leave the original
 tree reports and rates unchanged.
 

@@ -301,3 +301,48 @@ fn replay_split_packet_read_from_native_objects() {
         true
     );
 }
+#[test]
+fn discover_native_relations_and_replay_both_outcomes() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let start = "r2 = *(u32 *)(r1 + 0)\nr3 = *(u32 *)(r1 + 4)";
+    let a = format!("{start}\nr4 = *(u8 *)(r2 + 0)\nr5 = *(u8 *)(r2 + 0)\nr0 = 2\nexit");
+    let b = format!("{start}\nr6 = 0\nr4 = *(u8 *)(r2 + 0)\nr5 = *(u8 *)(r2 + 0)\nr0 = 2\nexit");
+    let job = pair(dir, &a, &b);
+    let proof = report(run(dir, "discover", &job, None));
+    let result = &proof["result"];
+    assert_eq!(result["status"], "Conditional", "{}", result["reason"]);
+    assert_eq!(result["family"]["supported"].as_array().unwrap().len(), 7);
+    assert_eq!(
+        report(run(dir, "replay-discover", &job, Some(&proof)))["checked"],
+        true
+    );
+    fs::write(
+        dir.join("edges.json"),
+        result["family"]["example"].to_string(),
+    )
+    .unwrap();
+    let fixed = report(
+        Command::new(env!("CARGO_BIN_EXE_sailspan"))
+            .current_dir(dir)
+            .args(["fixed-joint", "pair.json", "edges.json"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fixed["result"], result["family"]["verification"]);
+    let mut forged = proof.clone();
+    forged["left"]["machine_sha256"] = json!("changed");
+    assert!(
+        !run(dir, "replay-discover", &job, Some(&forged))
+            .status
+            .success()
+    );
+
+    let mismatch = pair(dir, "r0 = 1\nexit", "r0 = 2\nexit");
+    let negative = report(run(dir, "discover", &mismatch, None));
+    assert_eq!(negative["result"]["status"], "NoOrderedCover");
+    assert_eq!(
+        report(run(dir, "replay-discover", &mismatch, Some(&negative)))["checked"],
+        true
+    );
+}

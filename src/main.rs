@@ -40,6 +40,12 @@ fn dispatch(args: &[PathBuf]) -> Result<()> {
         [cmd, manifest] if cmd == Path::new("infer") => {
             comparison::run(manifest, comparison::Mode::Infer)
         }
+        [cmd, manifest] if cmd == Path::new("discover") => {
+            comparison::run(manifest, comparison::Mode::Discover(None))
+        }
+        [cmd, manifest, report] if cmd == Path::new("replay-discover") => {
+            comparison::replay_discovery(manifest, report)
+        }
         [cmd, manifest] if cmd == Path::new("groups") => {
             comparison::run(manifest, comparison::Mode::Groups)
         }
@@ -66,7 +72,7 @@ fn dispatch(args: &[PathBuf]) -> Result<()> {
             infer(object, length)
         }
         _ => bail!(
-            "usage: sailspan infer OBJECT.o --length BYTES | infer JOB.json | compare JOB.json | replay JOB.json REPORT.json | groups JOB.json | replay-groups JOB.json REPORT.json | fixed-joint JOB.json EDGES.json | replay-fixed-joint JOB.json EDGES.json REPORT.json"
+            "usage: sailspan infer OBJECT.o --length BYTES | infer JOB.json | compare JOB.json | replay JOB.json REPORT.json | groups JOB.json | replay-groups JOB.json REPORT.json | fixed-joint JOB.json EDGES.json | replay-fixed-joint JOB.json EDGES.json REPORT.json | discover JOB.json | replay-discover JOB.json REPORT.json"
         ),
     }
 }

@@ -167,6 +167,15 @@ impl<'ctx> Engine<'ctx> {
         E::Var(self.solver.define_const(term, SourceLoc::unknown()))
     }
 
+    // Synthesis variables are disjoint from contract inputs and native symbols.
+    pub fn selector(&mut self) -> E {
+        E::Var(self.solver.declare_const(Ty::Bool, SourceLoc::unknown()))
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.replay_domain = None;
+    }
+
     pub fn width(&mut self, value: &E) -> Result<u32, String> {
         let E::Var(sym) = value else {
             return Err("unbound scalar".into());

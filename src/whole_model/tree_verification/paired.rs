@@ -1,6 +1,7 @@
-//! Conditional coverage of complete, ordered terminal histories. This does
-//! not infer static tree correspondence or authorize any reordering.
+//! Conditional coverage of complete, ordered terminal histories. Discovery
+//! synthesizes fixed relations under that same order, without reordering.
 mod blocks;
+pub mod discovery;
 mod fixed;
 mod history;
 pub use fixed::Role;
@@ -225,6 +226,21 @@ fn cover(
     Ok(())
 }
 
+fn histories(
+    engine: &mut Engine<'_>,
+    left: &impl ObservationIndex,
+    right: &impl ObservationIndex,
+) -> Result<[Side; 2], String> {
+    let mut l = Side::extract(engine, left).map_err(|e| format!("left: {e}"))?;
+    let mut r = Side::extract(engine, right).map_err(|e| format!("right: {e}"))?;
+    for side in [&mut l, &mut r] {
+        history::certify(engine, side)?;
+        let enabled = side.paths.iter().map(|p| side.guard(p)).collect();
+        engine.exclude(not(combine(enabled, false)), "missing terminal history")?;
+    }
+    Ok([l, r])
+}
+
 fn check(
     left: &impl ObservationIndex,
     right: &impl ObservationIndex,
@@ -235,13 +251,7 @@ fn check(
     config.set_param_value("timeout", "10000");
     let ctx = smt::Context::new(config);
     let mut engine = Engine::new(&ctx, contract)?;
-    let mut l = Side::extract(&mut engine, left).map_err(|e| format!("left: {e}"))?;
-    let mut r = Side::extract(&mut engine, right).map_err(|e| format!("right: {e}"))?;
-    for side in [&mut l, &mut r] {
-        history::certify(&mut engine, side)?;
-        let enabled = side.paths.iter().map(|p| side.guard(p)).collect();
-        engine.exclude(not(combine(enabled, false)), "missing terminal history")?;
-    }
+    let [l, r] = histories(&mut engine, left, right)?;
     let policy = Policy {
         contract,
         fixed: report

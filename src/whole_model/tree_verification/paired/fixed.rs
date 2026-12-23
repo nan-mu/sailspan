@@ -69,8 +69,6 @@ impl Fixed {
         if left.ids.len() != right.ids.len() {
             return Ok(E::Bool(false));
         }
-        let mut x = BTreeMap::<Site, Vec<usize>>::new();
-        let mut y = BTreeMap::<Site, Vec<usize>>::new();
         for i in 0..left.ids.len() {
             let (a, b) = (left.event(i).0, right.event(i).0);
             // Ordered Keep steps independently check each payload. Hence
@@ -78,42 +76,63 @@ impl Fixed {
             if !self.0.contains(&[a, b]) {
                 return Ok(E::Bool(false));
             }
-            x.entry(a).or_default().push(i);
-            y.entry(b).or_default().push(i);
         }
+        let (x, y) = (visits(left), visits(right));
         let mut tests = Vec::new();
         for [a, b] in &self.0 {
-            let (xs, ys) = (x.get(a), y.get(b));
-            if xs.map(Vec::len) != ys.map(Vec::len) {
-                return Ok(E::Bool(false));
-            }
-            for (&i, &j) in xs.into_iter().flatten().zip(ys.into_iter().flatten()) {
-                if i == j {
-                    continue;
-                }
-                // Additional shared read edges may relate equal visits in
-                // one uninterrupted run of ordinary reads. A write (even
-                // of the same value), helper, or other role breaks the run.
-                let span = i.min(j)..=i.max(j);
-                *budget = budget
-                    .checked_sub(i.abs_diff(j) + 1)
-                    .ok_or("fixed relation budget exceeded")?;
-                if !matches!(a.kind, "packet_read" | "map_read")
-                    || a.ordinal != 0
-                    || !span.into_iter().all(|k| {
-                        let s = left.event(k).0;
-                        s.kind == a.kind && s.ordinal == 0
-                    })
-                {
-                    return Ok(E::Bool(false));
-                }
-                tests.push(
-                    left.event(i)
-                        .1
-                        .same_payload(engine, &right.event(j).1, false)?,
-                );
-            }
+            tests.push(rank_guard(engine, left, right, x.get(a), y.get(b), budget)?);
         }
         Ok(combine(tests, true))
     }
+}
+
+pub(super) fn visits(path: &Path<'_>) -> BTreeMap<Site, Vec<usize>> {
+    let mut ranks = BTreeMap::<Site, Vec<usize>>::new();
+    for i in 0..path.ids.len() {
+        ranks.entry(path.event(i).0).or_default().push(i);
+    }
+    ranks
+}
+
+// Both callers separately compare the payloads at every aligned position.
+pub(super) fn rank_guard(
+    engine: &mut Engine<'_>,
+    left: &Path<'_>,
+    right: &Path<'_>,
+    xs: Option<&Vec<usize>>,
+    ys: Option<&Vec<usize>>,
+    budget: &mut usize,
+) -> Result<E, String> {
+    let mut tests = Vec::new();
+    if xs.map(Vec::len) != ys.map(Vec::len) {
+        return Ok(E::Bool(false));
+    }
+    for (&i, &j) in xs.into_iter().flatten().zip(ys.into_iter().flatten()) {
+        if i == j {
+            continue;
+        }
+        // Additional shared read edges may relate equal visits in
+        // one uninterrupted run of ordinary reads. A write (even
+        // of the same value), helper, or other role breaks the run.
+        let span = i.min(j)..=i.max(j);
+        let a = left.event(i).0;
+        *budget = budget
+            .checked_sub(i.abs_diff(j) + 1)
+            .ok_or("fixed relation budget exceeded")?;
+        if !matches!(a.kind, "packet_read" | "map_read")
+            || a.ordinal != 0
+            || !span.into_iter().all(|k| {
+                let s = left.event(k).0;
+                s.kind == a.kind && s.ordinal == 0
+            })
+        {
+            return Ok(E::Bool(false));
+        }
+        tests.push(
+            left.event(i)
+                .1
+                .same_payload(engine, &right.event(j).1, false)?,
+        );
+    }
+    Ok(combine(tests, true))
 }
