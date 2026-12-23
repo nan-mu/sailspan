@@ -3,10 +3,13 @@
 //! A later exit condition is never used to narrow an earlier observation.
 use std::collections::{BTreeMap, BTreeSet};
 
-use isla_lib::smt::smtlib::bits64;
+use isla_lib::smt::{
+    Sym,
+    smtlib::{Ty, bits64},
+};
 
 use super::{
-    Observation, ObservationIndex, ObservationKey as Site,
+    NativeScope, Observation, ObservationIndex, ObservationKey as Site,
     solver::{Engine, Scope, Values, and, combine, eq, not, or},
 };
 use crate::whole_model::inference::Expression as E;
@@ -304,9 +307,38 @@ pub(super) fn initial_context_pair(
     Ok(false)
 }
 
+type Slots<K> = Vec<((K, Sym), Ty, Sym)>;
+enum Choices<K> {
+    Independent,
+    Probe(Slots<K>),
+    Fixed(Slots<K>, Vec<E>),
+}
+
+/// One batch per complete private assignment. Case numbers are kept
+/// local until the composite index records the native stride.
+pub(super) struct Batches {
+    pub entries: Vec<(ProofIndex, Vec<Option<usize>>)>,
+    pub widths: Vec<u32>,
+}
+
+fn finite_width(ty: &Ty) -> Result<u32, String> {
+    match ty {
+        Ty::Bool => Ok(1),
+        Ty::BitVec(n) if (1..=8).contains(n) => Ok(*n),
+        _ => Err("private symbols outside finite enumeration budget".into()),
+    }
+}
+
 impl ProofIndex {
     pub fn prove<I: ObservationIndex>(engine: &mut Engine<'_>, index: &I) -> Result<Self, String> {
-        Self::build(engine, index, None)
+        index.validate()?;
+        Self::build(
+            engine,
+            index,
+            None,
+            &mut Choices::Independent,
+            &index.references().collect::<Vec<_>>(),
+        )
     }
 
     // Joint comparison admits explicitly enumerated overlapping alternatives.
@@ -314,20 +346,114 @@ impl ProofIndex {
     pub(super) fn terminal<I: ObservationIndex>(
         engine: &mut Engine<'_>,
         index: &I,
-    ) -> Result<(Self, Vec<Option<usize>>), String> {
+        expand: bool,
+    ) -> Result<Batches, String> {
+        index.validate()?;
         let mut parents = Vec::new();
-        let proof = Self::build(engine, index, Some(&mut parents))?;
-        Ok((proof, parents))
+        let mut probe = if expand {
+            Choices::Probe(vec![])
+        } else {
+            Choices::Independent
+        };
+        let refs = index.references().collect::<Vec<_>>();
+        let proof = Self::build(engine, index, Some(&mut parents), &mut probe, &refs)?;
+        let slots = match probe {
+            Choices::Probe(slots) if !slots.is_empty() => slots,
+            _ => {
+                return Ok(Batches {
+                    entries: vec![(proof, parents)],
+                    widths: vec![],
+                });
+            }
+        };
+        let widths = slots
+            .iter()
+            .map(|(_, ty, _)| finite_width(ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        let bits = widths.iter().sum::<u32>();
+        if bits > 8 || parents.len().saturating_mul(1usize << bits) > 65_536 {
+            return Err("private expansion budget exceeded".into());
+        }
+        let mut entries = vec![];
+        for mask in 0..1u64 << bits {
+            let mut packed = mask;
+            let mut conditions = vec![];
+            let mut values = vec![];
+            for ((_, ty, original), &bits) in slots.iter().zip(&widths) {
+                let part = packed & ((1u64 << bits) - 1);
+                packed >>= bits;
+                let value = if matches!(ty, Ty::Bool) {
+                    E::Bool(part == 1)
+                } else {
+                    bits64(part, bits)
+                };
+                conditions.push(eq(E::Var(*original), value.clone()));
+                values.push(value);
+            }
+            let assignment = engine.bind(combine(conditions, true));
+            let mut fixed = Choices::Fixed(slots.clone(), values);
+            let mut ids = vec![];
+            let copy = Self::build(engine, index, Some(&mut ids), &mut fixed, &refs)?;
+            if ids != parents {
+                return Err("private expansion changed occurrence links".into());
+            }
+            proof.check_instance(engine, &copy, assignment)?;
+            entries.push((copy, ids));
+        }
+        Ok(Batches { entries, widths })
+    }
+
+    fn check_instance(
+        &self,
+        engine: &mut Engine<'_>,
+        copy: &Self,
+        assignment: E,
+    ) -> Result<(), String> {
+        fn cases(proof: &ProofIndex) -> BTreeMap<usize, (Site, &CaseProof)> {
+            proof
+                .trees
+                .iter()
+                .flat_map(|tree| {
+                    tree.word
+                        .iter()
+                        .flatten()
+                        .map(|case| (case.id, (tree.site, case)))
+                })
+                .collect()
+        }
+        let concrete = cases(copy);
+        let mut equal = vec![];
+        for (id, (site, symbolic)) in cases(self) {
+            let &(other, assigned) = concrete.get(&id).ok_or("lost native case")?;
+            if site != other {
+                return Err("changed native role".into());
+            }
+            equal.push(eq(symbolic.guard.clone(), assigned.guard.clone()));
+            equal.push(or(
+                not(symbolic.guard.clone()),
+                symbolic.same_payload(engine, assigned, false)?,
+            ));
+        }
+        engine.exclude(
+            and(assignment, not(combine(equal, true))),
+            "private instance changes a native observation",
+        )
     }
 
     fn build<I: ObservationIndex>(
         engine: &mut Engine<'_>,
         index: &I,
         mut parents: Option<&mut Vec<Option<usize>>>,
+        choices: &mut Choices<<I::Scope as NativeScope>::Id>,
+        refs: &[I::Ref],
     ) -> Result<Self, String> {
-        index.validate()?;
         let root = index.entry().ok_or("missing entry")?;
         let mut scope = Scope::new(root);
+        if let Choices::Fixed(slots, values) = choices {
+            for ((key, ty, _), atom) in slots.iter().zip(values) {
+                scope.pins.insert(*key, (ty.clone(), atom.clone()));
+            }
+        }
         let entry = scope.import(engine, root)?;
         engine.exclude(
             not(entry.guard.clone()),
@@ -339,12 +465,33 @@ impl ProofIndex {
             let stop = scope.import(engine, prefix)?;
             engine.exclude(stop.guard, &reason)?;
         }
+        if !matches!(choices, Choices::Independent) {
+            // A structural frontier remains in an index built on a wider
+            // contract. Prove its own guard impossible, even if some
+            // unrelated stop has already been discharged.
+            let mut pending = index
+                .unclassified()
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>();
+            for (_, t) in index.trees() {
+                pending.extend(index.pending(t));
+            }
+            for id in pending {
+                let prefix = index
+                    .pending_scope(id)
+                    .ok_or("unresolved pending reference")?;
+                let stop = scope.import(engine, prefix)?;
+                engine.exclude(stop.guard, "reachable pending prefix")?;
+                excluded_stops = true;
+            }
+        }
 
         // Keys stay local to this inference. The only new bindings below
         // are solver terms and proof indices for checking the partitions.
         let mut atoms = BTreeMap::new();
         let mut children = BTreeMap::<_, Vec<I::Ref>>::new();
-        for (id, reference) in index.references().enumerate() {
+        for (id, &reference) in refs.iter().enumerate() {
             let event = index
                 .occurrence(reference)
                 .ok_or("missing canonical occurrence")?;
@@ -413,19 +560,33 @@ impl ProofIndex {
         // Private declarations must
         // never choose another case or change its payload. Two independent
         // copies of the native bindings share only the contract inputs.
-        if scope.private {
+        if let Choices::Fixed(slots, _) = choices {
+            if scope.private.len() != slots.len()
+                || scope.private.iter().zip(slots).any(|(a, b)| a.0 != b.0)
+            {
+                return Err("unstable private declaration directory".into());
+            }
+        } else if !scope.private.is_empty() {
             let mut other = Scope::new(root);
             for (&reference, a) in &atoms {
                 let event = index.occurrence(reference).ok_or("missing occurrence")?;
                 let b = CaseProof::import(engine, &mut other, a.id, index, event)?;
                 let same = a.same_payload(engine, &b, false)?;
-                engine.exclude(
-                    or(
-                        not(eq(a.guard.clone(), b.guard)),
-                        and(a.guard.clone(), not(same)),
-                    ),
-                    &format!("case {reference:?} depends on private symbols"),
-                )?;
+                let differs = or(
+                    not(eq(a.guard.clone(), b.guard)),
+                    and(a.guard.clone(), not(same)),
+                );
+                if let Choices::Probe(slots) = choices {
+                    if engine.sat(&differs)? {
+                        *slots = scope.private;
+                        break;
+                    }
+                } else {
+                    engine.exclude(
+                        differs,
+                        &format!("case {reference:?} depends on private symbols"),
+                    )?;
+                }
             }
         }
 

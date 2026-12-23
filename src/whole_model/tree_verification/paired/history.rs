@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Prefix {
     pub data: Vec<usize>,
     pub data_end: Vec<usize>,
@@ -12,35 +12,53 @@ pub(super) struct Side {
     pub(super) events: Vec<(Site, CaseProof)>,
     pub(super) paths: Vec<Vec<usize>>,
     pub(super) prefixes: BTreeMap<usize, Prefix>,
+    pub(super) native_cases: usize,
+    pub(super) private_widths: Vec<u32>,
 }
 
 impl Side {
     pub(super) fn extract<I: ObservationIndex>(
         engine: &mut Engine<'_>,
         index: &I,
+        expand: bool,
     ) -> Result<Self, String> {
-        if !index.unclassified().is_empty()
-            || index.trees().any(|(_, t)| !index.pending(t).is_empty())
+        if !expand
+            && (!index.unclassified().is_empty()
+                || index.trees().any(|(_, t)| !index.pending(t).is_empty()))
         {
             return Err("pending native directory".into());
         }
-        let (proof, parents) = ProofIndex::terminal(engine, index)?;
+        let batches = ProofIndex::terminal(engine, index, expand)?;
+        let native_cases = batches.entries[0].1.len();
+        let mut parents = Vec::new();
         let mut events = Vec::new();
-        for t in proof.trees {
-            if matches!(t.site.kind, "rodata_read" | "context_write") {
-                return Err(format!("unsupported provenance at {:?}", t.site));
-            }
-            for mut c in t.word.into_iter().flatten() {
-                if t.site.kind == "context_read" {
-                    context_slice(engine, index.xdp_layout(), &c)?;
-                    // The checked (offset,width) already identifies the logical
-                    // pointer and slice, even for individual JIT bytes.
-                    c.fields.remove("value");
+        for (proof, local) in batches.entries {
+            let base = parents.len();
+            parents.extend(local.into_iter().map(|p| p.map(|i| base + i)));
+            for t in proof.trees {
+                if matches!(t.site.kind, "rodata_read" | "context_write") {
+                    return Err(format!("unsupported provenance at {:?}", t.site));
                 }
-                events.push((t.site, c));
+                for mut c in t.word.into_iter().flatten() {
+                    c.id += base;
+                    if t.site.kind == "context_read" {
+                        context_slice(engine, index.xdp_layout(), &c)?;
+                        // The checked (offset,width) already identifies the logical
+                        // pointer and slice, even for individual JIT bytes.
+                        c.fields.remove("value");
+                    }
+                    events.push((t.site, c));
+                }
             }
         }
         events.sort_by_key(|(_, c)| c.id);
+        if events
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.0 != events[i % native_cases].0)
+        {
+            return Err("private expansion changed role identity".into());
+        }
         let mut paths = Vec::new();
         for (id, (s, c)) in events.iter().enumerate() {
             if id != c.id {
@@ -65,6 +83,8 @@ impl Side {
             events,
             paths,
             prefixes: BTreeMap::new(),
+            native_cases,
+            private_widths: batches.widths,
         })
     }
     pub(super) fn guard(&self, path: &[usize]) -> E {

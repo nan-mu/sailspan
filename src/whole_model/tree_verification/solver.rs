@@ -347,7 +347,10 @@ pub(super) struct Scope<'a, S: NativeScope> {
     sorts: HashMap<(S::Id, Sym), &'a Ty>,
     enums: EnumNames,
     projected: HashSet<(S::Id, Sym)>,
-    pub private: bool,
+    // Record each declaration once, in first-use order. The scope identity
+    // disambiguates sibling prefixes that reuse a native symbol number.
+    pub private: Vec<((S::Id, Sym), Ty, Sym)>,
+    pub pins: HashMap<(S::Id, Sym), (Ty, E)>,
 }
 
 pub(super) struct Imported {
@@ -390,7 +393,8 @@ impl<'a, S: NativeScope> Scope<'a, S> {
             sorts: HashMap::new(),
             enums: EnumNames::new(),
             projected: HashSet::new(),
-            private: false,
+            private: vec![],
+            pins: HashMap::new(),
         }
     }
 
@@ -540,8 +544,20 @@ impl<'a, S: NativeScope> Scope<'a, S> {
                 let v = match (declared, shared) {
                     (_, Some((v, _))) => v,
                     (Some(sort), None) => {
-                        self.private = true;
-                        engine.solver.declare_const(sort, SourceLoc::unknown())
+                        let id = if let Some((expected, value)) = self.pins.get(&symbol) {
+                            if !same_sort(&sort, expected) {
+                                return Err("private sort changed".into());
+                            }
+                            engine
+                                .solver
+                                .define_const(value.clone(), SourceLoc::unknown())
+                        } else {
+                            engine
+                                .solver
+                                .declare_const(sort.clone(), SourceLoc::unknown())
+                        };
+                        self.private.push((symbol, sort, id));
+                        id
                     }
                     (None, None) => engine.solver.define_const(
                         body.clone().ok_or("missing definition")?,

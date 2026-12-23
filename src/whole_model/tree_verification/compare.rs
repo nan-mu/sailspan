@@ -490,7 +490,7 @@ fn end(x: &CaseProof) -> Option<E> {
     ))
 }
 
-fn in_packet(engine: &Engine<'_>, x: &CaseProof) -> E {
+pub(super) fn in_packet(engine: &Engine<'_>, x: &CaseProof) -> E {
     let Some(limit) = end(x) else {
         return E::Bool(false);
     };
@@ -500,7 +500,7 @@ fn in_packet(engine: &Engine<'_>, x: &CaseProof) -> E {
     )
 }
 
-fn overlap(a: &CaseProof, b: &CaseProof) -> Option<E> {
+pub(super) fn overlap(a: &CaseProof, b: &CaseProof) -> Option<E> {
     let mut result = and(
         E::Bvult(start(a)?.into(), end(b)?.into()),
         E::Bvult(start(b)?.into(), end(a)?.into()),
@@ -693,6 +693,10 @@ pub(super) fn compare(
     report.assign_inputs(engine, inputs)?;
     report.left.recount();
     report.right.recount();
+    if report.left.percentages.is_none() || report.right.percentages.is_none() {
+        report.left.percentages = None;
+        report.right.percentages = None;
+    }
     report.verdict = if report.left.counts.different + report.right.counts.different > 0 {
         Different
     } else if report.left.counts.unknown + report.right.counts.unknown > 0 {

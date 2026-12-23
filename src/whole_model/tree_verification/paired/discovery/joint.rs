@@ -1,0 +1,458 @@
+//! Static many-to-many correspondence under independent transfers. Whole
+//! event conservation and action refinement have a separate certificate.
+use super::*;
+mod trace;
+use crate::whole_model::tree_verification::{Counts, Verdict as Vote};
+mod evidence;
+mod order;
+use evidence::Samples;
+
+fn spend(room: &mut usize, n: usize) -> Result<(), String> {
+    *room = room
+        .checked_sub(n)
+        .ok_or("joint comparison budget exceeded")?;
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct Directory {
+    pub roles: Vec<Ticket>,
+    pub counts: Counts,
+    pub rates: Option<Rates>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Ticket {
+    pub role: Site,
+    pub reachable: bool,
+    pub vote: Vote,
+    pub peers: Vec<Site>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Rates {
+    pub agreement: f64,
+    pub difference: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Relation {
+    pub directories: [Directory; 2],
+    pub rejected: Vec<evidence::Difference>,
+    pub order_tests: Vec<order::Veto>,
+    pub unsupported: Vec<Edge>,
+    pub alignments: Vec<order::Alignment>,
+    /// Inconsistent even if all unproved exchanges are admitted.
+    pub conflict: Option<Vec<Refutation>>,
+    pub samples: Vec<evidence::Sample>,
+    /// Select at least one index per row and obey all projected obligations.
+    pub candidates: Vec<Edge>,
+    pub cover: Vec<Vec<usize>>,
+    pub rounds: Vec<Round>,
+    pub supported: Vec<usize>,
+    pub example: Option<Vec<usize>>,
+}
+
+impl Relation {
+    pub fn accepts(&self, selected: &BTreeSet<usize>) -> bool {
+        !selected.is_empty()
+            && super::accepts(self.candidates.len(), &self.cover, &self.rounds, selected)
+    }
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub enum Decision {
+    Conditional,
+    Partial,
+    JointConflict,
+    Review,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Refutation {
+    pub sample: evidence::Sample,
+    pub obligations: Vec<Obligation>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ResultSet {
+    pub projection: &'static str,
+    pub requires: [&'static str; 3],
+    #[serde(rename = "tree_decision")]
+    pub decision: Decision,
+    pub reason: Option<String>,
+    pub cases: [Vec<Site>; 2],
+    /// Case i maps to native i % native_cases at tuple i / native_cases.
+    pub native_cases: [usize; 2],
+    pub private_widths: [Vec<u32>; 2],
+    pub terminals: [Vec<Vec<usize>>; 2],
+    pub relation: Option<Relation>,
+    pub refinement: Option<trace::Certificate>,
+}
+
+fn directory(
+    engine: &mut Engine<'_>,
+    side: &Side,
+    s: usize,
+    r: &Relation,
+    eligible: &[Edge],
+) -> Result<Directory, String> {
+    let mut guards = BTreeMap::<Site, Vec<E>>::new();
+    for (site, c) in &side.events {
+        guards.entry(*site).or_default().push(c.guard.clone());
+    }
+    let mut counts = Counts {
+        complete: false,
+        total: guards.len(),
+        equivalent: 0,
+        different: 0,
+        unknown: 0,
+    };
+    let mut roles = vec![];
+    for (role, terms) in guards {
+        let reachable = engine.sat(&combine(terms, false))?;
+        let peers: Vec<_> = r
+            .supported
+            .iter()
+            .map(|&i| r.candidates[i])
+            .filter(|p| p[s] == role)
+            .map(|p| p[1 - s])
+            .collect();
+        let vote = if !peers.is_empty() {
+            counts.equivalent += 1;
+            Vote::Equivalent
+        } else if !eligible.iter().chain(&r.unsupported).any(|p| p[s] == role) {
+            counts.different += 1;
+            Vote::Different
+        } else {
+            counts.unknown += 1;
+            Vote::Unknown
+        };
+        roles.push(Ticket {
+            role,
+            reachable,
+            vote,
+            peers,
+        });
+    }
+    Ok(Directory {
+        roles,
+        counts,
+        rates: None,
+    })
+}
+
+fn inputs(saved: &serde_json::Value, name: &str) -> Result<Vec<Input>, String> {
+    let list = saved[name].as_array().ok_or("missing replay samples")?;
+    if list.len() > 1024 {
+        return Err("excess replay samples".into());
+    }
+    list.iter()
+        .map(|r| serde_json::from_value(r["input"].clone()).map_err(|e| e.to_string()))
+        .collect()
+}
+
+fn solve(
+    engine: &mut Engine<'_>,
+    sides: &[Side; 2],
+    exclusive: bool,
+    saved: Option<&serde_json::Value>,
+) -> Result<Relation, String> {
+    let fixed = saved.map(|v| inputs(v, "samples")).transpose()?;
+    let projections = saved.map(|v| inputs(v, "rounds")).transpose()?;
+    let mut samples = Samples {
+        list: vec![],
+        saved: fixed.as_deref(),
+    };
+    let mut room = 5_000_000;
+    let (mut edges, rejected) = evidence::screen(engine, sides, &mut samples, &mut room)?;
+    let before = edges.clone();
+    let order_tests = order::veto(engine, sides, &mut edges, &mut samples, &mut room)?;
+    let unsupported = order::unsupported(engine, sides, &edges, &mut room)?;
+    edges.retain(|p| unsupported.binary_search(p).is_err());
+    if fixed
+        .as_ref()
+        .is_some_and(|v| v.len() != samples.list.len())
+    {
+        return Err("unused witness samples".into());
+    }
+    let targets = [0, 1].map(|s| edges.iter().map(|pair| pair[s]).collect::<BTreeSet<_>>());
+    let mut cover = vec![];
+    for (s, roles) in targets.iter().enumerate() {
+        for role in roles {
+            cover.push(
+                edges
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| (p[s] == *role).then_some(i))
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+    let bits: Vec<_> = edges.iter().map(|_| engine.selector()).collect();
+    let domain = engine.bind(combine(
+        cover
+            .iter()
+            .map(|row| combine(row.iter().map(|&i| bits[i].clone()).collect(), false))
+            .collect(),
+        true,
+    ));
+    let order = order::Order {
+        edges: &edges,
+        targets: &targets,
+        exclusive,
+    };
+    let problem = Problem::build(engine, sides, &bits, |e, x, y, b| {
+        order.build(e, x, y, b, false)
+    })?;
+    let (rounds, answer) = eliminate(
+        engine,
+        &problem,
+        &bits,
+        domain.clone(),
+        projections.as_deref(),
+    )?;
+    let mut supported = vec![];
+    let mut example = None;
+    let mut alignments = vec![];
+    let mut conflict = None;
+    if engine.sat(&answer)? {
+        let mut prefix = answer.clone();
+        let mut selected = vec![];
+        for (i, b) in bits.iter().enumerate() {
+            if engine.sat(&and(answer.clone(), b.clone()))? {
+                supported.push(i);
+                let add = and(prefix.clone(), b.clone());
+                if engine.sat(&add)? {
+                    selected.push(i);
+                    prefix = engine.bind(add);
+                }
+            }
+        }
+        // Recheck the chosen relation at every legal input. An empty
+        // active directory can justify only negative individual tickets.
+        let pin = combine(
+            bits.iter()
+                .enumerate()
+                .map(|(i, b)| {
+                    if selected.binary_search(&i).is_ok() {
+                        b.clone()
+                    } else {
+                        not(b.clone())
+                    }
+                })
+                .collect(),
+            true,
+        );
+        engine.exclude(and(pin, problem.bad.clone()), "uncovered selected relation")?;
+        if order_tests
+            .iter()
+            .any(|v| !selected.iter().any(|&i| edges[i] == v.anchor))
+        {
+            return Err("unconfirmed order anchor".into());
+        }
+        if !selected.is_empty() {
+            alignments = order::alignments(engine, sides, &edges, &selected, &problem, &mut room)?;
+            example = Some(selected);
+        }
+    } else if order_tests.is_empty() && unsupported.is_empty() {
+        // Do not turn failure of a sufficient proof into a difference.
+        // The same inputs must also rule out the relaxation with just
+        // visit equality and reversed, overlapping reads/writes.
+        let necessary = Problem::build(engine, sides, &bits, |e, x, y, b| {
+            order.build(e, x, y, b, true)
+        })?;
+        let mut possible = domain;
+        let mut failures = vec![];
+        for round in &rounds {
+            engine.select(&round.input)?;
+            // select can reuse a cached binding. Never read a model of
+            // the preceding (possibly UNSAT) query.
+            if !engine.sat(&E::Bool(true))? {
+                return Err("infeasible conflict sample".into());
+            }
+            let sample = evidence::Sample::capture(engine, sides, round.input.clone())?;
+            let obligations = necessary.project(&mut engine.model())?;
+            let condition = engine.bind(predicate(&obligations, &bits));
+            engine.exclude(
+                eq(condition.clone(), necessary.bad.clone()),
+                "invalid conflict projection",
+            )?;
+            engine.clear_selection();
+            possible = engine.bind(and(possible, condition));
+            failures.push(Refutation {
+                sample,
+                obligations,
+            });
+            if !engine.sat(&possible)? {
+                conflict = Some(failures);
+                break;
+            }
+        }
+    }
+    let mut relation = Relation {
+        directories: [0, 1].map(|_| Directory {
+            roles: vec![],
+            counts: Counts {
+                complete: false,
+                total: 0,
+                equivalent: 0,
+                different: 0,
+                unknown: 0,
+            },
+            rates: None,
+        }),
+        rejected,
+        order_tests,
+        unsupported,
+        alignments,
+        conflict,
+        samples: samples.list,
+        candidates: edges,
+        cover,
+        rounds,
+        supported,
+        example,
+    };
+    if let Some(m) = &relation.example
+        && !relation.accepts(&m.iter().copied().collect())
+    {
+        return Err("invalid joint example".into());
+    }
+    // Until every proposed anchor is retained, an order test is diagnostic.
+    let eligible = if relation.example.is_some() {
+        &relation.candidates
+    } else {
+        &before
+    };
+    relation.directories = [
+        directory(engine, &sides[0], 0, &relation, eligible)?,
+        directory(engine, &sides[1], 1, &relation, eligible)?,
+    ];
+    if (relation.example.is_some() || before.is_empty())
+        && relation
+            .directories
+            .iter()
+            .all(|d| d.counts.unknown == 0 && d.counts.total > 0)
+    {
+        for d in &mut relation.directories {
+            d.counts.complete = true;
+            d.rates = Some(Rates {
+                agreement: d.counts.equivalent as f64 / d.counts.total as f64,
+                difference: d.counts.different as f64 / d.counts.total as f64,
+            });
+        }
+    }
+    Ok(relation)
+}
+
+fn run(
+    left: &impl ObservationIndex,
+    right: &impl ObservationIndex,
+    contract: &InputContract,
+    saved: Option<&serde_json::Value>,
+) -> Result<ResultSet, String> {
+    let mut config = smt::Config::new();
+    config.set_param_value("timeout", "10000");
+    config.set_param_value("model", "true");
+    let ctx = smt::Context::new(config);
+    let mut engine = Engine::new(&ctx, contract)?;
+    let sides = histories(&mut engine, left, right, true)?;
+    let exclusive = left.exclusive_packet() && right.exclusive_packet();
+    let policy = Policy {
+        contract,
+        fixed: None,
+        exclusive_packet: exclusive,
+    };
+    let mut result = ResultSet::empty();
+    result.native_cases = sides.each_ref().map(|s| s.native_cases);
+    result.private_widths = sides.each_ref().map(|s| s.private_widths.clone());
+    result.cases = sides
+        .each_ref()
+        .map(|s| s.events.iter().map(|e| e.0).collect());
+    result.terminals = sides.each_ref().map(|s| s.paths.clone());
+    let relation = solve(
+        &mut engine,
+        &sides,
+        exclusive,
+        saved.map(|s| &s["relation"]).filter(|r| !r.is_null()),
+    );
+    match relation {
+        Ok(r) => {
+            if r.conflict.is_some() {
+                result.decision = Decision::JointConflict;
+                result.reason =
+                    Some("no joint coverage even with unproved exchanges relaxed".into());
+            } else if r.directories.iter().any(|d| !d.counts.complete) {
+                result.reason = Some(
+                    "no simultaneous cover of surviving roles under the exchange policy".into(),
+                );
+            } else if r
+                .directories
+                .iter()
+                .all(|d| d.counts.total == d.counts.equivalent)
+            {
+                result.decision = Decision::Conditional;
+            } else {
+                result.decision = Decision::Partial;
+            }
+            result.relation = Some(r);
+        }
+        Err(e) if saved.is_some_and(|s| !s["relation"].is_null()) => return Err(e),
+        Err(e) => {
+            engine.clear_selection();
+            result.reason = Some(e);
+        }
+    }
+    result.refinement = Some(trace::check(
+        &mut engine,
+        &sides,
+        &policy,
+        saved.map(|s| &s["refinement"]),
+    )?);
+    Ok(result)
+}
+
+impl ResultSet {
+    fn empty() -> Self {
+        Self {
+            projection: "joint-observations-v1",
+            requires: [
+                "complete native alternatives and visible footprints, successful accesses and immutable initial XDP context",
+                "exclusive ordinary packet, no external observation, aliasing or hidden dependencies of exchanged events",
+                "isolated map storage, successful lookup and no visible intermediate stores for split increments",
+            ],
+            decision: Decision::Review,
+            reason: None,
+            cases: Default::default(),
+            native_cases: [0, 0],
+            private_widths: Default::default(),
+            terminals: Default::default(),
+            relation: None,
+            refinement: None,
+        }
+    }
+}
+
+pub fn analyze(
+    left: &impl ObservationIndex,
+    right: &impl ObservationIndex,
+    contract: &InputContract,
+) -> ResultSet {
+    run(left, right, contract, None).unwrap_or_else(|e| ResultSet {
+        reason: Some(e),
+        ..ResultSet::empty()
+    })
+}
+pub fn replay(
+    left: &impl ObservationIndex,
+    right: &impl ObservationIndex,
+    contract: &InputContract,
+    saved: &serde_json::Value,
+) -> Result<ResultSet, String> {
+    let fresh = run(left, right, contract, Some(saved))?;
+    if serde_json::to_value(&fresh).map_err(|e| e.to_string())? != *saved {
+        return Err("joint evidence mismatch".into());
+    }
+    Ok(fresh)
+}

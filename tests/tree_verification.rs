@@ -5,6 +5,8 @@ mod common;
 mod discovery;
 #[path = "tree_verification/groups.rs"]
 mod groups;
+#[path = "tree_verification/joint.rs"]
+mod joint;
 
 use isla_lib::{
     bitvector::{BV, b129::B129},
