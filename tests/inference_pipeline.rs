@@ -270,5 +270,32 @@ fn check_stops() {
         assert_eq!(fault.fault.as_ref().unwrap().kind, "runtime_packet_bounds");
         assert_eq!(fault.observations.len(), 1);
         assert_ne!(id, read.instance);
+
+        use sailspan::whole_model::tree_verification::{InputContract, StopPoint, paired::joint};
+        let contract = InputContract::from_limits(&limits);
+        let report = joint::analyze(&result, &result, &contract);
+        assert_eq!(report.decision, joint::Decision::Review);
+        assert!(report.relation.is_none() && report.refinement.is_none());
+        for side in report.blocked.as_ref().unwrap() {
+            let [pending, fault] = side.as_slice() else {
+                panic!("expected both outcomes")
+            };
+            assert!(matches!(
+                pending.point,
+                StopPoint::Pending { reference: 0, .. }
+            ));
+            assert_eq!(pending.input["packet_length"], 1);
+            let history = pending.history.as_ref().unwrap();
+            assert_eq!(history.len(), 2);
+            assert_eq!(history[1].site.kind, "packet_read");
+            assert_eq!(history[1].fields["value"], pending.input["packet_0"]);
+            assert!(matches!(fault.point,StopPoint::Fault{instance,..} if instance==id));
+            assert_eq!(fault.input["packet_length"], 0);
+            assert_eq!(fault.history.as_ref().unwrap().len(), 1);
+        }
+        let mut saved = serde_json::to_value(report).unwrap();
+        joint::replay(&result, &result, &contract, &saved).unwrap();
+        saved["blocked"][0][1]["input"]["packet_length"] = serde_json::json!(1);
+        assert!(joint::replay(&result, &result, &contract, &saved).is_err());
     }
 }

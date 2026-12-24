@@ -11,8 +11,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, io::Write, path::Path, time::Instant};
 mod fixtures;
+mod network;
 mod requests;
+mod runs;
 mod summary;
+#[cfg(test)]
+mod tests;
 use fixtures::{FIXTURES, MODEL};
 
 fn sha(bytes: &[u8]) -> String {
@@ -110,8 +114,26 @@ fn request(name: &str) -> Result<(Vec<u8>, &'static str)> {
     Ok((data, expected))
 }
 
-fn run(root: &Path, name: &str, output: &Path, verify: bool, body: bool) -> Result<()> {
-    let start = Instant::now();
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Domain {
+    Historical,
+    Body,
+    Range,
+}
+
+struct Experiment {
+    a: Vec<u8>,
+    b: Vec<u8>,
+    layout: String,
+    left: Binding,
+    right: Binding,
+    limits: Limits,
+    contract: InputContract,
+    metadata: Value,
+}
+
+fn prepare(root: &Path, name: &str, domain: Domain) -> Result<Experiment> {
+    let body = domain == Domain::Body;
     let fixture_name = if body {
         format!("{name}-short")
     } else {
@@ -123,7 +145,13 @@ fn run(root: &Path, name: &str, output: &Path, verify: bool, body: bool) -> Resu
         .context("unlisted pair")?;
     let manifest = fs::read(root.join(format!("{fixture_name}.pair.json")))?;
     let pair: Value = serde_json::from_slice(&manifest)?;
-    let length = if body {
+    let length = if domain == Domain::Range {
+        ensure!(
+            length > 0 && pair["contract"]["max_packet_length"] == 1518,
+            "range check requires one of the five network programs"
+        );
+        1518
+    } else if body {
         let full: Value =
             serde_json::from_slice(&fs::read(root.join(format!("{name}.pair.json")))?)?;
         for k in ["left", "right", "observation", "max_paths"] {
@@ -154,8 +182,31 @@ fn run(root: &Path, name: &str, output: &Path, verify: bool, body: bool) -> Resu
         sha(hashes.concat().as_bytes()) == digest,
         "archive fingerprint mismatch for {name}"
     );
-    let (mut left, map) = ebpf::xdp_binding(&a).map_err(anyhow::Error::msg)?;
-    if let Some(base) = pair["left"]["binding"]["packet_base"].as_u64() {
+    let (mut left, mut map) = ebpf::xdp_binding(&a).map_err(anyhow::Error::msg)?;
+    if domain == Domain::Range {
+        let binding: Binding = serde_json::from_value(pair["left"]["binding"].clone())?;
+        let declared: Option<MapContract> =
+            serde_json::from_value(pair["contract"]["map"].clone())?;
+        // xdp_binding chooses an ELF symbol number as the logical map ID.
+        // In this experiment the manifest names the shared map explicitly.
+        if let (Some(elf), Some(shared)) = (&mut map, &declared) {
+            elf.id = shared.id;
+        }
+        ensure!(
+            binding.entry == left.entry
+                && binding.isa == left.isa
+                && binding.rv32.is_none()
+                && binding.stack_top == left.stack_top
+                && binding.code_base == left.code_base
+                && binding.ctx_base == left.ctx_base
+                && binding.parameter_registers == left.parameter_registers
+                && binding.lookup_target == left.lookup_target
+                && map == declared
+                && binding.map.as_ref().map(|m| &m.symbol) == left.map.as_ref().map(|m| &m.symbol),
+            "manifest and ELF disagree on the entry or map"
+        );
+        left = binding;
+    } else if let Some(base) = pair["left"]["binding"]["packet_base"].as_u64() {
         left.packet_base = base;
     }
     let limits = Limits {
@@ -196,12 +247,25 @@ fn run(root: &Path, name: &str, output: &Path, verify: bool, body: bool) -> Resu
             .map_err(anyhow::Error::msg)?;
     }
     let mut contract = InputContract::from_limits(&limits);
-    contract.min_packet_length = length;
-    contract
-        .fixed_inputs
-        .insert("packet_length".into(), length as u64);
     let mut metadata =
         json!({"pair":name,"artifacts":hashes,"length":length,"rv_model":MODEL,"digest":digest});
+    if !body && length > 0 {
+        ensure!(
+            Isa::Ebpf.model_sha256() == fixtures::EBPF_MODEL && Isa::Rv32.model_sha256() == MODEL,
+            "different Sail model"
+        );
+        metadata["ebpf_model"] = json!(fixtures::EBPF_MODEL);
+        metadata["limits"] = json!(limits);
+        metadata["bindings"] = json!([left, right]);
+    }
+    if domain == Domain::Range {
+        metadata["length"] = json!([0, length]);
+    } else {
+        contract.min_packet_length = length;
+        contract
+            .fixed_inputs
+            .insert("packet_length".into(), length as u64);
+    }
     if body {
         let (bytes, hash) = request(name)?;
         contract.fixed_inputs.extend(
@@ -213,6 +277,30 @@ fn run(root: &Path, name: &str, output: &Path, verify: bool, body: bool) -> Resu
         metadata["request_sha256"] = json!(hash);
         metadata["max_steps"] = json!(limits.max_steps);
     }
+    Ok(Experiment {
+        a,
+        b,
+        layout,
+        left,
+        right,
+        limits,
+        contract,
+        metadata,
+    })
+}
+
+fn run(root: &Path, name: &str, output: &Path, verify: bool, domain: Domain) -> Result<()> {
+    let start = Instant::now();
+    let Experiment {
+        a,
+        b,
+        layout,
+        left,
+        right,
+        limits,
+        contract,
+        mut metadata,
+    } = prepare(root, name, domain)?;
     let pins = &contract.fixed_inputs;
     let l = infer(&a, None, &left, &limits, pins).map_err(anyhow::Error::msg)?;
     eprintln!("left {name} in {:?}", start.elapsed());
@@ -235,6 +323,13 @@ fn run(root: &Path, name: &str, output: &Path, verify: bool, body: bool) -> Resu
     }
     let bytes = fs::read(path)?;
     let saved: Value = serde_json::from_slice(&bytes)?;
+    if domain == Domain::Historical && saved["result"]["projection"] == "joint-observations-v1" {
+        // Legacy receipts predate explicit model and resolved binding fields.
+        let f = metadata.as_object_mut().context("fixture")?;
+        for k in ["ebpf_model", "bindings", "limits"] {
+            f.remove(k);
+        }
+    }
     ensure!(
         saved["fixture"] == metadata,
         "evidence for a different pair"
@@ -245,8 +340,9 @@ fn run(root: &Path, name: &str, output: &Path, verify: bool, body: bool) -> Resu
     let relation = replayed.relation.as_ref().context("no relation result")?;
     println!(
         "{}",
-        json!({"pair":name,"digest":digest,"length":length,"report_sha256":sha(&bytes),
+        json!({"pair":name,"digest":metadata["digest"],"length":metadata["length"],"report_sha256":sha(&bytes),
         "decision":replayed.decision,"refinement":trace.verdict,"plans":trace.plans.len(),
+        "shared":replayed.shared.as_ref().map(|s| &s.verdict),
         "supported":relation.supported.len(),"exclusions":relation.rejected.len(),"rounds":relation.rounds.len(),
         "counts":relation.directories.each_ref().map(|d|&d.counts),
         "replay":"checked","ms":start.elapsed().as_millis()})
@@ -257,6 +353,17 @@ fn run(root: &Path, name: &str, output: &Path, verify: bool, body: bool) -> Resu
 fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [flag, root, out, live] if flag == "--network-runs" => {
+            runs::check(Path::new(root), Path::new(out), Path::new(live))
+        }
+        [cmd, root, out, flags @ ..] if cmd == "--network" => {
+            let range = match flags {
+                [] => false,
+                [f] if f == "--range" => true,
+                _ => bail!("expected --network HOST OUT [--range]"),
+            };
+            network::render(Path::new(root), Path::new(out), range)
+        }
         [flag, out, live] if flag == "--check-prefixes" => {
             summary::check_prefixes(Path::new(out), Path::new(live))
         }
@@ -277,21 +384,32 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        [cmd] if cmd == "--list-range" => {
+            for (name, length, ..) in FIXTURES {
+                if *length != 0 {
+                    println!("{name}");
+                }
+            }
+            Ok(())
+        }
         [cmd, out] if cmd == "--summary" || cmd == "--summary-bodies" => {
             summary::render(Path::new(out), cmd == "--summary-bodies")
         }
-        [root, name, out] => run(Path::new(root), name, Path::new(out), false, false),
-        [root, name, out, flag] if flag == "--body" => {
-            run(Path::new(root), name, Path::new(out), false, true)
-        }
-        [root, name, out, flag, replay] if flag == "--body" && replay == "--replay" => {
-            run(Path::new(root), name, Path::new(out), true, true)
-        }
-        [root, name, out, flag] if flag == "--replay" => {
-            run(Path::new(root), name, Path::new(out), true, false)
+        [root, name, out, flags @ ..] if !root.starts_with("--") => {
+            let (flags, verify) = match flags.split_last() {
+                Some((last, rest)) if last == "--replay" => (rest, true),
+                _ => (flags, false),
+            };
+            let domain = match flags {
+                [] => Domain::Historical,
+                [f] if f == "--body" => Domain::Body,
+                [f] if f == "--range" => Domain::Range,
+                _ => bail!("expected [--body|--range] [--replay]"),
+            };
+            run(Path::new(root), name, Path::new(out), verify, domain)
         }
         _ => bail!(
-            "usage: stage2_archive --list[-bodies] | --summary[-bodies] OUT | --check-models OUT LIVE | --check-prefixes OUT LIVE | HOST NAME OUT [--body] [--replay]"
+            "usage: stage2_archive --list[-bodies|-range] | --summary[-bodies] OUT | --network HOST OUT [--range] | --network-runs HOST OUT LIVE | --check-models OUT LIVE | --check-prefixes OUT LIVE | HOST NAME OUT [--body|--range] [--replay]"
         ),
     }
 }

@@ -25,6 +25,20 @@ pub trait NativeScope {
     fn symbol_scope(&self, sym: Sym) -> Option<Self::Id>;
 }
 
+/// Stable coordinates in a producer's delivered index. A model fault is
+/// a terminal outcome. A pending prefix still has an unknown continuation.
+#[derive(Debug, serde::Serialize)]
+pub enum StopPoint {
+    Pending { reference: usize, location: u64 },
+    Fault { instance: usize, location: u64 },
+}
+
+pub struct StopTrace<R> {
+    pub point: StopPoint,
+    /// None if the stop does not identify a unique issuing instance.
+    pub history: Option<Vec<R>>,
+}
+
 /// Implement directly on an inference result. The producer resolves each
 /// reference in its own forest. Tree keys are local diagnostic coordinates.
 pub trait ObservationIndex {
@@ -49,6 +63,12 @@ pub trait ObservationIndex {
     }
     /// Include terminal faults and all pending prefixes.
     fn stops(&self) -> impl Iterator<Item = (&Self::Scope, String)>;
+    /// Optional provenance for the stop at this position in stops().
+    /// A producer without it can still block coverage but cannot supply
+    /// a replayable diagnostic for an unfinished history.
+    fn stop_trace(&self, _position: usize) -> Result<Option<StopTrace<Self::Ref>>, String> {
+        Ok(None)
+    }
     /// Pending references in the same namespace as the producing forest.
     fn pending<'a>(&self, _tree: &'a Self::Tree) -> &'a [usize] {
         &[]
@@ -267,6 +287,50 @@ impl ObservationIndex for Inference {
                     format!("fault {} at {:#x}", fault.kind, fault.file_offset),
                 ))
             }))
+    }
+
+    fn stop_trace(&self, position: usize) -> Result<Option<StopTrace<ObservationRef>>, String> {
+        let forest = &self.forest;
+        let (point, instance) = if let Some(cut) = forest.pending.get(position) {
+            (
+                StopPoint::Pending {
+                    reference: position,
+                    location: cut.location,
+                },
+                cut.instance,
+            )
+        } else {
+            let (instance, fault) = forest
+                .instances
+                .iter()
+                .enumerate()
+                .filter_map(|(i, node)| Some((i, node.fault.as_ref()?)))
+                .nth(position - forest.pending.len())
+                .ok_or("unknown fault position")?;
+            (
+                StopPoint::Fault {
+                    instance,
+                    location: fault.file_offset,
+                },
+                Some(instance),
+            )
+        };
+        let history = instance
+            .map(|id| {
+                let mut at = Some(id);
+                let mut remaining = forest.instances.len();
+                let mut refs = vec![];
+                while let Some(i) = at {
+                    remaining = remaining.checked_sub(1).ok_or("cyclic stop predecessor")?;
+                    let node = forest.instances.get(i).ok_or("unknown stop predecessor")?;
+                    refs.extend(node.observations.iter().rev().map(|e| e.reference));
+                    at = node.predecessor.as_ref().map(|p| p.predecessor);
+                }
+                refs.reverse();
+                Ok::<_, String>(refs)
+            })
+            .transpose()?;
+        Ok(Some(StopTrace { point, history }))
     }
 
     fn pending<'a>(&self, tree: &'a Self::Tree) -> &'a [usize] {

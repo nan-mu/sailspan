@@ -111,8 +111,10 @@ target/release/sailspan replay pair.json report.json
 Use [paired history checks](docs/stage2/paired.md) to verify a supplied
 tree relation or search for contiguous wide and narrow access groups.
 Use [match and replay-match](docs/stage2/matching-with-swaps.md) to
-discover tree correspondences under independent swaps and separately
-check whole histories with access refinements.
+discover tree correspondences under independent swaps, check whole
+histories with access refinements and find common terminal witnesses.
+The [network validation](docs/stage2/network.md) separates the archived
+measurements from the symbolic length range and lists the unmatched roles.
 
 Use `infer single.json` with only the left program for a tree inventory.
 Both forms of `infer` return one row per observed instruction PC in `trees`.

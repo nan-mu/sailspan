@@ -25,7 +25,7 @@ use isla_lib::smt;
 use serde::Serialize;
 
 use super::{Limits, MapContract, observation::ObservationKey};
-pub use native::{NativeScope, ObservationIndex};
+pub use native::{NativeScope, ObservationIndex, StopPoint, StopTrace};
 
 /// Logical XDP inputs. Unpinned bytes, context fields, parameters and map
 /// entries are symbolic. Present hash entries must have distinct business keys.

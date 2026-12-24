@@ -1,5 +1,10 @@
 # Replaying the pinned Stage 2 experiment
 
+The two CSVs on this page record the original v1 experiment. See the
+[network ledger](network.md) for v2 replay, the 216 archived inputs,
+the symbolic length range and the marker counterexample. Replaying a v1
+report checks only the conclusions that report contains.
+
 The [matcher](matching-with-swaps.md) consumes the two completed inference
 indices at a common input contract. This experiment uses the archived
 `libbpf-mcu` revision [917cceb7](https://github.com/nan-mu/libbpf-mcu/commit/917cceb77ec0016820a0b0092916873111004022).
