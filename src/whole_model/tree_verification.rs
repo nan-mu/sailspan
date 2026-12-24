@@ -11,6 +11,7 @@
 //! An unproved premise leaves the affected comparison unknown.
 
 mod compare;
+pub mod effects;
 mod families;
 mod locations;
 mod native;
