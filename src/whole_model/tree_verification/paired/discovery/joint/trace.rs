@@ -196,7 +196,7 @@ fn search(
     saved: Option<&[Input]>,
     proof: &mut Certificate,
     guards: &mut Vec<E>,
-    projection: &str,
+    version: Version,
 ) -> Result<Option<String>, String> {
     let mut covered = BTreeMap::<(usize, usize), Vec<E>>::new();
     let mut room = 10_000_000usize;
@@ -234,7 +234,7 @@ fn search(
                     } else {
                         [peer, source.as_slice()]
                     };
-                    if projection != V1
+                    if version != V1
                         && let Some(diff) = mismatch(
                             engine,
                             sides,
@@ -242,7 +242,7 @@ fn search(
                             current,
                             *peer.last().unwrap(),
                             &mut room,
-                            projection == V3,
+                            version,
                         )?
                     {
                         against.push(diff);
@@ -253,7 +253,7 @@ fn search(
                         paths,
                         sample: current,
                         index,
-                        ranked: projection == V3,
+                        version,
                     };
                     if let Some(value) = trial.shortcut(engine, policy, &mut room) {
                         found = Some(value);
@@ -287,7 +287,9 @@ fn search(
                         .map(|p| sides[t].guard(p))
                         .collect();
                     engine.exclude(combine(omitted, false), "omitted refutation peer")?;
-                    let reason = if against
+                    let reason = if against.iter().any(|d| d.segment.is_some()) {
+                        "packet observations separated by barriers exclude every active peer"
+                    } else if against
                         .iter()
                         .any(|d| d.shortage.is_some() || d.crossing.is_some())
                     {
@@ -344,7 +346,7 @@ pub(super) fn check(
         samples.as_deref(),
         &mut proof,
         &mut guards,
-        protocol.projection,
+        protocol.version,
     );
     engine.clear_selection();
     match result {
@@ -368,7 +370,7 @@ pub(super) struct Trial<'a> {
     pub paths: [&'a [usize]; 2],
     pub sample: &'a evidence::Sample,
     pub index: usize,
-    pub ranked: bool,
+    pub version: Version,
 }
 
 impl Trial<'_> {
@@ -394,10 +396,16 @@ impl Trial<'_> {
         policy: &Policy<'_>,
         room: &mut usize,
     ) -> Option<(Plan, E)> {
-        if !self.ranked || !policy.exclusive_packet {
+        if self.version < V3 || !policy.exclusive_packet {
             return None;
         }
-        let proposal = ranked::propose(self.sides, self.paths, self.sample, room)?;
+        let proposal = ranked::propose(
+            self.sides,
+            self.paths,
+            self.sample,
+            room,
+            self.version >= V4,
+        )?;
         // A missing proof for this proposal must never exclude an input.
         // The caller can still try the full ideal recurrence.
         self.confirm(engine, policy, &proposal).ok().flatten()

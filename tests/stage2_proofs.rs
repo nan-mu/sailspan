@@ -37,6 +37,7 @@ fn projected_relations_and_reordered_plans() {
         ("stage2", "Coverage"),
         ("stage2", "ReadSupply"),
         ("stage2", "ReadOrder"),
+        ("stage2", "Segments"),
         ("stage2", "Shared"),
     ] {
         let file = format!("{name}.v");

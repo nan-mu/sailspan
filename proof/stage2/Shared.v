@@ -2,7 +2,7 @@
    Keep the peer inside the conjunction of the tree and plan obligations.
    A byte-count difference excludes a peer. Equal counts prove no plan. *)
 From Stdlib Require Import List Bool Arith NArith Lia.
-From Sailspan.commutation Require Import Traces Certificates Joint Refinement ReadSupply ReadOrder.
+From Sailspan.commutation Require Import Traces Certificates Joint Refinement ReadSupply ReadOrder Segments.
 Import ListNotations.
 
 Section Footprint.
@@ -168,30 +168,40 @@ Variable safe : U -> S -> P -> E -> E -> bool.
 Variable left right : U -> S -> P -> list event.
 Variable apart : U -> event -> event -> bool.
 Hypothesis disjoint : forall u a, local_swaps a (apart u).
+Hypothesis barriers : forall u, packet_moves (apart u).
 Variable env : U -> assumptions.
 Inductive test_kind :=
 | Count (write : bool) (address byte : N) (index : nat)
 | Supply (side : bool) (address byte : N) (index : nat) (labels : ReadSupply.selection)
 | Crossing (address : N) (i j k l : nat).
-Variable test : U -> S -> P -> option test_kind.
+(* None as the first component selects the complete packet history. *)
+Variable test : U -> S -> P -> option (option nat * test_kind).
 
 Definition feasible u s p :=
   exists plan ml mr, licensed (env u) plan /\
     verify event_dec (apart u) ml (left u s p) (word true plan) = true /\
     verify event_dec (apart u) mr (right u s p) (word false plan) = true.
+Definition check_pair kind xs ys :=
+  match kind with
+  | Count w a b k => Nat.eqb (ranked a w b k xs 0) (ranked a w b k ys 0)
+  | Supply side a b k labels =>
+      Nat.leb (total (wants a b k labels) (fun _=>0) (if side then xs else ys))
+              (total (offers a b k labels) (fun _=>0) (if side then ys else xs))
+  | Crossing a i j k l => consistent a i j k l xs ys
+  end.
 Definition possible u s p :=
   match test u s p with
   | None => true
-  | Some (Count w a b k) => Nat.eqb (ranked a w b k (left u s p) 0) (ranked a w b k (right u s p) 0)
-  | Some (Supply side a b k labels) =>
-      Nat.leb (total (wants a b k labels) (fun _=>0) (if side then left u s p else right u s p))
-              (total (offers a b k labels) (fun _=>0) (if side then right u s p else left u s p))
-  | Some (Crossing a i j k l) => consistent a i j k l (left u s p) (right u s p)
+  | Some (segment, kind) =>
+      check_pair kind (focus segment (left u s p)) (focus segment (right u s p))
   end.
 Lemma necessary u s p : feasible u s p -> possible u s p = true.
 Proof.
   intros (plan & ml & mr & _ & L & R). unfold possible.
-  destruct (test u s p) as [[w a b k|side a b k labels|a i j k l]|]; auto.
+  destruct (test u s p) as [[segment kind]|]; [|reflexivity].
+  apply (interval_necessary segment _ _ _ _ _ (barriers u)) in L as [il L].
+  apply (interval_necessary segment _ _ _ _ _ (barriers u)) in R as [ir R].
+  destruct kind; cbn [check_pair].
   - apply Nat.eqb_eq. eapply ranked_byte_necessary; eauto.
   - apply Nat.leb_le. eapply supply_necessary; eauto.
   - eapply read_order_necessary; eauto.

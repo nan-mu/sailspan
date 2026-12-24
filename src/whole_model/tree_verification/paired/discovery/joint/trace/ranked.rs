@@ -1,8 +1,12 @@
-//! Construct one packet-only plan before exploring pairs of ideals.
+//! Construct packet plans before exploring pairs of ideals.
 //! Failure here has no evidentiary value. The caller checks the real swaps,
 //! fields, sources and symbolic guards and retains the original fallback.
 use super::super::footprint::{Byte, Ranks};
-use super::{Block, Side, evidence, ideals::Step, independence};
+use super::{
+    Block, Side, evidence,
+    ideals::{self, Step},
+    independence,
+};
 use std::collections::{BTreeMap, VecDeque};
 #[cfg(test)]
 mod tests;
@@ -122,6 +126,7 @@ pub(super) fn propose(
     paths: [&[usize]; 2],
     sample: &evidence::Sample,
     room: &mut usize,
+    segmented: bool,
 ) -> Option<Vec<Step>> {
     let start = [0, 1].map(|s| sides[s].prefix_len(paths[s]));
     let end = paths.map(|p| p.len() - 1);
@@ -137,6 +142,39 @@ pub(super) fn propose(
     if cost > *room / 2 {
         return None;
     }
+    if segmented
+        && (0..2).any(|s| {
+            paths[s][start[s]..end[s]]
+                .iter()
+                .any(|&id| !independence::packet(sides[s].events[id].0))
+        })
+    {
+        // A pointwise Keep or Counter32 can have different lengths on
+        // the two sides. Only advance after checking the original chunk.
+        let mut extra = *room / 2 - cost;
+        let initial = extra;
+        let steps = ideals::segments(sides, paths, sample, start, &mut extra)?;
+        *room -= cost + (initial - extra);
+        return Some(steps);
+    }
+    let mut steps = interval(sides, paths, sample, start, end)?;
+    steps.push(Step {
+        block: Block::Keep,
+        positions: end.map(|i| vec![i]),
+    });
+    *room -= cost;
+    Some(steps)
+}
+
+// Only swaps inside this interval are proposed. Local writer indices
+// therefore start at zero. The caller checks sources on the entire word.
+pub(super) fn interval(
+    sides: &[Side; 2],
+    paths: [&[usize]; 2],
+    sample: &evidence::Sample,
+    start: [usize; 2],
+    end: [usize; 2],
+) -> Option<Vec<Step>> {
     let mut queues = Queues::new();
     for s in 0..2 {
         let mut ranks = Ranks::default();
@@ -159,13 +197,7 @@ pub(super) fn propose(
     if groups.iter().all(|(b, _)| matches!(b, Block::Keep)) {
         return None;
     }
-    let mut steps = materialize(queues, &groups)?;
-    steps.push(Step {
-        block: Block::Keep,
-        positions: end.map(|i| vec![i]),
-    });
-    *room -= cost;
-    Some(steps)
+    materialize(queues, &groups)
 }
 
 fn materialize(mut queues: Queues, groups: &[(Block, Access)]) -> Option<Vec<Step>> {

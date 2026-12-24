@@ -139,6 +139,29 @@ of five unrelated addresses. The v2 search exhausts its ideal budget
 on this input. With the same budget, the ranked proposal reserves the
 leading singles for two opposite splits and replays successfully.
 
+### Packet intervals at barriers
+
+The same example can occur on either side of a map lookup and increment.
+Even an identical lookup at the end of both words used to disable the
+packet proposal. With a split increment the next packet access also has
+different indices in the two words.
+
+V4 uses the [dependence order](https://www.numdam.org/item/ITA_1987__21_2_99_0.pdf#page=5)
+to cut both words at immovable observations. Inside each run of ordinary
+packet accesses it first tries whole events and then the reservation
+algorithm. A pure whole-event run can thus precede a split run. A request,
+its optional packet-key read and the lookup stay in their original
+positions. At each such cut the existing block rules must offer a single
+continuation. A split counter can advance the two positions by two and
+eight respectively. The proposal retains absolute case indices throughout.
+
+Local scheduling counts only writes within the interval. The combined
+checker replays the swaps on the full histories and reconstructs the
+actual source of every byte, including writes before the cut. The
+counter rule still checks the entire prefix for a previous map write.
+A failed proposal goes back to the general search. The same procedure
+applies when the shared check needs a peer outside the first plan cover.
+
 When there is no verified proposal, equal-length suffixes use the quadratic
 [whole-event test](../../proof/commutation/Traces.v). It takes the first
 equal remaining letter only when all crossed events are independent.
@@ -203,8 +226,31 @@ neither count decreases. Vectors `(0,1)` and `(1,0)` cannot both occur.
 The pair `(0,1)` and `(1,1)` passes this test. Only a strict crossing
 provides a refutation.
 
+V4 can also refute a plan when a byte would have to cross a barrier.
+Number each packet access by the number of **runs** of non-packet
+observations preceding it, after the initial layout slices. Start at
+zero. Packet reads used for a helper key are counted as packet events
+here, even though they cannot move. Each legal block expands on both
+sides to nonempty words of the same class. Adjacent exchanges can move
+only packet events. Consequently the number attached to a packet access
+survives expansion and exchange.
+
+If the global tests agree, the checker can apply the same tests in one
+interval. For interval `t`, project the reads of `t` and the stores of
+all intervals up to and including `t`. Those earlier writes preserve
+the original writer ranks. Earlier reads cannot supply a later group.
+For example, both sides write byte 1, read it once and update a map.
+After the update the left reads bytes 0–1 together and byte 2 alone,
+while the right reads byte 0 alone and bytes 1–2 together. Global
+supply suffices. Interval 1 has no standalone read of byte 1 on either
+side, and the prior write count at that byte is still one. The
+[regressions](../../tests/tree_verification/joint/segments.rs) cover
+both directions, corrupted evidence and supplemental plans.
+
 If every active peer fails at least one test on one input, `refinement.no_plan`
 identifies the source terminal, sample and one exclusion per peer.
+An optional `segment` selects this interval projection. An explicit zero
+means the initial packet interval. An absent field means the complete word.
 When the ranked byte totals agree, inspect `crossing` for the original
 case IDs and incomparable count vectors, or `shortage` for the direction
 of demand, wide labels, original case IDs and the required and available
@@ -275,7 +321,8 @@ the projections, guards, unpinned coverage checks and examples, and compares
 the entire result. `joint-observations-v1` has no shared verdict.
 `joint-observations-v2` checks shared witnesses and byte ranks.
 `joint-observations-v3` adds the available-read and crossing checks
-and the packet-only plan proposal. Replay
+and the packet-only plan proposal. `joint-observations-v4` adds the
+interval exclusions and construction at immovable observations. Replay
 uses the saved protocol. Use `joint::replay_at` to inspect additional complete input
 assignments on the same indices without restricting the coverage check.
 
@@ -297,6 +344,7 @@ RUST_MIN_STACK=33554432 cargo test --locked --test tree_verification joint::
 cargo test --locked --test artifact_replay joint_replay
 cargo test --locked --test stage2_proofs -- --ignored
 cargo test --release --locked --lib trace::ranked::tests -- --include-ignored
+cargo test --release --locked --test tree_verification joint::segments::oracle:: -- --ignored
 ```
 
 The [finite oracle](../../src/whole_model/tree_verification/paired/discovery/joint/trace/ranked/tests.rs)
@@ -311,6 +359,15 @@ equal expanded byte totals and contains at least one wide read.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 4 | 81,522 | 35,610 | 38,572 | 7,340 | 0 |
 | 5 | 3,047,414 | 917,438 | 1,939,020 | 190,952 | 4 |
+
+The [interval oracle](../../tests/tree_verification/joint/segments/oracle.rs)
+places a single table increment at every position in words of up to three
+packet accesses. It fixes each packet byte to zero and the array value to
+the largest 32-bit unsigned integer. One side updates a word and the other
+updates four bytes. The reference enumerates exchanges and adjacent groups
+on the original words, treating the complete table action as indivisible.
+The test runs the symbolic matcher and replays every result for the 52,337
+ordered pairs with equal expanded byte totals.
 
 The rows are cumulative. These exhaustive checks do not establish
 completeness beyond this finite alphabet and length bound.
@@ -336,6 +393,11 @@ previous address can be shortened when the rank vectors are comparable.
 Conversely, incomparable vectors induce a two-edge cycle. This argument
 covers that projected graph only. Wider writes, barriers and the Rust
 construction still rely on checking the proposed plan.
+[Segments.v](../../proof/stage2/Segments.v) checks that filtering a
+common plan to one interval, retaining earlier stores, gives a common
+projected plan with valid swap certificates. It also proves that
+adjacent-swap certificates compose under concatenation. Licensing of
+the combined plan still requires the complete input and original prefix.
 [Shared.v](../../proof/stage2/Shared.v) proves the byte and writer
 rank filter under the overlap condition, the necessary and sufficient
 selection bounds, and exactness on exhaustion. The theorems assume the indicated

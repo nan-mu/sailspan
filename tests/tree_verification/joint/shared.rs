@@ -388,24 +388,28 @@ fn demand_direction_is_independent_of_the_uncovered_source() {
     }
 }
 
+pub(super) fn append_competing_reads(p: &mut Example, left: bool) {
+    let header = if left {
+        [(1, 1, 12), (0, 2, 0x0c0b), (2, 1, 13)]
+    } else {
+        [(1, 1, 12), (0, 1, 11), (1, 2, 0x0d0c)]
+    };
+    for (i, (off, width, value)) in header.into_iter().enumerate() {
+        p.append(site(i as u64 + 1, R), memory(off, width, bits(value, 64)));
+    }
+    for _ in 0..8 {
+        for off in 3..8 {
+            p.append(site(off + 1, R), memory(off, 1, bits(0, 8)));
+        }
+    }
+}
+
 #[test]
 fn shared_single_byte_must_be_reserved_before_permuting_unrelated_reads() {
     fn long(left: bool) -> Example {
-        let header = if left {
-            [(1, 1, 12), (0, 2, 0x0c0b), (2, 1, 13)]
-        } else {
-            [(1, 1, 12), (0, 1, 11), (1, 2, 0x0d0c)]
-        };
         let mut p = Example::new();
         p.exclusive = true;
-        for (i, (off, width, value)) in header.into_iter().enumerate() {
-            p.append(site(i as u64 + 1, R), memory(off, width, bits(value, 64)));
-        }
-        for _ in 0..8 {
-            for off in 3..8 {
-                p.append(site(off + 1, R), memory(off, 1, bits(0, 8)));
-            }
-        }
+        append_competing_reads(&mut p, left);
         p.finish();
         p
     }

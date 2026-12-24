@@ -90,7 +90,7 @@ impl Cover {
 }
 
 struct Checker<'a> {
-    check_supply: bool,
+    version: Version,
     sides: &'a [Side; 2],
     policy: &'a Policy<'a>,
     paths: [BTreeMap<usize, &'a [usize]>; 2],
@@ -149,7 +149,7 @@ impl Checker<'_> {
                 &round.sample,
                 alt.peer,
                 &mut self.room,
-                self.check_supply,
+                self.version,
             )? {
                 round.excluded.push(diff);
                 continue;
@@ -168,7 +168,7 @@ impl Checker<'_> {
                 paths,
                 sample: &round.sample,
                 index: number,
-                ranked: self.check_supply,
+                version: self.version,
             };
             if engine.sat(&needed)?
                 && let Some((plan, guard)) =
@@ -344,7 +344,7 @@ pub(super) fn check<'a>(
             .collect(),
     };
     let mut checker = Checker {
-        check_supply: protocol.projection == V3,
+        version: protocol.version,
         sides,
         policy,
         cover,
