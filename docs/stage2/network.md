@@ -145,7 +145,9 @@ done
 SAILSPAN_STAGE2_HOST="$HOST" cargo test --release --locked --example stage2_archive real_marker -- --ignored
 ```
 
-The ledger requires matching v2 receipts and checks the fixture metadata.
+The ledger accepts matching v2 or v3 receipts and checks the fixture metadata.
+The archived summaries here identify the v2 reports. V3 adds packet
+plan construction and exclusions and therefore changes the report hash.
 Use replay for semantic validation. The local path CSV includes both
 terminal IDs, packet intervals as `offset+width`, lookup outcome and the
 original input digest. Report hashes identify particular solver witnesses.

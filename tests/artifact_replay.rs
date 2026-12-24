@@ -301,6 +301,35 @@ fn replay_split_packet_read_from_native_objects() {
         true
     );
 }
+
+#[test]
+fn joint_replay_rejects_donating_a_byte_from_a_different_whole_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let header = "r2 = *(u32 *)(r1 + 0)\nr3 = *(u32 *)(r1 + 4)";
+    let left = format!("{header}\nr4 = *(u16 *)(r2 + 0)\nr5 = *(u8 *)(r2 + 2)\nr0 = 2\nexit");
+    let right = format!("{header}\nr4 = *(u8 *)(r2 + 0)\nr5 = *(u16 *)(r2 + 1)\nr0 = 2\nexit");
+    let mut job = pair(dir, &left, &right);
+    job["packet_length"] = json!(3);
+    let mut proof = report(run(dir, "match", &job, None));
+    let result = &proof["result"];
+    assert_eq!(result["projection"], "joint-observations-v3");
+    let diff = &result["refinement"]["no_plan"]["against"][0];
+    assert_eq!(diff["counts"], json!([1, 1]));
+    assert_eq!(diff["address"], 1);
+    assert_eq!(diff["shortage"]["available"], 0);
+    assert_eq!(diff["shortage"]["wide"][0]["cases"], json!([[2], []]));
+    let receipt = report(run(dir, "replay-match", &job, Some(&proof)));
+    assert_eq!(receipt["no_plan"], true);
+    assert_eq!(receipt["projection"], result["projection"]);
+    proof["result"]["refinement"]["no_plan"]["against"][0]["shortage"]["wide"][0]["cases"][0] =
+        json!([3]);
+    assert!(
+        !run(dir, "replay-match", &job, Some(&proof))
+            .status
+            .success()
+    );
+}
 #[test]
 fn discover_native_relations_and_replay_both_outcomes() {
     let temp = tempfile::tempdir().unwrap();

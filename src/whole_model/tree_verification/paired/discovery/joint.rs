@@ -10,7 +10,7 @@ mod order;
 mod shared;
 pub use evidence::Sample;
 use evidence::Samples;
-use footprint::{ByteDifference, mismatch};
+use footprint::{PacketDifference, mismatch};
 pub use frontier::{Blocked, PrefixEvent};
 pub use shared::{Shared, SharedVerdict};
 
@@ -391,6 +391,28 @@ fn context() -> smt::Context {
     smt::Context::new(config)
 }
 
+const V1: &str = "joint-observations-v1";
+const V2: &str = "joint-observations-v2";
+const V3: &str = "joint-observations-v3";
+
+#[derive(Clone, Copy)]
+struct Protocol<'a> {
+    projection: &'static str,
+    saved: Option<&'a serde_json::Value>,
+}
+
+impl<'a> Protocol<'a> {
+    fn new(saved: Option<&'a serde_json::Value>) -> Result<Self, String> {
+        let projection = match saved.map(|s| s["projection"].as_str()) {
+            Some(Some(V1)) => V1,
+            Some(Some(V2)) => V2,
+            None | Some(Some(V3)) => V3,
+            _ => return Err("unknown joint projection".into()),
+        };
+        Ok(Self { projection, saved })
+    }
+}
+
 fn run(
     left: &impl ObservationIndex,
     right: &impl ObservationIndex,
@@ -398,11 +420,14 @@ fn run(
     saved: Option<&serde_json::Value>,
     examples: &[Input],
 ) -> Result<(ResultSet, Vec<Sample>), String> {
-    let legacy = saved.is_some_and(|s| s["projection"] == "joint-observations-v1");
-    if !legacy && let Some(blocked) = frontier::diagnose(left, right, contract, saved)? {
+    let protocol = Protocol::new(saved)?;
+    if protocol.projection != V1
+        && let Some(mut blocked) = frontier::diagnose(left, right, contract, saved)?
+    {
         if !examples.is_empty() {
             return Err("cannot inspect incomplete histories".into());
         }
+        blocked.projection = protocol.projection;
         return Ok((blocked, vec![]));
     }
     let ctx = context();
@@ -456,16 +481,10 @@ fn run(
             result.reason = Some(e);
         }
     }
-    let (refinement, guards) = trace::check(
-        &mut engine,
-        &sides,
-        &policy,
-        saved.map(|s| &s["refinement"]),
-        legacy,
-    )?;
-    if legacy {
-        result.projection = "joint-observations-v1";
-    } else if let (Some(search), Some(relation)) = (search, &result.relation)
+    result.projection = protocol.projection;
+    let (refinement, guards) = trace::check(&mut engine, &sides, &policy, protocol)?;
+    if protocol.projection != V1
+        && let (Some(search), Some(relation)) = (search, &result.relation)
         && matches!(result.decision, Decision::Conditional | Decision::Partial)
         && relation.example.is_some()
         && refinement.verdict == Verdict::Conditional
@@ -477,7 +496,7 @@ fn run(
             relation,
             search,
             refinement.plans.iter().zip(guards),
-            saved.map(|s| &s["shared"]),
+            protocol,
         )?);
     }
     result.refinement = Some(refinement);
@@ -498,7 +517,7 @@ fn run(
 impl ResultSet {
     fn empty() -> Self {
         Self {
-            projection: "joint-observations-v2",
+            projection: V3,
             requires: [
                 "complete native alternatives and visible footprints, successful accesses and immutable initial XDP context",
                 "exclusive ordinary packet, no external observation, aliasing or hidden dependencies of exchanged events",
