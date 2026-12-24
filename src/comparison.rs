@@ -278,14 +278,21 @@ pub fn replay_match(path: &Path, report: &Path) -> Result<()> {
     if fresh != saved {
         bail!("joint artifact mismatch")
     }
-    println!(
-        "{}",
-        json!({"checked":true,"projection":fresh["result"]["projection"],
-            "tree_decision":fresh["result"]["tree_decision"],
-            "refinement":fresh["result"]["refinement"]["verdict"],
-            "no_plan": !fresh["result"]["refinement"]["no_plan"].is_null(),
-            "shared":fresh["result"]["shared"]["verdict"]})
-    );
+    let r = &fresh["result"];
+    let mut receipt = json!({"checked":true,"projection":r["projection"],
+        "tree_decision":r["tree_decision"],"refinement":r["refinement"]["verdict"],
+        "no_plan": !r["refinement"]["no_plan"].is_null(),"shared":r["shared"]["verdict"]});
+    if let Some(local) = r.get("local") {
+        let sizes = |k: &str| [0, 1].map(|s| local[k][s].as_array().map(Vec::len));
+        receipt["local"] = json!({
+            "targets":sizes("targets"), "deferred":sizes("deferred"),
+            "shared":local["shared"]["verdict"],
+        });
+    }
+    if let Some(reason) = r.get("local_failure") {
+        receipt["local_failure"] = reason.clone();
+    }
+    println!("{receipt}");
     Ok(())
 }
 

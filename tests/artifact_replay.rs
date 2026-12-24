@@ -313,7 +313,7 @@ fn joint_replay_rejects_donating_a_byte_from_a_different_whole_read() {
     job["packet_length"] = json!(3);
     let mut proof = report(run(dir, "match", &job, None));
     let result = &proof["result"];
-    assert_eq!(result["projection"], "joint-observations-v4");
+    assert_eq!(result["projection"], "joint-observations-v5");
     let diff = &result["refinement"]["no_plan"]["against"][0];
     assert_eq!(diff["counts"], json!([1, 1]));
     assert_eq!(diff["address"], 1);

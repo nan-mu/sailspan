@@ -31,6 +31,56 @@ All conclusions depend on the recorded assumptions.
 The [network experiment](network.md) has examples of one-to-many terminal
 alignments, split accesses and a confirmed difference at a packet write.
 
+### Reading a local result
+
+When the original cover is unresolved, `result.local` can describe a
+smaller target set. The primary `relation`, `tree_decision` and `shared`
+stay unchanged. In particular `result.local.shared` cannot satisfy a
+query to `ResultSet::accepts_shared`. No percentage is published for
+this diagnostic.
+
+Consider a lookup with a two-byte packet read before it and two single
+reads after it. The other program uses the opposite widths at each
+point. Both packet regions can be consumed with a split. Each original
+read also has a peer of the same width and value, but only across the
+lookup. Requiring all those edges prevents even the matching helpers
+and exits from appearing in a simultaneous cover.
+
+V5 first runs the full search and its relaxed conflict check. Recovery
+requires a `Review` with no selected example, global conflict or order
+veto. A veto can depend on an anchor that would disappear when reducing
+the targets. The local check never manufactures a new forced edge.
+
+1. At each packet or map read, count earlier helper requests and lookups
+   separately. The support rule requires their roles to have selected
+   edges. These events cannot share an endpoint or cross the read. Each
+   preceding request therefore has its own preceding request on the
+   other side, in both directions, and similarly for lookups.
+2. Compare the list of counts **and** original fields, including the empty
+   list, against each peer on the same input. A different peer for one
+   component cannot complete the list. For each failed edge, `local.cuts`
+   gives the source terminal, per-visit counts and the first mismatch
+   against each active peer. The full assignment and fields are in
+   `local.relation.samples`. Replay checks the terminal guards, including
+   omitted alternatives, and the alleged payload mismatches.
+3. Treat these failures as missing support under the current order rules.
+   `local.deferred` names the endpoints that lost all candidates.
+   `local.targets` lists the remaining endpoints. Rebuild the selectors,
+   frame checks, cover and projections on that set. The local family has
+   its own indices and rounds. If both ingredients are available, rerun
+   the shared check on those selectors and the original complete plans.
+   An unsuccessful local search supplies no global refutation.
+
+If only the optional diagnostic exhausted a budget, replay recomputes
+it without local hints. It can retain `local_failure` only after hitting
+the same resource bound. A solver error or an invalid supplied local
+certificate fails replay.
+
+The [helper-cut tests](../../tests/tree_verification/joint/segments/cuts.rs)
+cover repeated visits, reversed peer coverage, missing visits, a payload
+matching the wrong history, preservation of a full conflict and a veto,
+and forged local evidence.
+
 ## Reading tree evidence
 
 * `Conditional` means one fixed relation covers both complete role
@@ -322,7 +372,8 @@ the entire result. `joint-observations-v1` has no shared verdict.
 `joint-observations-v2` checks shared witnesses and byte ranks.
 `joint-observations-v3` adds the available-read and crossing checks
 and the packet-only plan proposal. `joint-observations-v4` adds the
-interval exclusions and construction at immovable observations. Replay
+interval exclusions and construction at immovable observations.
+`joint-observations-v5` adds the separate local diagnostic. Replay
 uses the saved protocol. Use `joint::replay_at` to inspect additional complete input
 assignments on the same indices without restricting the coverage check.
 
@@ -398,6 +449,10 @@ common plan to one interval, retaining earlier stores, gives a common
 projected plan with valid swap certificates. It also proves that
 adjacent-swap certificates compose under concatenation. Licensing of
 the combined plan still requires the complete input and original prefix.
+[HelperCuts.v](../../proof/stage2/HelperCuts.v) proves equality of the
+two prefix counts from support, non-reuse and order preservation. It
+lifts that argument to sequences of visits with their payloads and to
+exclusion of all peers for one supported read.
 [Shared.v](../../proof/stage2/Shared.v) proves the byte and writer
 rank filter under the overlap condition, the necessary and sufficient
 selection bounds, and exactness on exhaustion. The theorems assume the indicated
