@@ -19,7 +19,7 @@ use sailspan::whole_model::{
     Binding, Limits, Rv32Format,
     ebpf::xdp_binding,
     inference::{self, Arm, Inference},
-    tree_verification::{InputContract, ObservationIndex, Verdict, verify},
+    tree_verification::{InputContract, ObservationIndex, Verdict, effects, verify},
 };
 
 fn run(bytes: &[u8], binding: &Binding, limits: &Limits) -> Inference {
@@ -139,6 +139,22 @@ fn both_bindings_share_the_static_forward_and_read_only_interfaces() {
             [(&ebpf, &left), (&rv, &right)].map(|(bytes, binding)| run(bytes, binding, &limits));
         let c = InputContract::from_limits(&limits);
         let before = TaskId::fresh().as_usize();
+        let report = effects::analyze(&a, &b, &c);
+        if max_steps == 5 {
+            assert_eq!(report.verdict, effects::Verdict::Review, "{report:?}");
+            // Only the zero-length branch reaches finish within five steps.
+            // Its contract excludes both native pending frontiers.
+            let mut narrow = c.clone();
+            narrow.fixed_inputs.insert("packet_length".into(), 0);
+            let completed = effects::analyze(&a, &b, &narrow);
+            assert_eq!(
+                completed.verdict,
+                effects::Verdict::Equivalent,
+                "{completed:?}"
+            );
+        } else {
+            assert_eq!(report.verdict, effects::Verdict::Equivalent, "{report:?}");
+        }
         for (x, y) in [(&a, &b), (&b, &a)] {
             let report = verify(x, y, &c);
             let expected = if max_steps == 6 {

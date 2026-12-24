@@ -159,6 +159,10 @@ impl<'ctx> Engine<'ctx> {
         (selected, input(format!("map_value_{i}")))
     }
 
+    pub fn packet_byte(&self, offset: u64) -> E {
+        E::Var(self.inputs[&format!("packet_{offset}")].0)
+    }
+
     pub fn packet_length(&self) -> E {
         E::Var(self.inputs["packet_length"].0)
     }

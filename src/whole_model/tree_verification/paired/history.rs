@@ -8,9 +8,9 @@ pub struct Prefix {
     pub data: Vec<usize>,
     pub data_end: Vec<usize>,
 }
-pub(super) struct Side {
-    pub(super) events: Vec<(Site, CaseProof)>,
-    pub(super) paths: Vec<Vec<usize>>,
+pub(in crate::whole_model::tree_verification) struct Side {
+    pub(in crate::whole_model::tree_verification) events: Vec<(Site, CaseProof)>,
+    pub(in crate::whole_model::tree_verification) paths: Vec<Vec<usize>>,
     pub(super) prefixes: BTreeMap<usize, Prefix>,
     pub(super) native_cases: usize,
     pub(super) private_widths: Vec<u32>,
@@ -28,6 +28,16 @@ impl Side {
         {
             return Err("pending native directory".into());
         }
+        Self::terminal(engine, index, expand)
+    }
+
+    // Terminal coverage proves each pending guard unreachable. The older
+    // non-expanding paired modes additionally require an empty directory.
+    pub(in crate::whole_model::tree_verification) fn terminal<I: ObservationIndex>(
+        engine: &mut Engine<'_>,
+        index: &I,
+        expand: bool,
+    ) -> Result<Self, String> {
         let batches = ProofIndex::terminal(engine, index, expand)?;
         let native_cases = batches.entries[0].1.len();
         let mut parents = Vec::new();
@@ -87,7 +97,7 @@ impl Side {
             private_widths: batches.widths,
         })
     }
-    pub(super) fn guard(&self, path: &[usize]) -> E {
+    pub(in crate::whole_model::tree_verification) fn guard(&self, path: &[usize]) -> E {
         self.events[*path.last().unwrap()].1.guard.clone()
     }
 

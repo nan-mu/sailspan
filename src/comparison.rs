@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, bail};
 use sailspan::whole_model::{
     Binding, Isa, Limits, MAX_PACKET_LENGTH, MapContract, ebpf, inference,
-    tree_verification::{InputContract, ObservationIndex, Report, paired, replay, verify},
+    tree_verification::{InputContract, ObservationIndex, Report, effects, paired, replay, verify},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -145,6 +145,7 @@ pub enum Mode<'a> {
     Compare(Option<&'a [&'a Assignment]>),
     Groups,
     Discover(Option<&'a Value>),
+    Effects(Option<&'a Value>),
     Match(Option<&'a Value>),
     Fixed(Vec<[paired::Role; 2]>),
 }
@@ -214,6 +215,13 @@ fn execute(job: Job, dir: &Path, mode: Mode<'_>) -> Result<Value> {
                     serde_json::to_value(check(&first, &second, &contract, claims)?)?
                 }
                 Mode::Groups => serde_json::to_value(paired::analyze(&first, &second, &contract))?,
+                Mode::Effects(None) => {
+                    serde_json::to_value(effects::analyze(&first, &second, &contract))?
+                }
+                Mode::Effects(Some(saved)) => serde_json::to_value(
+                    effects::replay(&first, &second, &contract, saved)
+                        .map_err(anyhow::Error::msg)?,
+                )?,
                 Mode::Match(None) => {
                     serde_json::to_value(paired::joint::analyze(&first, &second, &contract))?
                 }
@@ -263,6 +271,24 @@ pub fn replay_discovery(path: &Path, report: &Path) -> Result<()> {
     println!(
         "{}",
         json!({"checked":true,"status":fresh["result"]["status"]})
+    );
+    Ok(())
+}
+
+pub fn replay_effects(path: &Path, report: &Path) -> Result<()> {
+    let saved: Value = serde_json::from_slice(&fs::read(report)?)?;
+    let job = serde_json::from_slice(&fs::read(path)?)?;
+    let fresh = execute(
+        job,
+        path.parent().unwrap_or(Path::new(".")),
+        Mode::Effects(Some(&saved["result"])),
+    )?;
+    if fresh != saved {
+        bail!("effects artifact mismatch")
+    }
+    println!(
+        "{}",
+        json!({"checked":true,"verdict":fresh["result"]["verdict"]})
     );
     Ok(())
 }
