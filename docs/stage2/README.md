@@ -29,8 +29,9 @@ establish abstract extraction properties under their premises. The
 references across 240 historical runs on 39 images. The three marker
 controls distinguish `packet[77]` (1 versus 2) despite the same TX action.
 [`CertCheck`](../../proof/checker/README.md) checks the supplied finite
-event words for **one input**. At Sailspan `9e7d3c9`, the Rust and
-extracted OCaml checkers agreed on all 230 decisions in the
+event words for **one input** (`sailspan-cert-v2`, exportable from one
+replay pair via `sailspan export-cert`). At Sailspan `33ec1fa`, the Rust
+and extracted OCaml checkers agreed on all 330 decisions in the
 [differential test](../../tests/cert_checker/extracted.rs).
 
 **B · Conditional on the contract and the implementation.** Default
@@ -46,10 +47,13 @@ the Sail models, `isla-lib`, the SMT encoding and Z3. The Rust/JSON
 certificate implementation also remains trusted.
 
 **C · Unsupported conclusions.** The [handwritten Sail models](../../proof/sail-model/README.md)
-cover an ISA subset. At `9e7d3c9`, the [concrete end-to-end witnesses](../../proof/end-to-end/README.md#closed-witnesses-and-trust-boundary)
-use `RouteBRun` examples. They establish neither a joint `EndToEnd.ready`
-instance for the two Sail architectures nor a proof for the archived
-machine pairs. The evidence supplies no official Sail export, automatic
-isolation inference or general JIT correctness result. The [independent
-oracle at `16cbb75`](provenance.md#independent-jit-oracle) reported
-27 failures and 523 unsupported cases out of 8,772.
+cover an ISA subset. At Sailspan `33ec1fa`, the
+[closed-program and cross-ISA witnesses](../../proof/end-to-end/README.md#cross-isa-packet-comparison)
+instantiate `EndToEnd.ready` on closed `ebpf_sail_arch` and `rv32_sail_arch`
+packet-copy examples, not on the archived machine pairs or full ISA decoding.
+The evidence supplies no official Sail export, automatic isolation inference
+or general JIT correctness result. The
+[independent oracle](provenance.md#independent-jit-oracle) still records 27
+raw failures in `rbpf v0.4.1` and 523 unsupported cases out of 8,772
+(`libbpf-mcu@efbee4e` reaches 8,249 pass / 0 fail / 523 unsupported only
+with the probe-side RFC 9669 §4.1 MOD32 zero-extension replay).

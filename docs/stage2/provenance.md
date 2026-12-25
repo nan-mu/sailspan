@@ -25,12 +25,17 @@ source, build input or artifact binding is established.
 
 ## Independent JIT oracle
 
-The [independent differential oracle](https://github.com/nan-mu/libbpf-mcu/tree/16cbb7550e5d2b86ae58080fa18c12e04173d6ff/jit/oracle)
-compares the JIT with an interpreter. The audit run at `libbpf-mcu@16cbb75`
+The [independent differential oracle](https://github.com/nan-mu/libbpf-mcu/tree/efbee4e/jit/oracle)
+compares the JIT with an interpreter. The raw run at `libbpf-mcu@16cbb75`
 recorded **8,222 passes, 27 failures and 523 unsupported cases out of 8,772**.
-The 12 boundary probes and 15 failing random seeds disagree on zero extension
-of the high 32 bits after ALU32 division or modulo by zero
-([oracle notes, F2](https://github.com/nan-mu/libbpf-mcu/blob/16cbb7550e5d2b86ae58080fa18c12e04173d6ff/jit/oracle/NOTES.md)).
-The discrepancy remains open. Unsupported cases supply no agreement evidence.
+All 27 disagreements (12 boundary probes and 15 random seeds) occur in the
+high 32 bits after unsigned `MOD32` by zero, where pinned `rbpf v0.4.1`
+leaves all 64 bits unchanged instead of zero-extending per RFC 9669 §4.1
+([PR #12](https://github.com/nan-mu/libbpf-mcu/pull/12), merged at `efbee4e`;
+[oracle notes, F2](https://github.com/nan-mu/libbpf-mcu/blob/efbee4e/jit/oracle/NOTES.md)).
+Replaying the rBPF probe side with `MOD32` zero extension gives **8,249 passes,
+0 failures and 523 unsupported cases out of 8,772** while retaining raw
+differences in each case `detail`. Raw pinned `rbpf v0.4.1` alone does not
+validate that rule, and unsupported cases supply no agreement evidence.
 Evaluating the newer revision with Sailspan requires rebuilding and pinning
 the machines, then rerunning the comparisons on those inputs.
