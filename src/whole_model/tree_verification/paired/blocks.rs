@@ -23,25 +23,51 @@ pub(super) fn packet(
     narrow: &Path<'_>,
     n: usize,
 ) -> Option<E> {
-    if narrow.ids.len() - n < 2 {
+    if wide.event(w).0.kind != "packet_read" {
         return None;
     }
-    let word = &access(wide, w, "packet_read", 3)?.fields;
+    transfer(engine, wide, w, narrow, n, 2, None)
+}
+
+// Both directions consume complete contiguous events. The legacy plan
+// alphabet invokes this only for Packet16 reads. The ordered v2 checker
+// additionally licenses packet stores and accesses to validated map slots.
+pub(super) fn transfer(
+    engine: &Engine<'_>,
+    wide: &Path<'_>,
+    w: usize,
+    narrow: &Path<'_>,
+    n: usize,
+    width: u8,
+    map: Option<&MapContract>,
+) -> Option<E> {
+    let kind = wide.event(w).0.kind;
+    let (fields, limit) = match kind {
+        "packet_read" | "packet_write" => (3, engine.packet_length()),
+        "map_read" | "map_write" => (5, bits64(map?.value_bytes.into(), 64)),
+        _ => return None,
+    };
+    if !matches!(width, 2 | 4 | 8) || narrow.ids.len() - n < usize::from(width) {
+        return None;
+    }
+    let word = &access(wide, w, kind, fields)?.fields;
     let off = word["offset"].clone();
-    // Widen *before* addition. A high offset must not wrap into the packet.
+    // Widen before addition so a high offset cannot wrap into the object.
     let end = E::Bvadd(
         E::ZeroExtend(1, off.clone().into()).into(),
-        E::ZeroExtend(1, bits64(2, 64).into()).into(),
+        E::ZeroExtend(1, bits64(width.into(), 64).into()).into(),
     );
     let mut tests = vec![
-        eq(word["width"].clone(), bits64(2, 8)),
-        E::Bvule(
-            end.into(),
-            E::ZeroExtend(1, engine.packet_length().into()).into(),
-        ),
+        eq(word["width"].clone(), bits64(width.into(), 8)),
+        E::Bvule(end.into(), E::ZeroExtend(1, limit.into()).into()),
     ];
-    for i in 0..2 {
-        let one = &access(narrow, n + i, "packet_read", 3)?.fields;
+    for i in 0..usize::from(width) {
+        let one = &access(narrow, n + i, kind, fields)?.fields;
+        if fields == 5 {
+            for field in ["map_id", "key"] {
+                tests.push(eq(word[field].clone(), one[field].clone()));
+            }
+        }
         tests.extend([
             eq(
                 one["offset"].clone(),

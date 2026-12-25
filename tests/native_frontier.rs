@@ -30,6 +30,84 @@ fn rv() -> Binding {
 }
 
 #[test]
+fn discarded_packet_load_and_both_identical_stores_survive_extraction() {
+    use sailspan::whole_model::tree_verification::effects;
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    let pins = BTreeMap::from([("packet_length".into(), 1)]);
+    let contract = InputContract::fixed_length(1);
+    // The load is dead, and the second store cannot change the final byte.
+    // These static PCs come from the two hand-written instruction sequences.
+    let elf = xdp("r2 = *(u32 *)(r1 + 0)
+        r5 = *(u8 *)(r2 + 0)
+        r4 = 7
+        *(u8 *)(r2 + 0) = r4
+        *(u8 *)(r2 + 0) = r4
+        r0 = 2
+        exit");
+    let machine = assemble(
+        "lw a1, 0(a0)
+        lbu t0, 0(a1)
+        li t1, 7
+        sb t1, 0(a1)
+        sb t1, 0(a1)
+        li a0, 2
+        ret",
+    );
+    let left = analyze_xdp(&elf, &limits, Some(&pins)).unwrap();
+    let binding = returns::leaf(&rv(), &limits, &machine, &[24]);
+    let mut right = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
+    for (index, start, stride) in [(&left, 0, 8), (&right, binding.code_base, 4)] {
+        index.validate().unwrap();
+        let mut previous = None;
+        let mut word = Vec::new();
+        for r in index.references() {
+            assert_eq!(index.previous(r).unwrap(), previous);
+            let e = index.occurrence(r).unwrap();
+            word.push((e.pc, e.event.kind));
+            previous = Some(r);
+        }
+        assert_eq!(
+            word,
+            [
+                (start, "context_read"),
+                (start + stride, "packet_read"),
+                (start + 3 * stride, "packet_write"),
+                (start + 4 * stride, "packet_write"),
+                (start + 6 * stride, "finish"),
+            ]
+        );
+    }
+    let reduced = xdp("r2 = *(u32 *)(r1 + 0)\nr4 = 7\n*(u8 *)(r2 + 0) = r4\nr0 = 2\nexit");
+    let plain = analyze_xdp(&reduced, &limits, Some(&pins)).unwrap();
+    let audit = verify(&left, &plain, &contract);
+    assert!(
+        audit
+            .left
+            .trees
+            .iter()
+            .any(|t| t.site.kind == "packet_read" && t.verdict == Different)
+    );
+    let result = effects::analyze(&right, &plain, &contract);
+    assert_eq!(result.verdict, effects::Verdict::Equivalent, "{result:?}");
+    assert_eq!(result.erased[0].packet_reads, 1);
+    assert_eq!(result.erased[0].folded_packet_writes, 2);
+    assert_eq!(result.erased[1].folded_packet_writes, 1);
+
+    // Removing only the read's tree must invalidate even a projection
+    // that is allowed to erase that read after validation.
+    right.trees.retain(|site, _| site.kind != "packet_read");
+    let saved = serde_json::to_value(&result).unwrap();
+    assert!(effects::replay(&right, &plain, &contract, &saved).is_err());
+    assert_eq!(
+        effects::analyze(&right, &plain, &contract).verdict,
+        effects::Verdict::Review
+    );
+}
+
+#[test]
 fn one_straight_path_can_retire_multiple_native_instructions() {
     let program = xdp("r0 = 2\nexit");
     let machine = assemble("li a0, 2\n.option rvc\nc.jr ra");

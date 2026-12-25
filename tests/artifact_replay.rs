@@ -10,6 +10,16 @@ use std::{
 };
 
 fn run(dir: &Path, command: &str, manifest: &Value, saved: Option<&Value>) -> Output {
+    with_flags(dir, command, manifest, saved, &[])
+}
+
+fn with_flags(
+    dir: &Path,
+    command: &str,
+    manifest: &Value,
+    saved: Option<&Value>,
+    flags: &[&str],
+) -> Output {
     fs::write(dir.join("pair.json"), manifest.to_string()).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_sailspan"));
     cmd.current_dir(dir).args([command, "pair.json"]);
@@ -17,7 +27,7 @@ fn run(dir: &Path, command: &str, manifest: &Value, saved: Option<&Value>) -> Ou
         fs::write(dir.join("report.json"), report.to_string()).unwrap();
         cmd.arg("report.json");
     }
-    cmd.output().unwrap()
+    cmd.args(flags).output().unwrap()
 }
 
 fn report(output: Output) -> Value {
@@ -277,6 +287,220 @@ fn fixed_replay_binds_the_exact_supplied_relation() {
             .status
             .success()
     );
+}
+
+#[test]
+fn packet_transfers_and_map_options_require_explicit_replay() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let header = "r2 = *(u32 *)(r1 + 0)\nr3 = *(u32 *)(r1 + 4)";
+    let wide = format!("{header}\nr4 = 67305985\n*(u32 *)(r2 + 0) = r4\nr0 = 2\nexit");
+    let mut bytes = header.to_string();
+    for i in 0..4 {
+        bytes.push_str(&format!("\nr4 = {}\n*(u8 *)(r2 + {i}) = r4", i + 1));
+    }
+    bytes.push_str("\nr0 = 2\nexit");
+    let mut job = pair(dir, &wide, &bytes);
+    job["packet_length"] = json!(4);
+    let flags = ["--packet-bytes"];
+    let mut report_v2 = report(with_flags(dir, "groups", &job, None, &flags));
+    assert_eq!(
+        report_v2["result"]["projection"],
+        "ordered-contiguous-groups-v2"
+    );
+    assert_eq!(report_v2["result"]["verdict"], "Conditional", "{report_v2}");
+    assert!(
+        report_v2["result"]["pairs"]
+            .to_string()
+            .contains("PacketBytes")
+    );
+    assert_eq!(
+        report(with_flags(
+            dir,
+            "replay-groups",
+            &job,
+            Some(&report_v2),
+            &flags
+        ))["checked"],
+        true
+    );
+    assert!(
+        !run(dir, "replay-groups", &job, Some(&report_v2))
+            .status
+            .success()
+    );
+    report_v2["result"]["pairs"][0]["edges"][0]["block"]["PacketBytes"]["width"] = json!(2);
+    assert!(
+        !with_flags(dir, "replay-groups", &job, Some(&report_v2), &flags)
+            .status
+            .success()
+    );
+
+    let flags = ["--partition-writes", "--isolated-map"];
+    let mut proof = report(with_flags(dir, "effects", &job, None, &flags));
+    assert_eq!(proof["result"]["verdict"], "Equivalent", "{proof}");
+    assert_eq!(
+        report(with_flags(
+            dir,
+            "replay-effects",
+            &job,
+            Some(&proof),
+            &flags
+        ))["checked"],
+        true
+    );
+    for subset in [&flags[0..1], &flags[1..2]] {
+        assert!(
+            !with_flags(dir, "replay-effects", &job, Some(&proof), subset)
+                .status
+                .success()
+        );
+    }
+    proof["result"]["map_refinement"]["grant"]["exclusive_storage"] = json!(false);
+    assert!(
+        !with_flags(dir, "replay-effects", &job, Some(&proof), &flags)
+            .status
+            .success()
+    );
+    assert!(
+        !with_flags(
+            dir,
+            "effects",
+            &job,
+            None,
+            &["--isolated-map", "--isolated-map"]
+        )
+        .status
+        .success()
+    );
+}
+
+#[test]
+fn guarded_native_offset_covers_both_arms_and_replays_the_second_arm_difference() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let start = "r2 = *(u32 *)(r1 + 0)\nr3 = *(u32 *)(r1 + 4)\nr4 = *(u8 *)(r2 + 0)\nr4 &= 1";
+    let dynamic = format!("{start}\nr2 += r4\nr5 = 42\n*(u8 *)(r2 + 0) = r5\nr0 = 2\nexit");
+    for value in [42, 43] {
+        let branches = format!(
+            "{start}\nif r4 == 0 goto even\nr5 = {value}\n*(u8 *)(r2 + 1) = r5\ngoto done\neven:\nr5 = 42\n*(u8 *)(r2 + 0) = r5\ndone:\nr0 = 2\nexit"
+        );
+        let mut job = pair(dir, &dynamic, &branches);
+        job["packet_length"] = json!(2);
+        let flags = ["--partition-writes"];
+        let mut proof = report(with_flags(dir, "effects", &job, None, &flags));
+        let result = &proof["result"];
+        assert_eq!(
+            result["verdict"],
+            if value == 42 {
+                "Equivalent"
+            } else {
+                "Different"
+            },
+            "{result}"
+        );
+        assert_eq!(
+            result["packet_partitions"][0][0]["alternatives"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2,
+            "{result}"
+        );
+        if value == 43 {
+            assert_eq!(result["inputs"][0]["packet_0"].as_u64().unwrap() & 1, 1);
+            assert_eq!(
+                result["witness"]["mismatch_kind"]["PacketByte"]["offset"],
+                1
+            );
+        }
+        assert_eq!(
+            report(with_flags(
+                dir,
+                "replay-effects",
+                &job,
+                Some(&proof),
+                &flags
+            ))["checked"],
+            true
+        );
+        proof["result"]["packet_partitions"][0][0]["alternatives"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert!(
+            !with_flags(dir, "replay-effects", &job, Some(&proof), &flags)
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
+fn a_second_native_map_store_can_split_without_a_counter_template() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let program = |update: &str| {
+        format!(
+            r#"
+        .pushsection maps,"aw",@progbits
+        .globl M
+        .type M,@object
+    M:
+        .long 2,4,4,1,0
+        .size M, .-M
+        .popsection
+        r3 = 0
+        *(u32 *)(r10 - 4) = r3
+        r2 = r10
+        r2 += -4
+        r1 = M ll
+        call 1
+        if r0 == 0 goto done
+        r3 = 42
+        *(u32 *)(r0 + 0) = r3
+        r4 = *(u32 *)(r0 + 0)
+        {update}
+        r5 = *(u32 *)(r0 + 0)
+    done:
+        r0 = 2
+        exit
+    "#
+        )
+    };
+    let wide = program("r3 = 67305985\n*(u32 *)(r0 + 0) = r3");
+    let mut stores = String::new();
+    for i in 0..4 {
+        stores.push_str(&format!("r3 = {}\n*(u8 *)(r0 + {i}) = r3\n", i + 1));
+    }
+    let job = pair(dir, &wide, &program(&stores));
+    let flags = ["--isolated-map"];
+    for (command, replay, expected) in [
+        ("groups", "replay-groups", "Conditional"),
+        ("effects", "replay-effects", "Equivalent"),
+    ] {
+        let mut proof = report(with_flags(dir, command, &job, None, &flags));
+        assert_eq!(proof["result"]["verdict"], expected, "{proof}");
+        assert_eq!(
+            report(with_flags(dir, replay, &job, Some(&proof), &flags))["checked"],
+            true
+        );
+        if command == "groups" {
+            let steps = &proof["result"]["pairs"][0]["edges"];
+            assert!(steps.to_string().contains("MapBytes"));
+            assert!(!steps.to_string().contains("Counter32"));
+            proof["result"]["byte_groups"]["maps"]["single_live_pointer"] = json!(false);
+        } else {
+            assert_eq!(proof["result"]["erased"][1]["folded_map_writes"], 5);
+            proof["result"]["map_refinement"]["histories"][0][0]["lookups"][0]["hit"] =
+                json!(false);
+        }
+        assert!(
+            !with_flags(dir, replay, &job, Some(&proof), &flags)
+                .status
+                .success()
+        );
+    }
 }
 
 #[test]

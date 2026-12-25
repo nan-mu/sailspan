@@ -10,6 +10,7 @@ pub use fixed::Role;
 
 use super::{
     InputContract, ObservationIndex, ObservationKey as Site,
+    effects::{self, MapIsolation},
     proof::{CaseProof, ProofIndex},
     smt,
     solver::{Engine, and, combine, eq, not},
@@ -31,12 +32,20 @@ pub struct Report {
     pub verdict: Verdict,
     pub reason: Option<String>,
     projection: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub byte_groups: Option<GroupOptions>,
     fixed: Option<Vec<[Role; 2]>>,
     requires: [&'static str; 3],
     cases: [Vec<Site>; 2],
     terminals: [Vec<Vec<usize>>; 2],
     initial: [BTreeMap<usize, history::Prefix>; 2],
     pairs: Vec<Pair>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct GroupOptions {
+    pub packet_bytes: bool,
+    pub maps: Option<MapIsolation>,
 }
 
 #[derive(Debug, Serialize)]
@@ -48,7 +57,45 @@ struct Pair {
 #[derive(Debug, Serialize)]
 struct Edge {
     at: [usize; 2],
-    block: Block,
+    block: OrderedBlock,
+}
+
+// Keep the v5 match alphabet sealed. Only the ordered product can emit
+// additional byte groups. An original block serializes exactly as in v1.
+#[derive(Clone, Copy, Debug, Serialize)]
+enum OrderedBlock {
+    PacketBytes {
+        wide_left: bool,
+        width: u8,
+        write: bool,
+    },
+    MapBytes {
+        wide_left: bool,
+        width: u8,
+        write: bool,
+    },
+    #[serde(untagged)]
+    Original(Block),
+}
+
+impl OrderedBlock {
+    fn lengths(self) -> [usize; 2] {
+        match self {
+            Self::PacketBytes {
+                wide_left, width, ..
+            }
+            | Self::MapBytes {
+                wide_left, width, ..
+            } => {
+                if wide_left {
+                    [1, width.into()]
+                } else {
+                    [width.into(), 1]
+                }
+            }
+            Self::Original(block) => block.lengths(),
+        }
+    }
 }
 
 // Keep just those transitions that can occur in some complete accepting
@@ -125,6 +172,7 @@ struct Policy<'a> {
 fn product(
     engine: &mut Engine<'_>,
     policy: &Policy<'_>,
+    options: GroupOptions,
     left: Path<'_>,
     right: Path<'_>,
     budget: &mut usize,
@@ -167,23 +215,28 @@ fn product(
         if i == x.len() || j == y.len() {
             continue;
         }
-        let mut extend = |block: Block, test: E, engine: &mut Engine<'_>| -> Result<(), String> {
-            let [a, b] = block.lengths();
-            let test = engine.bind(test);
-            let guard = engine.bind(and(here.clone(), test.clone()));
-            // Avoid exploring impossible shape combinations on runs of reads.
-            if !matches!(block, Block::Keep) && !engine.sat(&guard)? {
-                return Ok(());
-            }
-            frontier.entry([i + a, j + b]).or_default().push(guard);
-            edges.push((Edge { at, block }, here.clone(), test));
-            Ok(())
-        };
+        let mut extend =
+            |block: OrderedBlock, test: E, engine: &mut Engine<'_>| -> Result<(), String> {
+                let [a, b] = block.lengths();
+                let test = engine.bind(test);
+                let guard = engine.bind(and(here.clone(), test.clone()));
+                // Avoid exploring impossible shape combinations on runs of reads.
+                if !matches!(block, OrderedBlock::Original(Block::Keep)) && !engine.sat(&guard)? {
+                    return Ok(());
+                }
+                frontier.entry([i + a, j + b]).or_default().push(guard);
+                edges.push((Edge { at, block }, here.clone(), test));
+                Ok(())
+            };
         let ((s, c), (t, d)) = (left.event(i), right.event(j));
         if s.kind != t.kind || s.ordinal != t.ordinal {
             continue;
         }
-        extend(Block::Keep, c.same_payload(engine, d, false)?, engine)?;
+        extend(
+            OrderedBlock::Original(Block::Keep),
+            c.same_payload(engine, d, false)?,
+            engine,
+        )?;
         if policy.fixed.is_some() {
             continue;
         }
@@ -197,13 +250,58 @@ fn product(
                 && policy.exclusive_packet
                 && let Some(test) = blocks::packet(engine, wide, w, narrow, n)
             {
-                extend(Block::Packet16 { wide_left }, test, engine)?;
+                extend(
+                    OrderedBlock::Original(Block::Packet16 { wide_left }),
+                    test,
+                    engine,
+                )?;
+            }
+            let packet = matches!(s.kind, "packet_read" | "packet_write");
+            let map = matches!(s.kind, "map_read" | "map_write");
+            if (packet && options.packet_bytes && policy.exclusive_packet)
+                || (map && options.maps.is_some())
+            {
+                let write = s.kind.ends_with("_write");
+                for width in [2, 4, 8] {
+                    if s.kind == "packet_read" && width == 2 {
+                        continue; // already offered as Packet16
+                    }
+                    if let Some(test) = blocks::transfer(
+                        engine,
+                        wide,
+                        w,
+                        narrow,
+                        n,
+                        width,
+                        policy.contract.map.as_ref(),
+                    ) {
+                        let block = if map {
+                            OrderedBlock::MapBytes {
+                                wide_left,
+                                width,
+                                write,
+                            }
+                        } else {
+                            OrderedBlock::PacketBytes {
+                                wide_left,
+                                width,
+                                write,
+                            }
+                        };
+                        extend(block, test, engine)?;
+                    }
+                }
             }
             if s.kind == "map_read"
+                && options.maps.is_none()
                 && let Some(map) = policy.contract.map.as_ref()
                 && let Some(test) = blocks::counter(engine, map, wide, w, narrow, n)
             {
-                extend(Block::Counter32 { wide_left }, test, engine)?;
+                extend(
+                    OrderedBlock::Original(Block::Counter32 { wide_left }),
+                    test,
+                    engine,
+                )?;
             }
         }
     }
@@ -250,11 +348,18 @@ fn check(
     contract: &InputContract,
     report: &mut Report,
 ) -> Result<(), String> {
+    let options = report.byte_groups.unwrap_or_default();
     let mut config = smt::Config::new();
     config.set_param_value("timeout", "10000");
+    if options.maps.is_some() {
+        config.set_param_value("model", "true");
+    }
     let ctx = smt::Context::new(config);
     let mut engine = Engine::new(&ctx, contract)?;
     let [l, r] = histories(&mut engine, left, right, false)?;
+    if let Some(grant) = options.maps {
+        effects::validate_ordered_maps(&mut engine, [&l, &r], contract, grant)?;
+    }
     let policy = Policy {
         contract,
         fixed: report
@@ -276,6 +381,7 @@ fn check(
             if let Some((pair, predicate)) = product(
                 &mut engine,
                 &policy,
+                options,
                 Path { side: &l, ids: x },
                 Path { side: &r, ids: y },
                 &mut budget,
@@ -302,7 +408,18 @@ pub fn analyze(
     right: &impl ObservationIndex,
     contract: &InputContract,
 ) -> Report {
-    run(left, right, contract, None)
+    run(left, right, contract, None, GroupOptions::default())
+}
+
+/// The v2 ordered product adds contiguous packet and isolated map byte
+/// groups. It never changes the v5 match protocol.
+pub fn analyze_with(
+    left: &impl ObservationIndex,
+    right: &impl ObservationIndex,
+    contract: &InputContract,
+    options: GroupOptions,
+) -> Report {
+    run(left, right, contract, None, options)
 }
 
 /// Check every required edge over the same two complete histories.
@@ -314,7 +431,13 @@ pub fn analyze_fixed(
     contract: &InputContract,
     relation: &[[Role; 2]],
 ) -> Report {
-    run(left, right, contract, Some(relation.to_vec()))
+    run(
+        left,
+        right,
+        contract,
+        Some(relation.to_vec()),
+        GroupOptions::default(),
+    )
 }
 
 fn run(
@@ -322,18 +445,31 @@ fn run(
     right: &impl ObservationIndex,
     contract: &InputContract,
     fixed: Option<Vec<[Role; 2]>>,
+    options: GroupOptions,
 ) -> Report {
+    let byte_groups = (options != GroupOptions::default()).then_some(options);
     let mut report = Report {
         projection: if fixed.is_some() {
             "ordered-fixed-relation-v1"
+        } else if byte_groups.is_some() {
+            "ordered-contiguous-groups-v2"
         } else {
             "ordered-contiguous-groups-v1"
         },
         fixed,
+        byte_groups,
         requires: [
             "complete native histories and visible writes, successful ordinary accesses, immutable initial XDP context",
-            "exclusive packet storage for split or shared reads, no external mutation or aliases",
-            "exclusive non-aliased map storage for split increments or shared reads, no observable intermediate state",
+            if options.packet_bytes {
+                "exclusive packet storage for split loads and stores, no aliases, external mutation or observable intermediate stores"
+            } else {
+                "exclusive packet storage for split or shared reads, no external mutation or aliases"
+            },
+            if options.maps.is_some() {
+                "exclusive map storage, one live lookup pointer, stable membership, no concurrent mutation or observable intermediate stores"
+            } else {
+                "exclusive non-aliased map storage for split increments or shared reads, no observable intermediate state"
+            },
         ],
         verdict: Verdict::Review,
         reason: None,

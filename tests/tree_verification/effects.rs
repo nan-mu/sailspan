@@ -1,4 +1,8 @@
 use super::*;
+#[path = "effects/isolated.rs"]
+mod isolated;
+#[path = "effects/partitions.rs"]
+mod partitions;
 use sailspan::whole_model::tree_verification::effects::{
     self, Mismatch, Verdict as V, analyze, replay,
 };

@@ -10,6 +10,7 @@ use sailspan::whole_model::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, io::Write, path::Path, time::Instant};
+mod effects;
 mod fixtures;
 mod network;
 mod requests;
@@ -353,6 +354,9 @@ fn run(root: &Path, name: &str, output: &Path, verify: bool, domain: Domain) -> 
 fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [cmd, root, name, out, flags @ ..] if cmd == "--effects" => {
+            effects::run(Path::new(root), name, Path::new(out), flags)
+        }
         [flag, root, out, live] if flag == "--network-runs" => {
             runs::check(Path::new(root), Path::new(out), Path::new(live))
         }
@@ -409,7 +413,7 @@ fn main() -> Result<()> {
             run(Path::new(root), name, Path::new(out), verify, domain)
         }
         _ => bail!(
-            "usage: stage2_archive --list[-bodies|-range] | --summary[-bodies] OUT | --network HOST OUT [--range] | --network-runs HOST OUT LIVE | --check-models OUT LIVE | --check-prefixes OUT LIVE | HOST NAME OUT [--body|--range] [--replay]"
+            "usage: stage2_archive --list[-bodies|-range] | --summary[-bodies] OUT | --network HOST OUT [--range] | --network-runs HOST OUT LIVE | --check-models OUT LIVE | --check-prefixes OUT LIVE | --effects HOST NAME OUT [--left NAME] [--range] [--also-isolated-map] [--partition-writes] [--replay] | HOST NAME OUT [--body|--range] [--replay]"
         ),
     }
 }

@@ -9,6 +9,8 @@ tree reports and rates unchanged.
 ```sh
 sailspan groups pair.json > groups.json
 sailspan replay-groups pair.json groups.json
+sailspan groups pair.json --packet-bytes --isolated-map > bytes.json
+sailspan replay-groups pair.json bytes.json --packet-bytes --isolated-map
 sailspan fixed-joint pair.json edges.json > fixed.json
 sailspan replay-fixed-joint pair.json edges.json fixed.json
 ```
@@ -60,9 +62,31 @@ split block selects the corresponding byte in the wide event. Preserving
 the order of all expanded byte actions preserves the last visible writer
 under these conditions. Source and build provenance need separate evidence.
 
+## Ordered byte groups
+
+Either flag opts into `ordered-contiguous-groups-v2`. Select the same
+flags during replay. The default v1 grouping and v5 `match` protocols
+keep their original alphabets. The Rust entry point is
+`paired::analyze_with` with `GroupOptions`.
+
+* `--packet-bytes` permits an exclusive packet load or store of 2, 4 or
+  8 bytes to match that many ascending single-byte transfers. Two-byte
+  reads retain the `Packet16` name.
+* `--isolated-map` uses the [map grant and source checks](effects.md)
+  on each complete history. `MapBytes` replaces the counter specialization
+  with matching read or write blocks at the same logical key. The same
+  rule handles later updates, partial-width stores and arbitrary values.
+
+Each wide event and every narrow event must be consumed once. The
+checker compares every offset, width and little-endian value under
+the same input, with no intervening event in a block. This is a stronger
+order requirement than the isolated effects comparison. See
+[PacketTransfers.v](../../proof/stage2/PacketTransfers.v) for the expansion
+and [MapEffects.v](../../proof/stage2/MapEffects.v) for slot validity.
+
 ## Coverage and replay
 
-The Rust APIs `tree_verification::paired::{analyze, analyze_fixed}` consume
+The Rust APIs `tree_verification::paired::{analyze, analyze_with, analyze_fixed}` consume
 completed observation indices. Every active finish defines an entire
 history via its predecessor references. The producer must supply all legal
 alternatives. Equality of a parent guard with the union of child guards
