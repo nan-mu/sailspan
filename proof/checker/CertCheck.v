@@ -44,10 +44,10 @@ Qed.
 (* All byte lists are little-endian, in increasing address order, including
    high zeroes. The directory lists exactly the present (map,key) pairs. *)
 Definition bytes := list nat.
-Definition key := (nat * N)%type.
+Definition key := (N * N)%type.
 Definition slots := list (key * bytes).
 Definition key_dec (a b : key) : {a = b} + {a <> b}.
-Proof. decide equality; [apply N.eq_dec | apply Nat.eq_dec]. Defined.
+Proof. decide equality; apply N.eq_dec. Defined.
 Definition bytes_dec := list_eq_dec Nat.eq_dec.
 Definition byte_list bs := forallb (fun b => b <? 256) bs.
 Definition key_ok (k : key) := (snd k <? 2^32)%N.
@@ -56,25 +56,27 @@ Definition slot_ok (s : key * bytes) :=
 
 Record memory := Mem { packet : bytes; table : slots }.
 Record input := Input {
-  packet_len : nat;
+  packet_len : N;
   entry : memory;
   left_base : N;
-  right_base : N
+  right_base : N;
+  ctx_extra : bytes
 }.
-Definition layout (n : nat) base :=
-  ((0 <? base) && (base + N.of_nat n <? 2^32))%N.
+Definition layout n base := ((0 <? base) && (base + n <? 2^32))%N.
 Definition input_ok i :=
-  (packet_len i =? length (packet (entry i))) && byte_list (packet (entry i)) &&
+  N.eqb (packet_len i) (N.of_nat (length (packet (entry i)))) && byte_list (packet (entry i)) &&
   unique key_dec (map fst (table (entry i))) && forallb slot_ok (table (entry i)) &&
+  (length (ctx_extra i) =? 8) && byte_list (ctx_extra i) &&
   layout (packet_len i) (left_base i) && layout (packet_len i) (right_base i).
 Definition legal_input i :=
-  packet_len i = length (packet (entry i)) /\
+  packet_len i = N.of_nat (length (packet (entry i))) /\
   Forall (fun b => b < 256) (packet (entry i)) /\
   NoDup (map fst (table (entry i))) /\
   Forall (fun s => (snd (fst s) < 2^32)%N /\ In (length (snd s)) [4;8] /\
                    Forall (fun b => b < 256) (snd s)) (table (entry i)) /\
-  (0 < left_base i /\ left_base i + N.of_nat (packet_len i) < 2^32 /\
-   0 < right_base i /\ right_base i + N.of_nat (packet_len i) < 2^32)%N.
+  length (ctx_extra i) = 8 /\ Forall (fun b => b < 256) (ctx_extra i) /\
+  (0 < left_base i /\ left_base i + packet_len i < 2^32 /\
+   0 < right_base i /\ right_base i + packet_len i < 2^32)%N.
 Lemma bytes_spec bs : byte_list bs = true <-> Forall (fun b => b < 256) bs.
 Proof.
   unfold byte_list. rewrite forallb_forall, Forall_forall.
@@ -89,7 +91,7 @@ Proof.
     split; intros H s I; specialize (H s I);
     rewrite !andb_true_iff, N.ltb_lt, member_spec, bytes_spec in *; tauto. }
   unfold input_ok, legal_input, layout.
-  rewrite !andb_true_iff, !N.ltb_lt, S, unique_spec, bytes_spec, Nat.eqb_eq. tauto.
+  rewrite !andb_true_iff, !N.ltb_lt, S, unique_spec, !bytes_spec, Nat.eqb_eq, N.eqb_eq. tauto.
 Qed.
 
 (* The isolation choice is supplied by the host. An access also names
@@ -97,28 +99,30 @@ Qed.
    repeated lookup of the same key. Only logical payloads cross sides. *)
 Inductive mode := Strict | Isolated.
 Inductive event :=
-| ContextRead (off : nat) (data : bytes)
-| PacketRead (off : nat) (data : bytes)
-| PacketWrite (off : nat) (data : bytes)
+| ContextRead (off : N) (data : bytes)
+| ContextWrite (off : N) (data : bytes)
+| PacketRead (off : N) (data : bytes)
+| PacketWrite (off : N) (data : bytes)
 | MapLookup (k : key) (hit : bool)
-| MapRead (k : key) (off : nat) (data : bytes)
-| MapWrite (k : key) (off : nat) (data : bytes)
-| HelperCall (helper : nat) (k : key)
-| Finish (action : nat).
+| MapRead (k : key) (off : N) (data : bytes)
+| MapWrite (k : key) (off : N) (data : bytes)
+| HelperCall (helper : N) (k : key)
+| Finish (action : N)
+| OutFault (code offset width : N).
 Record occurrence := Occ {
-  ident : nat; pc : nat; ordinal : nat; via : option nat; op : event
+  ident : N; pc : N; ordinal : N; via : option N; op : event
 }.
 Definition word := list occurrence.
-Definition label := (nat * event)%type.
+Definition label := (N * event)%type.
 Definition role x : label := (ordinal x, op x).
 Definition event_dec (a b : event) : {a = b} + {a <> b}.
-Proof. decide equality; auto using key_dec, bytes_dec, Nat.eq_dec, Bool.bool_dec. Defined.
+Proof. decide equality; auto using key_dec, bytes_dec, N.eq_dec, Bool.bool_dec. Defined.
 Definition label_dec (a b : label) : {a = b} + {a <> b}.
-Proof. decide equality; auto using Nat.eq_dec, event_dec. Defined.
+Proof. decide equality; auto using N.eq_dec, event_dec. Defined.
 Inductive region := Pkt | Slot (k : key).
 Definition region_dec (a b : region) : {a = b} + {a <> b}.
 Proof. decide equality; apply key_dec. Defined.
-Record transfer := Transfer { area : region; store : bool; off : nat; data : bytes }.
+Record transfer := Transfer { area : region; store : bool; off : N; data : bytes }.
 Definition access e :=
   match e with
   | PacketRead a bs => Some (Transfer Pkt false a bs)
@@ -178,33 +182,42 @@ Qed.
 
 Fixpoint le (n : nat) (v : N) : bytes :=
   match n with 0 => [] | S k => N.to_nat (v mod 256) :: le k (v / 256) end.
-Definition context i base := le 4 base ++ le 4 (base + N.of_nat (packet_len i)).
+Definition context i base := le 4 base ++ le 4 (base + packet_len i) ++ ctx_extra i.
+(* Check every external offset in binary before indexing a finite list.
+   In particular extraction must never expand a rejected address to nat. *)
 Definition bounded a bs (old : bytes) :=
   member Nat.eq_dec (length bs) [1;2;4;8] && byte_list bs &&
-  (a + length bs <=? length old).
+  (a + N.of_nat (length bs) <=? N.of_nat (length old))%N.
 Definition matches a bs old :=
-  bounded a bs old && eqb bytes_dec bs (slice a (length bs) old).
+  if bounded a bs old then eqb bytes_dec bs (slice (N.to_nat a) (length bs) old) else false.
 Definition apply_access m t :=
   match contents m (area t) with
   | None => None
   | Some old =>
       if store t then
-        if bounded (off t) (data t) old then Some (put m (area t) (off t) (data t)) else None
+        if bounded (off t) (data t) old
+        then Some (put m (area t) (N.to_nat (off t)) (data t)) else None
       else if matches (off t) (data t) old then Some m else None
   end.
 
 Inductive authority :=
 | Revoked
-| Pending (site : nat) (requested : key) (read_key : bool)
-| Live (owner : key) (lookup : nat).
-Record state := State { mem : memory; auth : authority }.
+| Pending (site : N) (requested : key) (read_key : bool)
+| Live (owner : key) (lookup : N).
+Record state := State { mem : memory; auth : authority; ctx : bytes }.
+Definition initial_state i base := State (entry i) Revoked (context i base).
+Definition set_auth s p := State (mem s) p (ctx s).
+Definition set_mem s m := State m (auth s) (ctx s).
+Definition write_ctx s a bs :=
+  State (mem s) (auth s) (replace (N.to_nat a) bs (ctx s)).
+
 Definition grant_ok p k token :=
   match p, token with
-  | Live owner id, Some n => eqb key_dec owner k && (id =? n)
+  | Live owner id, Some n => eqb key_dec owner k && N.eqb id n
   | _, _ => false
   end.
 Definition isolated m := match m with Strict => false | Isolated => true end.
-Definition ordinary x := ordinal x =? 0.
+Definition ordinary x := N.eqb (ordinal x) 0.
 Definition no_token x := match via x with None => true | Some _ => false end.
 Definition transfer_ok m p x t :=
   match area t with
@@ -213,36 +226,47 @@ Definition transfer_ok m p x t :=
   end.
 Definition present s k := match contents (mem s) (Slot k) with Some _ => true | _ => false end.
 
+(* Status 4 crosses the packet boundary. Status 10 reports an
+   uninitialized stack read. Stack initialization is a producer premise. *)
+Definition fault_ok s code a n :=
+  member N.eq_dec n [1%N;2%N;4%N;8%N] &&
+  ((code =? 10) || ((code =? 4) && (N.of_nat (length (packet (mem s))) <? a + n)))%N.
+
 (* Call 1, an optional ordered packet-key read, and the lookup are one
    protocol. A new call revokes the old pointer before reading the key. *)
-Definition transition m ctx s x :=
+Definition transition m s x :=
   match auth s with
   | Pending site k seen =>
-      if (pc x =? site) && no_token x then
+      if N.eqb (pc x) site && no_token x then
         match op x with
         | PacketRead a bs =>
-            if negb seen && (ordinal x =? 1) && eqb bytes_dec bs (le 4 (snd k)) &&
+            if negb seen && N.eqb (ordinal x) 1 && eqb bytes_dec bs (le 4 (snd k)) &&
                matches a bs (packet (mem s))
-            then Some (State (mem s) (Pending site k true)) else None
+            then Some (set_auth s (Pending site k true)) else None
         | MapLookup q hit =>
-            if (ordinal x =? 2) && eqb key_dec k q && Bool.eqb hit (present s k)
-            then Some (State (mem s) (if hit then Live k (ident x) else Revoked)) else None
+            if N.eqb (ordinal x) 2 && eqb key_dec k q && Bool.eqb hit (present s k)
+            then Some (set_auth s (if hit then Live k (ident x) else Revoked)) else None
         | _ => None
         end
       else None
   | _ =>
       match op x with
       | HelperCall h k =>
-          if ordinary x && no_token x && (h =? 1) && key_ok k
-          then Some (State (mem s) (Pending (pc x) k false)) else None
+          if ordinary x && no_token x && N.eqb h 1 && key_ok k
+          then Some (set_auth s (Pending (pc x) k false)) else None
       | ContextRead a bs =>
-          if ordinary x && no_token x && matches a bs ctx then Some s else None
+          if ordinary x && no_token x && matches a bs (ctx s) then Some s else None
+      | ContextWrite a bs =>
+          if ordinary x && no_token x && N.leb 8 a && bounded a bs (ctx s)
+          then Some (write_ctx s a bs) else None
       | Finish _ => if ordinary x && no_token x then Some s else None
+      | OutFault code a n =>
+          if ordinary x && no_token x && fault_ok s code a n then Some s else None
       | _ =>
           match access (op x) with
           | Some t =>
               if transfer_ok m (auth s) x t then
-                option_map (fun v => State v (auth s)) (apply_access (mem s) t)
+                option_map (set_mem s) (apply_access (mem s) t)
               else None
           | None => None
           end
@@ -253,43 +277,49 @@ Definition transition m ctx s x :=
    authority and the resulting memory. *)
 Definition within a bs old :=
   In (length bs) [1;2;4;8] /\ Forall (fun b => b < 256) bs /\
-  a + length bs <= length (old : bytes).
-Definition reads a bs old := within a bs old /\ bs = slice a (length bs) old.
+  (a + N.of_nat (length bs) <= N.of_nat (length (old : bytes)))%N.
+Definition reads a bs old := within a bs old /\ bs = slice (N.to_nat a) (length bs) old.
 Definition effect before t after :=
   exists old, contents before (area t) = Some old /\ within (off t) (data t) old /\
-    if store t then after = put before (area t) (off t) (data t)
-    else data t = slice (off t) (length (data t)) old /\ after = before.
+    if store t then after = put before (area t) (N.to_nat (off t)) (data t)
+    else data t = slice (N.to_nat (off t)) (length (data t)) old /\ after = before.
 Definition licensed m p x t :=
   match area t with
   | Pkt => via x = None
   | Slot k => (exists id, p = Live k id /\ via x = Some id) /\
-              (m = Strict \/ ordinal x = 0)
+              (m = Strict \/ ordinal x = 0%N)
   end.
-Definition step m ctx s x v :=
+Definition step m s x v :=
   match auth s with
   | Pending site k seen =>
       pc x = site /\ via x = None /\
       match op x with
       | PacketRead a bs =>
-          seen = false /\ ordinal x = 1 /\ bs = le 4 (snd k) /\
-          reads a bs (packet (mem s)) /\ v = State (mem s) (Pending site k true)
+          seen = false /\ ordinal x = 1%N /\ bs = le 4 (snd k) /\
+          reads a bs (packet (mem s)) /\ v = set_auth s (Pending site k true)
       | MapLookup q hit =>
-          ordinal x = 2 /\ k = q /\
+          ordinal x = 2%N /\ k = q /\
           (if hit then contents (mem s) (Slot k) <> None else contents (mem s) (Slot k) = None) /\
-          v = State (mem s) (if hit then Live k (ident x) else Revoked)
+          v = set_auth s (if hit then Live k (ident x) else Revoked)
       | _ => False
       end
   | _ =>
       match op x with
       | HelperCall h k =>
-          ordinal x = 0 /\ via x = None /\ h = 1 /\ (snd k < 2^32)%N /\
-          v = State (mem s) (Pending (pc x) k false)
-      | ContextRead a bs => ordinal x = 0 /\ via x = None /\ reads a bs ctx /\ v = s
-      | Finish _ => ordinal x = 0 /\ via x = None /\ v = s
+          ordinal x = 0%N /\ via x = None /\ h = 1%N /\ (snd k < 2^32)%N /\
+          v = set_auth s (Pending (pc x) k false)
+      | ContextRead a bs => ordinal x = 0%N /\ via x = None /\ reads a bs (ctx s) /\ v = s
+      | ContextWrite a bs =>
+          ordinal x = 0%N /\ via x = None /\ (8 <= a)%N /\
+          within a bs (ctx s) /\ v = write_ctx s a bs
+      | Finish _ => ordinal x = 0%N /\ via x = None /\ v = s
+      | OutFault code a n =>
+          ordinal x = 0%N /\ via x = None /\ In n [1%N;2%N;4%N;8%N] /\
+          (code = 10 \/ (code = 4 /\ N.of_nat (length (packet (mem s))) < a + n))%N /\ v = s
       | _ =>
           match access (op x) with
           | Some t => licensed m (auth s) x t /\
-                      exists after, effect (mem s) t after /\ v = State after (auth s)
+                      exists after, effect (mem s) t after /\ v = set_mem s after
           | None => False
           end
       end
@@ -302,10 +332,14 @@ Lemma some_eq {A : Type} (x y : A) : Some x = Some y <-> y = x.
 Proof. intuition congruence. Qed.
 Lemma bounded_spec a bs old : bounded a bs old = true <-> within a bs old.
 Proof.
-  unfold bounded, within. rewrite !andb_true_iff, member_spec, bytes_spec, Nat.leb_le. tauto.
+  unfold bounded, within. rewrite !andb_true_iff, member_spec, bytes_spec, N.leb_le. tauto.
 Qed.
 Lemma matches_spec a bs old : matches a bs old = true <-> reads a bs old.
-Proof. unfold matches, reads. now rewrite andb_true_iff, bounded_spec, eqb_spec. Qed.
+Proof.
+  unfold matches, reads. rewrite <- bounded_spec. destruct (bounded a bs old).
+  - rewrite eqb_spec. tauto.
+  - intuition discriminate.
+Qed.
 Lemma effect_spec before t after : apply_access before t = Some after <-> effect before t after.
 Proof.
   unfold apply_access, effect. destruct (contents before (area t)) as [old|].
@@ -320,13 +354,13 @@ Theorem last_write m t after old j : effect m t after -> store t = true ->
   contents m (area t) = Some old ->
   exists next, contents after (area t) = Some next /\
     nth_error next j =
-      if (off t <=? j) && (j <? off t + length (data t))
-      then nth_error (data t) (j - off t) else nth_error old j.
+      if (N.to_nat (off t) <=? j) && (j <? N.to_nat (off t) + length (data t))
+      then nth_error (data t) (j - N.to_nat (off t)) else nth_error old j.
 Proof.
   intros [v [V [[_ [_ B]] W]]] S E. rewrite S in W. rewrite V in E.
   inversion E; subst. rewrite put_contents, V.
   destruct (region_dec (area t) (area t)); [|congruence].
-  eexists. split; [reflexivity | now apply replace_byte].
+  eexists. split; [reflexivity | apply replace_byte; lia].
 Qed.
 
 Lemma no_token_spec x : no_token x = true <-> via x = None.
@@ -336,14 +370,14 @@ Lemma grant_spec p k token :
 Proof.
   destruct p, token; simpl;
     try (split; [discriminate | intros [? [? ?]]; discriminate]).
-  rewrite andb_true_iff, eqb_spec, Nat.eqb_eq. split.
+  rewrite andb_true_iff, eqb_spec, N.eqb_eq. split.
   - intros [-> ->]. eauto.
   - intros [i [H E]]. now inversion H; inversion E.
 Qed.
 Lemma license_spec m p x t : transfer_ok m p x t = true <-> licensed m p x t.
 Proof.
   unfold transfer_ok, licensed, ordinary. destruct (area t); [apply no_token_spec|].
-  rewrite andb_true_iff, grant_spec, orb_true_iff, Nat.eqb_eq. destruct m; simpl; intuition congruence.
+  rewrite andb_true_iff, grant_spec, orb_true_iff, N.eqb_eq. destruct m; simpl; intuition congruence.
 Qed.
 Lemma lookup_spec s k hit : Bool.eqb hit (present s k) = true <->
   if hit then contents (mem s) (Slot k) <> None else contents (mem s) (Slot k) = None.
@@ -352,8 +386,8 @@ Proof.
 Qed.
 Lemma access_step_spec m s p x t v :
   (if transfer_ok m p x t then
-     option_map (fun after => State after p) (apply_access (mem s) t) else None) = Some v <->
-  licensed m p x t /\ exists after, effect (mem s) t after /\ v = State after p.
+     option_map (set_mem s) (apply_access (mem s) t) else None) = Some v <->
+  licensed m p x t /\ exists after, effect (mem s) t after /\ v = set_mem s after.
 Proof.
   rewrite gate, license_spec. apply and_iff_compat_l.
   split.
@@ -361,24 +395,36 @@ Proof.
     apply effect_spec in E. eauto.
   - intros [after [H ->]]. apply effect_spec in H. now rewrite H.
 Qed.
-Lemma transition_spec m ctx s x v : transition m ctx s x = Some v <-> step m ctx s x v.
+Lemma transition_spec m s x v : transition m s x = Some v <-> step m s x v.
 Proof.
   unfold transition, step. destruct (auth s) eqn:P, (op x);
-    cbn [access]; try apply access_step_spec; unfold ordinary, key_ok;
-    rewrite ?gate, ?gate, ?some_eq, ?andb_true_iff, ?Nat.eqb_eq, ?N.ltb_lt, ?negb_true_iff,
-      ?eqb_spec, ?no_token_spec, ?matches_spec, ?lookup_spec; intuition congruence.
+    cbn [access]; try apply access_step_spec; unfold ordinary, key_ok, fault_ok;
+    rewrite ?gate, ?gate, ?some_eq, ?andb_true_iff, ?orb_true_iff, ?andb_true_iff,
+      ?N.eqb_eq, ?N.ltb_lt, ?N.leb_le, ?negb_true_iff, ?member_spec,
+      ?eqb_spec, ?no_token_spec, ?matches_spec, ?bounded_spec, ?lookup_spec; intuition congruence.
 Qed.
 
-Lemma access_authorized m ctx s x v k a bs :
+Theorem context_last_write m s x v a bs j :
+  op x = ContextWrite a bs -> transition m s x = Some v ->
+  nth_error (ctx v) j =
+    if (N.to_nat a <=? j) && (j <? N.to_nat a + length bs)
+    then nth_error bs (j - N.to_nat a) else nth_error (ctx s) j.
+Proof.
+  rewrite transition_spec. intro E. unfold step. rewrite E.
+  destruct (auth s); [|tauto|];
+    intros [_ [_ [_ [[_ [_ B]] ->]]]]; apply replace_byte; lia.
+Qed.
+
+Lemma access_authorized m s x v k a bs :
   (op x = MapRead k a bs \/ op x = MapWrite k a bs) ->
-  transition m ctx s x = Some v ->
+  transition m s x = Some v ->
   exists id, auth s = Live k id /\ via x = Some id.
 Proof.
   rewrite transition_spec. unfold step.
   intros [E|E]; rewrite E; destruct (auth s); cbn [access licensed area]; tauto.
 Qed.
 
-Definition final x := match op x with Finish _ => true | _ => false end.
+Definition final x := match op x with Finish _ | OutFault _ _ _ => true | _ => false end.
 Definition barrier m x :=
   match op x with
   | ContextRead _ _ => false
@@ -396,7 +442,7 @@ Definition observe m s x rest : trace :=
 Definition visible m x :=
   match op x with
   | ContextRead _ _ => False
-  | PacketRead _ _ | PacketWrite _ _ => ordinal x <> 0
+  | PacketRead _ _ | PacketWrite _ _ => ordinal x <> 0%N
   | MapRead _ _ _ | MapWrite _ _ _ => m = Strict
   | _ => True
   end.
@@ -407,7 +453,7 @@ Definition emits m s x (suffix result : trace) :=
 Lemma barrier_spec m x : barrier m x = true <-> visible m x.
 Proof.
   unfold barrier, visible, ordinary. destruct (op x), m; simpl;
-    rewrite ?negb_true_iff, ?Nat.eqb_neq; intuition congruence.
+    rewrite ?negb_true_iff, ?N.eqb_neq; intuition congruence.
 Qed.
 Lemma observe_spec m s x suffix result :
   result = observe m s x suffix <-> emits m s x suffix result.
@@ -415,42 +461,43 @@ Proof.
   unfold observe, emits. rewrite <- barrier_spec.
   destruct (barrier m x), m; simpl; intuition congruence.
 Qed.
-Definition ends x := exists a, op x = Finish a.
+Definition ends x := (exists a, op x = Finish a) \/ (exists c a n, op x = OutFault c a n).
 Lemma final_spec x : final x = true <-> ends x.
 Proof.
   unfold final, ends. destruct (op x); split; try discriminate; eauto;
-    intros [? E]; discriminate.
+    intros [[? E]|[? [? [? E]]]]; discriminate.
 Qed.
 
-(* Small-step semantics. Exactly one finish, at the end. Observe BEFORE
-   the transition; an ordered store still supplies all later snapshots. *)
-Inductive runs m ctx : state -> word -> trace -> Prop :=
-| Done s x v t : step m ctx s x v -> ends x -> emits m s x [] t -> runs m ctx s [x] t
-| More s x v w t r : step m ctx s x v -> ~ends x ->
-    runs m ctx v w t -> emits m s x t r -> runs m ctx s (x::w) r.
+(* Context stores are visible barriers. Only a checked store can update
+   bytes 8..15 for a later read. *)
+(* Exactly one finish or fault, at the end. Observe before the transition. *)
+Inductive runs m : state -> word -> trace -> Prop :=
+| Done s x v t : step m s x v -> ends x -> emits m s x [] t -> runs m s [x] t
+| More s x v w t r : step m s x v -> ~ends x ->
+    runs m v w t -> emits m s x t r -> runs m s (x::w) r.
 
-Fixpoint replay m ctx s w : option trace :=
+Fixpoint replay m s w : option trace :=
   match w with
   | [] => None
   | x::rest =>
-      match transition m ctx s x with
+      match transition m s x with
       | None => None
       | Some v =>
           if final x then
             match rest with [] => Some (observe m s x []) | _ => None end
-          else option_map (observe m s x) (replay m ctx v rest)
+          else option_map (observe m s x) (replay m v rest)
       end
   end.
-Lemma replay_spec m ctx s w t : replay m ctx s w = Some t <-> runs m ctx s w t.
+Lemma replay_spec m s w t : replay m s w = Some t <-> runs m s w t.
 Proof.
   split.
   - revert s t. induction w as [|x w IH]; intros s t H; simpl in H; try discriminate.
-    destruct (transition m ctx s x) as [v|] eqn:E; try discriminate.
+    destruct (transition m s x) as [v|] eqn:E; try discriminate.
     apply transition_spec in E. destruct (final x) eqn:F.
     + destruct w; inversion H; subst. apply Done with v; auto.
       * now apply final_spec.
       * now apply observe_spec.
-    + destruct (replay m ctx v w) eqn:R; inversion H; subst.
+    + destruct (replay m v w) eqn:R; inversion H; subst.
       eapply More; [exact E| |eauto|now apply observe_spec].
       now rewrite <- final_spec, not_true_iff_false.
   - induction 1; simpl; apply transition_spec in H; rewrite H.
@@ -460,13 +507,13 @@ Proof.
 Qed.
 
 Definition terminal m i base w t :=
-  NoDup (map ident w) /\ runs m (context i base) (State (entry i) Revoked) w t.
+  NoDup (map ident w) /\ runs m (initial_state i base) w t.
 Fixpoint project m i base ws : option (list trace) :=
   match ws with
   | [] => Some []
   | w :: rest =>
-      if unique Nat.eq_dec (map ident w) then
-        match replay m (context i base) (State (entry i) Revoked) w with
+      if unique N.eq_dec (map ident w) then
+        match replay m (initial_state i base) w with
         | Some t => option_map (cons t) (project m i base rest)
         | None => None
         end
@@ -479,11 +526,11 @@ Proof.
   - revert ts. induction ws as [|w ws IH]; intros ts E; simpl in E.
     + inversion E. constructor.
     + destruct (unique _ _) eqn:U; try discriminate.
-      destruct (replay _ _ _ _) eqn:R; try discriminate.
+      destruct (replay _ _ _) eqn:R; try discriminate.
       destruct (project m i base ws) eqn:P; inversion E; subst.
       apply unique_spec in U. apply replay_spec in R. constructor; [now split | auto].
   - induction 1 as [|w t ws ts [U R] P IH]; simpl; auto.
-    apply unique_spec with (dec := Nat.eq_dec) in U. apply replay_spec in R.
+    apply unique_spec with (dec := N.eq_dec) in U. apply replay_spec in R.
     now rewrite U, R, IH.
 Qed.
 
@@ -503,25 +550,25 @@ Definition movable m x :=
     | None => None
     end
   else None.
-Definition limit t := off t + length (data t).
+Definition limit t := (off t + N.of_nat (length (data t)))%N.
 Definition apart m x y :=
   match movable m x, movable m y with
   | Some a, Some b =>
-      negb (ident x =? ident y) && eqb region_dec (area a) (area b) &&
-      (negb (store a || store b) || (limit a <=? off b) || (limit b <=? off a))
+      negb (N.eqb (ident x) (ident y)) && eqb region_dec (area a) (area b) &&
+      (negb (store a || store b) || N.leb (limit a) (off b) || N.leb (limit b) (off a))
   | _, _ => false
   end.
 Definition independent m x y :=
   exists a b, movable m x = Some a /\ movable m y = Some b /\
     ident x <> ident y /\ area a = area b /\
-    ((store a = false /\ store b = false) \/ limit a <= off b \/ limit b <= off a).
+    ((store a = false /\ store b = false) \/ (limit a <= off b)%N \/ (limit b <= off a)%N).
 Lemma apart_spec m x y : apart m x y = true <-> independent m x y.
 Proof.
   unfold apart, independent.
   destruct (movable m x) as [a|], (movable m y) as [b|];
     try (split; [discriminate | intros [? [? [? [? _]]]]; discriminate]).
   rewrite !andb_true_iff, !orb_true_iff, !negb_true_iff, orb_false_iff,
-    !Nat.leb_le, Nat.eqb_neq, eqb_spec.
+    !N.leb_le, N.eqb_neq, eqb_spec.
   split; [intros; exists a,b; tauto|].
   intros [u [v [A [B H]]]]. inversion A; inversion B; subst; tauto.
 Qed.
@@ -529,20 +576,22 @@ Qed.
 Inductive exchange m : nat -> word -> word -> Prop :=
 | Here x y w : independent m x y -> exchange m 0 (x::y::w) (y::x::w)
 | Later i x u v : exchange m i u v -> exchange m (S i) (x::u) (x::v).
-Inductive moves m : list nat -> word -> word -> Prop :=
+Inductive moves m : list N -> word -> word -> Prop :=
 | Stop w : moves m [] w w
-| Move i is u v w : exchange m i u v -> moves m is v w -> moves m (i::is) u w.
+| Move i is u v w : exchange m (N.to_nat i) u v -> moves m is v w -> moves m (i::is) u w.
 Fixpoint swap m i w : option word :=
   match i,w with
   | 0, x::y::rest => if apart m x y then Some (y::x::rest) else None
   | S j, x::rest => option_map (cons x) (swap m j rest)
   | _,_ => None
   end.
+Definition swap_at m i w :=
+  if (i <? N.of_nat (length w))%N then swap m (N.to_nat i) w else None.
 Fixpoint execute m is w : option word :=
   match is with
   | [] => Some w
   | i::rest =>
-      match swap m i w with None => None | Some v => execute m rest v end
+      match swap_at m i w with None => None | Some v => execute m rest v end
   end.
 Lemma swap_spec m i u v : swap m i u = Some v <-> exchange m i u v.
 Proof.
@@ -553,14 +602,21 @@ Proof.
     + simpl in E. destruct (swap m i w) eqn:S; inversion E; subst. constructor. now apply IHi.
   - induction 1; simpl; [apply apart_spec in H; now rewrite H | now rewrite IHexchange].
 Qed.
+Lemma swap_at_spec m i u v : swap_at m i u = Some v <-> exchange m (N.to_nat i) u v.
+Proof.
+  unfold swap_at. rewrite gate, N.ltb_lt, swap_spec. split; [tauto|].
+  assert (B : forall j x y, exchange m j x y -> j < length x).
+  { intros j x y E. induction E; simpl; lia. }
+  intro E. split; [pose proof (B _ _ _ E); lia | exact E].
+Qed.
 Lemma execute_spec m is u v : execute m is u = Some v <-> moves m is u v.
 Proof.
   split.
   - revert u. induction is; intros u H; simpl in H.
     + inversion H. constructor.
-    + destruct (swap m a u) eqn:S; try discriminate. apply swap_spec in S.
+    + destruct (swap_at m a u) eqn:S; try discriminate. apply swap_at_spec in S.
       econstructor; eauto.
-  - induction 1; simpl; auto. apply swap_spec in H. now rewrite H.
+  - induction 1; simpl; auto. apply swap_at_spec in H. now rewrite H.
 Qed.
 Lemma moves_permutation m is u v : moves m is u v -> Permutation u v.
 Proof.
@@ -585,7 +641,7 @@ Definition single t a b :=
 Fixpoint singles ord t a (bs : bytes) : list label :=
   match bs with
   | [] => []
-  | b::rest => (ord, single t a b) :: singles ord t (S a) rest
+  | b::rest => (ord, single t a b) :: singles ord t (N.succ a) rest
   end.
 Definition split_ok m wide narrow :=
   match wide with
@@ -627,7 +683,8 @@ Qed.
 
 (* Blocks consume whole occurrences, in order, to exhaustion. In particular
    the two halves of a wide action cannot fund different blocks. *)
-Definition group := (list nat * list nat)%type.
+Definition group := (list N * list N)%type.
+Definition ids_dec := list_eq_dec N.eq_dec.
 Inductive grouped m : list group -> word -> word -> Prop :=
 | EndGroups : grouped m [] [] []
 | Group l r gs u v : block m l r -> grouped m gs u v ->
@@ -638,7 +695,7 @@ Fixpoint group_check m gs (l r : word) :=
   | (a,b)::rest =>
       let x := firstn (length a) l in
       let y := firstn (length b) r in
-      eqb bytes_dec a (map ident x) && eqb bytes_dec b (map ident y) &&
+      eqb ids_dec a (map ident x) && eqb ids_dec b (map ident y) &&
       block_ok m x y && group_check m rest (skipn (length a) l) (skipn (length b) r)
   end.
 Lemma group_spec m gs l r : group_check m gs l r = true <-> grouped m gs l r.
@@ -657,9 +714,9 @@ Qed.
 (* Replay sources on the two original words and again on both schedules.
    Entry carries no writer. A writer carries BOTH its occurrence and byte
    number, so even equal-valued overwrites cannot be substituted. *)
-Definition tag := (nat * nat)%type.
+Definition tag := (N * nat)%type.
 Definition tag_dec (a b : tag) : {a = b} + {a <> b}.
-Proof. decide equality; apply Nat.eq_dec. Defined.
+Proof. decide equality; [apply Nat.eq_dec | apply N.eq_dec]. Defined.
 Definition atom := (tag * label)%type.
 Fixpoint number id n (xs : list label) : list atom :=
   match xs with [] => [] | x::rest => ((id,n),x) :: number id (S n) rest end.
@@ -670,7 +727,7 @@ Definition atoms := flat_map (fun x =>
     end)).
 Definition writes_to t (y : atom) :=
   match access (snd (snd y)) with
-  | Some u => store u && eqb region_dec (area t) (area u) && (off t =? off u)
+  | Some u => store u && eqb region_dec (area t) (area u) && N.eqb (off t) (off u)
   | None => false
   end.
 Fixpoint preceding (id : tag) t past (xs : list atom) : option tag :=
@@ -722,7 +779,7 @@ Proof.
 Qed.
 
 Record plan := Plan {
-  left_moves : list nat; right_moves : list nat; groups : list group
+  left_moves : list N; right_moves : list N; groups : list group
 }.
 Definition joint m p a b :=
   match execute m (left_moves p) (body a), execute m (right_moves p) (body b) with
@@ -784,17 +841,26 @@ Proof.
     specialize (H x I); now rewrite member_spec in *.
 Qed.
 
-Definition label_at (xs : trace) i := option_map fst (nth_error xs i).
+Definition nthN {A : Type} (xs : list A) i :=
+  if (i <? N.of_nat (length xs))%N then nth_error xs (N.to_nat i) else None.
+Lemma nthN_spec {A : Type} (xs : list A) i : nthN xs i = nth_error xs (N.to_nat i).
+Proof.
+  unfold nthN. destruct (i <? N.of_nat (length xs))%N eqn:B; auto.
+  apply N.ltb_ge in B. symmetry. apply nth_error_None. lia.
+Qed.
+Lemma nthN_nat {A : Type} (xs : list A) i : nthN xs (N.of_nat i) = nth_error xs i.
+Proof. now rewrite nthN_spec, Nat2N.id. Qed.
+Definition label_at (xs : trace) i := option_map fst (nthN xs i).
 Definition byte_at (xs : trace) i r a :=
-  match nth_error xs i with
+  match nthN xs i with
   | None => None
   | Some (_,v) =>
-      match contents v r with None => None | Some bs => nth_error bs a end
+      match contents v r with None => None | Some bs => nthN bs a end
   end.
 Inductive witness :=
-| Count (left right : nat)
-| Barrier (at_index : nat) (left right : label)
-| Byte (at_index : nat) (r : region) (offset left right : nat).
+| Count (left right : N)
+| Barrier (at_index : N) (left right : label)
+| Byte (at_index : N) (r : region) (offset : N) (left right : nat).
 Definition some_dec {A : Type} (dec : forall x y : A, {x=y}+{x<>y})
     (x y : option A) : {x=y}+{x<>y}.
 Proof. decide equality. Defined.
@@ -803,7 +869,8 @@ Lemma unequal_spec {A : Type} dec (x y : A) : unequal dec x y = true <-> x <> y.
 Proof. unfold unequal. now rewrite negb_true_iff, <- not_true_iff_false, eqb_spec. Qed.
 Definition witness_ok w (l r : trace) :=
   match w with
-  | Count x y => eqb Nat.eq_dec (length l) x && eqb Nat.eq_dec (length r) y && unequal Nat.eq_dec x y
+  | Count x y => eqb N.eq_dec (N.of_nat (length l)) x &&
+                 eqb N.eq_dec (N.of_nat (length r)) y && unequal N.eq_dec x y
   | Barrier i x y =>
       eqb (some_dec label_dec) (label_at l i) (Some x) &&
       eqb (some_dec label_dec) (label_at r i) (Some y) && unequal label_dec x y
@@ -813,7 +880,7 @@ Definition witness_ok w (l r : trace) :=
   end.
 Definition difference w (l r : trace) :=
   match w with
-  | Count x y => length l = x /\ length r = y /\ x <> y
+  | Count x y => N.of_nat (length l) = x /\ N.of_nat (length r) = y /\ x <> y
   | Barrier i x y => label_at l i = Some x /\ label_at r i = Some y /\ x <> y
   | Byte i reg a x y =>
       byte_at l i reg a = Some x /\ byte_at r i reg a = Some y /\ x <> y
@@ -828,16 +895,16 @@ Proof. destruct w; simpl; intros [? [? ?]]; congruence. Qed.
 Definition oriented {A : Type} (rev : bool) (f : witness -> trace -> trace -> A)
     x w y := if rev then f w y x else f w x y.
 Definition refute (rev : bool) i ws (l r : list trace) :=
-  match nth_error (if rev then r else l) i with
+  match nthN (if rev then r else l) i with
   | None => false
   | Some x => all2 (oriented rev witness_ok x) ws (if rev then l else r)
   end.
 Definition refutation (rev : bool) i ws (l r : list trace) :=
-  exists x, nth_error (if rev then r else l) i = Some x /\
+  exists x, nthN (if rev then r else l) i = Some x /\
     Forall2 (oriented rev difference x) ws (if rev then l else r).
 Lemma refute_spec d i ws l r : refute d i ws l r = true <-> refutation d i ws l r.
 Proof.
-  unfold refute, refutation. destruct (nth_error _ i) as [x|].
+  unfold refute, refutation. destruct (nthN _ i) as [x|].
   - rewrite (all2_spec _ (oriented d difference x)).
     + split; [eauto|]. intros [a [E H]]. now inversion E.
     + intros w y. unfold oriented. destruct d; apply witness_spec.
@@ -846,34 +913,34 @@ Qed.
 Theorem no_peer d i ws l r : refutation d i ws l r ->
   exists x, In x (if d then r else l) /\ ~In x (if d then l else r).
 Proof.
-  intros [x [E D]]. exists x. split; [now apply nth_error_In in E |].
+  intros [x [E D]]. rewrite nthN_spec in E. exists x. split; [now apply nth_error_In in E |].
   clear E. induction D; simpl; [tauto|].
   unfold oriented in H. destruct d; apply difference_neq in H; intuition congruence.
 Qed.
 
-Record edge := Edge { li : nat; ri : nat; proof : plan }.
+Record edge := Edge { li : N; ri : N; proof : plan }.
 Definition edge_ok m l r (lt rt : list trace) e :=
-  match nth_error l (li e), nth_error r (ri e), nth_error lt (li e), nth_error rt (ri e) with
+  match nthN l (li e), nthN r (ri e), nthN lt (li e), nthN rt (ri e) with
   | Some a,Some b,Some x,Some y => eqb trace_dec x y && joint m (proof e) a b
   | _,_,_,_ => false
   end.
 Definition valid_edge m l r (lt rt : list trace) e :=
-  exists a b t, nth_error l (li e) = Some a /\ nth_error r (ri e) = Some b /\
-    nth_error lt (li e) = Some t /\ nth_error rt (ri e) = Some t /\ joint_spec m (proof e) a b.
+  exists a b t, nthN l (li e) = Some a /\ nthN r (ri e) = Some b /\
+    nthN lt (li e) = Some t /\ nthN rt (ri e) = Some t /\ joint_spec m (proof e) a b.
 Lemma edge_spec m l r lt rt e :
   edge_ok m l r lt rt e = true <-> valid_edge m l r lt rt e.
 Proof.
   unfold edge_ok, valid_edge. split.
-  - destruct (nth_error l (li e)) as [a|], (nth_error r (ri e)) as [b|],
-      (nth_error lt (li e)) as [x|], (nth_error rt (ri e)) as [y|]; try discriminate.
+  - destruct (nthN l (li e)) as [a|], (nthN r (ri e)) as [b|],
+      (nthN lt (li e)) as [x|], (nthN rt (ri e)) as [y|]; try discriminate.
     rewrite andb_true_iff, eqb_spec, joint_iff. intros [-> J]. exists a,b,y. auto 6.
   - intros [a [b [t [A [B [L [R J]]]]]]].
     now rewrite A, B, L, R, andb_true_iff, eqb_spec, joint_iff.
 Qed.
-Definition covers (idx : edge -> nat) es (ts : list trace) :=
-  forallb (fun i => member Nat.eq_dec i (map idx es)) (seq 0 (length ts)).
-Definition covered (idx : edge -> nat) es (ts : list trace) :=
-  forall i, i < length ts -> exists e, In e es /\ idx e = i.
+Definition covers (idx : edge -> N) es (ts : list trace) :=
+  forallb (fun i => member N.eq_dec (N.of_nat i) (map idx es)) (seq 0 (length ts)).
+Definition covered (idx : edge -> N) es (ts : list trace) :=
+  forall i, i < length ts -> exists e, In e es /\ idx e = N.of_nat i.
 Lemma covers_spec idx es ts : covers idx es ts = true <-> covered idx es ts.
 Proof.
   unfold covers, covered. rewrite forallb_forall.
@@ -889,17 +956,19 @@ Lemma joint_coverage m l r lt rt es :
 Proof.
   intros [E [L R]]. rewrite Forall_forall in E.
   split; intros t I; apply In_nth_error in I; destruct I as [i I].
-  - destruct (L i ltac:(apply nth_error_Some; congruence)) as [e [H <-]].
-    destruct (E e H) as [? [? [u [_ [_ [A [B _]]]]]]]. rewrite I in A. inversion A; subst.
+  - destruct (L i ltac:(apply nth_error_Some; congruence)) as [e [H J]].
+    destruct (E e H) as [? [? [u [_ [_ [A [B _]]]]]]].
+    rewrite J, nthN_nat, I in A. rewrite nthN_spec in B. inversion A; subst.
     now apply nth_error_In in B.
-  - destruct (R i ltac:(apply nth_error_Some; congruence)) as [e [H <-]].
-    destruct (E e H) as [? [? [u [_ [_ [A [B _]]]]]]]. rewrite I in B. inversion B; subst.
+  - destruct (R i ltac:(apply nth_error_Some; congruence)) as [e [H J]].
+    destruct (E e H) as [? [? [u [_ [_ [A [B _]]]]]]].
+    rewrite J, nthN_nat, I in B. rewrite nthN_spec in A. inversion B; subst.
     now apply nth_error_In in A.
 Qed.
 
 Inductive claim :=
 | Equivalent
-| Different (from_right : bool) (row : nat) (evidence : list witness)
+| Different (from_right : bool) (row : N) (evidence : list witness)
 | JointV6 (edges : list edge).
 Record certificate := Cert {
   assignment : input; lhs : list word; rhs : list word; verdict : claim
@@ -993,7 +1062,7 @@ Proof.
     + destruct (contents m r); reflexivity.
   - destruct E as [_ ->]. apply shape_refl.
 Qed.
-Lemma step_shape m ctx s x v : step m ctx s x v -> shape (mem v) (mem s).
+Lemma step_shape m s x v : step m s x v -> shape (mem v) (mem s).
 Proof.
   unfold step. destruct (auth s), (op x); cbn [access]; intros H;
     repeat match goal with H : _ /\ _ |- _ => destruct H end;
@@ -1015,7 +1084,7 @@ Lemma emitted_shape m s x suffix result base :
 Proof.
   intros [[_ ->]|[_ ->]] H T; auto. constructor; [now apply observed_shape|assumption].
 Qed.
-Lemma run_shape m ctx s w t : runs m ctx s w t ->
+Lemma run_shape m s w t : runs m s w t ->
   forall base, shape (mem s) base -> shaped (observed m base) t.
 Proof.
   induction 1; intros base B.
@@ -1086,11 +1155,11 @@ Proof.
       specialize (L _ (nth_error_In _ _ A)). specialize (R _ (nth_error_In _ _ B)).
       destruct (@memory_difference base x y U L R ltac:(congruence))
         as [reg [j [u [v [[xs [P X]] [[ys [Q Y]] H]]]]]].
-      exists (Byte i reg j u v). cbn [difference]. unfold byte_at.
-      now rewrite A,B,P,Q.
-    + exists (Barrier i a b). cbn [difference]. unfold label_at.
-      rewrite A,B. simpl. auto.
-  - exists (Count (length l) (length r)). simpl. auto.
+      exists (Byte (N.of_nat i) reg (N.of_nat j) u v). cbn [difference]. unfold byte_at.
+      now rewrite !nthN_nat, A,B,P,Q, !nthN_nat.
+    + exists (Barrier (N.of_nat i) a b). cbn [difference]. unfold label_at.
+      rewrite !nthN_nat, A,B. simpl. auto.
+  - exists (Count (N.of_nat (length l)) (N.of_nat (length r))). simpl. lia.
 Qed.
 Lemma all_witnesses base d x ys :
   NoDup (keys base) -> shaped base x -> Forall (shaped base) ys -> ~In x ys ->
@@ -1108,7 +1177,7 @@ Theorem different_complete m i a b l r (d : bool) idx x :
   legal_input i -> a <> [] -> b <> [] ->
   Forall2 (terminal m i (left_base i)) a l -> Forall2 (terminal m i (right_base i)) b r ->
   nth_error (if d then r else l) idx = Some x -> ~In x (if d then l else r) ->
-  exists ws, cert_check m (Cert i a b (Different d idx ws)) = true.
+  exists ws, cert_check m (Cert i a b (Different d (N.of_nat idx) ws)) = true.
 Proof.
   intros I A B L R E N.
   pose proof (directory_shape L) as SL. pose proof (directory_shape R) as SR.
@@ -1121,19 +1190,19 @@ Proof.
     as [ws W].
   exists ws. apply cert_check_complete. unfold cert_spec; cbn [assignment lhs rhs].
   split; [exact I|]. split; [exact A|]. split; [exact B|].
-  exists l,r. split; [exact L|]. split; [exact R|]. exists x. auto.
+  exists l,r. split; [exact L|]. split; [exact R|]. exists x. now rewrite nthN_nat.
 Qed.
 
-(* Closed regression cases exercise the top-level checker, including
-   positive controls for the same projections and certificates. *)
-Definition sample n := Input n (Mem (repeat 0 n) []) 16 32.
+(* Synthetic unit cases for the finite relation, without machine provenance. *)
+Definition empty_extra := repeat 0 8.
+Definition sample n := Input (N.of_nat n) (Mem (repeat 0 n) []) 16 32 empty_extra.
 Definition ev id e := Occ id id 0 None e.
 Definition done id := ev id (Finish 3).
 Definition row i l r claim := Cert i [l] [r] claim.
 Definition stores2 := [ev 0 (PacketWrite 0 [1;2]); done 1].
 Definition split2 := [ev 2 (PacketWrite 0 [1]); ev 3 (PacketWrite 1 [2]); done 4].
 Definition by_plan ml mr gs := JointV6 [Edge 0 0 (Plan ml mr gs)].
-Definition paired2 := [([0],[2;3]); ([1],[4])].
+Definition paired2 := [([0],[2;3]); ([1],[4])]%N.
 
 Example split_accepted :
   cert_check Strict (row (sample 2) stores2 split2 (by_plan [] [] paired2)) = true.
@@ -1150,18 +1219,18 @@ Example tampered_77_rejected : cert_check Strict (mark_case 3) = false.
 Proof. vm_compute. reflexivity. Qed.
 Example reuse_rejected :
   cert_check Strict (row (sample 2) stores2 split2
-    (by_plan [] [] [([0],[2;2]);([1],[4])])) = false.
+    (by_plan [] [] [([0],[2;2]);([1],[4])]%N)) = false.
 Proof. vm_compute. reflexivity. Qed.
 Example duplicate_id_rejected :
   cert_check Strict (row (sample 2) stores2 [ev 0 (PacketWrite 0 [1;2]);done 0] Equivalent) = false.
 Proof. vm_compute. reflexivity. Qed.
 Example barrier_swap_rejected :
-  cert_check Strict (row (sample 2) stores2 split2 (by_plan [0;0] [] paired2)) = false.
+  cert_check Strict (row (sample 2) stores2 split2 (by_plan [0;0]%N [] paired2)) = false.
 Proof. vm_compute. reflexivity. Qed.
-Definition k0 : key := (1,0%N).
+Definition k0 : key := (1,0)%N.
 Definition call := ev 0 (HelperCall 1 k0).
 Definition lookup hit := Occ 1 0 2 None (MapLookup k0 hit).
-Definition invalid_miss := [call; lookup false; Occ 2 2 0 (Some 1) (MapRead k0 0 [0]); done 3].
+Definition invalid_miss := [call; lookup false; Occ 2 2 0 (Some 1%N) (MapRead k0 0 [0]); done 3].
 Example miss_read_rejected :
   cert_check Isolated (row (sample 0) invalid_miss invalid_miss Equivalent) = false.
 Proof. vm_compute. reflexivity. Qed.
@@ -1169,14 +1238,38 @@ Example missing_peer_rejected :
   cert_check Strict (Cert (sample 82) [mark 1] [mark 2; mark 1]
     (Different false 0 [Byte 0 Pkt 77 1 2])) = false.
 Proof. vm_compute. reflexivity. Qed.
-Definition tested_slot := Input 0 (Mem [] [(k0,[0;0;0;0])]) 1 2.
+Definition tested_slot := Input 0 (Mem [] [(k0,[0;0;0;0])]) 1 2 empty_extra.
 Definition updated n :=
-  [call; lookup true; Occ 2 2 0 (Some 1) (MapWrite k0 0 [4;5]);
-   Occ 3 3 0 (Some 1) (MapWrite k0 1 [n]);
-   Occ 4 4 0 (Some 1) (MapRead k0 0 [4;7]); done 5].
+  [call; lookup true; Occ 2 2 0 (Some 1%N) (MapWrite k0 0 [4;5]);
+   Occ 3 3 0 (Some 1%N) (MapWrite k0 1 [n]);
+   Occ 4 4 0 (Some 1%N) (MapRead k0 0 [4;7]); done 5].
 Example last_write_accepted :
   cert_check Isolated (row tested_slot (updated 7) (updated 7) Equivalent) = true.
 Proof. vm_compute. reflexivity. Qed.
 Example stale_map_read_rejected :
   cert_check Isolated (row tested_slot (updated 6) (updated 6) Equivalent) = false.
+Proof. vm_compute. reflexivity. Qed.
+
+Definition high_input :=
+  Input 8 (Mem (repeat 0 8) []) 0x80000000 0x10000 [1;2;3;4;5;6;7;8].
+Definition fault_path b :=
+  [Occ 0x10000 0x80000000 0 None (ContextRead 8 [1;2;3;4;5;6;7;8]);
+   ev 1 (ContextWrite 15 [9]); ev 2 (ContextRead 15 [b]);
+   Occ 3 0xffffffffffffffff 0 None (OutFault 4 8 1)].
+Example fault_and_extra_accepted :
+  cert_check Strict (row high_input (fault_path 9) (fault_path 9) Equivalent) = true.
+Proof. vm_compute. reflexivity. Qed.
+Example stale_extra_rejected :
+  cert_check Strict (row high_input (fault_path 8) (fault_path 8) Equivalent) = false.
+Proof. vm_compute. reflexivity. Qed.
+Example after_fault_rejected :
+  cert_check Strict (row high_input (fault_path 9 ++ [done 4]) (fault_path 9) Equivalent) = false.
+Proof. vm_compute. reflexivity. Qed.
+Example fault_vs_finish :
+  cert_check Strict (row high_input [ev 0 (OutFault 10 0xfffffffffffffffc 4)] [done 0]
+    (Different false 0 [Barrier 0 (0%N, OutFault 10 0xfffffffffffffffc 4) (0%N, Finish 3)])) = true.
+Proof. vm_compute. reflexivity. Qed.
+Example huge_offset_rejected :
+  let bad := [ev 0 (PacketRead 0xffffffffffffffff [0]); done 1] in
+  cert_check Strict (row high_input bad bad Equivalent) = false.
 Proof. vm_compute. reflexivity. Qed.

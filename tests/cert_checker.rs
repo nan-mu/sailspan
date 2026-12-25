@@ -27,6 +27,7 @@ fn input(len: usize) -> Input {
         },
         left_base: 0x1000,
         right_base: 0x2000,
+        ctx_extra: [0; 8],
     }
 }
 
@@ -137,40 +138,24 @@ fn plan(c: &mut Certificate) -> &mut Plan {
     &mut edges[0].proof
 }
 
-// Concrete reductions of the archived site patterns, with chosen input values.
-// The native PCs and ordinals are from docs/stage1-observations/sites.csv.
-fn mark_swap() -> Certificate {
+// Synthetic byte and carry tests. The fixed-image exports are tested separately.
+fn synthetic_difference() -> Certificate {
     let mut c = pair(
-        input(82),
-        vec![
-            Occurrence {
-                pc: 608,
-                ..store(0, 77, &[1])
-            },
-            Occurrence { pc: 840, ..done(1) },
-        ],
-        vec![
-            Occurrence {
-                pc: 1248,
-                ..store(0, 77, &[2])
-            },
-            Occurrence {
-                pc: 1676,
-                ..done(1)
-            },
-        ],
+        input(1),
+        vec![store(0, 0, &[1]), done(1)],
+        vec![store(0, 0, &[2]), done(1)],
     );
     c.verdict = different(Witness::Byte {
         index: 0,
         region: Region::Packet,
-        offset: 77,
+        offset: 0,
         left: 1,
         right: 2,
     });
     c
 }
 
-fn firewall() -> Certificate {
+fn synthetic_firewall() -> Certificate {
     let mut i = input(82);
     i.entry.packet[12] = 8;
     i.entry.packet[26..30].copy_from_slice(&K.key.to_le_bytes());
@@ -228,13 +213,32 @@ fn firewall() -> Certificate {
             ordinal: 2,
             ..occ(14, MapLookup { key: K, hit: true })
         });
-        for (write, data, pc, step, id) in [
-            (false, old, if jit { 500 } else { 144 }, 8, 20),
-            (true, new, if jit { 568 } else { 160 }, 12, 30),
+        // Native loads are separated by a different number of instructions.
+        for (write, data, pcs, id) in [
+            (
+                false,
+                old,
+                if jit {
+                    &[500, 508, 520, 532][..]
+                } else {
+                    &[144]
+                },
+                20,
+            ),
+            (
+                true,
+                new,
+                if jit {
+                    &[568, 580, 592, 604][..]
+                } else {
+                    &[160]
+                },
+                30,
+            ),
         ] {
             for (j, bs) in data.chunks(width).enumerate() {
                 w.push(Occurrence {
-                    pc: pc + j as u64 * step,
+                    pc: pcs[j],
                     ..map_access(id + j, 14, write, j * width, bs)
                 });
             }
@@ -251,7 +255,7 @@ fn firewall() -> Certificate {
     c
 }
 
-fn firewall_plan() -> Claim {
+fn synthetic_firewall_plan() -> Claim {
     joint(Plan {
         left_moves: vec![],
         right_moves: vec![],
@@ -299,7 +303,7 @@ fn strict_packet_writes_fold_little_endian_until_each_barrier() {
 
 #[test]
 fn firewall_jit_strict_six_vs_twelve_isolated_and_joint() {
-    let mut c = firewall();
+    let mut c = synthetic_firewall();
     assert!(cert_check(Strict, &c));
     assert!(!cert_check(Isolated, &c));
     c.verdict = different(Witness::Count { left: 6, right: 11 });
@@ -307,56 +311,15 @@ fn firewall_jit_strict_six_vs_twelve_isolated_and_joint() {
     c.verdict = Claim::Equivalent {};
     assert!(!cert_check(Strict, &c));
     assert!(cert_check(Isolated, &c));
-    c.verdict = firewall_plan();
+    c.verdict = synthetic_firewall_plan();
     assert!(cert_check(Isolated, &c));
     assert!(!cert_check(Strict, &c));
 }
 
 #[test]
-fn case_mark_case_swap_pins_both_values_and_the_offset() {
-    let mut c = mark_swap();
-    assert!(cert_check(Strict, &c));
-    c.rhs[0][0] = store(0, 77, &[3]);
-    assert!(!cert_check(Strict, &c));
-    c.verdict = different(Witness::Byte {
-        index: 0,
-        region: Region::Packet,
-        offset: 76,
-        left: 1,
-        right: 3,
-    });
-    assert!(!cert_check(Strict, &c));
-    c.verdict = Claim::Equivalent {};
-    assert!(!cert_check(Strict, &c));
-}
-
-#[test]
-fn pinned_json_exports_and_recomputed_digest() {
-    for (bytes, c, digest) in [
-        (
-            include_bytes!("../proof/checker/fixtures/offset77.json").as_slice(),
-            mark_swap(),
-            "c9e2ae42c23eea3e322de5475dfce3cb41beac3bbfd429ad488438de8d14cf58",
-        ),
-        (
-            include_bytes!("../proof/checker/fixtures/firewall-jit.json").as_slice(),
-            firewall(),
-            "aed24691c122811e3168d63efba5037fd55b2880bca91bc6c83a7913f2d99c31",
-        ),
-    ] {
-        assert_eq!(check_json(Strict, bytes, Some(digest)).unwrap(), c);
-        assert_eq!(
-            export_json(Strict, c.clone()).unwrap(),
-            bytes.trim_ascii_end()
-        );
-        assert!(check_json(Strict, bytes, Some("other")).is_err());
-        assert!(check_json(Isolated, bytes, None).is_err());
-        let mut json: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-        json["certificate"]["lhs"][0][0]["pc"] = 987.into();
-        assert!(check_json(Strict, &serde_json::to_vec(&json).unwrap(), None).is_err());
-    }
-    let mut invalid = mark_swap();
-    invalid.lhs[0][0] = store(0, 77, &[4]);
+fn recomputing_the_digest_does_not_authorize_invalid_evidence() {
+    let mut invalid = synthetic_difference();
+    invalid.lhs[0][0] = store(0, 0, &[4]);
     let bad = export_json(Strict, invalid).unwrap();
     assert_eq!(
         check_json(Strict, &bad, None).unwrap_err(),
@@ -366,14 +329,16 @@ fn pinned_json_exports_and_recomputed_digest() {
 
 #[test]
 fn json_refuses_unchecked_fields_and_invalid_byte_values() {
-    let bytes = export_json(Strict, mark_swap()).unwrap();
+    let bytes = export_json(Strict, synthetic_difference()).unwrap();
     let c = String::from_utf8(bytes).unwrap();
     for bad in [
         c.replace("\"format\":", "\"isolated\":true,\"format\":"),
         c.replace("\"action\":3", "\"action\":3,\"extra\":1"),
         c.replace("\"action\":3", "\"action\":3,\"action\":3"),
         c.replace("\"bytes\":[1]", "\"bytes\":[256]"),
-        c.replace("sailspan-cert-v1", "sailspan-cert-v0"),
+        c.replace("\"ctx_extra\":[0,0,0,0,0,0,0,0],", ""),
+        c.replace("\"ctx_extra\":[0,0,0,0,0,0,0,0]", "\"ctx_extra\":[0]"),
+        c.replace("sailspan-cert-v2", "sailspan-cert-v1"),
     ] {
         assert_ne!(bad, c);
         assert!(check_json(Strict, bad.as_bytes(), None).is_err());
@@ -474,8 +439,8 @@ fn bad_plans() -> Vec<Certificate> {
     let mut duplicate = good;
     duplicate.rhs[0][0].id = duplicate.rhs[0][1].id;
     bad.push(duplicate);
-    let mut helper = firewall();
-    helper.verdict = firewall_plan();
+    let mut helper = synthetic_firewall();
+    helper.verdict = synthetic_firewall_plan();
     plan(&mut helper).left_moves = vec![0, 0];
     bad.push(helper);
     bad
@@ -679,7 +644,7 @@ fn reject_invalid_map_histories_even_when_identical() {
 
 #[test]
 fn public_key_and_native_context_are_checked_before_erasure() {
-    let mut c = firewall();
+    let mut c = synthetic_firewall();
     c.verdict = Claim::Equivalent {};
     for f in [
         (|c: &mut Certificate| c.assignment.left_base += 1) as fn(&mut Certificate),
@@ -853,6 +818,12 @@ fn kernel_and_assumptions() {
 
 #[path = "cert_checker/extracted.rs"]
 mod extracted;
+
+#[path = "cert_checker/binary.rs"]
+mod binary;
+
+#[path = "cert_checker/exports.rs"]
+mod exports;
 
 #[test]
 fn typed_core_compiles_without_any_external_crate() {

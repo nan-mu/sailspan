@@ -53,7 +53,7 @@ fn range(offset: usize, bytes: &[u8]) -> Option<std::ops::Range<usize>> {
 
 fn transition(
     mode: Mode,
-    ctx: &[u8],
+    ctx: &mut [u8; 16],
     mem: &mut Memory,
     auth: Authority,
     x: &Occurrence,
@@ -104,7 +104,21 @@ fn transition(
         ContextRead { offset, bytes } if x.ordinal == 0 => {
             (ctx.get(range(*offset, bytes)?)? == bytes).then_some(auth)
         }
+        ContextWrite { offset, bytes } if x.ordinal == 0 && *offset >= 8 => {
+            ctx.get_mut(range(*offset, bytes)?)?.copy_from_slice(bytes);
+            Some(auth)
+        }
         Finish { .. } if x.ordinal == 0 => Some(auth),
+        OutFault {
+            code,
+            offset,
+            width,
+        } if x.ordinal == 0 && matches!(width, 1 | 2 | 4 | 8) => {
+            // Relative stack offsets can be two's-complement u64 values.
+            // Stack initialization is outside this finite memory model.
+            let crosses_end = offset.saturating_add(*width) > mem.packet.len() as u64;
+            (*code == 10 || (*code == 4 && crosses_end)).then_some(auth)
+        }
         _ => {
             let t = x.event.access()?;
             let target = match t.region {
@@ -142,7 +156,7 @@ fn barrier(mode: Mode, x: &Occurrence) -> bool {
     }
 }
 
-fn replay(mode: Mode, ctx: &[u8], entry: &Memory, w: &Word) -> Option<Trace> {
+fn replay(mode: Mode, mut ctx: [u8; 16], entry: &Memory, w: &Word) -> Option<Trace> {
     let mut seen = BTreeSet::new();
     let mut mem = entry.clone();
     let mut auth = Authority::Revoked;
@@ -158,8 +172,8 @@ fn replay(mode: Mode, ctx: &[u8], entry: &Memory, w: &Word) -> Option<Trace> {
             };
             trace.push((label, mem.snapshot(mode)));
         }
-        auth = transition(mode, ctx, &mut mem, auth, x)?;
-        if matches!(x.event, Event::Finish { .. }) {
+        auth = transition(mode, &mut ctx, &mut mem, auth, x)?;
+        if matches!(x.event, Event::Finish { .. } | Event::OutFault { .. }) {
             return (i + 1 == w.len()).then_some(trace);
         }
     }
@@ -169,8 +183,11 @@ fn replay(mode: Mode, ctx: &[u8], entry: &Memory, w: &Word) -> Option<Trace> {
 pub(super) fn project(mode: Mode, input: &Input, base: u32, ws: &[Word]) -> Option<Vec<Trace>> {
     // Input::valid established both 32-bit endpoints.
     let end = base.checked_add(u32::try_from(input.packet_len).ok()?)?;
-    let ctx = [base.to_le_bytes(), end.to_le_bytes()].concat();
+    let mut ctx = [0; 16];
+    ctx[..4].copy_from_slice(&base.to_le_bytes());
+    ctx[4..8].copy_from_slice(&end.to_le_bytes());
+    ctx[8..].copy_from_slice(&input.ctx_extra);
     ws.iter()
-        .map(|w| replay(mode, &ctx, &input.entry, w))
+        .map(|w| replay(mode, ctx, &input.entry, w))
         .collect()
 }
