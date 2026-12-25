@@ -146,7 +146,7 @@ pub enum Mode<'a> {
     Groups(paired::GroupOptions),
     Discover(Option<&'a Value>),
     Effects(effects::Options, Option<&'a Value>),
-    Match(Option<&'a Value>),
+    Match(paired::joint::Options, Option<&'a Value>),
     Fixed(Vec<[paired::Role; 2]>),
 }
 
@@ -224,11 +224,11 @@ fn execute(job: Job, dir: &Path, mode: Mode<'_>) -> Result<Value> {
                     effects::replay_with(&first, &second, &contract, options, saved)
                         .map_err(anyhow::Error::msg)?,
                 )?,
-                Mode::Match(None) => {
-                    serde_json::to_value(paired::joint::analyze(&first, &second, &contract))?
-                }
-                Mode::Match(Some(saved)) => serde_json::to_value(
-                    paired::joint::replay(&first, &second, &contract, saved)
+                Mode::Match(options, None) => serde_json::to_value(paired::joint::analyze_with(
+                    &first, &second, &contract, options,
+                ))?,
+                Mode::Match(options, Some(saved)) => serde_json::to_value(
+                    paired::joint::replay_with(&first, &second, &contract, options, saved)
                         .map_err(anyhow::Error::msg)?,
                 )?,
                 Mode::Discover(None) => {
@@ -295,13 +295,13 @@ pub fn replay_effects(path: &Path, report: &Path, options: effects::Options) -> 
     Ok(())
 }
 
-pub fn replay_match(path: &Path, report: &Path) -> Result<()> {
+pub fn replay_match(path: &Path, report: &Path, options: paired::joint::Options) -> Result<()> {
     let saved: Value = serde_json::from_slice(&fs::read(report)?)?;
     let job = serde_json::from_slice(&fs::read(path)?)?;
     let fresh = execute(
         job,
         path.parent().unwrap_or(Path::new(".")),
-        Mode::Match(Some(&saved["result"])),
+        Mode::Match(options, Some(&saved["result"])),
     )?;
     if fresh != saved {
         bail!("joint artifact mismatch")

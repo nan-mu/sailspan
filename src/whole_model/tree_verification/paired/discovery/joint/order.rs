@@ -30,9 +30,9 @@ fn swap(
     i: usize,
     j: usize,
     targets: &BTreeSet<Site>,
-    exclusive: bool,
+    permissions: Permissions,
 ) -> Option<E> {
-    let independent = |a, b| exchange(engine, p.side, p.ids[a], p.ids[b], exclusive);
+    let independent = |a, b| exchange(engine, p.side, p.ids[a], p.ids[b], permissions);
     let mut terms = vec![independent(i, j)?];
     for k in i.min(j) + 1..i.max(j) {
         if !targets.contains(&p.event(k).0) {
@@ -86,7 +86,7 @@ fn entry(p: &Path<'_>, at: usize) -> Vec<E> {
 pub(super) struct Order<'a> {
     pub edges: &'a [Edge],
     pub targets: &'a Targets,
-    pub exclusive: bool,
+    pub permissions: Permissions,
 }
 
 impl Order<'_> {
@@ -152,13 +152,13 @@ impl Order<'_> {
                     if self.edges[e][0].kind != "packet_read" {
                         None
                     } else if a == c {
-                        swap(engine, y, b, d, &self.targets[1], self.exclusive)
+                        swap(engine, y, b, d, &self.targets[1], self.permissions)
                     } else {
-                        swap(engine, x, a, c, &self.targets[0], self.exclusive)
+                        swap(engine, x, a, c, &self.targets[0], self.permissions)
                     }
                 } else {
-                    swap(engine, x, a, c, &self.targets[0], self.exclusive)
-                        .zip(swap(engine, y, b, d, &self.targets[1], self.exclusive))
+                    swap(engine, x, a, c, &self.targets[0], self.permissions)
+                        .zip(swap(engine, y, b, d, &self.targets[1], self.permissions))
                         .map(|(l, r)| and(l, r))
                 };
                 constraints

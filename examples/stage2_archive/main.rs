@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use sailspan::whole_model::{
     inference::infer,
-    tree_verification::{InputContract, paired::joint},
+    tree_verification::{InputContract, effects::MapIsolation, paired::joint},
     *,
 };
 use serde_json::{Value, json};
@@ -290,7 +290,14 @@ fn prepare(root: &Path, name: &str, domain: Domain) -> Result<Experiment> {
     })
 }
 
-fn run(root: &Path, name: &str, output: &Path, verify: bool, domain: Domain) -> Result<()> {
+fn run(
+    root: &Path,
+    name: &str,
+    output: &Path,
+    verify: bool,
+    domain: Domain,
+    options: joint::Options,
+) -> Result<()> {
     let start = Instant::now();
     let Experiment {
         a,
@@ -310,7 +317,7 @@ fn run(root: &Path, name: &str, output: &Path, verify: bool, domain: Domain) -> 
     let path = output.join(format!("{name}.json"));
     if !verify {
         fs::create_dir_all(output)?;
-        let report = joint::analyze(&l, &r, &contract);
+        let report = joint::analyze_with(&l, &r, &contract, options);
         let mut temp = tempfile::NamedTempFile::new_in(output)?;
         serde_json::to_writer(&mut temp, &json!({"fixture":metadata,"result":report}))?;
         temp.flush()?;
@@ -335,8 +342,8 @@ fn run(root: &Path, name: &str, output: &Path, verify: bool, domain: Domain) -> 
         saved["fixture"] == metadata,
         "evidence for a different pair"
     );
-    let replayed =
-        joint::replay(&l, &r, &contract, &saved["result"]).map_err(anyhow::Error::msg)?;
+    let replayed = joint::replay_with(&l, &r, &contract, options, &saved["result"])
+        .map_err(anyhow::Error::msg)?;
     let trace = replayed.refinement.as_ref().context("no trace result")?;
     let relation = replayed.relation.as_ref().context("no relation result")?;
     println!(
@@ -351,15 +358,27 @@ fn run(root: &Path, name: &str, output: &Path, verify: bool, domain: Domain) -> 
     Ok(())
 }
 
+fn joint_options(flags: &[String]) -> Result<joint::Options> {
+    let maps = match flags {
+        [] => None,
+        [f] if f == "--isolated-map" => Some(MapIsolation::EXCLUSIVE),
+        _ => bail!("expected at most one --isolated-map option"),
+    };
+    Ok(joint::Options { maps })
+}
+
 fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
         [cmd, root, name, out, flags @ ..] if cmd == "--effects" => {
             effects::run(Path::new(root), name, Path::new(out), flags)
         }
-        [flag, root, out, live] if flag == "--network-runs" => {
-            runs::check(Path::new(root), Path::new(out), Path::new(live))
-        }
+        [flag, root, out, live, flags @ ..] if flag == "--network-runs" => runs::check(
+            Path::new(root),
+            Path::new(out),
+            Path::new(live),
+            joint_options(flags)?,
+        ),
         [cmd, root, out, flags @ ..] if cmd == "--network" => {
             let range = match flags {
                 [] => false,
@@ -404,16 +423,22 @@ fn main() -> Result<()> {
                 Some((last, rest)) if last == "--replay" => (rest, true),
                 _ => (flags, false),
             };
-            let domain = match flags {
-                [] => Domain::Historical,
-                [f] if f == "--body" => Domain::Body,
-                [f] if f == "--range" => Domain::Range,
-                _ => bail!("expected [--body|--range] [--replay]"),
+            let (domain, flags) = match flags {
+                [f, rest @ ..] if f == "--body" => (Domain::Body, rest),
+                [f, rest @ ..] if f == "--range" => (Domain::Range, rest),
+                _ => (Domain::Historical, flags),
             };
-            run(Path::new(root), name, Path::new(out), verify, domain)
+            run(
+                Path::new(root),
+                name,
+                Path::new(out),
+                verify,
+                domain,
+                joint_options(flags)?,
+            )
         }
         _ => bail!(
-            "usage: stage2_archive --list[-bodies|-range] | --summary[-bodies] OUT | --network HOST OUT [--range] | --network-runs HOST OUT LIVE | --check-models OUT LIVE | --check-prefixes OUT LIVE | --effects HOST NAME OUT [--left NAME] [--range] [--also-isolated-map] [--partition-writes] [--replay] | HOST NAME OUT [--body|--range] [--replay]"
+            "usage: stage2_archive --list[-bodies|-range] | --summary[-bodies] OUT | --network HOST OUT [--range] | --network-runs HOST OUT LIVE [--isolated-map] | --check-models OUT LIVE | --check-prefixes OUT LIVE | --effects HOST NAME OUT [--left NAME] [--range] [--also-isolated-map] [--partition-writes] [--replay] | HOST NAME OUT [--body|--range] [--isolated-map] [--replay]"
         ),
     }
 }

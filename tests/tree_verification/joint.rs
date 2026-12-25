@@ -779,3 +779,5 @@ fn long_repeated_words_take_the_first_eligible_copy_in_rank_order() {
 mod segments;
 #[path = "joint/shared.rs"]
 mod shared;
+#[path = "joint/transfers.rs"]
+mod transfers;

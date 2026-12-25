@@ -180,7 +180,7 @@ fn endpoints(edges: &[Edge]) -> [BTreeSet<Site>; 2] {
 pub(super) fn check(
     engine: &mut Engine<'_>,
     sides: &[Side; 2],
-    policy: &Policy<'_>,
+    policy: &Rules<'_>,
     base: &Relation,
     trace: &trace::Certificate,
     guards: Vec<E>,
@@ -285,7 +285,7 @@ pub(super) fn check(
     let (relation, tree) = family(
         engine,
         sides,
-        policy.exclusive_packet,
+        policy.permissions,
         pool,
         projections.as_deref(),
         room,

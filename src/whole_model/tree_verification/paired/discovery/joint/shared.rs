@@ -1,7 +1,7 @@
 //! The two individual covers can use different peers for the same history.
 //! For a fixed tree relation, require a *single* peer with both properties.
 //! Checked plan guards under-approximate feasible plans. A difference in
-//! packet byte multiplicity rules a pair out. Search failure never does.
+//! projected byte multiplicity rules a pair out. Search failure never does.
 use super::*;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub struct SharedRound {
     #[serde(flatten)]
     pub sample: evidence::Sample,
     pub obligation: Obligation,
-    pub excluded: Vec<PacketDifference>,
+    pub excluded: Vec<ByteDifference>,
     /// Supplemental plans only. Their sample index names this shared round.
     pub plans: Vec<trace::Plan>,
 }
@@ -90,9 +90,8 @@ impl Cover {
 }
 
 struct Checker<'a> {
-    version: Version,
     sides: &'a [Side; 2],
-    policy: &'a Policy<'a>,
+    policy: &'a Rules<'a>,
     paths: [BTreeMap<usize, &'a [usize]>; 2],
     cover: Cover,
     room: usize,
@@ -149,7 +148,7 @@ impl Checker<'_> {
                 &round.sample,
                 alt.peer,
                 &mut self.room,
-                self.version,
+                self.policy,
             )? {
                 round.excluded.push(diff);
                 continue;
@@ -168,7 +167,6 @@ impl Checker<'_> {
                 paths,
                 sample: &round.sample,
                 index: number,
-                version: self.version,
             };
             if engine.sat(&needed)?
                 && let Some((plan, guard)) =
@@ -307,7 +305,7 @@ fn solve(
 pub(super) fn check<'a>(
     engine: &mut Engine<'_>,
     sides: &[Side; 2],
-    policy: &Policy<'_>,
+    policy: &Rules<'_>,
     relation: &Relation,
     tree: Search,
     plans: impl Iterator<Item = (&'a trace::Plan, E)>,
@@ -344,7 +342,6 @@ pub(super) fn check<'a>(
             .collect(),
     };
     let mut checker = Checker {
-        version: protocol.version,
         sides,
         policy,
         cover,

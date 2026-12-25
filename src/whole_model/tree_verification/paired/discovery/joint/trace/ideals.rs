@@ -4,7 +4,6 @@
 //! retain a predecessor for each. The final symbolic check uses the actual
 //! original indices, never a representative for a group of equal values.
 use super::*;
-use crate::whole_model::tree_verification::paired::independence::packet;
 use std::collections::BTreeSet;
 
 struct Word<'a> {
@@ -12,7 +11,7 @@ struct Word<'a> {
     ids: &'a [usize],
     events: &'a BTreeMap<usize, evidence::Event>,
     length: u64,
-    exclusive: bool,
+    permissions: Permissions,
 }
 
 impl Word<'_> {
@@ -24,18 +23,28 @@ impl Word<'_> {
     }
     fn independent(&self, a: usize, b: usize) -> bool {
         let (s, t) = (self.site(a), self.site(b));
-        if !self.exclusive || !packet(s) || !packet(t) {
+        let Some(space) = self.permissions.space(s) else {
+            return false;
+        };
+        if self.permissions.space(t) != Some(space) {
             return false;
         }
         let (x, y) = (self.fields(a), self.fields(b));
-        if x.len() != 3 || y.len() != 3 {
-            return false;
-        }
         let end = |f: &Input| u128::from(f["offset"]) + u128::from(f["width"]);
-        if end(x) > self.length.into() || end(y) > self.length.into() {
-            return false;
+        match space {
+            Space::Packet
+                if x.len() == 3
+                    && y.len() == 3
+                    && end(x) <= self.length.into()
+                    && end(y) <= self.length.into() => {}
+            Space::Map
+                if x.len() == 5
+                    && y.len() == 5
+                    && x["map_id"] == y["map_id"]
+                    && x["key"] == y["key"] => {}
+            _ => return false,
         }
-        if s.kind == "packet_read" && t.kind == "packet_read" {
+        if independence::read(s) && independence::read(t) {
             return x != y; // preserve occurrence rank within each exact letter
         }
         end(x) <= y["offset"].into() || end(y) <= x["offset"].into()
@@ -51,7 +60,7 @@ impl Word<'_> {
             if (0..i).all(|j| used[j] || self.independent(j, i)) {
                 choices.push(i);
             }
-            if !packet(self.site(i)) || !self.exclusive {
+            if self.permissions.space(self.site(i)).is_none() {
                 break;
             }
         }
@@ -68,6 +77,60 @@ impl Word<'_> {
                     && self.fields(i)["width"] == 4 / parts as u64
             })
     }
+
+    // The next matching single is unique among the available occurrences:
+    // identical reads keep their rank, and overlapping writes cannot swap.
+    // Recompute availability after *each* take, including the last byte.
+    fn singles(
+        &self,
+        used: &[bool],
+        first: usize,
+        site: Site,
+        whole: &Input,
+        room: &mut usize,
+    ) -> Result<Option<Vec<usize>>, String> {
+        let width = whole["width"];
+        let fields = match self.permissions.space(site) {
+            Some(Space::Packet)
+                if whole["offset"]
+                    .checked_add(width)
+                    .is_some_and(|end| end <= self.length) =>
+            {
+                3
+            }
+            Some(Space::Map) => 5,
+            _ => return Ok(None),
+        };
+        let matches = |i, byte: u64| {
+            let s = self.site(i);
+            let f = self.fields(i);
+            s.kind == site.kind
+                && s.ordinal == 0
+                && f.len() == fields
+                && f["width"] == 1
+                && whole["offset"].checked_add(byte) == Some(f["offset"])
+                && (whole["value"] >> (8 * byte)) & 255 == f["value"]
+                && ["map_id", "key"].iter().all(|k| whole.get(*k) == f.get(*k))
+        };
+        if whole.len() != fields || !matches(first, 0) {
+            return Ok(None);
+        }
+        let mut after = used.to_vec();
+        let mut positions = vec![first];
+        after[first] = true;
+        for byte in 1..width {
+            let Some(i) = self
+                .available(&after, room)?
+                .into_iter()
+                .find(|&i| matches(i, byte))
+            else {
+                return Ok(None);
+            };
+            after[i] = true;
+            positions.push(i);
+        }
+        Ok(Some(positions))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +142,7 @@ pub(super) struct Step {
 fn extend(
     words: &[Word<'_>; 2],
     used: &[Vec<bool>; 2],
+    policy: &Rules<'_>,
     room: &mut usize,
 ) -> Result<Vec<Step>, String> {
     let choices = [
@@ -101,7 +165,12 @@ fn extend(
                 });
                 continue;
             }
-            if l.ordinal != 0 || !matches!(l.kind, "packet_read" | "map_read") {
+            if l.ordinal != 0
+                || !matches!(
+                    l.kind,
+                    "packet_read" | "map_read" | "packet_write" | "map_write"
+                )
+            {
                 continue;
             }
             let (wide, w, n) = if a["width"] > b["width"] {
@@ -112,7 +181,7 @@ fn extend(
             let thin = 1 - wide;
             let (word, bytes) = (&words[wide], &words[thin]);
             let wide_left = wide == 0;
-            if l.kind == "map_read" {
+            if l.kind == "map_read" && !policy.permissions.map {
                 if word.chunk(w, 1, &used[wide]) && bytes.chunk(n, 4, &used[thin]) {
                     let mut positions = [(w..w + 2).collect(), (n..n + 8).collect()];
                     positions.swap(0, wide);
@@ -123,40 +192,13 @@ fn extend(
                 }
                 continue;
             }
-            let (whole, lo) = (word.fields(w), bytes.fields(n));
-            if !word.exclusive
-                || whole["width"] != 2
-                || lo["width"] != 1
-                || whole["offset"] != lo["offset"]
-                || whole["value"] & 255 != lo["value"]
-                || whole["offset"]
-                    .checked_add(2)
-                    .is_none_or(|end| end > word.length)
-                || whole.len() != 3
-                || lo.len() != 3
+            let whole = word.fields(w);
+            if let Some(block) = policy.transfer(l, wide_left, whole["width"] as u8)
+                && let Some(singles) = bytes.singles(&used[thin], n, l, whole, room)?
             {
-                continue;
-            }
-            let mut after = used[thin].clone();
-            after[n] = true;
-            for k in bytes.available(&after, room)? {
-                let s = bytes.site(k);
-                if s.kind != "packet_read" || s.ordinal != 0 {
-                    continue;
-                }
-                let hi = bytes.fields(k);
-                if hi.len() == 3
-                    && hi["width"] == 1
-                    && hi["offset"] == whole["offset"] + 1
-                    && hi["value"] == whole["value"] >> 8
-                {
-                    let mut positions = [vec![w], vec![n, k]];
-                    positions.swap(0, wide);
-                    edges.push(Step {
-                        block: Block::Packet16 { wide_left },
-                        positions,
-                    });
-                }
+                let mut positions = [vec![w], singles];
+                positions.swap(0, wide);
+                edges.push(Step { block, positions });
             }
         }
     }
@@ -216,6 +258,7 @@ pub(super) fn segments(
     paths: [&[usize]; 2],
     sample: &evidence::Sample,
     mut at: [usize; 2],
+    policy: &Rules<'_>,
     room: &mut usize,
 ) -> Option<Vec<Step>> {
     let words = [0, 1].map(|s| Word {
@@ -223,7 +266,7 @@ pub(super) fn segments(
         ids: paths[s],
         events: &sample.events[s],
         length: sample.input["packet_length"],
-        exclusive: true,
+        permissions: policy.permissions,
     });
     let ends = paths.map(<[usize]>::len);
     let mut used: Ideal = [0, 1].map(|s| (0..ends[s]).map(|i| i < at[s]).collect());
@@ -233,13 +276,20 @@ pub(super) fn segments(
             return None;
         }
         let mut next = at;
+        let space = policy.permissions.space(words[0].site(at[0]));
+        if space != policy.permissions.space(words[1].site(at[1])) {
+            return None;
+        }
         for s in 0..2 {
-            while next[s] < ends[s] && packet(words[s].site(next[s])) {
+            while space.is_some()
+                && next[s] < ends[s]
+                && policy.permissions.space(words[s].site(next[s])) == space
+            {
                 next[s] += 1;
             }
         }
         if next == at {
-            let mut choices = extend(&words, &used, room).ok()?;
+            let mut choices = extend(&words, &used, policy, room).ok()?;
             if choices.len() != 1 {
                 return None;
             }
@@ -254,7 +304,7 @@ pub(super) fn segments(
             }
             let steps = whole(&words, at, next, room)
                 .ok()?
-                .or_else(|| ranked::interval(sides, paths, sample, at, next))?;
+                .or_else(|| ranked::interval(sides, paths, sample, at, next, policy))?;
             plan.extend(steps);
         }
         for s in 0..2 {
@@ -271,7 +321,7 @@ pub(super) fn find(
     sides: &[Side; 2],
     paths: [&[usize]; 2],
     sample: &evidence::Sample,
-    policy: &Policy<'_>,
+    policy: &Rules<'_>,
     room: &mut usize,
 ) -> Result<Option<Vec<Step>>, String> {
     let words = [0, 1].map(|s| Word {
@@ -279,7 +329,7 @@ pub(super) fn find(
         ids: paths[s],
         events: &sample.events[s],
         length: sample.input["packet_length"],
-        exclusive: policy.exclusive_packet,
+        permissions: policy.permissions,
     });
     let start = [0, 1].map(|s| sides[s].prefix_len(paths[s]));
     if (start[0] == 0) != (start[1] == 0) {
@@ -310,7 +360,7 @@ pub(super) fn find(
         if !seen.insert(used.clone()) {
             continue;
         }
-        for step in extend(&words, &used, room)?.into_iter().rev() {
+        for step in extend(&words, &used, policy, room)?.into_iter().rev() {
             spend(room, 1 + used[0].len() + used[1].len())?;
             let mut next = used.clone();
             for (taken, ids) in next.iter_mut().zip(&step.positions) {

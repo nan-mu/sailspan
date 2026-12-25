@@ -7,6 +7,31 @@ pub(super) fn packet(s: Site) -> bool {
     s.ordinal == 0 && matches!(s.kind, "packet_read" | "packet_write")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Space {
+    Packet,
+    Map,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Permissions {
+    pub packet: bool,
+    /// Set only after validating the live slot on every active history.
+    pub map: bool,
+}
+
+impl Permissions {
+    pub fn space(self, site: Site) -> Option<Space> {
+        if self.packet && packet(site) {
+            Some(Space::Packet)
+        } else if self.map && site.ordinal == 0 && matches!(site.kind, "map_read" | "map_write") {
+            Some(Space::Map)
+        } else {
+            None
+        }
+    }
+}
+
 pub(super) fn read(s: Site) -> bool {
     matches!(s.kind, "packet_read" | "map_read")
 }
@@ -26,7 +51,7 @@ pub(super) fn exchange(
     side: &Side,
     i: usize,
     j: usize,
-    exclusive: bool,
+    permissions: Permissions,
 ) -> Option<E> {
     if i == j {
         return None;
@@ -36,10 +61,18 @@ pub(super) fn exchange(
         // histories() proves successful slices of the immutable entry fields.
         return Some(E::Bool(true));
     }
-    if !(exclusive && packet(*s) && packet(*t)) || x.fields.len() != 3 || y.fields.len() != 3 {
-        return None;
-    }
-    let valid = and(in_packet(engine, x), in_packet(engine, y));
+    // Never move between storage classes or through a helper cut. Map
+    // bounds and pointer authority were proved on the original words.
+    let valid = match (permissions.space(*s)?, permissions.space(*t)?) {
+        (Space::Packet, Space::Packet) if x.fields.len() == 3 && y.fields.len() == 3 => {
+            and(in_packet(engine, x), in_packet(engine, y))
+        }
+        (Space::Map, Space::Map) if x.fields.len() == 5 && y.fields.len() == 5 => and(
+            eq(x.fields["map_id"].clone(), y.fields["map_id"].clone()),
+            eq(x.fields["key"].clone(), y.fields["key"].clone()),
+        ),
+        _ => return None,
+    };
     if read(*s) && read(*t) {
         Some(valid)
     } else {

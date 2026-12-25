@@ -4,13 +4,21 @@ use crate::whole_model::tree_verification::paired::{blocks, independence};
 mod ideals;
 mod ranked;
 
+impl Rules<'_> {
+    fn transfer(&self, site: Site, wide_left: bool, width: u8) -> Option<Block> {
+        self.permissions.space(site)?;
+        let block = Block::transfer(site.kind, wide_left, width)?;
+        (self.version >= V6 || matches!(block, Block::Packet16 { .. })).then_some(block)
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Certificate {
     pub verdict: Verdict,
     pub reason: Option<String>,
     pub samples: Vec<evidence::Sample>,
     pub plans: Vec<Plan>,
-    /// Only present when one active source has a proved packet discrepancy
+    /// Only present when one active source has a proved byte discrepancy
     /// against every active peer. A failed search alone gives no refutation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_plan: Option<NoPlan>,
@@ -23,7 +31,7 @@ pub struct NoPlan {
     pub sample: usize,
     pub from_left: bool,
     pub terminal: usize,
-    pub against: Vec<PacketDifference>,
+    pub against: Vec<ByteDifference>,
 }
 
 #[derive(Debug, Serialize)]
@@ -85,7 +93,7 @@ fn sources(plan: &Plan, sides: &[Side; 2], sample: &evidence::Sample) -> Result<
 
 fn verify(
     engine: &mut Engine<'_>,
-    policy: &Policy<'_>,
+    policy: &Rules<'_>,
     sides: &[Side; 2],
     paths: [&[usize]; 2],
     steps: &[ideals::Step],
@@ -123,12 +131,11 @@ fn verify(
                 // second narrow byte must justify every crossing itself.
                 for k in (start..pos).rev() {
                     let prev = ordered[s][k];
-                    let ok =
-                        independence::exchange(engine, side, prev, id, policy.exclusive_packet)
-                            .ok_or("crossed an observation barrier")?;
+                    let ok = independence::exchange(engine, side, prev, id, policy.permissions)
+                        .ok_or("crossed an observation barrier")?;
                     tests.push(ok);
-                    if side.events[prev].0.kind == "packet_read"
-                        && side.events[id].0.kind == "packet_read"
+                    if independence::read(side.events[prev].0)
+                        && independence::read(side.events[id].0)
                     {
                         tests.push(not(side.events[prev].1.same_payload(
                             engine,
@@ -155,18 +162,25 @@ fn verify(
                 }
                 c.same_payload(engine, d, false)?
             }
-            Block::Packet16 { wide_left } => {
-                if !policy.exclusive_packet {
-                    return Err("unlicensed packet split".into());
-                }
+            Block::Packet16 { wide_left }
+            | Block::PacketBytes { wide_left, .. }
+            | Block::MapBytes { wide_left, .. } => {
                 let (w, m, n, k) = if wide_left {
                     (&x, i, &y, j)
                 } else {
                     (&y, j, &x, i)
                 };
-                blocks::packet(engine, w, m, n, k).ok_or("invalid split read")?
+                let width = lens[usize::from(wide_left)] as u8;
+                if policy.transfer(w.event(m).0, wide_left, width) != Some(step.block) {
+                    return Err("unlicensed transfer or wrong block label".into());
+                }
+                blocks::transfer(engine, w, m, n, k, width, policy.contract.map.as_ref())
+                    .ok_or("invalid split transfer")?
             }
             Block::Counter32 { wide_left } => {
+                if policy.permissions.map {
+                    return Err("expected separate isolated map transfers".into());
+                }
                 let (w, m, n, k) = if wide_left {
                     (&x, i, &y, j)
                 } else {
@@ -230,11 +244,10 @@ fn plan_sample(
 fn search(
     engine: &mut Engine<'_>,
     sides: &[Side; 2],
-    policy: &Policy<'_>,
+    policy: &Rules<'_>,
     saved: Option<&[Input]>,
     proof: &mut Certificate,
     guards: &mut Vec<E>,
-    version: Version,
 ) -> Result<Option<String>, String> {
     let mut covered = BTreeMap::<(usize, usize), Vec<E>>::new();
     let mut room = 10_000_000usize;
@@ -262,7 +275,7 @@ fn search(
                     } else {
                         [peer, source.as_slice()]
                     };
-                    if version != V1
+                    if policy.version != V1
                         && let Some(diff) = mismatch(
                             engine,
                             sides,
@@ -270,7 +283,7 @@ fn search(
                             current,
                             *peer.last().unwrap(),
                             &mut room,
-                            version,
+                            policy,
                         )?
                     {
                         against.push(diff);
@@ -288,7 +301,6 @@ fn search(
                         paths,
                         sample: current,
                         index,
-                        version,
                     };
                     if let Some(value) = trial.shortcut(engine, policy, &mut room) {
                         found = Some(value);
@@ -322,8 +334,16 @@ fn search(
                         .map(|p| sides[t].guard(p))
                         .collect();
                     engine.exclude(combine(omitted, false), "omitted refutation peer")?;
-                    let reason = if against.iter().any(|d| d.segment.is_some()) {
+                    let reason = if against.iter().any(|d| d.map.is_some()) {
+                        "byte counts, supply or write order for packet or map accesses exclude every active peer"
+                    } else if against.iter().any(|d| d.segment.is_some()) {
                         "packet observations separated by barriers exclude every active peer"
+                    } else if policy.version >= V6
+                        && against
+                            .iter()
+                            .any(|d| d.write && d.shortage.is_some() || d.crossing.is_some())
+                    {
+                        "packet transfer supply or incompatible read/write order excludes every active peer"
                     } else if against
                         .iter()
                         .any(|d| d.shortage.is_some() || d.crossing.is_some())
@@ -360,7 +380,7 @@ fn search(
 pub(super) fn check(
     engine: &mut Engine<'_>,
     sides: &[Side; 2],
-    policy: &Policy<'_>,
+    policy: &Rules<'_>,
     protocol: Protocol<'_>,
 ) -> Result<(Certificate, Vec<E>), String> {
     let saved = protocol.saved.map(|s| &s["refinement"]);
@@ -381,7 +401,6 @@ pub(super) fn check(
         samples.as_deref(),
         &mut proof,
         &mut guards,
-        protocol.version,
     );
     engine.clear_selection();
     match result {
@@ -405,14 +424,13 @@ pub(super) struct Trial<'a> {
     pub paths: [&'a [usize]; 2],
     pub sample: &'a evidence::Sample,
     pub index: usize,
-    pub version: Version,
 }
 
 impl Trial<'_> {
     fn confirm(
         &self,
         engine: &mut Engine<'_>,
-        policy: &Policy<'_>,
+        policy: &Rules<'_>,
         steps: &[ideals::Step],
     ) -> Result<Option<(Plan, E)>, String> {
         let Ok((plan, guard)) = verify(engine, policy, self.sides, self.paths, steps, self.index)
@@ -428,19 +446,13 @@ impl Trial<'_> {
     fn shortcut(
         &self,
         engine: &mut Engine<'_>,
-        policy: &Policy<'_>,
+        policy: &Rules<'_>,
         room: &mut usize,
     ) -> Option<(Plan, E)> {
-        if self.version < V3 || !policy.exclusive_packet {
+        if policy.version < V3 || !(policy.permissions.packet || policy.permissions.map) {
             return None;
         }
-        let proposal = ranked::propose(
-            self.sides,
-            self.paths,
-            self.sample,
-            room,
-            self.version >= V4,
-        )?;
+        let proposal = ranked::propose(self.sides, self.paths, self.sample, room, policy)?;
         // A missing proof for this proposal must never exclude an input.
         // The caller can still try the full ideal recurrence.
         self.confirm(engine, policy, &proposal).ok().flatten()
@@ -451,7 +463,7 @@ impl Trial<'_> {
     pub(super) fn supplement(
         &self,
         engine: &mut Engine<'_>,
-        policy: &Policy<'_>,
+        policy: &Rules<'_>,
         room: &mut usize,
     ) -> Result<Option<(Plan, E)>, String> {
         if let Some(value) = self.shortcut(engine, policy, room) {

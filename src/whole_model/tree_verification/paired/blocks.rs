@@ -30,8 +30,8 @@ pub(super) fn packet(
 }
 
 // Both directions consume complete contiguous events. The legacy plan
-// alphabet invokes this only for Packet16 reads. The ordered v2 checker
-// additionally licenses packet stores and accesses to validated map slots.
+// alphabet invokes this only for Packet16 reads. Ordered v2 and joint v6
+// additionally license packet stores and accesses to validated map slots.
 pub(super) fn transfer(
     engine: &Engine<'_>,
     wide: &Path<'_>,

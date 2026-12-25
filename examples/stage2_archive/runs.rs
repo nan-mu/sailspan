@@ -59,6 +59,7 @@ fn pair(
     row: &Value,
     name: &str,
     csv: &mut String,
+    options: joint::Options,
 ) -> Result<[usize; 4]> {
     let index = read(
         &live.join(format!("{name}.leaves.json")),
@@ -93,9 +94,15 @@ fn pair(
     let left = infer(&exp.a, None, &exp.left, &exp.limits, pins).map_err(anyhow::Error::msg)?;
     let right = infer(&exp.b, Some(&exp.layout), &exp.right, &exp.limits, pins)
         .map_err(anyhow::Error::msg)?;
-    let (proof, samples) =
-        joint::replay_at(&left, &right, &exp.contract, &report["result"], &inputs)
-            .map_err(anyhow::Error::msg)?;
+    let (proof, samples) = joint::replay_at_with(
+        &left,
+        &right,
+        &exp.contract,
+        options,
+        &report["result"],
+        &inputs,
+    )
+    .map_err(anyhow::Error::msg)?;
     let shared = proof.shared.as_ref().context("missing shared evidence")?;
     ensure!(shared.verdict == joint::SharedVerdict::Conditional);
     let mut covered = BTreeSet::new();
@@ -188,7 +195,7 @@ fn pair(
     Ok([covered.len(), cases.len(), events, left_events])
 }
 
-pub(super) fn check(root: &Path, out: &Path, live: &Path) -> Result<()> {
+pub(super) fn check(root: &Path, out: &Path, live: &Path, options: joint::Options) -> Result<()> {
     let doc = summary::leaf_report(live)?;
     let mut total = [0; 4];
     let mut csv = String::from(
@@ -202,7 +209,7 @@ pub(super) fn check(root: &Path, out: &Path, live: &Path) -> Result<()> {
             .iter()
             .find(|v| v["pair"] == name)
             .context("missing network pair")?;
-        let counts = pair(root, out, live, row, name, &mut csv)
+        let counts = pair(root, out, live, row, name, &mut csv, options)
             .with_context(|| format!("checking {name}"))?;
         for (n, count) in total.iter_mut().zip(counts) {
             *n += count;
