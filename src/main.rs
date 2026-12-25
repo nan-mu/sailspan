@@ -34,6 +34,12 @@ fn infer(object: &Path, length: &Path) -> Result<()> {
 
 fn dispatch(args: &[PathBuf]) -> Result<()> {
     match args {
+        [cmd, manifest] if cmd == Path::new("effects") => {
+            comparison::run(manifest, comparison::Mode::Effects(None))
+        }
+        [cmd, manifest, report] if cmd == Path::new("replay-effects") => {
+            comparison::replay_effects(manifest, report)
+        }
         [cmd, manifest] if cmd == Path::new("match") => {
             comparison::run(manifest, comparison::Mode::Match(None))
         }
@@ -78,7 +84,7 @@ fn dispatch(args: &[PathBuf]) -> Result<()> {
             infer(object, length)
         }
         _ => bail!(
-            "usage: sailspan infer OBJECT.o --length BYTES | infer JOB.json | compare JOB.json | replay JOB.json REPORT.json | groups JOB.json | replay-groups JOB.json REPORT.json | fixed-joint JOB.json EDGES.json | replay-fixed-joint JOB.json EDGES.json REPORT.json | match JOB.json | replay-match JOB.json REPORT.json | discover JOB.json | replay-discover JOB.json REPORT.json"
+            "usage: sailspan infer OBJECT.o --length BYTES | infer JOB.json | compare JOB.json | replay JOB.json REPORT.json | groups JOB.json | replay-groups JOB.json REPORT.json | fixed-joint JOB.json EDGES.json | replay-fixed-joint JOB.json EDGES.json REPORT.json | effects JOB.json | replay-effects JOB.json REPORT.json | match JOB.json | replay-match JOB.json REPORT.json | discover JOB.json | replay-discover JOB.json REPORT.json"
         ),
     }
 }

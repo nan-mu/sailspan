@@ -111,14 +111,22 @@ pub struct Difference {
     pub against: Vec<[usize; 2]>,
 }
 
-fn visits(path: &[usize], side: &Side, site: Site) -> Vec<usize> {
+pub(super) fn visits(path: &[usize], side: &Side, site: Site) -> Vec<usize> {
     path.iter()
         .copied()
         .filter(|id| side.events[*id].0 == site)
         .collect()
 }
 
-fn difference(sides: &[Side; 2], edge: Edge, sample: usize, data: &Sample) -> Option<Difference> {
+pub(super) type Prefixes = [Vec<[usize; 2]>; 2];
+
+pub(super) fn difference(
+    sides: &[Side; 2],
+    edge: Edge,
+    sample: usize,
+    data: &Sample,
+    prior: Option<&Prefixes>,
+) -> Option<Difference> {
     for s in 0..2 {
         let t = 1 - s;
         for x in data.active(&sides[s], s) {
@@ -129,7 +137,10 @@ fn difference(sides: &[Side; 2], edge: Edge, sample: usize, data: &Sample) -> Op
                 let first = xs
                     .iter()
                     .zip(&ys)
-                    .position(|(a, b)| data.events[s][a].fields != data.events[t][b].fields)
+                    .position(|(a, b)| {
+                        prior.is_some_and(|p| p[s][*a] != p[t][*b])
+                            || data.events[s][a].fields != data.events[t][b].fields
+                    })
                     .or_else(|| (xs.len() != ys.len()).then_some(xs.len().min(ys.len())));
                 let Some(rank) = first else {
                     against.clear();
@@ -153,8 +164,12 @@ fn difference(sides: &[Side; 2], edge: Edge, sample: usize, data: &Sample) -> Op
 
 // Many terminal paths share exactly the same sequence of references
 // for a given site. Union their guards before comparing projected words.
-type Words = BTreeMap<Site, Vec<(Vec<usize>, E)>>;
-fn words(engine: &mut Engine<'_>, side: &Side, room: &mut usize) -> Result<Words, String> {
+pub(super) type Words = BTreeMap<Site, Vec<(Vec<usize>, E)>>;
+pub(super) fn words(
+    engine: &mut Engine<'_>,
+    side: &Side,
+    room: &mut usize,
+) -> Result<Words, String> {
     let mut out = Words::new();
     let sites = side.events.iter().map(|e| e.0).collect::<BTreeSet<_>>();
     for site in sites {
@@ -175,12 +190,13 @@ fn words(engine: &mut Engine<'_>, side: &Side, room: &mut usize) -> Result<Words
     Ok(out)
 }
 
-fn gap(
+pub(super) fn gap(
     engine: &mut Engine<'_>,
     sides: &[Side; 2],
     words: &[Words; 2],
     edge: Edge,
     room: &mut usize,
+    prior: Option<&Prefixes>,
 ) -> Result<E, String> {
     let (xs, ys) = (&words[0][&edge[0]], &words[1][&edge[1]]);
     let mut left = vec![vec![]; xs.len()];
@@ -188,7 +204,9 @@ fn gap(
     for ((x, g), row) in xs.iter().zip(&mut left) {
         for ((y, h), col) in ys.iter().zip(&mut right) {
             spend(room, 1 + x.len().min(y.len()))?;
-            if x.len() != y.len() {
+            if x.len() != y.len()
+                || prior.is_some_and(|p| x.iter().zip(y).any(|(&i, &j)| p[0][i] != p[1][j]))
+            {
                 continue;
             }
             let mut terms = vec![g.clone(), h.clone()];
@@ -267,16 +285,16 @@ pub(super) fn screen(
             .list
             .iter()
             .enumerate()
-            .find_map(|(i, s)| difference(sides, edge, i, s))
+            .find_map(|(i, s)| difference(sides, edge, i, s, None))
         {
             rejected.push(reason);
             continue;
         }
-        let query = gap(engine, sides, &projections, edge, room)?;
+        let query = gap(engine, sides, &projections, edge, room, None)?;
         if engine.residual(&query)? {
             let id = samples.capture(engine, sides, &query)?;
             rejected.push(
-                difference(sides, edge, id, &samples.list[id])
+                difference(sides, edge, id, &samples.list[id], None)
                     .ok_or("unconfirmed visit difference")?,
             );
         } else {

@@ -15,7 +15,7 @@ use super::{
     solver::{Engine, and, combine, eq, not},
 };
 use crate::whole_model::inference::Expression as E;
-use history::Side;
+pub(super) use history::Side;
 use isla_lib::smt::smtlib::bits64;
 use serde::Serialize;
 use std::collections::BTreeMap;

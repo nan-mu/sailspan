@@ -38,7 +38,9 @@ fn projected_relations_and_reordered_plans() {
         ("stage2", "ReadSupply"),
         ("stage2", "ReadOrder"),
         ("stage2", "Segments"),
+        ("stage2", "HelperCuts"),
         ("stage2", "Shared"),
+        ("stage2", "Effects"),
     ] {
         let file = format!("{name}.v");
         let source = fs::read_to_string(root.join(path).join(&file)).unwrap();

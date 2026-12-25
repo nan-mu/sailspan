@@ -1,6 +1,8 @@
 use super::super::groups::counter_example;
 use super::*;
 
+#[path = "segments/cuts.rs"]
+mod cuts;
 #[path = "segments/oracle.rs"]
 mod oracle;
 

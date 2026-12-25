@@ -113,6 +113,9 @@ tree relation or search for contiguous wide and narrow access groups.
 Use [match and replay-match](docs/stage2/matching-with-swaps.md) to
 discover tree correspondences under independent swaps, check whole
 histories with access refinements and find common terminal witnesses.
+Use [effects and replay-effects](docs/stage2/effects.md) to compare packet
+contents at every external operation and finish while allowing pure reads
+to change under an exclusive packet contract.
 The [network validation](docs/stage2/network.md) separates the archived
 measurements from the symbolic length range and lists the unmatched roles.
 

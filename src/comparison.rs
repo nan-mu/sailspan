@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, bail};
 use sailspan::whole_model::{
     Binding, Isa, Limits, MAX_PACKET_LENGTH, MapContract, ebpf, inference,
-    tree_verification::{InputContract, ObservationIndex, Report, paired, replay, verify},
+    tree_verification::{InputContract, ObservationIndex, Report, effects, paired, replay, verify},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -145,6 +145,7 @@ pub enum Mode<'a> {
     Compare(Option<&'a [&'a Assignment]>),
     Groups,
     Discover(Option<&'a Value>),
+    Effects(Option<&'a Value>),
     Match(Option<&'a Value>),
     Fixed(Vec<[paired::Role; 2]>),
 }
@@ -214,6 +215,13 @@ fn execute(job: Job, dir: &Path, mode: Mode<'_>) -> Result<Value> {
                     serde_json::to_value(check(&first, &second, &contract, claims)?)?
                 }
                 Mode::Groups => serde_json::to_value(paired::analyze(&first, &second, &contract))?,
+                Mode::Effects(None) => {
+                    serde_json::to_value(effects::analyze(&first, &second, &contract))?
+                }
+                Mode::Effects(Some(saved)) => serde_json::to_value(
+                    effects::replay(&first, &second, &contract, saved)
+                        .map_err(anyhow::Error::msg)?,
+                )?,
                 Mode::Match(None) => {
                     serde_json::to_value(paired::joint::analyze(&first, &second, &contract))?
                 }
@@ -267,6 +275,24 @@ pub fn replay_discovery(path: &Path, report: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn replay_effects(path: &Path, report: &Path) -> Result<()> {
+    let saved: Value = serde_json::from_slice(&fs::read(report)?)?;
+    let job = serde_json::from_slice(&fs::read(path)?)?;
+    let fresh = execute(
+        job,
+        path.parent().unwrap_or(Path::new(".")),
+        Mode::Effects(Some(&saved["result"])),
+    )?;
+    if fresh != saved {
+        bail!("effects artifact mismatch")
+    }
+    println!(
+        "{}",
+        json!({"checked":true,"verdict":fresh["result"]["verdict"]})
+    );
+    Ok(())
+}
+
 pub fn replay_match(path: &Path, report: &Path) -> Result<()> {
     let saved: Value = serde_json::from_slice(&fs::read(report)?)?;
     let job = serde_json::from_slice(&fs::read(path)?)?;
@@ -278,14 +304,21 @@ pub fn replay_match(path: &Path, report: &Path) -> Result<()> {
     if fresh != saved {
         bail!("joint artifact mismatch")
     }
-    println!(
-        "{}",
-        json!({"checked":true,"projection":fresh["result"]["projection"],
-            "tree_decision":fresh["result"]["tree_decision"],
-            "refinement":fresh["result"]["refinement"]["verdict"],
-            "no_plan": !fresh["result"]["refinement"]["no_plan"].is_null(),
-            "shared":fresh["result"]["shared"]["verdict"]})
-    );
+    let r = &fresh["result"];
+    let mut receipt = json!({"checked":true,"projection":r["projection"],
+        "tree_decision":r["tree_decision"],"refinement":r["refinement"]["verdict"],
+        "no_plan": !r["refinement"]["no_plan"].is_null(),"shared":r["shared"]["verdict"]});
+    if let Some(local) = r.get("local") {
+        let sizes = |k: &str| [0, 1].map(|s| local[k][s].as_array().map(Vec::len));
+        receipt["local"] = json!({
+            "targets":sizes("targets"), "deferred":sizes("deferred"),
+            "shared":local["shared"]["verdict"],
+        });
+    }
+    if let Some(reason) = r.get("local_failure") {
+        receipt["local_failure"] = reason.clone();
+    }
+    println!("{receipt}");
     Ok(())
 }
 

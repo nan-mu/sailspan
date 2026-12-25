@@ -313,7 +313,7 @@ fn joint_replay_rejects_donating_a_byte_from_a_different_whole_read() {
     job["packet_length"] = json!(3);
     let mut proof = report(run(dir, "match", &job, None));
     let result = &proof["result"];
-    assert_eq!(result["projection"], "joint-observations-v4");
+    assert_eq!(result["projection"], "joint-observations-v5");
     let diff = &result["refinement"]["no_plan"]["against"][0];
     assert_eq!(diff["counts"], json!([1, 1]));
     assert_eq!(diff["address"], 1);
@@ -480,4 +480,69 @@ fn joint_replay_preserves_a_request_stopped_before_the_key_read() {
                 .success()
         );
     }
+}
+
+#[test]
+fn effects_replays_only_conclusive_bound_reports() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let read = "r2 = *(u32 *)(r1 + 0)\nr3 = *(u8 *)(r2 + 0)\nr4 = *(u32 *)(r1 + 4)\nr5 = *(u32 *)(r1 + 0)\nr0 = 1\nexit";
+    let plain = "r0 = 1\nexit";
+    let job = pair(dir, read, plain);
+    let eq = report(run(dir, "effects", &job, None));
+    assert_eq!(eq["result"]["erased"][0]["packet_reads"], 1, "{eq}");
+    assert_eq!(eq["result"]["erased"][0]["context_reads"], 3);
+    assert_eq!(
+        report(run(dir, "replay-effects", &job, Some(&eq))),
+        json!({"checked":true,"verdict":"Equivalent"})
+    );
+    let write = |n| format!("r2 = *(u32 *)(r1 + 0)\nr4 = {n}\n*(u8 *)(r2 + 0) = r4\nr0 = 1\nexit");
+    let job = pair(dir, &write(63), &write(64));
+    let diff = report(run(dir, "effects", &job, None));
+    assert_eq!(
+        diff["result"]["witness"]["mismatch_kind"]["PacketByte"]["left"], 63,
+        "{diff}"
+    );
+    assert_eq!(
+        report(run(dir, "replay-effects", &job, Some(&diff))),
+        json!({"checked":true,"verdict":"Different"})
+    );
+    for path in [
+        "/left/machine_sha256",
+        "/right/model_sha256",
+        "/limits/max_steps",
+        "/result/requires/0",
+        "/result/erased/0/folded_packet_writes",
+        "/result/witness/input_index",
+        "/result/inputs/0/packet_length",
+        "/result/verdict",
+    ] {
+        let mut forged = diff.clone();
+        *forged.pointer_mut(path).unwrap() = json!(999);
+        assert!(
+            !run(dir, "replay-effects", &job, Some(&forged))
+                .status
+                .success(),
+            "{path}"
+        );
+    }
+    let job = pair(dir, "r0 = 3\nexit", plain);
+    let tx = report(run(dir, "effects", &job, None));
+    assert_eq!(tx["result"]["witness"]["mismatch_kind"], "FinishAction");
+    assert_eq!(
+        report(run(dir, "replay-effects", &job, Some(&tx)))["verdict"],
+        "Different"
+    );
+    let job = pair(
+        dir,
+        "r2 = *(u32 *)(r1 + 0)\nr3 = *(u8 *)(r2 + 1)\nr0 = 3\nexit",
+        plain,
+    );
+    let fault = report(run(dir, "effects", &job, None));
+    assert_eq!(fault["result"]["verdict"], "Review", "{fault}");
+    assert!(
+        !run(dir, "replay-effects", &job, Some(&fault))
+            .status
+            .success()
+    );
 }

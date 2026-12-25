@@ -465,7 +465,7 @@ impl ProofIndex {
             let stop = scope.import(engine, prefix)?;
             engine.exclude(stop.guard, &reason)?;
         }
-        if !matches!(choices, Choices::Independent) {
+        if parents.is_some() {
             // A structural frontier remains in an index built on a wider
             // contract. Prove its own guard impossible, even if some
             // unrelated stop has already been discharged.

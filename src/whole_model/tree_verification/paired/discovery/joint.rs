@@ -6,12 +6,14 @@ use crate::whole_model::tree_verification::{Counts, Verdict as Vote};
 mod evidence;
 mod footprint;
 mod frontier;
+mod local;
 mod order;
 mod shared;
 pub use evidence::Sample;
 use evidence::Samples;
 use footprint::{PacketDifference, mismatch};
 pub use frontier::{Blocked, PrefixEvent};
+pub use local::Local;
 pub use shared::{Shared, SharedVerdict};
 
 fn spend(room: &mut usize, n: usize) -> Result<(), String> {
@@ -98,6 +100,12 @@ pub struct ResultSet {
     /// Absent for v1 and when the two independent covers are not available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shared: Option<Shared>,
+    /// Separate diagnostic for a strict subset of the original targets.
+    /// The global verdict, selectors and rates never depend on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<Local>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_failure: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<[Vec<Blocked>; 2]>,
 }
@@ -193,6 +201,15 @@ fn choose(
     Ok((supported, selected))
 }
 
+struct Candidates {
+    before: Vec<Edge>,
+    edges: Vec<Edge>,
+    rejected: Vec<evidence::Difference>,
+    order_tests: Vec<order::Veto>,
+    unsupported: Vec<Edge>,
+    samples: Vec<Sample>,
+}
+
 fn solve(
     engine: &mut Engine<'_>,
     sides: &[Side; 2],
@@ -217,6 +234,42 @@ fn solve(
     {
         return Err("unused witness samples".into());
     }
+    let candidates = Candidates {
+        before,
+        edges,
+        rejected,
+        order_tests,
+        unsupported,
+        samples: samples.list,
+    };
+    family(
+        engine,
+        sides,
+        exclusive,
+        candidates,
+        projections.as_deref(),
+        room,
+    )
+}
+
+// Rebuild the target sets, selectors, frame and every joint obligation.
+// Removing a read can expose an intervening, now unpaired observation.
+fn family(
+    engine: &mut Engine<'_>,
+    sides: &[Side; 2],
+    exclusive: bool,
+    candidates: Candidates,
+    projections: Option<&[Input]>,
+    mut room: usize,
+) -> Result<(Relation, Search), String> {
+    let Candidates {
+        before,
+        edges,
+        rejected,
+        order_tests,
+        unsupported,
+        samples,
+    } = candidates;
     let targets = [0, 1].map(|s| edges.iter().map(|pair| pair[s]).collect::<BTreeSet<_>>());
     let mut cover = vec![];
     for (s, roles) in targets.iter().enumerate() {
@@ -246,13 +299,7 @@ fn solve(
     let problem = Problem::build(engine, sides, &bits, |e, x, y, b| {
         order.build(e, x, y, b, false)
     })?;
-    let (rounds, answer) = eliminate(
-        engine,
-        &problem,
-        &bits,
-        domain.clone(),
-        projections.as_deref(),
-    )?;
+    let (rounds, answer) = eliminate(engine, &problem, &bits, domain.clone(), projections)?;
     let mut supported = vec![];
     let mut example = None;
     let mut alignments = vec![];
@@ -338,7 +385,7 @@ fn solve(
         unsupported,
         alignments,
         conflict,
-        samples: samples.list,
+        samples,
         candidates: edges,
         cover,
         rounds,
@@ -398,6 +445,7 @@ enum Version {
     V2,
     V3,
     V4,
+    V5,
 }
 use Version::*;
 
@@ -408,6 +456,7 @@ impl Version {
             V2 => "joint-observations-v2",
             V3 => "joint-observations-v3",
             V4 => "joint-observations-v4",
+            V5 => "joint-observations-v5",
         }
     }
 }
@@ -421,8 +470,8 @@ struct Protocol<'a> {
 impl<'a> Protocol<'a> {
     fn new(saved: Option<&'a serde_json::Value>) -> Result<Self, String> {
         let version = match saved {
-            None => V4,
-            Some(s) => [V1, V2, V3, V4]
+            None => V5,
+            Some(s) => [V1, V2, V3, V4, V5]
                 .into_iter()
                 .find(|v| s["projection"] == v.name())
                 .ok_or("unknown joint projection")?,
@@ -516,6 +565,24 @@ fn run(
             refinement.plans.iter().zip(guards),
             protocol,
         )?);
+    } else if protocol.version >= V5
+        && result.decision == Decision::Review
+        && let Some(base) = &result.relation
+        && base.example.is_none()
+        && base.conflict.is_none()
+        && base.order_tests.is_empty()
+    {
+        let recovered = local::check(
+            &mut engine,
+            &sides,
+            &policy,
+            base,
+            &refinement,
+            guards,
+            protocol,
+        );
+        engine.clear_selection();
+        local::record(&mut result, saved, recovered)?;
     }
     result.refinement = Some(refinement);
     // Inspect user-chosen assignments only after the unpinned checks.
@@ -535,7 +602,7 @@ fn run(
 impl ResultSet {
     fn empty() -> Self {
         Self {
-            projection: V4.name(),
+            projection: V5.name(),
             requires: [
                 "complete native alternatives and visible footprints, successful accesses and immutable initial XDP context",
                 "exclusive ordinary packet, no external observation, aliasing or hidden dependencies of exchanged events",
@@ -550,6 +617,8 @@ impl ResultSet {
             relation: None,
             refinement: None,
             shared: None,
+            local: None,
+            local_failure: None,
             blocked: None,
         }
     }

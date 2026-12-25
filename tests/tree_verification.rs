@@ -3,6 +3,8 @@
 mod common;
 #[path = "tree_verification/discovery.rs"]
 mod discovery;
+#[path = "tree_verification/effects.rs"]
+mod effects;
 #[path = "tree_verification/groups.rs"]
 mod groups;
 #[path = "tree_verification/joint.rs"]
