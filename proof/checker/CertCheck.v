@@ -204,7 +204,13 @@ Inductive authority :=
 | Revoked
 | Pending (site : N) (requested : key) (read_key : bool)
 | Live (owner : key) (lookup : N).
-Record state := State { mem : memory; auth : authority }.
+Record state := State { mem : memory; auth : authority; ctx : bytes }.
+Definition initial_state i base := State (entry i) Revoked (context i base).
+Definition set_auth s p := State (mem s) p (ctx s).
+Definition set_mem s m := State m (auth s) (ctx s).
+Definition write_ctx s a bs :=
+  State (mem s) (auth s) (replace (N.to_nat a) bs (ctx s)).
+
 Definition grant_ok p k token :=
   match p, token with
   | Live owner id, Some n => eqb key_dec owner k && N.eqb id n
@@ -228,7 +234,7 @@ Definition fault_ok s code a n :=
 
 (* Call 1, an optional ordered packet-key read, and the lookup are one
    protocol. A new call revokes the old pointer before reading the key. *)
-Definition transition m ctx s x :=
+Definition transition m s x :=
   match auth s with
   | Pending site k seen =>
       if N.eqb (pc x) site && no_token x then
@@ -236,10 +242,10 @@ Definition transition m ctx s x :=
         | PacketRead a bs =>
             if negb seen && N.eqb (ordinal x) 1 && eqb bytes_dec bs (le 4 (snd k)) &&
                matches a bs (packet (mem s))
-            then Some (State (mem s) (Pending site k true)) else None
+            then Some (set_auth s (Pending site k true)) else None
         | MapLookup q hit =>
             if N.eqb (ordinal x) 2 && eqb key_dec k q && Bool.eqb hit (present s k)
-            then Some (State (mem s) (if hit then Live k (ident x) else Revoked)) else None
+            then Some (set_auth s (if hit then Live k (ident x) else Revoked)) else None
         | _ => None
         end
       else None
@@ -247,11 +253,12 @@ Definition transition m ctx s x :=
       match op x with
       | HelperCall h k =>
           if ordinary x && no_token x && N.eqb h 1 && key_ok k
-          then Some (State (mem s) (Pending (pc x) k false)) else None
+          then Some (set_auth s (Pending (pc x) k false)) else None
       | ContextRead a bs =>
-          if ordinary x && no_token x && matches a bs ctx then Some s else None
+          if ordinary x && no_token x && matches a bs (ctx s) then Some s else None
       | ContextWrite a bs =>
-          if ordinary x && no_token x && N.leb 8 a && bounded a bs ctx then Some s else None
+          if ordinary x && no_token x && N.leb 8 a && bounded a bs (ctx s)
+          then Some (write_ctx s a bs) else None
       | Finish _ => if ordinary x && no_token x then Some s else None
       | OutFault code a n =>
           if ordinary x && no_token x && fault_ok s code a n then Some s else None
@@ -259,7 +266,7 @@ Definition transition m ctx s x :=
           match access (op x) with
           | Some t =>
               if transfer_ok m (auth s) x t then
-                option_map (fun v => State v (auth s)) (apply_access (mem s) t)
+                option_map (set_mem s) (apply_access (mem s) t)
               else None
           | None => None
           end
@@ -282,28 +289,29 @@ Definition licensed m p x t :=
   | Slot k => (exists id, p = Live k id /\ via x = Some id) /\
               (m = Strict \/ ordinal x = 0%N)
   end.
-Definition step m ctx s x v :=
+Definition step m s x v :=
   match auth s with
   | Pending site k seen =>
       pc x = site /\ via x = None /\
       match op x with
       | PacketRead a bs =>
           seen = false /\ ordinal x = 1%N /\ bs = le 4 (snd k) /\
-          reads a bs (packet (mem s)) /\ v = State (mem s) (Pending site k true)
+          reads a bs (packet (mem s)) /\ v = set_auth s (Pending site k true)
       | MapLookup q hit =>
           ordinal x = 2%N /\ k = q /\
           (if hit then contents (mem s) (Slot k) <> None else contents (mem s) (Slot k) = None) /\
-          v = State (mem s) (if hit then Live k (ident x) else Revoked)
+          v = set_auth s (if hit then Live k (ident x) else Revoked)
       | _ => False
       end
   | _ =>
       match op x with
       | HelperCall h k =>
           ordinal x = 0%N /\ via x = None /\ h = 1%N /\ (snd k < 2^32)%N /\
-          v = State (mem s) (Pending (pc x) k false)
-      | ContextRead a bs => ordinal x = 0%N /\ via x = None /\ reads a bs ctx /\ v = s
+          v = set_auth s (Pending (pc x) k false)
+      | ContextRead a bs => ordinal x = 0%N /\ via x = None /\ reads a bs (ctx s) /\ v = s
       | ContextWrite a bs =>
-          ordinal x = 0%N /\ via x = None /\ (8 <= a)%N /\ within a bs ctx /\ v = s
+          ordinal x = 0%N /\ via x = None /\ (8 <= a)%N /\
+          within a bs (ctx s) /\ v = write_ctx s a bs
       | Finish _ => ordinal x = 0%N /\ via x = None /\ v = s
       | OutFault code a n =>
           ordinal x = 0%N /\ via x = None /\ In n [1%N;2%N;4%N;8%N] /\
@@ -311,7 +319,7 @@ Definition step m ctx s x v :=
       | _ =>
           match access (op x) with
           | Some t => licensed m (auth s) x t /\
-                      exists after, effect (mem s) t after /\ v = State after (auth s)
+                      exists after, effect (mem s) t after /\ v = set_mem s after
           | None => False
           end
       end
@@ -378,8 +386,8 @@ Proof.
 Qed.
 Lemma access_step_spec m s p x t v :
   (if transfer_ok m p x t then
-     option_map (fun after => State after p) (apply_access (mem s) t) else None) = Some v <->
-  licensed m p x t /\ exists after, effect (mem s) t after /\ v = State after p.
+     option_map (set_mem s) (apply_access (mem s) t) else None) = Some v <->
+  licensed m p x t /\ exists after, effect (mem s) t after /\ v = set_mem s after.
 Proof.
   rewrite gate, license_spec. apply and_iff_compat_l.
   split.
@@ -387,7 +395,7 @@ Proof.
     apply effect_spec in E. eauto.
   - intros [after [H ->]]. apply effect_spec in H. now rewrite H.
 Qed.
-Lemma transition_spec m ctx s x v : transition m ctx s x = Some v <-> step m ctx s x v.
+Lemma transition_spec m s x v : transition m s x = Some v <-> step m s x v.
 Proof.
   unfold transition, step. destruct (auth s) eqn:P, (op x);
     cbn [access]; try apply access_step_spec; unfold ordinary, key_ok, fault_ok;
@@ -396,9 +404,20 @@ Proof.
       ?eqb_spec, ?no_token_spec, ?matches_spec, ?bounded_spec, ?lookup_spec; intuition congruence.
 Qed.
 
-Lemma access_authorized m ctx s x v k a bs :
+Theorem context_last_write m s x v a bs j :
+  op x = ContextWrite a bs -> transition m s x = Some v ->
+  nth_error (ctx v) j =
+    if (N.to_nat a <=? j) && (j <? N.to_nat a + length bs)
+    then nth_error bs (j - N.to_nat a) else nth_error (ctx s) j.
+Proof.
+  rewrite transition_spec. intro E. unfold step. rewrite E.
+  destruct (auth s); [|tauto|];
+    intros [_ [_ [_ [[_ [_ B]] ->]]]]; apply replace_byte; lia.
+Qed.
+
+Lemma access_authorized m s x v k a bs :
   (op x = MapRead k a bs \/ op x = MapWrite k a bs) ->
-  transition m ctx s x = Some v ->
+  transition m s x = Some v ->
   exists id, auth s = Live k id /\ via x = Some id.
 Proof.
   rewrite transition_spec. unfold step.
@@ -451,37 +470,34 @@ Qed.
 
 (* Context stores are visible barriers. Only a checked store can update
    bytes 8..15 for a later read. *)
-Definition next_ctx ctx x :=
-  match op x with ContextWrite a bs => replace (N.to_nat a) bs ctx | _ => ctx end.
-
 (* Exactly one finish or fault, at the end. Observe before the transition. *)
-Inductive runs m : bytes -> state -> word -> trace -> Prop :=
-| Done ctx s x v t : step m ctx s x v -> ends x -> emits m s x [] t -> runs m ctx s [x] t
-| More ctx s x v w t r : step m ctx s x v -> ~ends x ->
-    runs m (next_ctx ctx x) v w t -> emits m s x t r -> runs m ctx s (x::w) r.
+Inductive runs m : state -> word -> trace -> Prop :=
+| Done s x v t : step m s x v -> ends x -> emits m s x [] t -> runs m s [x] t
+| More s x v w t r : step m s x v -> ~ends x ->
+    runs m v w t -> emits m s x t r -> runs m s (x::w) r.
 
-Fixpoint replay m ctx s w : option trace :=
+Fixpoint replay m s w : option trace :=
   match w with
   | [] => None
   | x::rest =>
-      match transition m ctx s x with
+      match transition m s x with
       | None => None
       | Some v =>
           if final x then
             match rest with [] => Some (observe m s x []) | _ => None end
-          else option_map (observe m s x) (replay m (next_ctx ctx x) v rest)
+          else option_map (observe m s x) (replay m v rest)
       end
   end.
-Lemma replay_spec m ctx s w t : replay m ctx s w = Some t <-> runs m ctx s w t.
+Lemma replay_spec m s w t : replay m s w = Some t <-> runs m s w t.
 Proof.
   split.
-  - revert ctx s t. induction w as [|x w IH]; intros ctx s t H; simpl in H; try discriminate.
-    destruct (transition m ctx s x) as [v|] eqn:E; try discriminate.
+  - revert s t. induction w as [|x w IH]; intros s t H; simpl in H; try discriminate.
+    destruct (transition m s x) as [v|] eqn:E; try discriminate.
     apply transition_spec in E. destruct (final x) eqn:F.
     + destruct w; inversion H; subst. apply Done with v; auto.
       * now apply final_spec.
       * now apply observe_spec.
-    + destruct (replay m (next_ctx ctx x) v w) eqn:R; inversion H; subst.
+    + destruct (replay m v w) eqn:R; inversion H; subst.
       eapply More; [exact E| |eauto|now apply observe_spec].
       now rewrite <- final_spec, not_true_iff_false.
   - induction 1; simpl; apply transition_spec in H; rewrite H.
@@ -491,13 +507,13 @@ Proof.
 Qed.
 
 Definition terminal m i base w t :=
-  NoDup (map ident w) /\ runs m (context i base) (State (entry i) Revoked) w t.
+  NoDup (map ident w) /\ runs m (initial_state i base) w t.
 Fixpoint project m i base ws : option (list trace) :=
   match ws with
   | [] => Some []
   | w :: rest =>
       if unique N.eq_dec (map ident w) then
-        match replay m (context i base) (State (entry i) Revoked) w with
+        match replay m (initial_state i base) w with
         | Some t => option_map (cons t) (project m i base rest)
         | None => None
         end
@@ -510,7 +526,7 @@ Proof.
   - revert ts. induction ws as [|w ws IH]; intros ts E; simpl in E.
     + inversion E. constructor.
     + destruct (unique _ _) eqn:U; try discriminate.
-      destruct (replay _ _ _ _) eqn:R; try discriminate.
+      destruct (replay _ _ _) eqn:R; try discriminate.
       destruct (project m i base ws) eqn:P; inversion E; subst.
       apply unique_spec in U. apply replay_spec in R. constructor; [now split | auto].
   - induction 1 as [|w t ws ts [U R] P IH]; simpl; auto.
@@ -1046,7 +1062,7 @@ Proof.
     + destruct (contents m r); reflexivity.
   - destruct E as [_ ->]. apply shape_refl.
 Qed.
-Lemma step_shape m ctx s x v : step m ctx s x v -> shape (mem v) (mem s).
+Lemma step_shape m s x v : step m s x v -> shape (mem v) (mem s).
 Proof.
   unfold step. destruct (auth s), (op x); cbn [access]; intros H;
     repeat match goal with H : _ /\ _ |- _ => destruct H end;
@@ -1068,7 +1084,7 @@ Lemma emitted_shape m s x suffix result base :
 Proof.
   intros [[_ ->]|[_ ->]] H T; auto. constructor; [now apply observed_shape|assumption].
 Qed.
-Lemma run_shape m ctx s w t : runs m ctx s w t ->
+Lemma run_shape m s w t : runs m s w t ->
   forall base, shape (mem s) base -> shaped (observed m base) t.
 Proof.
   induction 1; intros base B.

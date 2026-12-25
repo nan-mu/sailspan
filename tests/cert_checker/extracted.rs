@@ -179,7 +179,6 @@ fn synthetic_cases() -> Vec<Certificate> {
     }
     v.extend(bad_plans());
     v.extend(bad_map_words());
-    v.extend(binary::cases().into_iter().map(|(_, c)| c));
     for val in [1, 2, 3] {
         let mut c = synthetic_difference();
         c.rhs[0][0] = store(0, 0, &[val]);
@@ -238,8 +237,15 @@ let n i = if i = 0L then N0 else Npos (pos i)
     .unwrap();
     let exports = exports::production();
     let probes = synthetic_cases();
-    let vectors: Vec<_> = exports.iter().map(|(_, _, c)| c).chain(&probes).collect();
-    for c in &vectors {
+    let binary = binary::cases();
+    let vectors: Vec<_> = exports
+        .iter()
+        .map(|(_, _, c)| c)
+        .chain(&probes)
+        .map(|c| (c, None))
+        .chain(binary.iter().map(|(expected, c)| (c, Some(*expected))))
+        .collect();
+    for (c, _) in &vectors {
         writeln!(file, "let () = let c = {} in", literal(c)).unwrap();
         writeln!(file, "  List.iter (fun m -> print_endline (string_of_bool (cert_check m c))) [Strict;Isolated]").unwrap();
     }
@@ -251,10 +257,13 @@ let n i = if i = 0L then N0 else Npos (pos i)
     );
     let output = run(dir, "./compare", &[]);
     let mut results = output.lines();
-    for (i, c) in vectors.iter().enumerate() {
+    for (i, (c, expected)) in vectors.iter().copied().enumerate() {
         for mode in [Strict, Isolated] {
             let actual = results.next().unwrap().parse::<bool>().unwrap();
             assert_eq!(actual, cert_check(mode, c), "{mode:?} case {i}: {c:?}");
+            if let Some(expected) = expected {
+                assert_eq!(actual, expected, "{mode:?} case {i}: {c:?}");
+            }
             if let Some((name, expected_mode, _)) = exports.get(i)
                 && mode == *expected_mode
             {

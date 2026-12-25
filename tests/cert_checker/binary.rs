@@ -57,6 +57,47 @@ fn context_word(base: u32) -> Word {
     ]
 }
 
+fn context_write_cases() -> Vec<(bool, Certificate)> {
+    let i = context_input();
+    let write = |id, offset, bytes: &[u8]| {
+        occ(
+            id,
+            ContextWrite {
+                offset,
+                bytes: bytes.to_vec(),
+            },
+        )
+    };
+    let read_back = |bytes: [u8; 8]| {
+        occ(
+            2,
+            ContextRead {
+                offset: 8,
+                bytes: bytes.to_vec(),
+            },
+        )
+    };
+    let fresh = 0x8877_6655_4433_2211_u64.to_le_bytes();
+    let merged = [0x11, 0x22, 0xaa, 0xbb, 0xcc, 0xdd, 0x77, 0x88];
+    let first = write(0, 8, &fresh);
+    let second = write(1, 10, &0xddcc_bbaa_u32.to_le_bytes());
+    let mut cases = Vec::new();
+    for (expected, mut w) in [
+        (true, vec![first.clone(), read_back(fresh)]),
+        (false, vec![first.clone(), read_back(i.ctx_extra)]),
+        (true, vec![first.clone(), second.clone(), read_back(merged)]),
+        (false, vec![first, second, read_back(fresh)]),
+        // No subsequent read can mask a missing bounds check.
+        (false, vec![write(0, 7, &[1])]),
+        (false, vec![write(0, 15, &[1, 2])]),
+        (false, vec![write(0, 16, &[1])]),
+    ] {
+        w.push(done(3));
+        cases.push((expected, pair(i.clone(), w.clone(), w)));
+    }
+    cases
+}
+
 fn high_map() -> Certificate {
     let key = Key {
         map_id: u64::MAX,
@@ -107,6 +148,7 @@ pub(super) fn cases() -> Vec<(bool, Certificate)> {
         context_word(i.right_base),
     );
     let mut v = vec![(true, c.clone()), (true, high_map())];
+    v.extend(context_write_cases());
     // Each word starts with a fresh native context even after a write.
     c.lhs.push(c.lhs[0].clone());
     v.push((true, c.clone()));
