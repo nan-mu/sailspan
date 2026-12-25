@@ -29,6 +29,7 @@ fn projected_relations_and_reordered_plans() {
         ("commutation", "Certificates"),
         ("tree-order", "Visits"),
         ("family-cuts", "Cuts"),
+        ("stage2", "ExtractionBridge"),
         ("stage2", "Paired"),
         ("stage2", "Discovery"),
         ("stage2", "Joint"),

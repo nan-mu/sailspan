@@ -49,6 +49,8 @@ For a branch with guard `g`, the two tests are the arrival constraints with `g` 
 
 The [Stage 1 proofs](proof/stage1/README.md) establish conditional soundness and completeness for the exploration model. The [observation audit](docs/stage1-observations/README.md) records the sites found for 39 machine images at fixed packet lengths. Eight programs exercised only the short-packet exit. These checks do not establish cross-program equivalence.
 
+The [independent extraction check](docs/stage2/validation.md#checking-one-extraction) compares a forest with a native step record on one input and lists the premises for exact history coverage.
+
 ## Build and test
 
 Use a Rust 2024 toolchain, Z3 with its development library, and LLVM with
@@ -116,6 +118,10 @@ histories with access refinements and find common terminal witnesses.
 Use [effects and replay-effects](docs/stage2/effects.md) to compare packet
 contents at every external operation and finish while allowing pure reads
 to change under an exclusive packet contract.
+See [`--isolated-map`](docs/stage2/effects.md#isolated-map-values) for the
+map isolation grant, [`--partition-writes`](docs/stage2/effects.md#finite-packet-write-locations)
+for finite packet store locations and [`MapBytes`](docs/stage2/paired.md#ordered-byte-groups)
+for ordered map transfers.
 The [network validation](docs/stage2/network.md) separates the archived
 measurements from the symbolic length range and lists the unmatched roles.
 

@@ -1,6 +1,8 @@
 //! Both instruction sets are held to the same prefix and coverage obligations.
 #[path = "common/assembly.rs"]
 mod assembly;
+#[path = "native_frontier/extraction.rs"]
+mod extraction;
 #[path = "common/returns.rs"]
 mod returns;
 use assembly::{assemble, xdp};
@@ -56,10 +58,14 @@ fn discarded_packet_load_and_both_identical_stores_survive_extraction() {
         li a0, 2
         ret",
     );
-    let left = analyze_xdp(&elf, &limits, Some(&pins)).unwrap();
+    let mut left = analyze_xdp(&elf, &limits, Some(&pins)).unwrap();
     let binding = returns::leaf(&rv(), &limits, &machine, &[24]);
     let mut right = inference::infer(&machine, None, &binding, &limits, &pins).unwrap();
-    for (index, start, stride) in [(&left, 0, 8), (&right, binding.code_base, 4)] {
+    for (index, start, stride, packet) in [
+        (&mut left, 0, 8, 0x10000),
+        (&mut right, binding.code_base, 4, binding.packet_base),
+    ] {
+        extraction::check_repeated_stores(index, start, stride, packet);
         index.validate().unwrap();
         let mut previous = None;
         let mut word = Vec::new();

@@ -21,12 +21,15 @@ SAILSPAN_MI_SMOKE="$BUNDLE/same-input" cargo test --locked --offline --manifest-
 
 Set `BUNDLE` to the absolute path of the extracted evidence directory.
 The last command independently checks the three same-input GDB/MI logs.
-For the earlier archives, use their original directory names.
+For the earlier archives, point `BUNDLE` at the parent of the original
+directories. Set `ROOT` to the corresponding host input directory.
 
 ```sh
-sh tools/qemu/qemu.sh audit-tx-legacy .work/qemu .work/just-tx-replay/fresh
-sh tools/qemu/qemu.sh audit-leaves-legacy .work/leaves3 branch-rv32 loop-rv32 t01-ebpf
-sh tools/qemu/qemu.sh audit-leaves-legacy .work/leaves2 just_drop-ebpf
+export ROOT=/absolute/path/to/host-inputs
+export SAILSPAN_QEMU_OUT="$BUNDLE/qemu"
+sh tools/qemu/qemu.sh audit-tx-legacy "$SAILSPAN_QEMU_OUT" "$BUNDLE/just-tx-replay/fresh"
+sh tools/qemu/qemu.sh audit-leaves-legacy "$BUNDLE/leaves3" branch-rv32 loop-rv32 t01-ebpf
+sh tools/qemu/qemu.sh audit-leaves-legacy "$BUNDLE/leaves2" just_drop-ebpf
 ```
 
 `audit-leaves DIR PAIR...` checks only the named completed indexes.
@@ -42,7 +45,7 @@ the following command recomputes coverage of the archived sweep. It compares
 an existing coverage summary in place and creates one only if absent.
 
 ```sh
-sh tools/qemu/qemu.sh coverage "$ROOT" .work/qemu/stage1-results39.csv
+sh tools/qemu/qemu.sh coverage "$ROOT" "$SAILSPAN_QEMU_OUT/stage1-results39.csv"
 ```
 
 The archived guest hashes identify the builds used for those measurements.
@@ -63,24 +66,27 @@ dependencies. The host driver needs the same LLVM and Z3 installation as the
 repository tests. The container installs QEMU and GDB and publishes no ports.
 The host Rust process drives GDB/MI through Docker stdin and stdout.
 The shell entry points forward arguments to the same Rust package.
-Set `SAILSPAN_QEMU_OUT` to choose the evidence directory.
-For a new sweep, use a clean checkout with an empty `.work/qemu`. The sweep
-reuses existing pair JSON and actual traces by filename. It checks the saved
-seed and packet length but does not invalidate cached traces when the guest
-changes. Keep fresh runs separate from the original archive.
+Commands that use an implicit evidence directory require a nonempty
+`SAILSPAN_QEMU_OUT`. Commands with explicit paths, such as `check` and
+`leaf-report`, can run without it. Choose a fresh directory for each sweep.
+The sweep reuses existing pair JSON and actual traces by filename. It checks
+the saved seed and packet length but does not invalidate cached traces when
+the guest changes. Keep fresh runs separate from the original archive.
 
 ```sh
-export ROOT=/Volumes/SSD/bs/sailspan/.work/finish-sailspan/host-inputs
+export ROOT=/absolute/path/to/host-inputs
+export SAILSPAN_QEMU_OUT=/absolute/path/to/new-sweep
+export XPOST=/absolute/path/to/xpost
 export CSV="$BUNDLE/live/stage1-results39.csv"
 export LIBRARY_PATH=/opt/homebrew/opt/z3/lib
 sh tools/qemu/setup.sh
-sh tools/qemu/build.sh /Volumes/SSD/bs/xpost
+sh tools/qemu/build.sh "$XPOST"
 cargo build --release --locked --offline --example qemu_paths
 sh tools/qemu/qemu.sh sweep "$ROOT" "$CSV" 42 just_drop-ebpf just_drop-jit just_drop-llvm-aot
 sh tools/qemu/qemu.sh sweep "$ROOT" "$CSV" 42 case_mark-ebpf case_mark-jit case_mark-llvm-aot
 sh tools/qemu/qemu.sh sweep "$ROOT" "$CSV" 42
 sh tools/qemu/qemu.sh coverage "$ROOT" "$CSV"
-docker rm -f "$(cat .work/qemu/container)"
+docker rm -f "$(cat "$SAILSPAN_QEMU_OUT/container")"
 ```
 
 The optional `sh tools/qemu/qemu.sh infer-batch "$ROOT" "$CSV" 42` precomputes
@@ -95,7 +101,7 @@ An independent check compares an existing report or creates a missing one.
 
 ```sh
 sh tools/qemu/run.sh "$ROOT" case_mark-ebpf 23
-sh tools/qemu/qemu.sh check .work/qemu/case_mark-ebpf 23
+sh tools/qemu/qemu.sh check "$SAILSPAN_QEMU_OUT/case_mark-ebpf" 23
 ```
 
 The pair JSON records the model, seed, PC sequence, leaf, case and event
@@ -147,7 +153,8 @@ LIBRARY_PATH set as above. The script creates and removes its own container.
 
 ```sh
 cargo build --release --locked --offline --example qemu_paths
-sh tools/qemu/qemu.sh replay-tx "$ROOT" .work/qemu .work/tx-fresh
+export SAILSPAN_QEMU_OUT=/absolute/path/to/tx-fresh
+sh tools/qemu/qemu.sh replay-tx "$ROOT" "$BUNDLE/reference-tx" "$SAILSPAN_QEMU_OUT"
 ```
 
 The driver accepts `--inputs inputs.json` in place of a seed. Each image
@@ -167,8 +174,8 @@ as above. Choose a new output directory. Its parent must exist. No previous
 model, guest or trace is needed.
 
 ```sh
-mkdir -p .work
-sh tools/qemu/all_leaves.sh "$ROOT" "$CSV" /Volumes/SSD/bs/xpost .work/new-leaves
+export SAILSPAN_QEMU_OUT=/absolute/path/to/new-leaves
+sh tools/qemu/all_leaves.sh "$ROOT" "$CSV" "$XPOST" "$SAILSPAN_QEMU_OUT"
 ```
 
 This opt-in command builds a guest, starts a temporary container, runs
@@ -178,7 +185,7 @@ The wrapper removes the container on exit. To audit the saved files without
 executing any guest, run the following command from the same source revision.
 
 ```sh
-sh tools/qemu/qemu.sh leaf-report .work/new-leaves
+sh tools/qemu/qemu.sh leaf-report "$SAILSPAN_QEMU_OUT"
 ```
 
 The denominator comes from native Forest trees before sampling. The checker
@@ -255,10 +262,10 @@ choose a **new** output directory. ROOT must contain the full pair files
 The output parent must exist. The default command runs serially.
 
 ```sh
-mkdir -p .work
+export SAILSPAN_QEMU_OUT=/absolute/path/to/exb2-new
 export RUST_MIN_STACK=33554432
-sh tools/qemu/qemu.sh exb2-all "$ROOT" /Volumes/SSD/bs/xpost .work/exb2-new
-sh tools/qemu/qemu.sh audit-exb2 .work/exb2-new
+sh tools/qemu/qemu.sh exb2-all "$ROOT" "$XPOST" "$SAILSPAN_QEMU_OUT"
+sh tools/qemu/qemu.sh audit-exb2 "$SAILSPAN_QEMU_OUT"
 ```
 
 For one image in a separate directory, with the guest and container already
