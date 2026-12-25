@@ -113,6 +113,20 @@ Definition rb_set_pc (s : RouteBState) (nxt : N) : RouteBState :=
     (rb_last_lookup s) (rb_last_bytes s) (rb_last_mag s)
     (rb_last_pma s) (rb_last_end_req s).
 
+(** Zero is the miss tag. A hit carries the successor of the physical slot,
+    including slot zero. Both replay paths use exactly this encoding. *)
+Definition lookup_payload (slot : option N) : N :=
+  match slot with Some i => N.succ i | None => 0%N end.
+
+Lemma lookup_payload_injective x y : lookup_payload x = lookup_payload y -> x = y.
+Proof.
+  destruct x as [i|], y as [j|]; cbn [lookup_payload]; intro H.
+  - now apply N.succ_inj in H; subst.
+  - now apply N.neq_succ_0 in H.
+  - symmetry in H. now apply N.neq_succ_0 in H.
+  - reflexivity.
+Qed.
+
 (** Upstream/reference concrete step for [RouteBOp]. *)
 Definition rb_ref_step (prog : N -> RouteBOp) (s : RouteBState) (_ : unit)
     : StepResult RouteBState N N :=
@@ -124,7 +138,7 @@ Definition rb_ref_step (prog : N -> RouteBOp) (s : RouteBState) (_ : unit)
                   (rb_mem s) (rb_map s) (rb_req s) (rb_branch_cond s)
                   res (rb_last_bytes s) (rb_last_mag s) (rb_last_pma s)
                   (rb_last_end_req s) in
-      let payload := match fst res with Some sl => sl | None => 0%N end in
+      let payload := lookup_payload (fst res) in
       StepNormal [mkOccurrence (mkSite (rb_pc s) 0 1) payload 0%N] s'
   | OpRv32BareLoad vaddr w1 w2 frags expected nxt =>
       let w := (w1 + w2)%nat in
@@ -224,7 +238,7 @@ Definition rb_fast_step (prog : N -> RouteBOp) (s : RouteBState) (_ : unit)
                   (rb_mem s) (rb_map s) (rb_req s) (rb_branch_cond s)
                   res (rb_last_bytes s) (rb_last_mag s) (rb_last_pma s)
                   (rb_last_end_req s) in
-      let payload := match fst res with Some sl => sl | None => 0%N end in
+      let payload := lookup_payload (fst res) in
       StepNormal [mkOccurrence (mkSite (rb_pc s) 0 1) payload 0%N] s'
   | OpRv32BareLoad vaddr w1 w2 frags expected nxt =>
       let w := (w1 + w2)%nat in
@@ -979,6 +993,24 @@ Definition demo_prog (pc : N) : RouteBOp :=
 Definition demo_arch : SailArch :=
   route_b_arch (Env bool) (fun _ => True) demo_init demo_prog.
 
+Definition slot_zero_probe (present : bool) :=
+  let m := mkMapState 1 (fun i => Nat.eqb i 0 && present)
+              (fun _ => 42%N) (fun _ => 7%N) (fun _ => 0%nat) in
+  let s := mkRouteBState 0%N PrivMachine 0%N
+    (fun _ => mkPmpEntry 0%N (fun _ _ => PmpNoMatch))
+    demo_pma demo_lets (fun _ => 0%N) m demo_req false
+    (None, AccessNone) [] (MagOk CannotSplit 0%N) None EndOkNoCommit in
+  match rb_ref_step demo_prog s tt with
+  | StepNormal es t => Some (es, fst (rb_last_lookup t))
+  | _ => None
+  end.
+
+Example key_42_slot_zero_distinct :
+  option_map snd (slot_zero_probe true) = Some (Some 0%N) /\
+  option_map snd (slot_zero_probe false) = Some None /\
+  option_map fst (slot_zero_probe true) <> option_map fst (slot_zero_probe false).
+Proof. vm_compute. repeat split. discriminate. Qed.
+
 Definition demo_s1 (u : Env bool) : RouteBState :=
   mkRouteBState 1%N PrivMachine 0%N
     (fun _ => mkPmpEntry 0%N (fun _ _ => PmpNoMatch))
@@ -1274,7 +1306,7 @@ Proof.
     unfold demo_lets_dec; rewrite Hg, Hl; simpl.
     f_equal. apply rb_fast_step_refines_ref. apply demo_fast_guard_dec_sound. exact Hg. }
   (* Step 0: PC 0 OpHashLookup -> w1 (id 1) *)
-  set (ev0 := fun (_ : Env bool) => [mkOccurrence (mkSite 0%N 0 1) 0%N 0%N]).
+  set (ev0 := fun (_ : Env bool) => [mkOccurrence (mkSite 0%N 0 1) 1%N 0%N]).
   assert (Hnbr0 : forall u, True -> wi_guard demo_arch (root_work demo_arch) u ->
     is_branch_op (demo_prog (rb_pc (wi_state demo_arch (root_work demo_arch) u))) = false)
     by (intros u _ _; reflexivity).

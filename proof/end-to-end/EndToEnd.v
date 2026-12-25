@@ -952,7 +952,7 @@ Definition oracle p :=
   mkRuntimeOracle (machine p) (fun _ => False) (fun _ => False)
     (fun _ => False) (fun _ _ => False).
 
-Definition lookup_event := mkOccurrence (mkSite 0%N 0 1) 0%N 0%N.
+Definition lookup_event := mkOccurrence (mkSite 0%N 0 1) 1%N 0%N.
 Definition finish_event p b := mkOccurrence (mkSite (target p b) 0 3) (action p b) 0%N.
 Definition answer p b := mkHistory [lookup_event; finish_event p b] (OutFinish (action p b)).
 Definition after_lookup p :=
