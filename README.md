@@ -51,16 +51,18 @@ The [Stage 1 proofs](proof/stage1/README.md) establish conditional soundness and
 
 The [independent extraction check](docs/stage2/validation.md#checking-one-extraction) compares a forest with a native step record on one input and lists the premises for exact history coverage.
 
-The [Stage 2 evidence ledger](docs/stage2/README.md) binds all archived
-machines to [`libbpf-mcu@917cceb7`](docs/stage2/provenance.md). It assumes
-one non-preempted invocation, an exclusive packet, at most one map of up
-to 256 slots and independent `TrustedOuterExits` grants for outer returns.
+The [Stage 2 evidence ledger](docs/stage2/README.md) keeps the historical
+[`libbpf-mcu@917cceb7`](docs/stage2/provenance.md) archive intact and records
+a separate static/symbolic rerun on `libbpf-mcu@efbee4e` with
+`sailspan@2631ffb` (no new QEMU run). Both assume one non-preempted invocation,
+an exclusive packet, at most one map of up to 256 slots and independent
+`TrustedOuterExits` grants for outer returns.
 
 | Experiment | Scope and result |
 | --- | --- |
-| [EXB2 bodies](docs/stage2/validation.md) | v1, 24 pairs. Each fixes a single 8,258-byte known-answer request. |
-| [Five network programs](docs/stage2/network.md) | 15 pairs per domain, fixed lengths and symbolic `0..1518`. The archive records v2 and the reader supports v2–v6. Default `match` groups `Counter32` under isolation, successful lookup and invisible intermediate writes. |
-| [Network effects](docs/stage2/effects.md#archived-results) | Strict `effects` finds 13/15 `Equivalent` in each domain. `firewall-jit` and `just_tx-jit` are `Different`. The caller's explicit `--isolated-map` grant yields 15/15 `Equivalent`. All three marker controls differ in both modes. |
+| [EXB2 bodies (`917cceb7` archive)](docs/stage2/validation.md) | v1, 24 pairs. Each fixes a single 8,258-byte known-answer request. |
+| [Five network programs (`917cceb7` archive)](docs/stage2/network.md) | 15 pairs per domain, fixed lengths and symbolic `0..1518`. v2 receipts (reader supports v2–v6). Strict `effects` finds 13/15 `Equivalent` (`firewall-jit` and `just_tx-jit` `Different`); explicit `--isolated-map` yields 15/15 `Equivalent`. |
+| [`libbpf-mcu@efbee4e` rerun (`2631ffb`)](docs/stage2/README.md#efbee4e-static-rerun-2026-12-25) | 15 programs × 3 modes built (36/39 comparable machines byte-identical to `917cceb7`; `just_tx` removed `rxcnt` in `2363761`). Network v6: fixed 216 plans / 519 swaps, `0..1518` 234 plans / 525 swaps; strict `effects` **14/15 `Equivalent`** (only `firewall-jit` remains `Different`, 6 vs 12 barriers), `--isolated-map` **15/15 `Equivalent`**. EXB2 v6 (**single fixed 8,258B request per program**): 24/24 `Conditional` refinement, 16/8 original tree, 24 plans / 3,460 swaps, 24/24 strict & isolated `Equivalent`. Marker controls: 3/3 `Different` at `packet[77]` (1 vs 2; supplemental `match` `Partial / Review`). 267/267 replays, 534/534 tamper rejections, 60/60 `export-cert` → `sailspan-cert-check` certificates. |
 
 [`CertCheck`](proof/checker/README.md) checks supplied finite event words
 at one input (with single-input replay export via `sailspan export-cert`).

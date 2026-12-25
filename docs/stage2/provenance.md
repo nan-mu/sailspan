@@ -38,4 +38,7 @@ Replaying the rBPF probe side with `MOD32` zero extension gives **8,249 passes,
 differences in each case `detail`. Raw pinned `rbpf v0.4.1` alone does not
 validate that rule, and unsupported cases supply no agreement evidence.
 Evaluating the newer revision with Sailspan requires rebuilding and pinning
-the machines, then rerunning the comparisons on those inputs.
+the machines, then rerunning the comparisons on those inputs. A separate
+static/symbolic rerun on `libbpf-mcu@efbee4e` (`sailspan@2631ffb`, no new QEMU
+measurements) is summarized in [Stage 2 README](README.md#efbee4e-static-rerun-2026-12-25)
+and archived locally under `.work/stage2-efbee4e-rerun-20261225/`.
