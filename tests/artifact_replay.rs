@@ -707,6 +707,42 @@ fn joint_replay_preserves_a_request_stopped_before_the_key_read() {
 }
 
 #[test]
+fn symmetric_omissions_do_not_replay_even_when_packet_effects_agree() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let code = "r2 = *(u32 *)(r1 + 0)
+        r5 = *(u8 *)(r2 + 0)
+        r4 = 7
+        *(u8 *)(r2 + 0) = r4
+        *(u8 *)(r2 + 0) = r4
+        r0 = 2
+        exit";
+    let job = pair(dir, code, code);
+    let saved = report(run(dir, "effects", &job, None));
+    assert_eq!(saved["result"]["verdict"], "Equivalent");
+    for side in [0, 1] {
+        let erased = &saved["result"]["erased"][side];
+        assert_eq!(erased["packet_reads"], 1);
+        assert_eq!(erased["folded_packet_writes"], 2);
+    }
+    assert!(
+        run(dir, "replay-effects", &job, Some(&saved))
+            .status
+            .success()
+    );
+    // Preserve the hashes, verdict and final byte. A producer which lost
+    // the same occurrence on both sides would report these lower counts.
+    for (field, value) in [("packet_reads", 0), ("folded_packet_writes", 1)] {
+        let mut forged = saved.clone();
+        for side in [0, 1] {
+            forged["result"]["erased"][side][field] = json!(value);
+        }
+        let replay = run(dir, "replay-effects", &job, Some(&forged));
+        assert!(!replay.status.success() && replay.stdout.is_empty());
+    }
+}
+
+#[test]
 fn effects_replays_only_conclusive_bound_reports() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

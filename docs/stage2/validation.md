@@ -101,6 +101,28 @@ pointer values are checked before removing the physical address component.
 This is an offline comparison with the previously validated Stage 1 records.
 It does not run QEMU again or prove no paths were omitted during inference.
 
+## Checking one extraction
+
+[`tree_verification::extraction::check`](../../src/whole_model/tree_verification/extraction.rs)
+checks one complete input against an independent deterministic step record.
+The [native fixtures](../../tests/native_frontier/extraction.rs) supply raw
+fields and branch directions from the assembly and ABI. A pending result
+certifies only the recorded prefix.
+
+[`ExtractionBridge.v`](../../proof/stage2/ExtractionBridge.v) proves that
+each reference keeps its issuing path and that completed histories plus
+continuations from the exact saved state cover the reference semantics.
+With no pending cut, histories coincide and infinite runs are excluded.
+The trusted base still includes image loading, the Sail ISA and environment
+models, Isla's translation and SMT decisions. Applying the theorem to Rust
+requires proving entry and step correspondence in both directions, exact
+guards, case ownership across reuse, and coverage of faults, stalls and cuts.
+
+```sh
+cargo test --locked --test native_frontier
+cargo test --locked --test stage2_proofs -- --ignored
+```
+
 ## Results
 
 | Archive | Pairs | Full tree coverage | Partial tree coverage | Conditional refinement | Adjacent swaps |
