@@ -92,28 +92,39 @@ fn execute(cmd: &mut Command) -> Result<()> {
     ensure!(status.success(), "{cmd:?} exited with {status}");
     Ok(())
 }
-fn main() -> Result<()> {
-    let out = env::var_os("SAILSPAN_QEMU_OUT")
+fn output_dir() -> Result<PathBuf> {
+    env::var_os("SAILSPAN_QEMU_OUT")
+        .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| ".work/qemu".into());
+        .context("set SAILSPAN_QEMU_OUT to the QEMU evidence directory")
+}
+fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
     match args.as_slice() {
-        ["setup"] => runner::setup(&out),
-        ["build", xpost] => runner::build(&out, Path::new(xpost)),
-        ["run", root, pair] => trace::run(Path::new(root), &out, pair, 0),
-        ["run", root, pair, i] => trace::run(Path::new(root), &out, pair, i.parse()?),
+        ["setup"] => runner::setup(&output_dir()?),
+        ["build", xpost] => runner::build(&output_dir()?, Path::new(xpost)),
+        ["run", root, pair] => trace::run(Path::new(root), &output_dir()?, pair, 0),
+        ["run", root, pair, i] => trace::run(Path::new(root), &output_dir()?, pair, i.parse()?),
         ["check", prefix, i] => {
             check::files(Path::new(prefix), i.parse()?, true)?;
             Ok(())
         }
-        ["sweep", root, csv, seed, names @ ..] => {
-            sweep::sweep(&out, Path::new(root), Path::new(csv), seed.parse()?, names)
-        }
-        ["infer-batch", root, csv, seed, names @ ..] => {
-            sweep::batch(&out, Path::new(root), Path::new(csv), seed.parse()?, names)
-        }
-        ["coverage", root, csv] => sweep::coverage(&out, Path::new(root), Path::new(csv)),
+        ["sweep", root, csv, seed, names @ ..] => sweep::sweep(
+            &output_dir()?,
+            Path::new(root),
+            Path::new(csv),
+            seed.parse()?,
+            names,
+        ),
+        ["infer-batch", root, csv, seed, names @ ..] => sweep::batch(
+            &output_dir()?,
+            Path::new(root),
+            Path::new(csv),
+            seed.parse()?,
+            names,
+        ),
+        ["coverage", root, csv] => sweep::coverage(&output_dir()?, Path::new(root), Path::new(csv)),
         ["replay-tx", root, archive, dest] => {
             tx::replay(Path::new(root), Path::new(archive), Path::new(dest))
         }
@@ -126,10 +137,10 @@ fn main() -> Result<()> {
             trace::LogFormat::Unversioned,
         ),
         ["leaves", "--fixture", root, names @ ..] => {
-            leaves::run(&out, Path::new(root), names, true)
+            leaves::run(&output_dir()?, Path::new(root), names, true)
         }
-        ["leaves", root, names @ ..] => leaves::run(&out, Path::new(root), names, false),
-        ["exb2", root, names @ ..] => leaves::exb2_run(&out, Path::new(root), names),
+        ["leaves", root, names @ ..] => leaves::run(&output_dir()?, Path::new(root), names, false),
+        ["exb2", root, names @ ..] => leaves::exb2_run(&output_dir()?, Path::new(root), names),
         ["exb2-all", root, xpost, dir] => {
             runner::exb2_all(Path::new(root), Path::new(xpost), Path::new(dir))
         }
