@@ -16,6 +16,12 @@ Definition slice (x off n : N) := low_bytes n (N.shiftr x (8 * off)).
 Definition byte (x i : N) := slice x i 1.
 Definition width_ok (w : N) := (1 <=? w) && (w <=? 8).
 
+(* Bit fields in the two canonical, little-endian instruction formats. *)
+Definition field (x lo n : N) := bits n (N.shiftr x lo).
+Definition signed_field (x lo n : N) :=
+  let v := field x lo n in
+  if N.testbit v (n - 1) then (Z.of_N v - 2 ^ Z.of_N n)%Z else Z.of_N v.
+
 (* The ABI carries an arbitrary u32, even for an unknown action. *)
 Inductive Action := XDP_ABORTED | XDP_DROP | XDP_PASS | XDP_TX | XDP_REDIRECT.
 Definition action_code (a : Action) : N :=
@@ -216,6 +222,10 @@ Inductive Marker :=
 
 Definition emit k off n v := observation k off (u8 n) (u64 v) 0 0.
 Definition quiet := emit 0 0 0 0.
+(* Additional observation labels for successful reads. They do not change
+   the legacy status register, including on a zero-valued read. *)
+Definition packet_read := 11.
+Definition context_read := 12.
 Definition status e :=
   let k := kind e in
   if (k =? 1) || (k =? 4) || (k =? 5) || (k =? 10) then k else 0.
@@ -235,7 +245,8 @@ Definition packet_access l m p n (writing : bool) input :=
   else if writing then
     transfer (with_packet m (vector_write (packet m) 8258 p n input)) 0 1 p
       (emit 2 p n (low_bytes n input))
-  else transfer m (vector_read (packet m) 8258 p n) 1 p quiet.
+  else let v := vector_read (packet m) 8258 p n in
+       transfer m v 1 p (emit packet_read p n v).
 
 Definition data_end l m := u32 (packet_base l + packet_len m).
 Definition ctx_byte l m i :=
@@ -251,7 +262,25 @@ Definition context_access l m c n (writing : bool) input word :=
     (* The legacy environment writes ctx_extra before reporting status 5. *)
     transfer (with_ctx m (vector_write (ctx_extra m) 16 c n input)) 0 2 c
       (if c <? 8 then emit 5 0 0 word else emit 3 c n (low_bytes n input))
-  else transfer m (context_value l m c n) 2 c quiet.
+  else let v := context_value l m c n in
+       transfer m v 2 c (emit context_read c n v).
+
+Lemma packet_read_trace l m addr p n :
+  p + n <= packet_len m -> p + n <= packet_extent l ->
+  let x := packet_access l m p n false 0 in
+  status (event x) = 0 /\
+  access_trace addr x = [Notice 1 addr (emit packet_read p n (answer x))].
+Proof.
+  intros Hlen Hext. unfold packet_access.
+  rewrite (proj2 (N.ltb_ge _ _) Hlen), (proj2 (N.ltb_ge _ _) Hext).
+  split; reflexivity.
+Qed.
+
+Lemma context_read_trace l m addr c n raw :
+  let x := context_access l m c n false 0 raw in
+  status (event x) = 0 /\
+  access_trace addr x = [Notice 2 addr (emit context_read c n (answer x))].
+Proof. split; reflexivity. Qed.
 
 Definition stack_access l m addr s n (writing : bool) input :=
   let off := sub64 addr (stack_top l) in
@@ -326,8 +355,8 @@ Definition live_map_key l m addr :=
        Nat.ltb i (map_entries (table m)) && map_present (table m) i &&
        (map_keys (table m) i =? last_key m).
 
-(* The bool distinguishes a validated map-value read (event 8, later
-   acknowledged) from the ordinary frame/packet/rodata paths (event 0). *)
+(* Acknowledge successful, observable packet and live map reads. The
+   original observation survives in KeyRead. Stack and rodata stay quiet. *)
 Definition read_key l m addr base top word : Transfer * bool :=
   let ro := sub64 addr (ro_base l) in
   let p := sub64 addr (packet_base l) in
@@ -337,7 +366,8 @@ Definition read_key l m addr base top word : Transfer * bool :=
     then (failed m 3 (sub64 addr top) 4 10, false)
     else (transfer m (vector_read (stack m) 1024 i 4) 3 (sub64 addr (stack_top l)) quiet, false)
   else if ((ro <? 512) && (ro + 4 <=? ro_len l)) || (p + 4 <=? packet_len m)
-       then (xdp_access l m addr 4 false 0 word, false)
+       then let x := xdp_access l m addr 4 false 0 word in
+            (x, kind (event x) =? packet_read)
   else if live_map_key l m addr then
     let x := xdp_access l m addr 4 false 0 word in
     if kind (event x) =? 8 then (x, true) else (unsupported m word, false)

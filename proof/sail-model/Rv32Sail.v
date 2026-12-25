@@ -207,6 +207,79 @@ Definition data_request l m win p a n (store : option N) schedule :=
       complete write (transfer m 0 0 0 quiet) (data_seen q) s (low_bytes n v)
   end.
 
+(* The raw decoder uses one whole scalar callback. Prove its exact result
+   for arbitrary data, without replacing the fragment protocol by a flat
+   load or an eager write. *)
+Lemma sub64_self a : sub64 a a = 0.
+Proof.
+  unfold sub64, u64, bits. replace (a + 2 ^ 64 - a) with (2 ^ 64) by lia.
+  apply N.Div0.mod_same.
+Qed.
+
+Lemma full_fragment k a n :
+  record_fragment (R.mkReqState k a n 0 0 false) a n =
+    (R.mkReqState k a n (byte_mask n) 0 false, Some 0).
+Proof.
+  unfold record_fragment. cbn [R.req_addr R.req_width].
+  rewrite sub64_self, N.add_0_l, N.ltb_irrefl, N.shiftl_0_r.
+  unfold byte_mask, u8, bits. rewrite N.Div0.mod_mod. reflexivity.
+Qed.
+
+Lemma full_load l m win p a n :
+  data_seen p = false -> a < 2 ^ 64 -> width_ok n = true ->
+  let x := xdp_access l m a n false 0 (code_word win) in
+  let c := data_request l m win p a n None [(0, n)] in
+  last_end c = R.EndOkNoCommit /\ final_memory c = x.
+Proof.
+  intros Hseen Ha Hw x c.
+  assert (Hlo : 1 <= n) by (apply Bool.andb_true_iff in Hw; apply N.leb_le; tauto).
+  assert (Haddr : u64 (a + 0) = a).
+  { unfold u64, bits. rewrite N.add_0_r. now apply N.mod_small. }
+  unfold c, data_request, addresses. cbn [map].
+  unfold begin_request. rewrite Hseen, Hw, Haddr.
+  cbn [negb orb andb R.req_kind_eqb latched data_seen reads]. unfold read_ram.
+  cbn [R.req_kind R.req_mask R.req_addr R.req_width]. rewrite Hw.
+  rewrite full_fragment.
+  rewrite (proj2 (N.ltb_ge _ _) Hlo).
+  cbn [N.eqb negb andb R.req_kind_eqb R.req_aborted with_data R.req_addr R.req_width R.req_data].
+  unfold complete, end_request.
+  cbn [with_data last_end final_memory R.req_kind R.req_mask R.req_data R.req_width].
+  unfold slice. rewrite sub64_self, N.mul_0_r, N.shiftr_0_r, N.shiftl_0_r, N.lor_0_r.
+  unfold low_bytes, bits.
+  rewrite !N.Div0.mod_mod, !N.eqb_refl. split; reflexivity.
+Qed.
+
+Lemma full_store l m win p a n v :
+  data_seen p = false -> a < 2 ^ 64 -> width_ok n = true ->
+  let c := data_request l m win p a n (Some v) [(0, n)] in
+  last_end c = R.EndOkStoreCommit a n (low_bytes n v) /\
+  final_memory c = xdp_access l m a n true (low_bytes n v) (code_word win).
+Proof.
+  intros Hseen Ha Hw c.
+  assert (Hlo : 1 <= n) by (apply Bool.andb_true_iff in Hw; apply N.leb_le; tauto).
+  assert (Haddr : u64 (a + 0) = a).
+  { unfold u64, bits. rewrite N.add_0_r. now apply N.mod_small. }
+  unfold c, data_request, pieces. cbn [map].
+  unfold begin_request. rewrite Hseen, Hw, Haddr.
+  cbn [negb orb andb R.req_kind_eqb latched data_seen writes]. unfold write_ram.
+  cbn [R.req_kind R.req_mask R.req_addr R.req_width]. rewrite Hw.
+  rewrite full_fragment.
+  cbn [N.eqb negb andb R.req_kind_eqb R.req_aborted with_data R.req_addr R.req_width R.req_data fst].
+  unfold complete, end_request.
+  cbn [put_fragment with_data last_end final_memory R.req_kind R.req_mask R.req_data
+       R.req_width R.req_addr N.lor].
+  rewrite (proj2 (N.ltb_ge _ _) Hlo).
+  unfold slice. rewrite N.mul_0_r, N.shiftr_0_r, N.shiftl_0_r.
+  unfold low_bytes, bits.
+  rewrite !N.Div0.mod_mod.
+  assert (U : u64 (v mod 2 ^ (8 * n)) = v mod 2 ^ (8 * n)).
+  { unfold u64, bits. apply N.mod_small. eapply N.lt_le_trans.
+    - apply N.mod_upper_bound. apply N.pow_nonzero. discriminate.
+    - apply N.pow_le_mono_r; [discriminate|]. unfold width_ok in Hw.
+      rewrite Bool.andb_true_iff, !N.leb_le in Hw. lia. }
+  rewrite U, !N.Div0.mod_mod, !N.eqb_refl. split; reflexivity.
+Qed.
+
 (* Project only the GPR callbacks enabled during try_step.  Register zero
    reads as zero and discards writes.  A dirty scratch copy propagates
    invalidity after the destination write has cleared its old bit. *)
@@ -229,9 +302,7 @@ Record State := state {
   current_frame : Frame; dirty_stack_top : N; prepared : bool; retired : N
 }.
 
-(* Input to the adapter is an upstream decoded constructor at each PC.
-   Both 16-bit and 32-bit control displacements are signed BYTE offsets
-   (including the low zero inserted by compressed ExecuteAs). *)
+(* Control displacements are signed byte offsets. *)
 Inductive Op :=
 | Addi (rd rs : nat) (imm : Z)
 | Upper (rd : nat) (relative : bool) (imm : Z)
@@ -242,14 +313,72 @@ Inductive Op :=
 | Jalr (rd rs : nat) (off : Z)
 | OtherLinear | Unknown.
 
-Record Instruction := instruction {
-  word : N; size : N; op : Op; zero_site : bool; zero_upper : bool
-}.
+Record Instruction := instruction { word : N }.
 Record Config := config {
   environment : Layout; hw : Hardware; lookup_target : N;
   jit_frame : bool; zero_enabled : bool; base_E : bool;
+  zero_helper_calls : N -> bool;
   program : N -> option Instruction
 }.
+
+(* Relocation metadata belongs to the pinned artifact. The width and
+   decoded operation (including the scalar callback schedule) are functions
+   of the raw word alone. Unsupported and over-wide encodings fail closed. *)
+Definition zero_site cfg addr := zero_enabled cfg && zero_helper_calls cfg addr.
+Definition zero_upper cfg addr := zero_site cfg (addr + 4).
+Definition size ins := if field (word ins) 0 2 =? 3 then 4 else 2.
+Definition reg_field w lo := N.to_nat (field w lo 5).
+Definition s_offset w := signed_field (field w 7 5 + 32 * field w 25 7) 0 12.
+Definition b_offset w :=
+  signed_field (2 * field w 8 4 + 32 * field w 25 6 +
+                2048 * field w 7 1 + 4096 * field w 31 1) 0 13.
+Definition j_offset w :=
+  signed_field (2 * field w 21 10 + 2048 * field w 20 1 +
+                4096 * field w 12 8 + 1048576 * field w 31 1) 0 21.
+
+Definition compressed_op w :=
+  let rd := reg_field w 7 in
+  let imm := signed_field (field w 2 5 + 32 * field w 12 1) 0 6 in
+  if (N.land w 0xe003 =? 1) then Addi rd rd imm
+  else if (N.land w 0xe07f =? 0x8002) && negb (Nat.eqb rd 0)
+       then Jalr (if N.testbit w 12 then 1%nat else 0%nat) rd 0
+  else Unknown.
+
+Definition op ins :=
+  let w := word ins in
+  let rd := reg_field w 7 in
+  let rs := reg_field w 15 in
+  let rt := reg_field w 20 in
+  let imm := signed_field w 20 12 in
+  let f := field w 12 3 in
+  let load := fun n signed => Load rd rs imm n signed [(0, n)] in
+  let store := fun n => Store rt rs (s_offset w) n [(0, n)] in
+  if 2 ^ (8 * size ins) <=? w then Unknown
+  else if size ins =? 2 then compressed_op w
+  else match field w 0 7 with
+  | 0x13 => if f =? 0 then Addi rd rs imm else Unknown
+  | 0x37 => Upper rd false (signed_field (N.land w 0xfffff000) 0 32)
+  | 0x17 => Upper rd true (signed_field (N.land w 0xfffff000) 0 32)
+  | 0x03 => match f with
+            | 0 => load 1 true | 1 => load 2 true | 2 => load 4 true
+            | 4 => load 1 false | 5 => load 2 false | _ => Unknown
+            end
+  | 0x23 => match f with 0 => store 1 | 1 => store 2 | 2 => store 4 | _ => Unknown end
+  | 0x63 => if f <=? 1 then BranchEq rs rt (b_offset w) (f =? 0) else Unknown
+  | 0x6f => Jal rd (j_offset w)
+  | 0x67 => if f =? 0 then Jalr rd rs imm else Unknown
+  | _ => Unknown
+  end.
+
+Lemma raw_words_determine_op i j : word i = word j -> size i = size j /\ op i = op j.
+Proof. destruct i, j. cbn [word]. intros ->. split; reflexivity. Qed.
+
+Example unsupported_linear_word : op (instruction 0x33) = Unknown.
+Proof. reflexivity. Qed.
+
+Example compressed_return :
+  size (instruction 0x8082) = 2 /\ op (instruction 0x8082) = Jalr 0 1 0.
+Proof. split; reflexivity. Qed.
 
 Definition add_signed (x : N) (d : Z) := Z.to_N ((Z.of_N x + d) mod 2 ^ 32).
 Definition sign_extend (n v : N) :=
@@ -266,7 +395,7 @@ Definition decode cfg addr ins :=
       then mk fall 0 3 else mk dst 2 0
   | Jalr rd rs d =>
       let returns := Nat.eqb rd 0 && Nat.eqb rs 1 && Z.eqb d 0 in
-      let helper := Nat.eqb rd 1 && (zero_site ins || negb (lookup_target cfg =? 0)) in
+      let helper := Nat.eqb rd 1 && (zero_site cfg addr || negb (lookup_target cfg =? 0)) in
       mk fall 3 (if returns then 4 else if helper then 3 else 0)
   | Load _ _ _ _ _ _ => mk fall 0 1
   | Store _ _ _ _ _ => mk fall 0 2
@@ -314,14 +443,14 @@ Definition after_retirement cfg s ins target g p m (redirected wrote_link return
   let fall := u64 (pc s + size ins) in
   let link := reg g 1 in
   let called := wrote_link && redirected && (link =? fall) in
-  let token := zero_upper ins && negb redirected && (size ins =? 4) && (target =? fall) in
+  let token := zero_upper cfg (pc s) && negb redirected && (size ins =? 4) && (target =? fall) in
   let advance := fun f => state target g m p f (dirty_stack_top s) token (u64 (retired s + 1)) in
   let s' := advance (current_frame s) in
   if target =? 0xfffffffe then
     if returns && redirected && (N.land link 0xfffffffe =? target)
     then finish s' (reg g 10) else refused s' 5
-  else if zero_site ins || ((target =? lookup_target cfg) && negb (lookup_target cfg =? 0))
-  then if called && (target =? lookup_target cfg) && (negb (zero_site ins) || prepared s)
+  else if zero_site cfg (pc s) || ((target =? lookup_target cfg) && negb (lookup_target cfg =? 0))
+  then if called && (target =? lookup_target cfg) && (negb (zero_site cfg (pc s)) || prepared s)
        then dispatch_helper cfg s' link (word ins) else refused s' 5
   else if zero_enabled cfg || negb (lookup_target cfg =? 0) then
     retire (advance (update_frame (current_frame s) called returns link (reg g 2) target)) []
@@ -329,6 +458,19 @@ Definition after_retirement cfg s ins target g p m (redirected wrote_link return
 
 Definition with_prefix {S} prefix (r : Run S) :=
   run (next r) (code r) (at_offset r) (fault_width r) (action r) (prefix ++ trace r).
+
+(* Use unbounded endpoint arithmetic after forming the RV32 address. The
+   cleared watermark (zero) denotes an empty dirty interval. *)
+Definition dirty_overlap lo hi a n :=
+  (lo <? hi) && (0 <? n) && (a <? hi) && (lo <? a + n).
+
+Lemma dirty_overlap_exact lo hi a n :
+  dirty_overlap lo hi a n = true <->
+  exists i, lo <= i < hi /\ a <= i < a + n.
+Proof.
+  unfold dirty_overlap. rewrite !Bool.andb_true_iff, !N.ltb_lt.
+  split; [intros; exists (N.max lo a)|intros (i & H & K)]; lia.
+Qed.
 
 Definition memory_step cfg s ins win p base off n schedule
     (src : option nat) rd (signed : bool) :=
@@ -338,7 +480,7 @@ Definition memory_step cfg s ins win p base off n schedule
   let l := environment cfg in
   let invalid := match src with
     | Some i => dirty_read g i
-    | None => (stack_base l <=? a) && (a <? dirty_stack_top s)
+    | None => dirty_overlap (stack_base l) (dirty_stack_top s) a n
     end in
   let access := match src with Some _ => R.AccWrite | None => R.AccRead end in
   if dirty_read g base || invalid || negb (permitted (hw cfg) access a n) then refused s 5
@@ -358,6 +500,25 @@ Definition memory_step cfg s ins win p base off n schedule
                                  (after x) false (Nat.eqb rd 1) false)
            else from_transfer s x events
        end.
+
+Theorem load_crossing_dirty_base_refused cfg s ins win p base off n fs rd signed :
+  let lo := stack_base (environment cfg) in
+  let a := add_signed (reg (bank s) base) off in
+  a < lo -> lo < a + n -> lo < dirty_stack_top s ->
+  memory_step cfg s ins win p base off n fs None rd signed = refused s 5.
+Proof.
+  intros lo a Ha Hend Hdirty.
+  assert (H : dirty_overlap lo (dirty_stack_top s) a n = true).
+  { apply dirty_overlap_exact. exists lo. lia. }
+  unfold memory_step. unfold lo, a in H. rewrite H, Bool.orb_true_r. reflexivity.
+Qed.
+
+Example dirty_stack_boundaries :
+  (dirty_overlap 0x4c00 0x4ff0 0x4bfe 4,
+   dirty_overlap 0x4c00 0x4ff0 0x4bfc 4,
+   dirty_overlap 0x4c00 0x4ff0 0x4ff0 4,
+   dirty_overlap 0x4c00 0 0x4bfe 4) = (true, false, false, false).
+Proof. reflexivity. Qed.
 
 Definition execute cfg s ins win p :=
   let g := bank s in
@@ -403,6 +564,22 @@ Definition xdp_step cfg s isa :=
            | _ => refused s 5
            end
   end.
+
+Definition raw_at (p : N -> option Instruction) addr := option_map word (p addr).
+
+Lemma same_fetch p q addr : raw_at p addr = raw_at q addr -> p addr = q addr.
+Proof.
+  unfold raw_at. destruct (p addr) as [[w]|], (q addr) as [[v]|]; cbn; congruence.
+Qed.
+
+Theorem raw_words_determine_step l hw target jit zero e sites p q s :
+  (forall addr, raw_at p addr = raw_at q addr) ->
+  xdp_step (config l hw target jit zero e sites p) s 1 =
+  xdp_step (config l hw target jit zero e sites q) s 1.
+Proof.
+  intro H. unfold xdp_step. cbn [program].
+  rewrite (same_fetch _ _ _ (H (pc s))). reflexivity.
+Qed.
 
 (* A split load samples the full flat value once. Subsequent fragments
    cannot depend on a different backend, even if called out of order. *)

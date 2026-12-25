@@ -10,7 +10,7 @@ fi
 
 stage1=(SailStep LocalStep HashLookup SolverBranch Rv32Reductions ForwardForest
         ObservationDecode RouteBBridge Stage1Main)
-model=(XdpSail Rv32Sail EbpfSail SailArchBridge)
+model=(XdpSail Rv32Sail EbpfSail SailArchBridge ModelSoundness ClosedForest PacketCopy)
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
 mkdir "$build/stage1" "$build/sail-model"

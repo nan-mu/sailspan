@@ -1,7 +1,11 @@
 //! The default test checks the inputs to the hand translation without a
 //! Sail or Rocq installation. Run the kernel audit with `-- --ignored`.
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn read(path: &str) -> String {
     fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
@@ -16,6 +20,84 @@ fn contains(path: &str, clauses: &[&str]) {
             "{path} no longer contains {clause:?}"
         );
     }
+}
+
+fn proof_sources(dir: &Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if entry.file_type().unwrap().is_dir() {
+            proof_sources(&path, files);
+        } else if path.extension().is_some_and(|ext| ext == "v") {
+            files.push(path);
+        }
+    }
+}
+
+// Rocq comments can nest and span lines. Keep line numbers and token
+// boundaries intact so an inline tactic cannot hide behind a comment.
+fn uncomment(source: &str) -> String {
+    let mut chars = source.chars().peekable();
+    let mut depth = 0;
+    let mut result = String::new();
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            quoted = !quoted;
+        }
+        if !quoted && c == '(' && chars.next_if_eq(&'*').is_some() {
+            depth += 1;
+            result.push(' ');
+        } else if !quoted && depth > 0 && c == '*' && chars.next_if_eq(&')').is_some() {
+            depth -= 1;
+        } else if depth == 0 || c == '\n' {
+            result.push(c);
+        }
+    }
+    assert_eq!(depth, 0, "unterminated Rocq comment");
+    result
+}
+
+#[test]
+fn closed_proofs_have_no_escape_tokens() {
+    const FORBIDDEN: &[&str] = &[
+        "Admitted",
+        "admit",
+        "Axiom",
+        "Axioms",
+        "Parameter",
+        "Parameters",
+        "Conjecture",
+        "Conjectures",
+        "Abort",
+        "Give_up",
+    ];
+    assert_eq!(uncomment("a(* outer (* inner *)\n*)b"), "a  \nb");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("proof");
+    let mut files = vec![];
+    for group in ["stage1", "stage2", "sail-model", "end-to-end"] {
+        let before = files.len();
+        proof_sources(&root.join(group), &mut files);
+        assert!(files.len() > before, "empty proof group {group}");
+    }
+    files.sort();
+    let mut escapes = vec![];
+    for file in &files {
+        let source = fs::read_to_string(file).unwrap();
+        for (line, text) in uncomment(&source).lines().enumerate() {
+            for token in text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '\'') {
+                if FORBIDDEN.contains(&token) {
+                    escapes.push(format!("{}:{} {token}", file.display(), line + 1));
+                }
+            }
+        }
+    }
+    println!(
+        "{} Rocq sources, {} escape tokens",
+        files.len(),
+        escapes.len()
+    );
+    assert!(escapes.is_empty(), "{}", escapes.join("\n"));
 }
 
 #[test]

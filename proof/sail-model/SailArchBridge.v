@@ -10,17 +10,8 @@ Module H := HashLookup.HashLookup.
 Module B := RouteBBridge.RouteBBridge.
 Module V := Rv32Sail.
 Module E := EbpfSail.
-
-(* A static code image, layout and hardware profile are immutable, including
-   the actual PMP count. Choices cannot supply a next state, result, or PC. *)
-Record Entry (C : Type) := entry {
-  image : C; start : N; registers : Bank; backing : Memory
-}.
-Arguments entry {C} _ _ _ _.
-Arguments image {C} _.
-Arguments start {C} _.
-Arguments registers {C} _.
-Arguments backing {C} _.
+(* Only the backing memory varies at run time. An artifact fixes the code,
+   entry point, initial register convention, layout and platform. *)
 
 Record Source := source { isa : N; at_pc : N; raw : N; second : N }.
 Definition marker_kind marker :=
@@ -37,82 +28,102 @@ Fixpoint occurrences src i markers : list (S.Occurrence Marker Source) :=
       occurrences src (Datatypes.S i) xs
   end.
 
-Definition expose {C T : Type} (cfg : C) src (r : Run T) :
-    S.StepResult (C * T) Marker Source :=
+Definition expose {T} src (r : Run T) : S.StepResult T Marker Source :=
   let events := occurrences src 0 (trace r) in
-  let final := (cfg, next r) in
-  if code r =? 0 then S.StepNormal events final
-  else if code r =? 1 then S.StepFinish events (action r) final
+  if code r =? 0 then S.StepNormal events (next r)
+  else if code r =? 1 then S.StepFinish events (action r) (next r)
   else if (code r =? 4) || (code r =? 10)
-       then S.StepFault events (code r) (at_offset r) (fault_width r) final
+       then S.StepFault events (code r) (at_offset r) (fault_width r) (next r)
        else S.StepUnsupported (code r).
 
-Lemma expose_keeps_config {C T} (cfg : C) src (r : Run T) :
-  match expose cfg src r with
-  | S.StepNormal _ s' | S.StepFinish _ _ s' | S.StepFault _ _ _ _ s' => fst s' = cfg
-  | S.StepUnsupported _ => True
+Record Image (T C : Type) := image {
+  parameters : C;
+  inputs : Memory -> Prop;
+  boot : Memory -> T;
+  position : T -> N;
+  fire : T -> S.StepResult T Marker Source
+}.
+Arguments image {T C} _ _ _ _ _.
+Arguments parameters {T C} _.
+Arguments inputs {T C} _ _.
+Arguments boot {T C} _ _.
+Arguments position {T C} _ _.
+Arguments fire {T C} _ _.
+
+(* A finite, uniform-depth contract for these closed images. Every normal
+   successor must also be supported, and the last step must finish or fault.
+   Refusal, missing code and exhaustion are never terminal witnesses. *)
+Fixpoint supported {T} (f : T -> S.StepResult T Marker Source) (n : nat) (s : T) : bool :=
+  match n, f s with
+  | O, S.StepFinish _ _ _ | O, S.StepFault _ _ _ _ _ => true
+  | Datatypes.S k, S.StepNormal _ t => supported f k t
+  | _, _ => false
   end.
+
+Record ClosedImage (T C : Type) := close_image {
+  artifact : Image T C;
+  normal_steps : nat;
+  inhabited_inputs : exists m, inputs artifact m;
+  all_steps_supported : forall m, inputs artifact m ->
+    supported (fire artifact) normal_steps (boot artifact m) = true
+}.
+Arguments close_image {T C} _ _ _ _.
+Arguments artifact {T C} _.
+Arguments normal_steps {T C} _.
+Arguments inhabited_inputs {T C} _.
+Arguments all_steps_supported {T C} _ _ _.
+
+Definition fixed_arch {T C} (p : Image T C) : S.SailArch.
 Proof.
-  unfold expose. destruct (code r =? 0), (code r =? 1), ((code r =? 4) || (code r =? 10)); auto.
+  refine (S.mkSailArch Memory T unit Marker Source C (inputs p) (boot p)
+            (position p) (fun _ => parameters p) (fun s _ => fire p s) _).
+  intros s c. destruct (fire p s); first [reflexivity | exact I].
+Defined.
+Definition sail_arch {T C} (p : ClosedImage T C) := fixed_arch (artifact p).
+
+Lemma closed_entry_supported {T C} (p : ClosedImage T C) m why :
+  S.legal_input (sail_arch p) m ->
+  S.step (sail_arch p) (S.init_state (sail_arch p) m) tt <> S.StepUnsupported why.
+Proof.
+  intros Hbad E0. pose proof (all_steps_supported p m Hbad) as H.
+  change (fire (artifact p) (boot (artifact p) m) = S.StepUnsupported why) in E0.
+  destruct (normal_steps p); cbn [supported] in H; rewrite E0 in H; discriminate.
 Qed.
 
-Definition ebpf_legal (u : Entry E.Config) :=
-  let cfg := image u in
-  let l := E.environment cfg in
-  E.can_initialize 0 (start u) = true /\ start u < 2 ^ 64 /\
-  registers u 1%nat = ctx_base l /\ registers u 10%nat = stack_top l /\
-  E.map_handle cfg = map_base l /\ legal_memory l (backing u) /\
-  exists ins, E.program cfg (start u) = Some ins.
-Definition ebpf_init (u : Entry E.Config) :=
-  (image u, E.initial (start u) (registers u) (backing u)).
-Definition ebpf_step (s : E.Config * E.State) (_ : unit) :=
-  let cfg := fst s in
-  let pc := E.pc (snd s) in
+Definition ebpf_step cfg (s : E.State) :=
+  let pc := E.pc s in
   let src := match E.program cfg pc with
              | Some ins => source 0 pc (E.canonical ins) (E.extra ins)
              | None => source 0 pc 0 0 end in
-  expose cfg src (E.xdp_step cfg (snd s) 0).
+  expose src (E.xdp_step cfg s 0).
 
-Theorem ebpf_step_preserves_lets s c :
-  match ebpf_step s c with
-  | S.StepNormal _ t | S.StepFinish _ _ t | S.StepFault _ _ _ _ t => fst t = fst s
-  | S.StepUnsupported _ => True
-  end.
-Proof. apply expose_keeps_config. Qed.
+Definition ebpf_image cfg addr (r : Bank) (domain : Memory -> Prop) :=
+  let l := E.environment cfg in
+  image cfg (fun m =>
+    E.can_initialize 0 addr = true /\ addr < 2 ^ 64 /\
+    r 1%nat = ctx_base l /\ r 10%nat = stack_top l /\ E.map_handle cfg = map_base l /\
+    (exists ins op, E.program cfg addr = Some ins /\ E.decoded_op ins = Some op) /\
+    legal_memory l m /\ domain m)
+    (E.initial addr r) E.pc (ebpf_step cfg).
 
-Definition ebpf_sail_arch : S.SailArch :=
-  S.mkSailArch (Entry E.Config) (E.Config * E.State) unit Marker Source E.Config
-    ebpf_legal ebpf_init (fun s => E.pc (snd s)) fst ebpf_step ebpf_step_preserves_lets.
-
-Definition rv32_legal (u : Entry V.Config) :=
-  let cfg := image u in
-  let l := V.environment cfg in
-  V.can_initialize cfg 1 32 (start u) = true /\ start u < 2 ^ 32 /\
-  registers u 10%nat = ctx_base l /\ registers u 2%nat = stack_top l /\
-  stack_top l < 2 ^ 32 /\ ctx_base l < 2 ^ 32 /\
-  legal_memory l (backing u) /\
-  (exists rest, V.regions (V.hw cfg) = V.main_ram :: rest) /\
-  exists ins, V.program cfg (start u) = Some ins.
-Definition rv32_init (u : Entry V.Config) :=
-  (image u, V.initial (start u) (registers u) (backing u)).
-Definition rv32_step (s : V.Config * V.State) (_ : unit) :=
-  let cfg := fst s in
-  let pc := V.pc (snd s) in
+Definition rv32_step cfg (s : V.State) :=
+  let pc := V.pc s in
   let src := match V.program cfg pc with
              | Some ins => source 1 pc (V.word ins) (V.size ins)
              | None => source 1 pc 0 0 end in
-  expose cfg src (V.xdp_step cfg (snd s) 1).
+  expose src (V.xdp_step cfg s 1).
 
-Theorem rv32_step_preserves_lets s c :
-  match rv32_step s c with
-  | S.StepNormal _ t | S.StepFinish _ _ t | S.StepFault _ _ _ _ t => fst t = fst s
-  | S.StepUnsupported _ => True
-  end.
-Proof. apply expose_keeps_config. Qed.
-
-Definition rv32_sail_arch : S.SailArch :=
-  S.mkSailArch (Entry V.Config) (V.Config * V.State) unit Marker Source V.Config
-    rv32_legal rv32_init (fun s => V.pc (snd s)) fst rv32_step rv32_step_preserves_lets.
+Definition rv32_image cfg addr (r : Bank) (domain : Memory -> Prop) :=
+  let l := V.environment cfg in
+  image cfg (fun m =>
+    V.can_initialize cfg 1 32 addr = true /\ addr < 2 ^ 32 /\
+    r 10%nat = ctx_base l /\ r 2%nat = stack_top l /\
+    stack_top l < 2 ^ 32 /\ ctx_base l < 2 ^ 32 /\
+    (exists rest, V.regions (V.hw cfg) = V.main_ram :: rest) /\
+    (exists ins, V.program cfg addr = Some ins /\ V.op ins <> V.Unknown /\
+                 V.op ins <> V.OtherLinear) /\
+    legal_memory l m /\ domain m)
+    (V.initial addr r) V.pc (rv32_step cfg).
 
 (* The Sail loop ORs masked indices, whereas Rust folds candidates and
    reduces their flags.  Relate both algorithms through the sequential scan. *)
@@ -538,17 +549,35 @@ Qed.
 (* r2 <- r10 - 4; store key; LDDW bound handle; call lookup; load [r0]; exit. *)
 Definition ebpf_program pc :=
   match pc with
-  | 0 => Some (E.instruction 0xa2bf 0 (Some (E.Move 2 (E.Register 10))) E.Unbound)
-  | 8 => Some (E.instruction 0xfffffffc00000207 0 (Some (E.Add 2 (E.Immediate (-4)))) E.Unbound)
-  | 16 => Some (E.instruction 0x2a00000262 0 (Some (E.Store 2 0 E.MemWord (E.Immediate 42))) E.Stack)
-  | 24 => Some (E.instruction 0x800000001118 0 (Some (E.Lddw 1 E.MapFd)) E.Unbound)
-  | 40 => Some (E.instruction 0x100000085 0 (Some (E.Helper E.StaticID 1)) E.Stack)
-  | 48 => Some (E.instruction 0x61 0 (Some (E.Load 0 0 0 E.MemWord false)) E.LastLookup)
-  | 56 => Some (E.instruction 0x95 0 (Some E.Exit) E.Unbound)
+  | 0 => Some (E.instruction 0xa2bf 0)
+  | 8 => Some (E.instruction 0xfffffffc00000207 0)
+  | 16 => Some (E.instruction 0x2a00000262 0)
+  | 24 => Some (E.instruction 0x800000001118 0)
+  | 40 => Some (E.instruction 0x100000085 0)
+  | 48 => Some (E.instruction 0x61 0)
+  | 56 => Some (E.instruction 0x95 0)
   | _ => None
   end.
 Definition ebpf_regs (i : nat) := if Nat.eqb i 1 then 0x3000 else if Nat.eqb i 10 then 0x5000 else 0.
-Definition ebpf_demo := entry (E.config demo_layout 0x8000 ebpf_program) 0 ebpf_regs demo_mem.
+Definition ebpf_artifact := ebpf_image (E.config demo_layout 0x8000 ebpf_program)
+                                     0 ebpf_regs (fun m => table m = demo_table).
+Definition ebpf_legal := inputs ebpf_artifact.
+Definition ebpf_init := boot ebpf_artifact.
+Definition ebpf_demo := demo_mem.
+Lemma ebpf_demo_legal : ebpf_legal ebpf_demo.
+Proof.
+  repeat first [exact demo_memory_legal | reflexivity | split].
+  do 2 eexists. split; reflexivity.
+Qed.
+Lemma ebpf_supported m :
+  ebpf_legal m -> supported (fire ebpf_artifact) 6 (ebpf_init m) = true.
+Proof.
+  intros (_ & _ & _ & _ & _ & _ & _ & Htable).
+  destruct m. cbn in Htable. subst. vm_compute. reflexivity.
+Qed.
+Definition ebpf_closed :=
+  close_image ebpf_artifact 6 (ex_intro _ _ ebpf_demo_legal) ebpf_supported.
+Definition ebpf_sail_arch := sail_arch ebpf_closed.
 Definition ebpf_history :=
   S.mkHistory
     (occurrences (source 0 40 0x100000085 0) 0
@@ -562,9 +591,7 @@ Definition ebpf_history :=
 Theorem ebpf_lookup_to_exit : S.O_P ebpf_sail_arch ebpf_demo ebpf_history.
 Proof.
   apply (play_complete_history ebpf_sail_arch ebpf_demo (repeat tt 7)).
-  - change (ebpf_legal ebpf_demo). unfold ebpf_legal.
-    repeat first [exact demo_memory_legal | reflexivity | split].
-    eexists. reflexivity.
+  - exact ebpf_demo_legal.
   - vm_compute. reflexivity.
 Qed.
 
@@ -576,57 +603,238 @@ Definition demo_hardware :=
 (* lw a1,0(a0); lw a0,0(a1); sw a0,4(a1); jalr zero,0(ra). *)
 Definition rv32_program pc :=
   match pc with
-  | 0 => Some (V.instruction 0x52583 4 (V.Load 11 10 0 4 true [(0, 4)]) false false)
-  | 4 => Some (V.instruction 0x5a503 4 (V.Load 10 11 0 4 true [(0, 4)]) false false)
-  | 8 => Some (V.instruction 0xa5a223 4 (V.Store 10 11 4 4 [(0, 4)]) false false)
-  | 12 => Some (V.instruction 0x8067 4 (V.Jalr 0 1 0) false false)
+  | 0 => Some (V.instruction 0x52583)
+  | 4 => Some (V.instruction 0x5a503)
+  | 8 => Some (V.instruction 0xa5a223)
+  | 12 => Some (V.instruction 0x8067)
   | _ => None
   end.
 Definition rv32_regs (i : nat) :=
   match i with 1%nat => 0xfffffffe | 2%nat => 0x5000 | 10%nat => 0x3000 | _ => 0 end.
-Definition rv32_demo :=
-  entry (V.config demo_layout demo_hardware 0 false false false rv32_program) 0 rv32_regs demo_mem.
-Definition rv32_history :=
-  S.mkHistory
-    (occurrences (source 1 8 0xa5a223 4) 0 [Notice 1 0x1004 (emit 2 4 4 2)] ++
-     occurrences (source 1 12 0x8067 4) 0 [Notice 0 0 (emit 1 0 0 2)])
-    (S.OutFinish (action_code XDP_PASS)).
+Definition rv32_config := V.config demo_layout demo_hardware 0 false false false (fun _ => false).
+
+(* Symbolic packet copy. The first word can have any value. The data
+   request proofs account for the entire bus exchange, including the
+   latched data. A new fetch resets the port before each instruction. *)
+Definition packet_window := V.window 4 0x5a503 4.
+Definition context_loaded m :=
+  V.state 4 (V.write_gpr (V.bank (V.initial 0 rv32_regs m)) 11 0x1000)
+    m (V.final_port (V.data_request demo_layout m (V.window 0 0x52583 4) V.idle
+      0x3000 4 None [(0, 4)])) (V.frame 0 0 true) 0 false 1.
+Definition packet_request m := V.data_request demo_layout m packet_window V.idle
+                    0x1000 4 None [(0, 4)].
+Definition packet_value m := vector_read (packet m) 8258 0 4.
+Definition loaded_state m :=
+  V.state 8 (V.write_gpr (V.bank (context_loaded m)) 10 (V.sign_extend 4 (packet_value m))) m
+    (V.final_port (packet_request m)) (V.frame 0 0 true) 0 false 2.
+Lemma rv32_context_step m :
+  rv32_step (rv32_config rv32_program) (V.initial 0 rv32_regs m) =
+  S.StepNormal (occurrences (source 1 0 0x52583 4) 0 [Notice 2 0x3000 (emit context_read 0 4 0x1000)])
+    (context_loaded m).
+Proof. reflexivity. Qed.
+
+Lemma rv32_packet_step m :
+  8 <= packet_len m ->
+  rv32_step (rv32_config rv32_program) (context_loaded m) =
+  S.StepNormal (occurrences (source 1 4 0x5a503 4) 0 [Notice 1 0x1000 (emit packet_read 0 4 (packet_value m))])
+    (loaded_state m).
+Proof.
+  intro L.
+  unfold rv32_step.
+  change (V.xdp_step _ _ _) with
+    (V.memory_step (rv32_config rv32_program) (context_loaded m) (V.instruction 0x5a503)
+        packet_window V.idle 11 0 4 [(0, 4)] None 10 true).
+  unfold V.memory_step. cbn beta iota zeta.
+  change (V.data_request _ _ _ _ _ _ _ _) with (packet_request m).
+  destruct (V.full_load demo_layout m packet_window V.idle 0x1000 4 eq_refl
+            ltac:(reflexivity) eq_refl) as [End Transfer].
+  fold (packet_request m) in End, Transfer. rewrite End, Transfer.
+  change (xdp_access _ _ _ _ _ _ _) with (packet_access demo_layout m 0 4 false 0).
+  unfold packet_access. rewrite (proj2 (N.ltb_ge (packet_len m) (0 + 4)) ltac:(lia)).
+  reflexivity.
+Qed.
+
+Lemma rv32_same_pc p q s :
+  p (V.pc s) = q (V.pc s) ->
+  rv32_step (rv32_config p) s = rv32_step (rv32_config q) s.
+Proof.
+  intro H. unfold rv32_step, V.xdp_step. cbn [rv32_config V.program]. rewrite H.
+  reflexivity.
+Qed.
+
+Lemma packet_prefix (prog : N -> option V.Instruction) m n :
+  prog 0 = rv32_program 0 -> prog 4 = rv32_program 4 -> 8 <= packet_len m ->
+  supported (rv32_step (rv32_config prog)) (S (S n)) (V.initial 0 rv32_regs m) =
+  supported (rv32_step (rv32_config prog)) n (loaded_state m).
+Proof.
+  intros H0 H4 L. cbn [supported].
+  rewrite (rv32_same_pc prog rv32_program (V.initial 0 rv32_regs m) H0), rv32_context_step.
+  rewrite (rv32_same_pc prog rv32_program (context_loaded m) H4), rv32_packet_step by assumption.
+  reflexivity.
+Qed.
+
+Lemma read_le_bound mem a n :
+  read_le mem a n < 2 ^ (8 * N.of_nat n).
+Proof.
+  revert a. induction n as [|n IH]; intro a; [reflexivity|].
+  cbn [read_le]. rewrite Nat2N.inj_succ.
+  replace (8 * N.succ (N.of_nat n)) with (8 + 8 * N.of_nat n) by lia.
+  rewrite N.pow_add_r. specialize (IH (a + 1)).
+  assert (u8 (mem a) < 2 ^ 8) by (apply N.mod_upper_bound; discriminate).
+  lia.
+Qed.
+
+Lemma packet_value_bound m : packet_value m < 2 ^ 32.
+Proof. apply (read_le_bound _ _ 4). Qed.
+
+Lemma loaded_word m : V.reg (V.bank (loaded_state m)) 10 = packet_value m.
+Proof.
+  change (u32 (u32 (V.sign_extend 4 (packet_value m))) = packet_value m).
+  unfold V.sign_extend. rewrite N.add_sub.
+  destruct (N.testbit (packet_value m) (8 * 4 - 1));
+    unfold u32, bits; rewrite !N.Div0.mod_mod, N.mod_small by apply packet_value_bound;
+    reflexivity.
+Qed.
+
+Definition notice isa pc w size obj addr e :=
+  S.mkOccurrence (S.mkSite pc 0 (kind e)) (Notice obj addr e) (source isa pc w size).
+Definition ctx_load isa w size :=
+  notice isa 0 w size 2 0x3000 (emit context_read 0 4 0x1000).
+Definition pkt_load isa pc w size v :=
+  notice isa pc w size 1 0x1000 (emit packet_read 0 4 v).
+Definition pkt_store isa pc w size off n v :=
+  notice isa pc w size 1 (0x1000 + off) (emit 2 off n v).
+Definition done isa pc w size v := notice isa pc w size 0 0 (emit 1 0 0 v).
+
+Definition word_history v :=
+  S.mkHistory [ctx_load 1 0x52583 4; pkt_load 1 4 0x5a503 4 v;
+               pkt_store 1 8 0xa5a223 4 4 4 v; done 1 12 0x8067 4 v] (S.OutFinish v).
+
+Lemma rv32_store_and_return m :
+  8 <= packet_len m ->
+  let f := rv32_step (rv32_config rv32_program) in
+  let v := packet_value m in
+  exists t r,
+    f (loaded_state m) =
+      S.StepNormal (occurrences (source 1 8 0xa5a223 4) 0 [Notice 1 0x1004 (emit 2 4 4 v)]) t /\
+    f t = S.StepFinish (occurrences (source 1 12 0x8067 4) 0 [Notice 0 0 (emit 1 0 0 v)]) v r.
+Proof.
+  intros L f x. unfold f at 1.
+  unfold rv32_step at 1.
+  change (V.xdp_step _ (loaded_state m) _) with
+    (V.memory_step (rv32_config rv32_program) (loaded_state m) (V.instruction 0xa5a223)
+       (V.window 8 0xa5a223 4) V.idle 11 4 4 [(0, 4)] (Some 10%nat) 0 false).
+  unfold V.memory_step. cbn beta iota zeta.
+  set (v := V.reg (V.bank (loaded_state m)) 10).
+  change (V.data_request _ _ _ _ _ _ _ _) with
+    (V.data_request demo_layout m (V.window 8 0xa5a223 4) V.idle 0x1004 4 (Some v) [(0, 4)]).
+  destruct (V.full_store demo_layout m (V.window 8 0xa5a223 4) V.idle 0x1004 4 v
+            eq_refl ltac:(reflexivity) eq_refl) as [End Transfer].
+  rewrite End, Transfer.
+  change (xdp_access _ _ _ _ _ _ _) with (packet_access demo_layout m 4 4 true (low_bytes 4 v)).
+  unfold packet_access. rewrite (proj2 (N.ltb_ge (packet_len m) (4 + 4)) L).
+
+  unfold v. rewrite loaded_word.
+  assert (H4 : low_bytes 4 (packet_value m) = packet_value m).
+  { apply N.mod_small, packet_value_bound. }
+  rewrite !H4.
+  eexists. eexists. split; [reflexivity|].
+  assert (Val : u32 (V.reg (V.bank (loaded_state m)) 10) = x).
+  { rewrite loaded_word. exact H4. }
+  rewrite <- Val. reflexivity.
+Qed.
+
+(* Two executable samples of the full domain of packets of length at least eight. *)
+Definition packet_bytes (b : bool) i :=
+  if i =? 0 then (if b then 2 else 1)
+  else if b then 0 else if i =? 6 then 0xff else 0.
+Definition packet_input b := with_packet demo_mem (packet_bytes b).
+Definition packet_domain m := 8 <= packet_len m.
+Definition rv32_artifact := rv32_image (rv32_config rv32_program) 0 rv32_regs packet_domain.
+Definition rv32_legal := inputs rv32_artifact.
+Definition rv32_init := boot rv32_artifact.
+Definition rv32_demo := packet_input true.
+Lemma rv32_packet_legal b : rv32_legal (packet_input b).
+Proof.
+  repeat first [exact demo_memory_legal | reflexivity | split].
+  - eexists. reflexivity.
+  - eexists. split; [reflexivity|split; discriminate].
+  - exact (N.le_refl 8).
+Qed.
+Lemma rv32_supported m :
+  rv32_legal m -> supported (fire rv32_artifact) 3 (rv32_init m) = true.
+Proof.
+  intros (_ & _ & _ & _ & _ & _ & _ & _ & _ & Hlen).
+  change (supported (rv32_step (rv32_config rv32_program)) 3 (V.initial 0 rv32_regs m) = true).
+  rewrite (packet_prefix rv32_program m 1 eq_refl eq_refl Hlen).
+  destruct (rv32_store_and_return m Hlen) as (t & r & W & F).
+  cbn [supported]. now rewrite W, F.
+Qed.
+Definition rv32_closed :=
+  close_image rv32_artifact 3 (ex_intro _ _ (rv32_packet_legal true)) rv32_supported.
+Definition rv32_sail_arch := sail_arch rv32_closed.
+Lemma word_play m :
+  8 <= packet_len m ->
+  play (fixed_arch rv32_artifact) (repeat tt 4) (rv32_init m) =
+    Some (word_history (packet_value m)).
+Proof.
+  intro L. destruct (rv32_store_and_return m L) as (t & r & W & F).
+  unfold rv32_init. cbn [repeat play S.step fixed_arch rv32_artifact rv32_image fire boot].
+  rewrite rv32_context_step, (rv32_packet_step m L), W, F. reflexivity.
+Qed.
+
+Definition rv32_history := word_history (action_code XDP_PASS).
 
 Theorem rv32_memory_to_exit : S.O_P rv32_sail_arch rv32_demo rv32_history.
 Proof.
   apply (play_complete_history rv32_sail_arch rv32_demo (repeat tt 4)).
-  - change (rv32_legal rv32_demo). unfold rv32_legal.
-    repeat first [exact demo_memory_legal | reflexivity | split]; eexists; reflexivity.
+  - exact (rv32_packet_legal true).
   - vm_compute. reflexivity.
 Qed.
 
 Definition fault_program pc :=
   match pc with
-  | 0 => Some (E.instruction 0x1061 0 (Some (E.Load 0 1 0 E.MemWord false)) E.ContextBytes)
-  | 8 => Some (E.instruction 0x80071 0 (Some (E.Load 0 0 8 E.MemByte false)) E.Packet)
+  | 0 => Some (E.instruction 0x1061 0)
+  | 8 => Some (E.instruction 0x80071 0)
   | _ => None
   end.
-Definition fault_demo := entry (E.config demo_layout 0x8000 fault_program) 0 ebpf_regs demo_mem.
-Definition fault_history :=
-  S.mkHistory (occurrences (source 0 8 0x80071 0) 0 [Notice 1 0x1008 (emit 4 8 1 0)])
-              (S.OutFault 4 8 1).
-
-Theorem ebpf_packet_fault : S.O_P ebpf_sail_arch fault_demo fault_history.
+Definition fault_image := ebpf_image (E.config demo_layout 0x8000 fault_program)
+                                     0 ebpf_regs (fun m => packet_len m = 8).
+Lemma fault_legal : inputs fault_image demo_mem.
 Proof.
-  apply (play_complete_history ebpf_sail_arch fault_demo (repeat tt 2)).
-  - change (ebpf_legal fault_demo). unfold ebpf_legal.
-    repeat first [exact demo_memory_legal | reflexivity | split]; eexists; reflexivity.
+  repeat first [exact demo_memory_legal | reflexivity | split].
+  do 2 eexists. split; reflexivity.
+Qed.
+Lemma fault_supported m :
+  inputs fault_image m -> supported (fire fault_image) 1 (boot fault_image m) = true.
+Proof.
+  intros (_ & _ & _ & _ & _ & _ & _ & Hlen).
+  destruct m. cbn in Hlen. subst. vm_compute. reflexivity.
+Qed.
+Definition fault_closed := close_image fault_image 1 (ex_intro _ _ fault_legal) fault_supported.
+Definition fault_arch := sail_arch fault_closed.
+Definition fault_demo := demo_mem.
+Definition fault_history :=
+  S.mkHistory
+    (occurrences (source 0 0 0x1061 0) 0 [Notice 2 0x3000 (emit context_read 0 4 0x1000)] ++
+     occurrences (source 0 8 0x80071 0) 0 [Notice 1 0x1008 (emit 4 8 1 0)])
+    (S.OutFault 4 8 1).
+
+Theorem ebpf_packet_fault : S.O_P fault_arch fault_demo fault_history.
+Proof.
+  apply (play_complete_history fault_arch fault_demo (repeat tt 2)).
+  - exact fault_legal.
   - vm_compute. reflexivity.
 Qed.
 
 (* The exact lookup result used by the eBPF adapter does not authorize a
    typed map access on a miss, even if the old slot zero contains a value. *)
-Corollary ebpf_miss_denies_map_access l site lo hi x s slot ins a n writing :
+Corollary ebpf_miss_denies_map_access l site lo hi x s slot a n writing :
   let m := table (after x) in
   is_array l = false -> H.hash_ownership m -> keys32 m -> (H.map_entries m <= 256)%nat ->
   H.seq_lookup m (u32 (answer x)) = None -> width_ok n = true ->
   let h := finish_lookup l site lo hi x in
-  E.reason (E.check_request l (E.helper_return s slot ins h) E.LastLookup
+  E.reason (E.check_request l (E.helper_return s slot h) E.LastLookup
               a n writing true false) = 0x26.
 Proof.
   intros m Hhash Hown Hkeys Hcap Hnone Hw h.
@@ -686,8 +894,9 @@ Example rv32_zero_helper_requires_token :
                     | 11%nat => 0x8000 | 12%nat => 0x1000 | _ => 0 end in
   let g := V.gprs r 0 in
   let s token := V.state 4 g demo_mem V.idle (V.frame 0 0 true) 0 token 1 in
-  let ins := V.instruction 0xe7 4 (V.Jalr 1 0 0) true false in
-  let cfg := V.config demo_layout demo_hardware 0 false true false (fun _ => Some ins) in
+  let ins := V.instruction 0xe7 in
+  let cfg := V.config demo_layout demo_hardware 0 false true false
+               (fun pc => pc =? 4) (fun _ => Some ins) in
   let step token := V.xdp_step cfg (s token) 1 in
   (code (step false), code (step true), V.pc (next (step true)),
    V.dirty (V.bank (next (step true))), V.prepared (next (step true))) =
@@ -696,18 +905,17 @@ Proof. vm_compute. reflexivity. Qed.
 
 Theorem rv32_prefix_preserves_pmp_count n s h t :
   S.ExecPrefix rv32_sail_arch n s h t ->
-  R.let_pmp_count (V.lets (V.hw (fst t))) = R.let_pmp_count (V.lets (V.hw (fst s))).
+  R.let_pmp_count (V.lets (V.hw (S.lets_of rv32_sail_arch t))) =
+  R.let_pmp_count (V.lets (V.hw (S.lets_of rv32_sail_arch s))).
 Proof.
-  intro Hex. pose proof (S.exec_prefix_preserves_lets _ _ _ _ _ Hex) as H.
-  change (fst t = fst s) in H. now rewrite H.
+  intro Hex. now rewrite (S.exec_prefix_preserves_lets _ _ _ _ _ Hex).
 Qed.
 
 Theorem ebpf_prefix_preserves_map_handle n s h t :
   S.ExecPrefix ebpf_sail_arch n s h t ->
-  E.map_handle (fst t) = E.map_handle (fst s).
+  E.map_handle (S.lets_of ebpf_sail_arch t) = E.map_handle (S.lets_of ebpf_sail_arch s).
 Proof.
-  intro Hex. pose proof (S.exec_prefix_preserves_lets _ _ _ _ _ Hex) as H.
-  change (fst t = fst s) in H. now rewrite H.
+  intro Hex. now rewrite (S.exec_prefix_preserves_lets _ _ _ _ _ Hex).
 Qed.
 
 Theorem xdp_store_commit_refines l m win p a n v fs :

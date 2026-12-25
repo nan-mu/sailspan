@@ -6,14 +6,16 @@ rocq="${ROCQ_BIN:-rocq}"
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
 cd "$build"
-mkdir stage1 stage2 end
+mkdir stage1 stage2 model end
 cp "$proof"/stage1/*.v stage1/
 cp "$proof"/{commutation/{Traces,Occurrences,Certificates},tree-order/Visits,family-cuts/Cuts}.v \
    "$proof"/stage2/*.v stage2/
 cp "$proof"/end-to-end/*.v end/
+cp "$proof"/sail-model/*.v model/
 
-files=(stage1/*.v stage2/*.v end/*.v)
-paths=(-Q stage1 SailspanStage1 -Q stage2 Sailspan.commutation -Q end SailspanEndToEnd)
+files=(stage1/*.v stage2/*.v model/*.v end/*.v)
+paths=(-Q stage1 SailspanStage1 -Q stage2 Sailspan.commutation
+       -Q model SailspanModel -Q end SailspanEndToEnd)
 if grep -En '(^|[[:space:]])(Axioms?|Parameters?|Conjectures?|Give_up|Abort|Admitted|admit)([[:space:].]|$)' "${files[@]}"; then
     echo 'Forbidden proof escape in joint build' >&2
     exit 1
@@ -56,6 +58,7 @@ for file in $order; do
     case "$file" in
         stage1/*) lib="SailspanStage1.$name"; prefix="$lib.$name" ;;
         stage2/*) lib="Sailspan.commutation.$name"; prefix="$lib" ;;
+        model/*)  lib="SailspanModel.$name"; prefix="$lib" ;;
         end/*)    lib="SailspanEndToEnd.$name"; prefix="$lib" ;;
         *) echo "Unexpected dependency $file" >&2; exit 1 ;;
     esac
