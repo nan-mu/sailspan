@@ -3,6 +3,11 @@ use super::*;
 #[derive(Debug, Serialize)]
 pub struct PacketDifference {
     pub peer: usize,
+    /// Number of non-packet runs before the selected packet interval.
+    /// Absent for a whole-history discrepancy. Keep earlier writes in
+    /// the projection, so prior_writes always refers to the full path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segment: Option<usize>,
     pub write: bool,
     pub address: u64,
     pub value: u8,
@@ -196,6 +201,7 @@ impl Projection {
             };
         Some(PacketDifference {
             peer,
+            segment: None,
             write,
             address: key.address,
             value: key.value,
@@ -204,6 +210,44 @@ impl Projection {
             shortage,
             crossing,
         })
+    }
+}
+
+// Every permitted block expands into nonempty words of the same class.
+// A 2:8 counter update thus separates packet runs once on *both* sides.
+// Compare one interval at a time without copying its earlier stores into
+// every projection. Earlier reads are invisible and write ranks are global.
+#[derive(Default)]
+struct Segments(BTreeMap<usize, Projection>);
+
+impl Segments {
+    fn difference(&self, peer: usize) -> Option<PacketDifference> {
+        for (&index, segment) in &self.0 {
+            let Some(mut d) = segment.difference(peer) else {
+                continue;
+            };
+            d.segment = Some(index);
+            if d.write {
+                let key = (
+                    true,
+                    Byte {
+                        address: d.address,
+                        prior_writes: d.prior_writes,
+                        value: d.value,
+                    },
+                );
+                // All earlier segments have equal counts. Include their
+                // contributions to this tuple in the reported prefix.
+                for (_, earlier) in self.0.range(..index) {
+                    if let Some([a, b]) = earlier.counts.get(&key) {
+                        d.counts[0] += a;
+                        d.counts[1] += b;
+                    }
+                }
+            }
+            return Some(d);
+        }
+        None
     }
 }
 
@@ -217,19 +261,37 @@ pub(super) fn mismatch(
     sample: &evidence::Sample,
     peer: usize,
     room: &mut usize,
-    check_supply: bool,
+    version: Version,
 ) -> Result<Option<PacketDifference>, String> {
     let mut projection = Projection::default();
+    let mut segments = Segments::default();
+    let starts = [0, 1].map(|s| sides[s].prefix_len(paths[s]));
+    let segmented = version >= V4
+        && (0..2).any(|s| {
+            paths[s][starts[s]..].iter().any(|&id| {
+                !matches!(
+                    sides[s].events[id].0.kind,
+                    "packet_read" | "packet_write" | "finish"
+                )
+            })
+        });
     for s in 0..2 {
         let mut ranks = Ranks::default();
         spend(room, paths[s].len())?;
-        for &id in &paths[s][sides[s].prefix_len(paths[s])..] {
+        let mut segment = 0;
+        let mut in_barrier = false;
+        for &id in &paths[s][starts[s]..] {
             let site = sides[s].events[id].0;
             let write = match site.kind {
                 "packet_read" => false,
                 "packet_write" => true,
-                _ => continue,
+                _ => {
+                    segment += usize::from(!in_barrier);
+                    in_barrier = true;
+                    continue;
+                }
             };
+            in_barrier = false;
             let f = &sample.events[s][&id].fields;
             if !(1..=8).contains(&f["width"]) {
                 return Err("invalid packet width".into());
@@ -237,10 +299,20 @@ pub(super) fn mismatch(
             let Some(bytes) = ranks.visit(write, f) else {
                 return Ok(None);
             };
-            projection.record(s, id, write, &bytes, check_supply);
+            projection.record(s, id, write, &bytes, version >= V3);
+            if segmented {
+                segments
+                    .0
+                    .entry(segment)
+                    .or_default()
+                    .record(s, id, write, &bytes, true);
+            }
         }
     }
-    let Some(difference) = projection.difference(peer) else {
+    let Some(difference) = projection
+        .difference(peer)
+        .or_else(|| segments.difference(peer))
+    else {
         return Ok(None);
     };
     // Check that this input fixes the footprint; a particular completion

@@ -172,15 +172,16 @@ type Ideal = [Vec<bool>; 2];
 fn whole(
     words: &[Word<'_>; 2],
     start: [usize; 2],
+    end: [usize; 2],
     room: &mut usize,
 ) -> Result<Option<Vec<Step>>, String> {
     let [left, right] = words;
-    if left.ids.len() - start[0] != right.ids.len() - start[1] {
+    if end[0] - start[0] != end[1] - start[1] {
         return Ok(None);
     }
-    let mut remaining = (start[1]..right.ids.len()).collect::<Vec<_>>();
+    let mut remaining = (start[1]..end[1]).collect::<Vec<_>>();
     let mut plan = Vec::with_capacity(remaining.len());
-    for i in start[0]..left.ids.len() {
+    for i in start[0]..end[0] {
         let a = left.site(i);
         spend(room, remaining.len())?;
         let Some(position) = remaining.iter().position(|&j| {
@@ -205,6 +206,67 @@ fn whole(
     Ok(Some(plan))
 }
 
+// Both sides are at a prefix cut. An immovable head has exactly one
+// possible original position. Reuse the ordinary extension predicates
+// for it (including the optional key read between helper and lookup).
+// In particular a counter stays a single 2:8 block and cannot borrow a
+// later map operation. All positions are absolute in the unsliced path.
+pub(super) fn segments(
+    sides: &[Side; 2],
+    paths: [&[usize]; 2],
+    sample: &evidence::Sample,
+    mut at: [usize; 2],
+    room: &mut usize,
+) -> Option<Vec<Step>> {
+    let words = [0, 1].map(|s| Word {
+        side: &sides[s],
+        ids: paths[s],
+        events: &sample.events[s],
+        length: sample.input["packet_length"],
+        exclusive: true,
+    });
+    let ends = paths.map(<[usize]>::len);
+    let mut used: Ideal = [0, 1].map(|s| (0..ends[s]).map(|i| i < at[s]).collect());
+    let mut plan = Vec::new();
+    while at != ends {
+        if (0..2).any(|s| at[s] >= ends[s]) {
+            return None;
+        }
+        let mut next = at;
+        for s in 0..2 {
+            while next[s] < ends[s] && packet(words[s].site(next[s])) {
+                next[s] += 1;
+            }
+        }
+        if next == at {
+            let mut choices = extend(&words, &used, room).ok()?;
+            if choices.len() != 1 {
+                return None;
+            }
+            let step = choices.pop()?;
+            for s in 0..2 {
+                next[s] += step.positions[s].len();
+            }
+            plan.push(step);
+        } else {
+            if at[0] == next[0] || at[1] == next[1] {
+                return None;
+            }
+            let steps = whole(&words, at, next, room)
+                .ok()?
+                .or_else(|| ranked::interval(sides, paths, sample, at, next))?;
+            plan.extend(steps);
+        }
+        for s in 0..2 {
+            used[s][at[s]..next[s]].fill(true);
+        }
+        at = next;
+    }
+    plan.iter()
+        .any(|s| !matches!(s.block, Block::Keep))
+        .then_some(plan)
+}
+
 pub(super) fn find(
     sides: &[Side; 2],
     paths: [&[usize]; 2],
@@ -227,7 +289,7 @@ pub(super) fn find(
     if last[0] != last[1] {
         return Ok(None);
     }
-    if let Some(plan) = whole(&words, start, room)? {
+    if let Some(plan) = whole(&words, start, paths.map(<[usize]>::len), room)? {
         return Ok(Some(plan));
     }
     let initial: Ideal = [0, 1].map(|s| (0..paths[s].len()).map(|i| i < start[s]).collect());

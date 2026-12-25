@@ -312,7 +312,7 @@ pub(super) fn render(root: &Path, out: &Path, range: bool) -> Result<()> {
         ensure!(
             matches!(
                 r["projection"].as_str(),
-                Some("joint-observations-v2" | "joint-observations-v3")
+                Some("joint-observations-v2" | "joint-observations-v3" | "joint-observations-v4")
             ) && ack["shared"] == "Conditional"
                 && shared["verdict"] == "Conditional"
                 && !array(&shared["example"])?.is_empty()

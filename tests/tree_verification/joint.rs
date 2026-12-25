@@ -762,5 +762,7 @@ fn long_repeated_words_take_the_first_eligible_copy_in_rank_order() {
     assert_eq!(cert.plans[0].steps.len(), 321);
 }
 
+#[path = "joint/segments.rs"]
+mod segments;
 #[path = "joint/shared.rs"]
 mod shared;

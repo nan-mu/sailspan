@@ -391,25 +391,43 @@ fn context() -> smt::Context {
     smt::Context::new(config)
 }
 
-const V1: &str = "joint-observations-v1";
-const V2: &str = "joint-observations-v2";
-const V3: &str = "joint-observations-v3";
+// A saved report fixes both the search order and the admissible exclusions.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Version {
+    V1,
+    V2,
+    V3,
+    V4,
+}
+use Version::*;
+
+impl Version {
+    fn name(self) -> &'static str {
+        match self {
+            V1 => "joint-observations-v1",
+            V2 => "joint-observations-v2",
+            V3 => "joint-observations-v3",
+            V4 => "joint-observations-v4",
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Protocol<'a> {
-    projection: &'static str,
+    version: Version,
     saved: Option<&'a serde_json::Value>,
 }
 
 impl<'a> Protocol<'a> {
     fn new(saved: Option<&'a serde_json::Value>) -> Result<Self, String> {
-        let projection = match saved.map(|s| s["projection"].as_str()) {
-            Some(Some(V1)) => V1,
-            Some(Some(V2)) => V2,
-            None | Some(Some(V3)) => V3,
-            _ => return Err("unknown joint projection".into()),
+        let version = match saved {
+            None => V4,
+            Some(s) => [V1, V2, V3, V4]
+                .into_iter()
+                .find(|v| s["projection"] == v.name())
+                .ok_or("unknown joint projection")?,
         };
-        Ok(Self { projection, saved })
+        Ok(Self { version, saved })
     }
 }
 
@@ -421,13 +439,13 @@ fn run(
     examples: &[Input],
 ) -> Result<(ResultSet, Vec<Sample>), String> {
     let protocol = Protocol::new(saved)?;
-    if protocol.projection != V1
+    if protocol.version != V1
         && let Some(mut blocked) = frontier::diagnose(left, right, contract, saved)?
     {
         if !examples.is_empty() {
             return Err("cannot inspect incomplete histories".into());
         }
-        blocked.projection = protocol.projection;
+        blocked.projection = protocol.version.name();
         return Ok((blocked, vec![]));
     }
     let ctx = context();
@@ -481,9 +499,9 @@ fn run(
             result.reason = Some(e);
         }
     }
-    result.projection = protocol.projection;
+    result.projection = protocol.version.name();
     let (refinement, guards) = trace::check(&mut engine, &sides, &policy, protocol)?;
-    if protocol.projection != V1
+    if protocol.version != V1
         && let (Some(search), Some(relation)) = (search, &result.relation)
         && matches!(result.decision, Decision::Conditional | Decision::Partial)
         && relation.example.is_some()
@@ -517,7 +535,7 @@ fn run(
 impl ResultSet {
     fn empty() -> Self {
         Self {
-            projection: V3,
+            projection: V4.name(),
             requires: [
                 "complete native alternatives and visible footprints, successful accesses and immutable initial XDP context",
                 "exclusive ordinary packet, no external observation, aliasing or hidden dependencies of exchanged events",
