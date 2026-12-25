@@ -1,5 +1,6 @@
 //! Static many-to-many correspondence under independent transfers. Whole
 //! event conservation and action refinement have a separate certificate.
+use super::super::independence::{Permissions, Space};
 use super::*;
 mod trace;
 pub use crate::whole_model::tree_verification::proof::{PrivateChunk, PrivateCoverage, Residual};
@@ -13,10 +14,24 @@ mod shared;
 pub mod suffix;
 pub use evidence::Sample;
 use evidence::Samples;
-use footprint::{PacketDifference, mismatch};
+use footprint::{ByteDifference, mismatch};
 pub use frontier::{Blocked, PrefixEvent};
 pub use local::Local;
 pub use shared::{Shared, SharedVerdict};
+
+/// Packet transfers require both producers' exclusive-packet grants.
+/// Isolated map storage must be attested separately by the caller.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    pub maps: Option<MapIsolation>,
+}
+
+#[derive(Clone, Copy)]
+struct Rules<'a> {
+    contract: &'a InputContract,
+    permissions: Permissions,
+    version: Version,
+}
 
 fn spend(room: &mut usize, n: usize) -> Result<(), String> {
     *room = room
@@ -89,6 +104,8 @@ pub struct Refutation {
 pub struct ResultSet {
     pub projection: &'static str,
     pub requires: [&'static str; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map_isolation: Option<MapIsolation>,
     #[serde(rename = "tree_decision")]
     pub decision: Decision,
     pub reason: Option<String>,
@@ -222,7 +239,7 @@ struct Candidates {
 fn solve(
     engine: &mut Engine<'_>,
     sides: &[Side; 2],
-    exclusive: bool,
+    permissions: Permissions,
     saved: Option<&serde_json::Value>,
 ) -> Result<(Relation, Search), String> {
     let fixed = saved.map(|v| inputs(v, "samples")).transpose()?;
@@ -254,7 +271,7 @@ fn solve(
     family(
         engine,
         sides,
-        exclusive,
+        permissions,
         candidates,
         projections.as_deref(),
         room,
@@ -266,7 +283,7 @@ fn solve(
 fn family(
     engine: &mut Engine<'_>,
     sides: &[Side; 2],
-    exclusive: bool,
+    permissions: Permissions,
     candidates: Candidates,
     projections: Option<&[Input]>,
     mut room: usize,
@@ -303,7 +320,7 @@ fn family(
     let order = order::Order {
         edges: &edges,
         targets: &targets,
-        exclusive,
+        permissions,
     };
     // Every history has exactly one finish. If either endpoint must be
     // covered, every admissible selection pairs the two enabled actions.
@@ -472,6 +489,7 @@ enum Version {
     V3,
     V4,
     V5,
+    V6,
 }
 use Version::*;
 
@@ -483,6 +501,7 @@ impl Version {
             V3 => "joint-observations-v3",
             V4 => "joint-observations-v4",
             V5 => "joint-observations-v5",
+            V6 => "joint-observations-v6",
         }
     }
 }
@@ -496,8 +515,8 @@ struct Protocol<'a> {
 impl<'a> Protocol<'a> {
     fn new(saved: Option<&'a serde_json::Value>) -> Result<Self, String> {
         let version = match saved {
-            None => V5,
-            Some(s) => [V1, V2, V3, V4, V5]
+            None => V6,
+            Some(s) => [V1, V2, V3, V4, V5, V6]
                 .into_iter()
                 .find(|v| s["projection"] == v.name())
                 .ok_or("unknown joint projection")?,
@@ -510,10 +529,14 @@ fn run(
     left: &impl ObservationIndex,
     right: &impl ObservationIndex,
     contract: &InputContract,
+    options: Options,
     saved: Option<&serde_json::Value>,
     examples: &[Input],
 ) -> Result<(ResultSet, Vec<Sample>), String> {
     let protocol = Protocol::new(saved)?;
+    if options.maps.is_some() && protocol.version < V6 {
+        return Err("legacy joint protocols do not accept a map grant".into());
+    }
     if protocol.version != V1
         && let Some(mut blocked) = frontier::diagnose(left, right, contract, saved)?
     {
@@ -521,19 +544,24 @@ fn run(
             return Err("cannot inspect incomplete histories".into());
         }
         blocked.projection = protocol.version.name();
-        return Ok((blocked, vec![]));
+        return Ok((blocked.with_options(options), vec![]));
     }
     let ctx = context();
     let mut engine = Engine::new(&ctx, contract)?;
     let mut sides = histories(&mut engine, left, right, true)?;
     evidence::index_actions(&mut engine, &mut sides)?;
-    let exclusive = left.exclusive_packet() && right.exclusive_packet();
-    let policy = Policy {
+    if let Some(grant) = options.maps {
+        effects::validate_ordered_maps(&mut engine, [&sides[0], &sides[1]], contract, grant)?;
+    }
+    let policy = Rules {
         contract,
-        fixed: None,
-        exclusive_packet: exclusive,
+        permissions: Permissions {
+            packet: left.exclusive_packet() && right.exclusive_packet(),
+            map: options.maps.is_some(),
+        },
+        version: protocol.version,
     };
-    let mut result = ResultSet::empty();
+    let mut result = ResultSet::empty().with_options(options);
     result.native_cases = sides.each_ref().map(|s| s.native_cases);
     result.private_widths = sides.each_ref().map(|s| s.private_widths.clone());
     result.private_coverage = sides.each_ref().map(|s| s.private_coverage.clone());
@@ -544,7 +572,7 @@ fn run(
     let relation = solve(
         &mut engine,
         &sides,
-        exclusive,
+        policy.permissions,
         saved.map(|s| &s["relation"]).filter(|r| !r.is_null()),
     );
     let mut search = None;
@@ -628,9 +656,18 @@ fn run(
 }
 
 impl ResultSet {
+    fn with_options(mut self, options: Options) -> Self {
+        self.map_isolation = options.maps;
+        if options.maps.is_some() {
+            self.requires[2] = "exclusive non-aliased map storage for one invocation, one live lookup pointer, stable membership, no concurrent mutation or visible intermediate stores";
+        }
+        self
+    }
+
     fn empty() -> Self {
         Self {
-            projection: V5.name(),
+            projection: V6.name(),
+            map_isolation: None,
             requires: [
                 "complete native alternatives and visible footprints, successful accesses and immutable initial XDP context",
                 "exclusive ordinary packet, no external observation, aliasing or hidden dependencies of exchanged events",
@@ -658,20 +695,40 @@ pub fn analyze(
     right: &impl ObservationIndex,
     contract: &InputContract,
 ) -> ResultSet {
-    run(left, right, contract, None, &[])
+    analyze_with(left, right, contract, Options::default())
+}
+
+pub fn analyze_with(
+    left: &impl ObservationIndex,
+    right: &impl ObservationIndex,
+    contract: &InputContract,
+    options: Options,
+) -> ResultSet {
+    run(left, right, contract, options, None, &[])
         .map(|(r, _)| r)
         .unwrap_or_else(|e| ResultSet {
             reason: Some(e),
-            ..ResultSet::empty()
+            ..ResultSet::empty().with_options(options)
         })
 }
+
 pub fn replay(
     left: &impl ObservationIndex,
     right: &impl ObservationIndex,
     contract: &InputContract,
     saved: &serde_json::Value,
 ) -> Result<ResultSet, String> {
-    replay_at(left, right, contract, saved, &[]).map(|(r, _)| r)
+    replay_with(left, right, contract, Options::default(), saved)
+}
+
+pub fn replay_with(
+    left: &impl ObservationIndex,
+    right: &impl ObservationIndex,
+    contract: &InputContract,
+    options: Options,
+    saved: &serde_json::Value,
+) -> Result<ResultSet, String> {
+    replay_at_with(left, right, contract, options, saved, &[]).map(|(r, _)| r)
 }
 
 /// Replay a saved report, then materialize both original histories at
@@ -683,10 +740,22 @@ pub fn replay_at(
     saved: &serde_json::Value,
     inputs: &[BTreeMap<String, u64>],
 ) -> Result<(ResultSet, Vec<Sample>), String> {
+    replay_at_with(left, right, contract, Options::default(), saved, inputs)
+}
+
+/// Saved evidence never supplies its own isolation grant.
+pub fn replay_at_with(
+    left: &impl ObservationIndex,
+    right: &impl ObservationIndex,
+    contract: &InputContract,
+    options: Options,
+    saved: &serde_json::Value,
+    inputs: &[BTreeMap<String, u64>],
+) -> Result<(ResultSet, Vec<Sample>), String> {
     if inputs.len() > ROUND_LIMIT {
         return Err("observation sample limit".into());
     }
-    let (result, samples) = run(left, right, contract, Some(saved), inputs)?;
+    let (result, samples) = run(left, right, contract, options, Some(saved), inputs)?;
     if samples.len() != inputs.len()
         || serde_json::to_value(&result).map_err(|e| e.to_string())? != *saved
     {

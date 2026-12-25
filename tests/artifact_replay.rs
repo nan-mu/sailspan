@@ -302,6 +302,31 @@ fn packet_transfers_and_map_options_require_explicit_replay() {
     bytes.push_str("\nr0 = 2\nexit");
     let mut job = pair(dir, &wide, &bytes);
     job["packet_length"] = json!(4);
+    let joint = report(run(dir, "match", &job, None));
+    let plan = &joint["result"]["refinement"]["plans"][0];
+    assert_eq!(
+        plan["steps"][0]["block"],
+        json!({"PacketBytes": {"wide_left": true, "width": 4, "write": true}})
+    );
+    let receipt = report(run(dir, "replay-match", &job, Some(&joint)));
+    assert_eq!(receipt["projection"], "joint-observations-v6");
+    assert_eq!(receipt["shared"], "Conditional");
+    let mut old = joint.clone();
+    old["result"]["projection"] = json!("joint-observations-v5");
+    assert!(!run(dir, "replay-match", &job, Some(&old)).status.success());
+    // With the v5 alphabet this input had equal byte counts but no
+    // way to consume the store. Preserve its original inconclusive result.
+    old["result"].as_object_mut().unwrap().remove("shared");
+    let legacy = &mut old["result"]["refinement"];
+    legacy["verdict"] = json!("Review");
+    legacy["plans"] = json!([]);
+    legacy["reason"] = json!(format!(
+        "no certified plan for side 0 terminal {}",
+        plan["terminals"][0]
+    ));
+    let receipt = report(run(dir, "replay-match", &job, Some(&old)));
+    assert_eq!(receipt["projection"], "joint-observations-v5");
+    assert_eq!(receipt["refinement"], "Review");
     let flags = ["--packet-bytes"];
     let mut report_v2 = report(with_flags(dir, "groups", &job, None, &flags));
     assert_eq!(
@@ -475,6 +500,34 @@ fn a_second_native_map_store_can_split_without_a_counter_template() {
     }
     let job = pair(dir, &wide, &program(&stores));
     let flags = ["--isolated-map"];
+    let mut joint = report(with_flags(dir, "match", &job, None, &flags));
+    assert_eq!(
+        joint["result"]["refinement"]["verdict"], "Conditional",
+        "{joint}"
+    );
+    let steps = &joint["result"]["refinement"]["plans"][0]["steps"];
+    assert!(steps.to_string().contains("MapBytes"));
+    assert!(!steps.to_string().contains("Counter32"));
+    assert_eq!(
+        report(with_flags(dir, "replay-match", &job, Some(&joint), &flags))["checked"],
+        true
+    );
+    assert!(
+        !run(dir, "replay-match", &job, Some(&joint))
+            .status
+            .success()
+    );
+    assert!(
+        !with_flags(dir, "match", &job, None, &["--isolated-map"; 2])
+            .status
+            .success()
+    );
+    joint["result"]["map_isolation"]["single_live_pointer"] = json!(false);
+    assert!(
+        !with_flags(dir, "replay-match", &job, Some(&joint), &flags)
+            .status
+            .success()
+    );
     for (command, replay, expected) in [
         ("groups", "replay-groups", "Conditional"),
         ("effects", "replay-effects", "Equivalent"),
@@ -537,7 +590,7 @@ fn joint_replay_rejects_donating_a_byte_from_a_different_whole_read() {
     job["packet_length"] = json!(3);
     let mut proof = report(run(dir, "match", &job, None));
     let result = &proof["result"];
-    assert_eq!(result["projection"], "joint-observations-v5");
+    assert_eq!(result["projection"], "joint-observations-v6");
     let diff = &result["refinement"]["no_plan"]["against"][0];
     assert_eq!(diff["counts"], json!([1, 1]));
     assert_eq!(diff["address"], 1);

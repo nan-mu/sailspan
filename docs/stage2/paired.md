@@ -65,8 +65,9 @@ under these conditions. Source and build provenance need separate evidence.
 ## Ordered byte groups
 
 Either flag opts into `ordered-contiguous-groups-v2`. Select the same
-flags during replay. The default v1 grouping and v5 `match` protocols
-keep their original alphabets. The Rust entry point is
+flags during replay. The default v1 grouping keeps its original alphabet.
+[Joint v6](matching-with-swaps.md#v6-transfers) checks these transfers
+under independent exchanges. The ordered Rust entry point is
 `paired::analyze_with` with `GroupOptions`.
 
 * `--packet-bytes` permits an exclusive packet load or store of 2, 4 or

@@ -250,6 +250,7 @@ fn account(result: &Value) -> Result<(usize, usize)> {
 
 pub(super) fn render(root: &Path, out: &Path, range: bool) -> Result<()> {
     let mut totals = [0; 4];
+    let mut transfers = summary::Transfers::default();
     let mut csv = String::from(
         "pair,length,left_paths,left_actions,left_cases,right_paths,right_actions,right_cases,tree_decision,left_matched,left_unmatched,right_matched,right_unmatched,rejected,alignments,plans,swaps,packet16,counter32,refinement,shared,shared_pairs,direct_links,context_splits,source_sha256,report_sha256\n",
     );
@@ -307,7 +308,7 @@ pub(super) fn render(root: &Path, out: &Path, range: bool) -> Result<()> {
             ensure!(d["counts"] == ack["counts"][s]);
             write!(csv, ",{}", directory(d)?)?;
         }
-        let (swaps, packets, counters) = summary::moves(plans)?;
+        let (swaps, packets, counters) = transfers.moves(plans)?;
         let shared = &r["shared"];
         ensure!(
             matches!(
@@ -317,6 +318,7 @@ pub(super) fn render(root: &Path, out: &Path, range: bool) -> Result<()> {
                         | "joint-observations-v3"
                         | "joint-observations-v4"
                         | "joint-observations-v5"
+                        | "joint-observations-v6"
                 )
             ) && ack["shared"] == "Conditional"
                 && shared["verdict"] == "Conditional"
@@ -349,6 +351,6 @@ pub(super) fn render(root: &Path, out: &Path, range: bool) -> Result<()> {
     eprintln!(
         "{direct} direct links, {contexts} split context fields, {packets} packet splits, {counters} increments"
     );
-    print!("{csv}");
+    print!("{}", transfers.columns(csv));
     Ok(())
 }

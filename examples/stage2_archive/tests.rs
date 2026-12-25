@@ -1,5 +1,38 @@
 use super::*;
 
+#[test]
+fn archive_counts_general_transfers_separately() {
+    let plan = |blocks: Vec<Value>| {
+        json!({
+            "swaps": [[], []],
+            "steps": blocks.into_iter().map(|block| json!({"block":block})).collect::<Vec<_>>(),
+        })
+    };
+    let old = plan(vec![
+        json!("Keep"),
+        json!({"Packet16":{}}),
+        json!({"Counter32":{}}),
+    ]);
+    let mut original = summary::Transfers::default();
+    assert_eq!(
+        original.moves(std::slice::from_ref(&old)).unwrap(),
+        (0, 1, 1)
+    );
+    assert_eq!(original.columns("pair\nold\n".into()), "pair\nold\n");
+    let mut transfers = summary::Transfers::default();
+    transfers.moves(&[old]).unwrap();
+    let new = plan(vec![
+        json!({"PacketBytes":{}}),
+        json!({"MapBytes":{}}),
+        json!({"MapBytes":{}}),
+    ]);
+    assert_eq!(transfers.moves(&[new]).unwrap(), (0, 0, 0));
+    assert_eq!(
+        transfers.columns("pair\nold\nnew\n".into()),
+        "pair,packet_bytes,map_bytes\nold,0,0\nnew,1,2\n"
+    );
+}
+
 // Preserve two independently authenticated machines. Only the left ELF
 // changes; every outer-return grant stays with the image it certifies.
 #[test]

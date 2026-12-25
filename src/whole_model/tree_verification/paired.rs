@@ -57,13 +57,20 @@ struct Pair {
 #[derive(Debug, Serialize)]
 struct Edge {
     at: [usize; 2],
-    block: OrderedBlock,
+    block: Block,
 }
 
-// Keep the v5 match alphabet sealed. Only the ordered product can emit
-// additional byte groups. An original block serializes exactly as in v1.
-#[derive(Clone, Copy, Debug, Serialize)]
-enum OrderedBlock {
+// The ordered product and joint plans use the same wire labels. The
+// selected protocol and host permissions determine the legal subset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+enum Block {
+    Keep,
+    Packet16 {
+        wide_left: bool,
+    },
+    Counter32 {
+        wide_left: bool,
+    },
     PacketBytes {
         wide_left: bool,
         width: u8,
@@ -74,13 +81,34 @@ enum OrderedBlock {
         width: u8,
         write: bool,
     },
-    #[serde(untagged)]
-    Original(Block),
 }
 
-impl OrderedBlock {
+impl Block {
+    fn transfer(kind: &str, wide_left: bool, width: u8) -> Option<Self> {
+        let write = kind.ends_with("_write");
+        Some(match (kind, width) {
+            ("packet_read", 2) => Self::Packet16 { wide_left },
+            ("packet_read" | "packet_write", 2 | 4 | 8) => Self::PacketBytes {
+                wide_left,
+                width,
+                write,
+            },
+            ("map_read" | "map_write", 2 | 4 | 8) => Self::MapBytes {
+                wide_left,
+                width,
+                write,
+            },
+            _ => return None,
+        })
+    }
+
     fn lengths(self) -> [usize; 2] {
         match self {
+            Self::Keep => [1, 1],
+            Self::Packet16 { wide_left: true } => [1, 2],
+            Self::Packet16 { wide_left: false } => [2, 1],
+            Self::Counter32 { wide_left: true } => [2, 8],
+            Self::Counter32 { wide_left: false } => [8, 2],
             Self::PacketBytes {
                 wide_left, width, ..
             }
@@ -93,7 +121,6 @@ impl OrderedBlock {
                     [width.into(), 1]
                 }
             }
-            Self::Original(block) => block.lengths(),
         }
     }
 }
@@ -126,25 +153,6 @@ fn accepting_edges(
     }
     result.reverse();
     Ok(result)
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-enum Block {
-    Keep,
-    Packet16 { wide_left: bool },
-    Counter32 { wide_left: bool },
-}
-
-impl Block {
-    fn lengths(self) -> [usize; 2] {
-        match self {
-            Self::Keep => [1, 1],
-            Self::Packet16 { wide_left: true } => [1, 2],
-            Self::Packet16 { wide_left: false } => [2, 1],
-            Self::Counter32 { wide_left: true } => [2, 8],
-            Self::Counter32 { wide_left: false } => [8, 2],
-        }
-    }
 }
 
 struct Path<'a> {
@@ -215,28 +223,23 @@ fn product(
         if i == x.len() || j == y.len() {
             continue;
         }
-        let mut extend =
-            |block: OrderedBlock, test: E, engine: &mut Engine<'_>| -> Result<(), String> {
-                let [a, b] = block.lengths();
-                let test = engine.bind(test);
-                let guard = engine.bind(and(here.clone(), test.clone()));
-                // Avoid exploring impossible shape combinations on runs of reads.
-                if !matches!(block, OrderedBlock::Original(Block::Keep)) && !engine.sat(&guard)? {
-                    return Ok(());
-                }
-                frontier.entry([i + a, j + b]).or_default().push(guard);
-                edges.push((Edge { at, block }, here.clone(), test));
-                Ok(())
-            };
+        let mut extend = |block: Block, test: E, engine: &mut Engine<'_>| -> Result<(), String> {
+            let [a, b] = block.lengths();
+            let test = engine.bind(test);
+            let guard = engine.bind(and(here.clone(), test.clone()));
+            // Avoid exploring impossible shape combinations on runs of reads.
+            if block != Block::Keep && !engine.sat(&guard)? {
+                return Ok(());
+            }
+            frontier.entry([i + a, j + b]).or_default().push(guard);
+            edges.push((Edge { at, block }, here.clone(), test));
+            Ok(())
+        };
         let ((s, c), (t, d)) = (left.event(i), right.event(j));
         if s.kind != t.kind || s.ordinal != t.ordinal {
             continue;
         }
-        extend(
-            OrderedBlock::Original(Block::Keep),
-            c.same_payload(engine, d, false)?,
-            engine,
-        )?;
+        extend(Block::Keep, c.same_payload(engine, d, false)?, engine)?;
         if policy.fixed.is_some() {
             continue;
         }
@@ -250,18 +253,13 @@ fn product(
                 && policy.exclusive_packet
                 && let Some(test) = blocks::packet(engine, wide, w, narrow, n)
             {
-                extend(
-                    OrderedBlock::Original(Block::Packet16 { wide_left }),
-                    test,
-                    engine,
-                )?;
+                extend(Block::Packet16 { wide_left }, test, engine)?;
             }
             let packet = matches!(s.kind, "packet_read" | "packet_write");
             let map = matches!(s.kind, "map_read" | "map_write");
             if (packet && options.packet_bytes && policy.exclusive_packet)
                 || (map && options.maps.is_some())
             {
-                let write = s.kind.ends_with("_write");
                 for width in [2, 4, 8] {
                     if s.kind == "packet_read" && width == 2 {
                         continue; // already offered as Packet16
@@ -275,19 +273,8 @@ fn product(
                         width,
                         policy.contract.map.as_ref(),
                     ) {
-                        let block = if map {
-                            OrderedBlock::MapBytes {
-                                wide_left,
-                                width,
-                                write,
-                            }
-                        } else {
-                            OrderedBlock::PacketBytes {
-                                wide_left,
-                                width,
-                                write,
-                            }
-                        };
+                        let block = Block::transfer(s.kind, wide_left, width)
+                            .ok_or("unsupported transfer")?;
                         extend(block, test, engine)?;
                     }
                 }
@@ -297,11 +284,7 @@ fn product(
                 && let Some(map) = policy.contract.map.as_ref()
                 && let Some(test) = blocks::counter(engine, map, wide, w, narrow, n)
             {
-                extend(
-                    OrderedBlock::Original(Block::Counter32 { wide_left }),
-                    test,
-                    engine,
-                )?;
+                extend(Block::Counter32 { wide_left }, test, engine)?;
             }
         }
     }
@@ -412,7 +395,7 @@ pub fn analyze(
 }
 
 /// The v2 ordered product adds contiguous packet and isolated map byte
-/// groups. It never changes the v5 match protocol.
+/// groups. Its options are independent of the joint match protocol.
 pub fn analyze_with(
     left: &impl ObservationIndex,
     right: &impl ObservationIndex,

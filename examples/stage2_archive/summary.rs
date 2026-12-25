@@ -15,6 +15,7 @@ pub(super) fn number(v: &Value) -> Result<usize> {
 }
 
 pub(super) fn render(out: &Path, body: bool) -> Result<()> {
+    let mut transfers = Transfers::default();
     let mut report = String::from(
         "pair,length,tree_decision,left_total,left_agree,left_differ,right_total,right_agree,right_differ,supported_edges,refinement,plans,swaps,packet16,counter32,report_sha256\n",
     );
@@ -83,34 +84,60 @@ pub(super) fn render(out: &Path, body: bool) -> Result<()> {
             );
             row.push_str(&format!(",{total},{agree},{different}"));
         }
-        let (moves, packets, counters) = moves(plans)?;
+        let (moves, packets, counters) = transfers.moves(plans)?;
         report.push_str(&format!(
             "{row},{n},Conditional,{},{moves},{packets},{counters},{hash}\n",
             plans.len()
         ));
     }
-    print!("{report}");
+    print!("{}", transfers.columns(report));
     Ok(())
 }
 
-pub(super) fn moves(plans: &[Value]) -> Result<(usize, usize, usize)> {
-    let (mut moves, mut packets, mut counters) = (0, 0, 0);
-    for plan in plans {
-        for swaps in array(&plan["swaps"])? {
-            moves += array(swaps)?.len();
-        }
-        for step in array(&plan["steps"])? {
-            let block = &step["block"];
-            if block.get("Packet16").is_some() {
-                packets += 1;
-            } else if block.get("Counter32").is_some() {
-                counters += 1;
-            } else {
-                ensure!(block == "Keep", "unknown block");
+// Keep historical ledgers byte-for-byte stable. General map accesses
+// cannot be counted as increments, nor wider stores as Packet16 reads.
+#[derive(Default)]
+pub(super) struct Transfers(Vec<[usize; 2]>);
+
+impl Transfers {
+    pub(super) fn moves(&mut self, plans: &[Value]) -> Result<(usize, usize, usize)> {
+        let (mut moves, mut packets, mut counters) = (0, 0, 0);
+        let mut bytes = [0, 0];
+        for plan in plans {
+            for swaps in array(&plan["swaps"])? {
+                moves += array(swaps)?.len();
+            }
+            for step in array(&plan["steps"])? {
+                let block = &step["block"];
+                if block.get("Packet16").is_some() {
+                    packets += 1;
+                } else if block.get("Counter32").is_some() {
+                    counters += 1;
+                } else if block.get("PacketBytes").is_some() {
+                    bytes[0] += 1;
+                } else if block.get("MapBytes").is_some() {
+                    bytes[1] += 1;
+                } else {
+                    ensure!(block == "Keep", "unknown block");
+                }
             }
         }
+        self.0.push(bytes);
+        Ok((moves, packets, counters))
     }
-    Ok((moves, packets, counters))
+
+    pub(super) fn columns(self, csv: String) -> String {
+        if self.0.iter().all(|c| *c == [0, 0]) {
+            return csv;
+        }
+        let mut lines = csv.lines();
+        let mut result = format!("{},packet_bytes,map_bytes\n", lines.next().unwrap());
+        for [packet, map] in self.0 {
+            result.push_str(&format!("{},{packet},{map}\n", lines.next().unwrap()));
+        }
+        assert!(lines.next().is_none());
+        result
+    }
 }
 // Compare the original right-hand cases with the pinned, independently
 // checked Stage 1 models. The full indices and GDB logs are external.

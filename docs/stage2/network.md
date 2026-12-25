@@ -145,11 +145,15 @@ done
 SAILSPAN_STAGE2_HOST="$HOST" cargo test --release --locked --example stage2_archive real_marker -- --ignored
 ```
 
-The ledger accepts matching v2 through v5 receipts and checks the fixture metadata.
+The ledger accepts matching v2 through v6 receipts and checks the fixture metadata.
 The archived summaries here identify the v2 reports. V3 adds packet
 plan construction and exclusions. V4 can apply those tests within
 packet intervals separated by barriers. V5 can also report local
-targets for an unresolved tree cover. Each version changes the report hash.
+targets for an unresolved tree cover. V6 supports [general transfers](matching-with-swaps.md#v6-transfers).
+For isolated map runs pass `--isolated-map` after the domain option and
+before `--replay` on the archive probe. Ledgers with general transfers
+append separate `packet_bytes` and `map_bytes` group counts.
+Each version changes the report hash.
 Use replay for semantic validation. The local path CSV includes both
 terminal IDs, packet intervals as `offset+width`, lookup outcome and the
 original input digest. Report hashes identify particular solver witnesses.

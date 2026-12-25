@@ -6,6 +6,8 @@ manifest as [the ordered checker](paired.md).
 ```sh
 sailspan match pair.json > report.json
 sailspan replay-match pair.json report.json
+sailspan match pair.json --isolated-map > isolated.json
+sailspan replay-match pair.json isolated.json --isolated-map
 ```
 
 The Rust entry points are `tree_verification::paired::joint::{analyze,replay}`.
@@ -153,15 +155,43 @@ keeps these binary exclusions together with the single-edge tests.
 Every input uses the same edge selection. All edges share one peer
 history per source history. Reverse coverage uses the same selection.
 
-Only licensed ordinary packet accesses may move in the body. Both sides
-must grant packet exclusivity. Check positive widths, successful access
-and bounds with widened endpoints. Two reads may overlap. Any write
-requires disjoint intervals. A helper, public key read, map action, fault
-or finish is a barrier. Even an omitted role can block an inversion.
+Ordinary packet accesses may move when both sides grant packet exclusivity.
+Check positive widths, successful access and bounds with widened endpoints.
+Two reads may overlap. Any write requires disjoint intervals. Helpers,
+public key reads, lookups, faults and finish are barriers. Packet and map
+accesses cannot cross each other. Even an omitted role can block an inversion.
 Initial XDP data and data_end slices have their own layout check. See
 `result.requires` for assumptions on invisible intermediates, hidden
 dependencies and external access. This compares observation words. It
 does not license rescheduling machine instructions.
+
+### V6 transfers
+
+`joint-observations-v6` matches one ordinary 2-, 4- or 8-byte load or
+store with that many distinct, ascending one-byte operations of the same
+direction. Packet groups use `PacketBytes`, except for two-byte reads
+which retain the `Packet16` label.
+Each member must reach its position by licensed adjacent exchanges.
+Offsets, little-endian values and bounds are checked on the same input.
+Splitting stores requires invisible intermediate writes. A wide event
+cannot donate individual bytes to several groups.
+
+By default map actions remain ordered and only the first-update
+`Counter32` specialization can split. With `--isolated-map`, separate
+`MapBytes` reads and writes replace it. The [isolation grant](effects.md)
+applies to one invocation with exclusive, non-aliased storage, stable
+membership, one live lookup pointer and no concurrent changes or observers.
+Supply it independently to `joint::analyze_with` and `joint::replay_with`
+using `joint::Options { maps: Some(MapIsolation::EXCLUSIVE) }`.
+Each original history must validate the lookup and all prior writes to
+the same key. A later update can use any in-bounds byte offset in a
+4- or 8-byte slot. Only ordinary accesses within one uninterrupted live
+slot may exchange, under the same read/write rule as packets.
+
+Both the first plan cover and supplemental shared plans reserve singles
+by direction, object, byte address, value and prior write count. Each
+split writer byte maps to the original case and byte that supply a later
+read. The tree votes still refer to the original observation roles.
 
 For a suffix of ordinary, exclusive, in-bounds packet operations and a
 finish, v3 can first propose a split plan from write ranks. Pair the
@@ -220,8 +250,8 @@ POPL 2024, pp. 9–10](https://umangmathur.org/papers/patterntrack-popl24.pdf#pa
 At a concrete uncovered input, advance through pairs of downward-closed
 sets. A candidate must be independent of each unconsumed predecessor.
 Preserve the order of equal letters. Commit a complete [block](paired.md)
-at a time. Map operations never move, so a split increment still requires
-the adjacent successful lookup and a live initial slot. Moving each member
+at a time. The legacy counter requires the adjacent successful lookup
+and a live initial slot. Moving each member
 of a block individually prevents a high byte from crossing its writer.
 
 Each plan names two original terminal chains, steps and consecutive
@@ -282,7 +312,7 @@ observations preceding it, after the initial layout slices. Start at
 zero. Packet reads used for a helper key are counted as packet events
 here, even though they cannot move. Each legal block expands on both
 sides to nonempty words of the same class. Adjacent exchanges can move
-only packet events. Consequently the number attached to a packet access
+only events of the same class. Consequently the number attached to a packet access
 survives expansion and exchange.
 
 If the global tests agree, the checker can apply the same tests in one
@@ -296,6 +326,15 @@ supply suffices. Interval 1 has no standalone read of byte 1 on either
 side, and the prior write count at that byte is still one. The
 [regressions](../../tests/tree_verification/joint/segments.rs) cover
 both directions, corrupted evidence and supplemental plans.
+
+V6 applies these tests to loads and stores at every supported width.
+Map evidence includes the logical `map_id` and `key` in `map`. The
+interval number counts runs outside the selected storage class, while
+write ranks span the full history of that slot. Deficits across widths
+compete for the same singles. A crossing can use any two overlapping
+addresses. For a mixed pair, `crossing.writes` gives the directions.
+At equal prior write counts the read must precede the next write. A
+single wide read cannot see only one half of a wide store.
 
 If every active peer fails at least one test on one input, `refinement.no_plan`
 identifies the source terminal, sample and one exclusion per peer.
@@ -373,15 +412,18 @@ the entire result. `joint-observations-v1` has no shared verdict.
 `joint-observations-v3` adds the available-read and crossing checks
 and the packet-only plan proposal. `joint-observations-v4` adds the
 interval exclusions and construction at immovable observations.
-`joint-observations-v5` adds the separate local diagnostic. Replay
-uses the saved protocol. Use `joint::replay_at` to inspect additional complete input
+`joint-observations-v5` adds the separate local diagnostic. V6 adds the
+transfer rules above. Replay preserves the v1–v5 alphabets, proposal
+order and exclusions. A saved report cannot supply an isolation grant.
+Use `joint::replay_at` or `joint::replay_at_with` to inspect additional complete input
 assignments on the same indices without restricting the coverage check.
 
 ## Scope and checks
 
-The joint entry point can enumerate a private tuple of Boolean and
-bit-vector declarations up to eight bits per side and 65,536 expanded
-cases per side. The unpinned import first checks entry coverage, stops
+The joint entry point enumerates private tuples of up to eight bits
+per side. For nine to sixteen bits, `private_coverage` records the
+representatives and residual checks for each high-bit slice. The limit
+is 65,536 expanded cases per side. The unpinned import first checks entry coverage, stops
 and the full prefix graph. Each assignment is then checked against the
 original guarded fields on the same canonical references. Other modes
 retain their original independence requirement. The underlying finite
@@ -399,9 +441,9 @@ cargo test --release --locked --test tree_verification joint::segments::oracle::
 ```
 
 The [finite oracle](../../src/whole_model/tree_verification/paired/discovery/joint/trace/ranked/tests.rs)
-enumerates adjacent exchanges before grouping consecutive reads. It checks
+enumerates adjacent exchanges before grouping consecutive transfers. It checks
 the concrete projections and materialized plans, including the original
-occurrence order, independently of the SMT wrapper. The alphabet has three
+occurrence order, independently of the SMT wrapper. The v5 alphabet has three
 addresses, single-byte reads and writes, and two overlapping two-byte
 reads. All operations on a given byte use the same value. Each pair has
 equal expanded byte totals and contains at least one wide read.
@@ -410,6 +452,12 @@ equal expanded byte totals and contains at least one wide read.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 4 | 81,522 | 35,610 | 38,572 | 7,340 | 0 |
 | 5 | 3,047,414 | 917,438 | 1,939,020 | 190,952 | 4 |
+
+The v6 oracle adds a fourth address and wide loads and stores up to
+four bytes. Of 1,016,702 pairs of words of length at most four, 262,270
+admit a plan. Ranked byte counts exclude 595,424, physical supply
+excludes 157,716 and crossings exclude 1,292. The [symbolic tests](../../tests/tree_verification/joint/transfers.rs)
+also exercise eight-byte transfers, repeated lookups and modified receipts.
 
 The [interval oracle](../../tests/tree_verification/joint/segments/oracle.rs)
 places a single table increment at every position in words of up to three
@@ -455,7 +503,13 @@ lifts that argument to sequences of visits with their payloads and to
 exclusion of all peers for one supported read.
 [Shared.v](../../proof/stage2/Shared.v) proves the byte and writer
 rank filter under the overlap condition, the necessary and sufficient
-selection bounds, and exactness on exhaustion. The theorems assume the indicated
+selection bounds, and exactness on exhaustion.
+[JointV6.v](../../proof/stage2/JointV6.v) checks original occurrence
+conservation, transfer expansion, dependence order, live map sources,
+writer-byte mapping and shared terminal coverage.
+[JointV6Supply.v](../../proof/stage2/JointV6Supply.v) proves the interval,
+capacity and crossing conditions used to exclude peers, including mixed
+loads and stores. The theorems assume the indicated
 local predicates and decoded histories. Native extraction, Rust and SMT
 correspondence, physical isolation and source provenance remain separate
 obligations.

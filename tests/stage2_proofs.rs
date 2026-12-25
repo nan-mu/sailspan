@@ -47,6 +47,8 @@ fn projected_relations_and_reordered_plans() {
         ("stage2", "MapEffects"),
         ("stage2", "WritePartitions"),
         ("stage2", "PacketTransfers"),
+        ("stage2", "JointV6"),
+        ("stage2", "JointV6Supply"),
     ] {
         let file = format!("{name}.v");
         let source = fs::read_to_string(root.join(path).join(&file)).unwrap();
