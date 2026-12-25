@@ -21,6 +21,37 @@ report cannot establish physical isolation.
 The same images occur in multiple experiments. A newer replay implementation
 does not upgrade an older receipt or enlarge its input domain.
 
+## `efbee4e` static rerun (2026-12-25)
+
+A separate static/symbolic rerun rebuilt all 15 programs × 3 modes from
+`libbpf-mcu@efbee4e` and analyzed them with `sailspan@2631ffb` (local report
+archive: `.work/stage2-efbee4e-rerun-20261225/REPORT.md`, **no new QEMU run**).
+The historical `917cceb7` archives remain untouched (225/225 `host-inputs`
+hashes unchanged).
+
+- **Provenance delta vs `917cceb7`:** 36/39 comparable machines are
+  byte-identical; only `just_tx` changed across all 3 modes (`2363761` removed
+  `rxcnt`, shifting RV32 outer returns from JIT `2120 → 1400` and AOT
+  `400 → 350`). Two new programs (`map_array`, `map_hash`) were built and
+  index-verified only.
+- **Five network programs (v6):** both fixed and symbolic `0..1518` keep 11/4
+  original trees (`Conditional`/`Partial`), 216 plans / 519 swaps (fixed) and
+  234 plans / 525 swaps (`0..1518`). Strict `effects` improves from 13/15 to
+  **14/15 `Equivalent`** because `just_tx-jit` no longer accesses `rxcnt`;
+  `firewall-jit` remains the sole strict `Different` (6 vs 12 barriers).
+  `--isolated-map` (and `--isolated-map --partition-writes`) yield **15/15
+  `Equivalent`**.
+- **Marker controls (3 pairs):** `case_mark` vs `case_swap` detect
+  `packet[77]` 1 vs 2 under strict and isolated `effects` (both `0..1518` and
+  fixed 82B); supplemental v6 `match` reports `Partial / Review` (`no_plan`).
+- **EXB2 bodies (24 pairs, v6):** **each program still fixes one 8,258-byte
+  known-answer request.** All 24 complete with 16/8 original trees, 24/24
+  `Conditional` action refinement, 24 plans / 3,460 swaps, and 24/24 strict and
+  isolated `Equivalent` (0 `Review`).
+- **Replay & certificates:** 267/267 independent replays passed, 534/534
+  in-memory mutations were rejected, and 60/60 single-input `sailspan
+  export-cert` certificates passed standalone `sailspan-cert-check --sha256`.
+
 ## What the evidence supports
 
 **A · Verified within the stated check.** The [Stage 1 proofs](../../proof/stage1/README.md)
