@@ -1,5 +1,94 @@
 use super::*;
-use sailspan::whole_model::tree_verification::paired::{Verdict::*, analyze};
+use sailspan::whole_model::tree_verification::paired::{self, Verdict::*, analyze};
+
+fn analyze_packet_bytes(l: &Example, r: &Example, c: &InputContract) -> paired::Report {
+    paired::analyze_with(
+        l,
+        r,
+        c,
+        paired::GroupOptions {
+            packet_bytes: true,
+            maps: None,
+        },
+    )
+}
+
+fn transfers(kind: &'static str, ops: &[(u64, u64, u64)]) -> Example {
+    let mut p = Example::new();
+    p.exclusive = true;
+    for &(off, n, v) in ops {
+        p.append(site(1, kind), memory(off, n, bits(v, 64)));
+    }
+    p.finish();
+    p
+}
+
+#[test]
+fn ordered_packet_bytes_use_a_separate_alphabet_and_consume_whole_transfers() {
+    let c = InputContract::fixed_length(8);
+    for kind in ["packet_read", "packet_write"] {
+        for n in [2, 4, 8] {
+            let bytes = (0..n).map(|i| (i, 1, 0xa0 + i)).collect::<Vec<_>>();
+            let value = bytes.iter().map(|(i, _, b)| b << (8 * i)).sum();
+            let wide = transfers(kind, &[(0, n, value)]);
+            let narrow = transfers(kind, &bytes);
+            for (l, r) in [(&wide, &narrow), (&narrow, &wide)] {
+                let old = analyze(l, r, &c);
+                let legacy = kind == "packet_read" && n == 2;
+                assert_eq!(old.verdict, if legacy { Conditional } else { Review });
+                let r = analyze_packet_bytes(l, r, &c);
+                assert_eq!(r.verdict, Conditional, "{r:?}");
+                let report = serde_json::to_value(r).unwrap();
+                assert_eq!(report["projection"], "ordered-contiguous-groups-v2");
+                let block = &report["pairs"][0]["edges"][0]["block"];
+                if legacy {
+                    assert!(block.get("Packet16").is_some());
+                } else {
+                    assert_eq!(block["PacketBytes"]["width"], n);
+                    assert_eq!(block["PacketBytes"]["write"], kind == "packet_write");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn split_stores_cannot_cross_a_read_or_reuse_a_byte() {
+    let c = InputContract::fixed_length(8);
+    let wide = transfers("packet_write", &[(0, 4, 0x04030201)]);
+    let pieces = [(0, 1, 1), (1, 1, 2), (2, 1, 3), (3, 1, 4)];
+    let check = |p: &Example| assert_eq!(analyze_packet_bytes(&wide, p, &c).verdict, Review);
+    let mut bad = pieces;
+    bad[1].0 = 0;
+    check(&transfers("packet_write", &bad));
+    bad = pieces;
+    bad[0].2 = 4;
+    bad[3].2 = 1;
+    check(&transfers("packet_write", &bad));
+    check(&transfers("packet_write", &pieces[..3]));
+    check(&transfers("packet_read", &pieces));
+    let mut shared = transfers("packet_write", &pieces);
+    shared.exclusive = false;
+    check(&shared);
+    let mut p = Example::new();
+    p.exclusive = true;
+    for (off, width, v) in pieces {
+        if off == 2 {
+            p.append(site(3, "packet_read"), memory(1, 1, bits(2, 8)));
+        }
+        p.append(site(1, "packet_write"), memory(off, width, bits(v, 64)));
+    }
+    p.finish();
+    check(&p);
+    for offset in [6, u64::MAX] {
+        let word = transfers("packet_write", &[(offset, 4, 0x04030201)]);
+        let bytes = transfers(
+            "packet_write",
+            &pieces.map(|(i, n, v)| (offset.wrapping_add(i), n, v)),
+        );
+        assert_eq!(analyze_packet_bytes(&word, &bytes, &c).verdict, Review);
+    }
+}
 
 fn reads(paths: &[&[(u64, u64, u64)]]) -> Example {
     let mut p = Example::new();

@@ -143,9 +143,9 @@ pub fn summary(index: &inference::Inference) -> Result<Value> {
 pub enum Mode<'a> {
     Infer,
     Compare(Option<&'a [&'a Assignment]>),
-    Groups,
+    Groups(paired::GroupOptions),
     Discover(Option<&'a Value>),
-    Effects(Option<&'a Value>),
+    Effects(effects::Options, Option<&'a Value>),
     Match(Option<&'a Value>),
     Fixed(Vec<[paired::Role; 2]>),
 }
@@ -214,12 +214,14 @@ fn execute(job: Job, dir: &Path, mode: Mode<'_>) -> Result<Value> {
                 Mode::Compare(claims) => {
                     serde_json::to_value(check(&first, &second, &contract, claims)?)?
                 }
-                Mode::Groups => serde_json::to_value(paired::analyze(&first, &second, &contract))?,
-                Mode::Effects(None) => {
-                    serde_json::to_value(effects::analyze(&first, &second, &contract))?
+                Mode::Groups(options) => {
+                    serde_json::to_value(paired::analyze_with(&first, &second, &contract, options))?
                 }
-                Mode::Effects(Some(saved)) => serde_json::to_value(
-                    effects::replay(&first, &second, &contract, saved)
+                Mode::Effects(options, None) => serde_json::to_value(effects::analyze_with(
+                    &first, &second, &contract, options,
+                ))?,
+                Mode::Effects(options, Some(saved)) => serde_json::to_value(
+                    effects::replay_with(&first, &second, &contract, options, saved)
                         .map_err(anyhow::Error::msg)?,
                 )?,
                 Mode::Match(None) => {
@@ -275,13 +277,13 @@ pub fn replay_discovery(path: &Path, report: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn replay_effects(path: &Path, report: &Path) -> Result<()> {
+pub fn replay_effects(path: &Path, report: &Path, options: effects::Options) -> Result<()> {
     let saved: Value = serde_json::from_slice(&fs::read(report)?)?;
     let job = serde_json::from_slice(&fs::read(path)?)?;
     let fresh = execute(
         job,
         path.parent().unwrap_or(Path::new(".")),
-        Mode::Effects(Some(&saved["result"])),
+        Mode::Effects(options, Some(&saved["result"])),
     )?;
     if fresh != saved {
         bail!("effects artifact mismatch")

@@ -22,6 +22,7 @@ fn projected_relations_and_reordered_plans() {
     let temp = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("proof");
     let mut libraries = vec![];
+    let mut closed = 0;
     for (path, name) in [
         ("commutation", "Traces"),
         ("commutation", "Occurrences"),
@@ -41,6 +42,9 @@ fn projected_relations_and_reordered_plans() {
         ("stage2", "HelperCuts"),
         ("stage2", "Shared"),
         ("stage2", "Effects"),
+        ("stage2", "MapEffects"),
+        ("stage2", "WritePartitions"),
+        ("stage2", "PacketTransfers"),
     ] {
         let file = format!("{name}.v");
         let source = fs::read_to_string(root.join(path).join(&file)).unwrap();
@@ -57,10 +61,16 @@ fn projected_relations_and_reordered_plans() {
                 checks,
                 "{file}: {out}"
             );
+            closed += checks;
+            println!("{file}  {checks} closed");
         }
         libraries.push(format!("Sailspan.commutation.{name}"));
     }
     let mut args = vec!["check", "-silent", "-Q", ".", "Sailspan.commutation"];
     args.extend(libraries.iter().map(String::as_str));
     rocq(temp.path(), &args);
+    println!(
+        "{closed} closed Print Assumptions checks, {} libraries verified by rocq check",
+        libraries.len()
+    );
 }

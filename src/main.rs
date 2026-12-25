@@ -1,5 +1,6 @@
 mod comparison;
 use anyhow::{Context, Result, bail};
+use sailspan::whole_model::tree_verification::effects::{MapIsolation, Options};
 use sailspan::whole_model::{Limits, MAX_PACKET_LENGTH, inference::analyze_xdp};
 use serde_json::json;
 use std::{
@@ -32,13 +33,44 @@ fn infer(object: &Path, length: &Path) -> Result<()> {
     Ok(())
 }
 
+fn effect_options(args: &[PathBuf]) -> Result<Options> {
+    let mut options = Options::default();
+    for arg in args {
+        match arg.to_str() {
+            Some("--isolated-map") if options.maps.is_none() => {
+                options.maps = Some(MapIsolation::EXCLUSIVE);
+            }
+            Some("--partition-writes") if !options.partition_packet_writes => {
+                options.partition_packet_writes = true;
+            }
+            _ => bail!("unknown or repeated effects option {}", arg.display()),
+        }
+    }
+    Ok(options)
+}
+
+fn group_mode(args: &[PathBuf]) -> Result<comparison::Mode<'static>> {
+    let mut options = sailspan::whole_model::tree_verification::paired::GroupOptions::default();
+    for arg in args {
+        match arg.to_str() {
+            Some("--isolated-map") if options.maps.is_none() => {
+                options.maps = Some(MapIsolation::EXCLUSIVE);
+            }
+            Some("--packet-bytes") if !options.packet_bytes => options.packet_bytes = true,
+            _ => bail!("unknown or repeated group option {}", arg.display()),
+        }
+    }
+    Ok(comparison::Mode::Groups(options))
+}
+
 fn dispatch(args: &[PathBuf]) -> Result<()> {
     match args {
-        [cmd, manifest] if cmd == Path::new("effects") => {
-            comparison::run(manifest, comparison::Mode::Effects(None))
-        }
-        [cmd, manifest, report] if cmd == Path::new("replay-effects") => {
-            comparison::replay_effects(manifest, report)
+        [cmd, manifest, flags @ ..] if cmd == Path::new("effects") => comparison::run(
+            manifest,
+            comparison::Mode::Effects(effect_options(flags)?, None),
+        ),
+        [cmd, manifest, report, flags @ ..] if cmd == Path::new("replay-effects") => {
+            comparison::replay_effects(manifest, report, effect_options(flags)?)
         }
         [cmd, manifest] if cmd == Path::new("match") => {
             comparison::run(manifest, comparison::Mode::Match(None))
@@ -58,11 +90,11 @@ fn dispatch(args: &[PathBuf]) -> Result<()> {
         [cmd, manifest, report] if cmd == Path::new("replay-discover") => {
             comparison::replay_discovery(manifest, report)
         }
-        [cmd, manifest] if cmd == Path::new("groups") => {
-            comparison::run(manifest, comparison::Mode::Groups)
+        [cmd, manifest, flags @ ..] if cmd == Path::new("groups") => {
+            comparison::run(manifest, group_mode(flags)?)
         }
-        [cmd, manifest, report] if cmd == Path::new("replay-groups") => {
-            comparison::replay_groups(manifest, report, comparison::Mode::Groups)
+        [cmd, manifest, report, flags @ ..] if cmd == Path::new("replay-groups") => {
+            comparison::replay_groups(manifest, report, group_mode(flags)?)
         }
         [cmd, manifest, edges] if cmd == Path::new("fixed-joint") => comparison::run(
             manifest,
@@ -84,7 +116,7 @@ fn dispatch(args: &[PathBuf]) -> Result<()> {
             infer(object, length)
         }
         _ => bail!(
-            "usage: sailspan infer OBJECT.o --length BYTES | infer JOB.json | compare JOB.json | replay JOB.json REPORT.json | groups JOB.json | replay-groups JOB.json REPORT.json | fixed-joint JOB.json EDGES.json | replay-fixed-joint JOB.json EDGES.json REPORT.json | effects JOB.json | replay-effects JOB.json REPORT.json | match JOB.json | replay-match JOB.json REPORT.json | discover JOB.json | replay-discover JOB.json REPORT.json"
+            "usage: sailspan infer OBJECT.o --length BYTES | infer JOB.json | compare JOB.json | replay JOB.json REPORT.json | groups JOB.json [--packet-bytes] [--isolated-map] | replay-groups JOB.json REPORT.json [--packet-bytes] [--isolated-map] | fixed-joint JOB.json EDGES.json | replay-fixed-joint JOB.json EDGES.json REPORT.json | effects JOB.json [--isolated-map] [--partition-writes] | replay-effects JOB.json REPORT.json [--isolated-map] [--partition-writes] | match JOB.json | replay-match JOB.json REPORT.json | discover JOB.json | replay-discover JOB.json REPORT.json"
         ),
     }
 }
