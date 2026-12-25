@@ -1,6 +1,8 @@
 //! Exercise the public verifier on native Isla terms and a real indexed
 //! inference. Only the latter test creates executor tasks.
 mod common;
+#[path = "tree_verification/discovery.rs"]
+mod discovery;
 #[path = "tree_verification/groups.rs"]
 mod groups;
 

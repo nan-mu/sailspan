@@ -144,6 +144,7 @@ pub enum Mode<'a> {
     Infer,
     Compare(Option<&'a [&'a Assignment]>),
     Groups,
+    Discover(Option<&'a Value>),
     Fixed(Vec<[paired::Role; 2]>),
 }
 
@@ -212,6 +213,13 @@ fn execute(job: Job, dir: &Path, mode: Mode<'_>) -> Result<Value> {
                     serde_json::to_value(check(&first, &second, &contract, claims)?)?
                 }
                 Mode::Groups => serde_json::to_value(paired::analyze(&first, &second, &contract))?,
+                Mode::Discover(None) => {
+                    serde_json::to_value(paired::discovery::discover(&first, &second, &contract))?
+                }
+                Mode::Discover(Some(saved)) => serde_json::to_value(
+                    paired::discovery::replay(&first, &second, &contract, saved)
+                        .map_err(anyhow::Error::msg)?,
+                )?,
                 Mode::Fixed(edges) => {
                     serde_json::to_value(paired::analyze_fixed(&first, &second, &contract, &edges))?
                 }
@@ -230,6 +238,24 @@ pub fn run(path: &Path, mode: Mode<'_>) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let value = execute(job, dir, mode)?;
     println!("{value}");
+    Ok(())
+}
+
+pub fn replay_discovery(path: &Path, report: &Path) -> Result<()> {
+    let saved: Value = serde_json::from_slice(&fs::read(report)?)?;
+    let job = serde_json::from_slice(&fs::read(path)?)?;
+    let fresh = execute(
+        job,
+        path.parent().unwrap_or(Path::new(".")),
+        Mode::Discover(Some(&saved["result"])),
+    )?;
+    if fresh != saved {
+        bail!("discovery artifact mismatch")
+    }
+    println!(
+        "{}",
+        json!({"checked":true,"status":fresh["result"]["status"]})
+    );
     Ok(())
 }
 
