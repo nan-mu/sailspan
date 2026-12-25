@@ -33,6 +33,8 @@ fn projected_relations_and_reordered_plans() {
         ("stage2", "Discovery"),
         ("stage2", "Joint"),
         ("stage2", "Choices"),
+        ("stage2", "PrivateChunks"),
+        ("stage2", "SuffixInvariance"),
         ("stage2", "Tickets"),
         ("stage2", "Refinement"),
         ("stage2", "Coverage"),

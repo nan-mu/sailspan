@@ -414,6 +414,165 @@ fn a_refused_fork_does_not_revoke_an_admitted_sibling() {
 }
 
 #[test]
+fn local_suffix_check_protects_symbolic_bytes_without_unblocking_the_report() {
+    use std::collections::BTreeSet;
+    use whole_model::tree_verification::paired::joint::{
+        self,
+        suffix::{Resource, Summary, Verdict, Write, check},
+    };
+    // The second read covers [2, 3] or [3, 4]. Its offset depends on the
+    // first packet byte. A single stop sample cannot decide interference.
+    let program = xdp("r2 = *(u32 *)(r1 + 0)
+        r3 = *(u8 *)(r2 + 0)
+        r3 &= 1
+        r2 += r3
+        r4 = *(u16 *)(r2 + 2)
+        *(u8 *)(r2 + 5) = r4
+        r0 = 1
+        exit");
+    let limits = Limits {
+        packet_capacity: 8,
+        max_steps: 5,
+        ..Limits::default()
+    };
+    let index = analyze_xdp(
+        &program,
+        &limits,
+        Some(&BTreeMap::from([("packet_length".into(), 8)])),
+    )
+    .unwrap();
+    let contract = InputContract::fixed_length(8);
+    let blocked = joint::analyze(&index, &index, &contract);
+    assert_eq!(
+        blocked.decision,
+        joint::Decision::Review,
+        "{:?}",
+        blocked.reason
+    );
+    let cut = &blocked.blocked.as_ref().unwrap()[0][0];
+    let whole_model::tree_verification::StopPoint::Pending { reference, .. } = cut.point else {
+        panic!("expected pending prefix");
+    };
+    let history = cut.history.as_ref().unwrap();
+    let target = history.last().unwrap().site;
+    assert_eq!((target.pc, target.kind), (32, "packet_read"));
+    let protected = BTreeSet::from([target]);
+    let summary = Summary {
+        may_visit: BTreeSet::from([
+            inference::ObservationKey {
+                pc: 40,
+                ordinal: 0,
+                kind: "packet_write",
+            },
+            inference::ObservationKey {
+                pc: 56,
+                ordinal: 0,
+                kind: "finish",
+            },
+        ]),
+        may_write: vec![Write {
+            resource: Resource::Packet,
+            bytes: 5..=6,
+        }],
+        preserves_order: true,
+    };
+    let verdict = |contract: &InputContract, s| {
+        check(
+            &index,
+            contract,
+            &protected,
+            &BTreeMap::from([(reference, s)]),
+        )
+    };
+    assert_eq!(verdict(&contract, summary.clone()), Verdict::Invariant);
+    let mut unrelated = summary.clone();
+    unrelated.may_write.push(Write {
+        resource: Resource::Map { map_id: 1, key: 0 },
+        bytes: 0..=u64::MAX,
+    });
+    assert_eq!(verdict(&contract, unrelated), Verdict::Invariant);
+    let mut touches_anchor = summary.clone();
+    touches_anchor.may_write.push(Write {
+        resource: Resource::Packet,
+        bytes: 0..=0,
+    });
+    assert_eq!(
+        verdict(&contract, touches_anchor.clone()),
+        Verdict::Invariant
+    );
+    let anchors = BTreeSet::from([target, history[1].site]);
+    assert!(matches!(
+        check(
+            &index,
+            &contract,
+            &anchors,
+            &BTreeMap::from([(reference, touches_anchor)])
+        ),
+        Verdict::Review(_)
+    ));
+    let mut again = summary.clone();
+    again.may_visit.insert(target);
+    assert!(matches!(verdict(&contract, again), Verdict::Review(_)));
+    let mut order = summary.clone();
+    order.preserves_order = false;
+    assert!(matches!(verdict(&contract, order), Verdict::Review(_)));
+    let mut overlap = summary.clone();
+    overlap.may_write[0].bytes = 4..=6;
+    assert!(matches!(
+        verdict(&contract, overlap.clone()),
+        Verdict::Review(_)
+    ));
+    let mut pinned = contract.clone();
+    pinned.fixed_inputs.insert("packet_0".into(), 0);
+    assert_eq!(verdict(&pinned, overlap), Verdict::Invariant);
+    let mut unknown = summary.clone();
+    unknown.may_write.clear();
+    assert!(matches!(verdict(&contract, unknown), Verdict::Review(_)));
+    assert!(matches!(
+        check(&index, &contract, &protected, &BTreeMap::new()),
+        Verdict::Review(_)
+    ));
+    let report = joint::analyze(&index, &index, &contract);
+    assert_eq!(report.decision, joint::Decision::Review);
+    assert!(report.local.is_none() && report.relation.is_none() && report.shared.is_none());
+    joint::replay(
+        &index,
+        &index,
+        &contract,
+        &serde_json::to_value(report).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_model_fault_is_not_an_unknown_suffix() {
+    use whole_model::tree_verification::paired::joint::suffix::{Verdict, check};
+    let program = xdp("r2 = *(u32 *)(r1 + 0)
+        r3 = *(u8 *)(r2 + 0)
+        r0 = *(u8 *)(r2 + 1)
+        exit");
+    let limits = Limits {
+        packet_capacity: 1,
+        ..Limits::default()
+    };
+    let pins = BTreeMap::from([("packet_length".into(), 1)]);
+    let index = analyze_xdp(&program, &limits, Some(&pins)).unwrap();
+    let roles = index
+        .trees()
+        .filter_map(|(k, _)| (k.pc == 8).then_some(k))
+        .collect();
+    assert_eq!(
+        check(
+            &index,
+            &InputContract::fixed_length(1),
+            &roles,
+            &BTreeMap::new()
+        ),
+        Verdict::Review("reachable model fault".into())
+    );
+}
+
+#[test]
 fn closed_directions_filter_targets_without_manufacturing_occurrences() {
     let program = xdp("goto target\nr0 = 1\nexit\ntarget:\nr0 = 2\nexit");
     let limits = Limits {

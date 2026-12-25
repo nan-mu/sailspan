@@ -14,6 +14,9 @@ use super::{
 };
 use crate::whole_model::inference::Expression as E;
 
+mod private;
+pub use private::{PrivateChunk, PrivateCoverage, Residual};
+
 pub(super) struct ProofIndex {
     pub trees: Vec<Tree>,
     pub exclusive_packet: bool,
@@ -181,7 +184,7 @@ fn pointer_role(
 }
 
 impl CaseProof {
-    fn import<'a, I: ObservationIndex>(
+    pub(super) fn import<'a, I: ObservationIndex>(
         engine: &mut Engine<'_>,
         scope: &mut Scope<'a, I::Scope>,
         id: usize,
@@ -314,19 +317,12 @@ enum Choices<K> {
     Fixed(Slots<K>, Vec<E>),
 }
 
-/// One batch per complete private assignment. Case numbers are kept
-/// local until the composite index records the native stride.
+/// Each batch pins one complete assignment for all native occurrences.
 pub(super) struct Batches {
-    pub entries: Vec<(ProofIndex, Vec<Option<usize>>)>,
+    pub entries: Vec<ProofIndex>,
+    pub parents: Vec<Option<usize>>,
     pub widths: Vec<u32>,
-}
-
-fn finite_width(ty: &Ty) -> Result<u32, String> {
-    match ty {
-        Ty::Bool => Ok(1),
-        Ty::BitVec(n) if (1..=8).contains(n) => Ok(*n),
-        _ => Err("private symbols outside finite enumeration budget".into()),
-    }
+    pub coverage: Option<PrivateCoverage>,
 }
 
 impl ProofIndex {
@@ -361,54 +357,17 @@ impl ProofIndex {
             Choices::Probe(slots) if !slots.is_empty() => slots,
             _ => {
                 return Ok(Batches {
-                    entries: vec![(proof, parents)],
+                    entries: vec![proof],
+                    parents,
                     widths: vec![],
+                    coverage: None,
                 });
             }
         };
-        let widths = slots
-            .iter()
-            .map(|(_, ty, _)| finite_width(ty))
-            .collect::<Result<Vec<_>, _>>()?;
-        let bits = widths.iter().sum::<u32>();
-        if bits > 8 || parents.len().saturating_mul(1usize << bits) > 65_536 {
-            return Err("private expansion budget exceeded".into());
-        }
-        let mut entries = vec![];
-        for mask in 0..1u64 << bits {
-            let mut packed = mask;
-            let mut conditions = vec![];
-            let mut values = vec![];
-            for ((_, ty, original), &bits) in slots.iter().zip(&widths) {
-                let part = packed & ((1u64 << bits) - 1);
-                packed >>= bits;
-                let value = if matches!(ty, Ty::Bool) {
-                    E::Bool(part == 1)
-                } else {
-                    bits64(part, bits)
-                };
-                conditions.push(eq(E::Var(*original), value.clone()));
-                values.push(value);
-            }
-            let assignment = engine.bind(combine(conditions, true));
-            let mut fixed = Choices::Fixed(slots.clone(), values);
-            let mut ids = vec![];
-            let copy = Self::build(engine, index, Some(&mut ids), &mut fixed, &refs)?;
-            if ids != parents {
-                return Err("private expansion changed occurrence links".into());
-            }
-            proof.check_instance(engine, &copy, assignment)?;
-            entries.push((copy, ids));
-        }
-        Ok(Batches { entries, widths })
+        private::expand(engine, index, &refs, slots, proof, parents)
     }
 
-    fn check_instance(
-        &self,
-        engine: &mut Engine<'_>,
-        copy: &Self,
-        assignment: E,
-    ) -> Result<(), String> {
+    fn same_instance(&self, engine: &mut Engine<'_>, copy: &Self) -> Result<E, String> {
         fn cases(proof: &ProofIndex) -> BTreeMap<usize, (Site, &CaseProof)> {
             proof
                 .trees
@@ -434,10 +393,7 @@ impl ProofIndex {
                 symbolic.same_payload(engine, assigned, false)?,
             ));
         }
-        engine.exclude(
-            and(assignment, not(combine(equal, true))),
-            "private instance changes a native observation",
-        )
+        Ok(combine(equal, true))
     }
 
     fn build<I: ObservationIndex>(

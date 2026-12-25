@@ -189,6 +189,44 @@ fn verify(
     Ok((plan, engine.bind(combine(tests, true))))
 }
 
+// One complete input can witness a plan for many different private masks.
+// Reuse the last sample only after checking this particular uncovered row.
+// A failed reuse must leave the full input domain available for discovery.
+fn plan_sample(
+    engine: &mut Engine<'_>,
+    sides: &[Side; 2],
+    gap: &E,
+    saved: Option<&[Input]>,
+    samples: &mut Vec<Sample>,
+) -> Result<Option<usize>, String> {
+    if sides.iter().any(|s| s.private_coverage.is_some())
+        && let Some(last) = samples.last()
+    {
+        engine.select(&last.input)?;
+        if engine.sat(gap)? {
+            return Ok(Some(samples.len() - 1));
+        }
+        engine.clear_selection();
+    }
+    if !engine.residual(gap)? {
+        return Ok(None);
+    }
+    let index = samples.len();
+    if index >= ROUND_LIMIT {
+        return Err("plan sample limit".into());
+    }
+    let input = match saved {
+        Some(xs) => xs.get(index).ok_or("missing plan sample")?.clone(),
+        None => engine.assignment(engine.model().free_input()?)?,
+    };
+    engine.select(&input)?;
+    if !engine.sat(gap)? {
+        return Err("inactive plan sample".into());
+    }
+    samples.push(evidence::Sample::capture(engine, sides, input)?);
+    Ok(Some(index))
+}
+
 fn search(
     engine: &mut Engine<'_>,
     sides: &[Side; 2],
@@ -207,23 +245,13 @@ fn search(
             loop {
                 let seen = covered.get(&(s, terminal)).cloned().unwrap_or_default();
                 let gap = and(sides[s].guard(source), not(combine(seen, false)));
-                if !engine.residual(&gap)? {
+                let Some(index) = plan_sample(engine, sides, &gap, saved, &mut proof.samples)?
+                else {
                     break;
-                }
-                let index = proof.samples.len();
-                if index >= 1024 {
+                };
+                if proof.plans.len() >= ROUND_LIMIT {
                     return Err("plan coverage limit".into());
                 }
-                let input = match saved {
-                    Some(xs) => xs.get(index).ok_or("missing plan sample")?.clone(),
-                    None => engine.assignment(engine.model().free_input()?)?,
-                };
-                engine.select(&input)?;
-                if !engine.sat(&gap)? {
-                    return Err("inactive plan sample".into());
-                }
-                let sample = evidence::Sample::capture(engine, sides, input)?;
-                proof.samples.push(sample);
                 let current = &proof.samples[index];
                 let mut found = None;
                 let mut last_failure = None;
@@ -246,6 +274,13 @@ fn search(
                         )?
                     {
                         against.push(diff);
+                        continue;
+                    }
+                    if evidence::unequal_actions(
+                        sides,
+                        *paths[0].last().unwrap(),
+                        *paths[1].last().unwrap(),
+                    ) {
                         continue;
                     }
                     let trial = Trial {

@@ -6,6 +6,9 @@ use sailspan::whole_model::tree_verification::paired::{
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
 
+#[path = "joint/private.rs"]
+mod private;
+
 const R: &str = "packet_read";
 const W: &str = "packet_write";
 
@@ -564,9 +567,19 @@ fn private_domain_boundary_cannot_be_silently_truncated() {
     assert_eq!(ok.decision, Decision::Conditional, "{:?}", ok.reason);
     assert_eq!(ok.terminals[0].len(), 256);
     assert_eq!(ok.refinement.unwrap().verdict, Verdict::Conditional);
-    let large = analyze(&low_bit(9), &small, &c);
-    assert_eq!(large.decision, Decision::Review);
-    assert!(large.relation.is_none());
+    assert!(ok.private_coverage.iter().all(Option::is_none));
+    let large = run(&low_bit(9), &small);
+    assert_eq!(large.decision, Decision::Conditional, "{:?}", large.reason);
+    assert_eq!(large.shared.unwrap().verdict, SharedVerdict::Conditional);
+    assert_eq!(large.terminals[0].len(), 2);
+    let cover = large.private_coverage[0].as_ref().unwrap();
+    assert_eq!(cover.representatives, [0, 1]);
+    assert_eq!(cover.chunks.len(), 2);
+    assert!(large.private_coverage[1].is_none());
+    let outside = analyze(&low_bit(17), &small, &c);
+    assert_eq!(outside.decision, Decision::Review);
+    assert!(outside.reason.unwrap().contains("private bit budget"));
+    assert!(outside.relation.is_none() && outside.refinement.is_none());
 }
 
 #[test]
