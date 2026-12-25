@@ -2,6 +2,7 @@
 //! event conservation and action refinement have a separate certificate.
 use super::*;
 mod trace;
+pub use crate::whole_model::tree_verification::proof::{PrivateChunk, PrivateCoverage, Residual};
 use crate::whole_model::tree_verification::{Counts, Verdict as Vote};
 mod evidence;
 mod footprint;
@@ -9,6 +10,7 @@ mod frontier;
 mod local;
 mod order;
 mod shared;
+pub mod suffix;
 pub use evidence::Sample;
 use evidence::Samples;
 use footprint::{PacketDifference, mismatch};
@@ -91,9 +93,12 @@ pub struct ResultSet {
     pub decision: Decision,
     pub reason: Option<String>,
     pub cases: [Vec<Site>; 2],
-    /// Case i maps to native i % native_cases at tuple i / native_cases.
+    /// Case i maps to native i % native_cases in batch i / native_cases.
+    /// Its private mask is the batch number unless private_coverage maps it.
     pub native_cases: [usize; 2],
     pub private_widths: [Vec<u32>; 2],
+    #[serde(skip_serializing_if = "no_chunks")]
+    pub private_coverage: [Option<PrivateCoverage>; 2],
     pub terminals: [Vec<Vec<usize>>; 2],
     pub relation: Option<Relation>,
     pub refinement: Option<trace::Certificate>,
@@ -108,6 +113,10 @@ pub struct ResultSet {
     pub local_failure: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<[Vec<Blocked>; 2]>,
+}
+
+fn no_chunks(coverage: &[Option<PrivateCoverage>; 2]) -> bool {
+    coverage.iter().all(Option::is_none)
 }
 
 fn directory(
@@ -296,9 +305,26 @@ fn family(
         targets: &targets,
         exclusive,
     };
-    let problem = Problem::build(engine, sides, &bits, |e, x, y, b| {
-        order.build(e, x, y, b, false)
-    })?;
+    // Every history has exactly one finish. If either endpoint must be
+    // covered, every admissible selection pairs the two enabled actions.
+    let possible = |i: usize, j: usize| {
+        !evidence::unequal_actions(sides, i, j)
+            || (!targets[0].contains(&sides[0].events[i].0)
+                && !targets[1].contains(&sides[1].events[j].0))
+    };
+    let problem = if edges.is_empty() {
+        // With no selected roles every peer suffices. histories() already
+        // proved both terminal sets nonempty at every legal input.
+        Problem {
+            rows: vec![],
+            pairs: vec![],
+            bad: E::Bool(false),
+        }
+    } else {
+        Problem::build(engine, sides, &bits, possible, |e, x, y, b| {
+            order.build(e, x, y, b, false)
+        })?
+    };
     let (rounds, answer) = eliminate(engine, &problem, &bits, domain.clone(), projections)?;
     let mut supported = vec![];
     let mut example = None;
@@ -337,7 +363,7 @@ fn family(
         // Do not turn failure of a sufficient proof into a difference.
         // The same inputs must also rule out the relaxation with just
         // visit equality and reversed, overlapping reads/writes.
-        let necessary = Problem::build(engine, sides, &bits, |e, x, y, b| {
+        let necessary = Problem::build(engine, sides, &bits, possible, |e, x, y, b| {
             order.build(e, x, y, b, true)
         })?;
         let mut possible = domain;
@@ -499,7 +525,8 @@ fn run(
     }
     let ctx = context();
     let mut engine = Engine::new(&ctx, contract)?;
-    let sides = histories(&mut engine, left, right, true)?;
+    let mut sides = histories(&mut engine, left, right, true)?;
+    evidence::index_actions(&mut engine, &mut sides)?;
     let exclusive = left.exclusive_packet() && right.exclusive_packet();
     let policy = Policy {
         contract,
@@ -509,6 +536,7 @@ fn run(
     let mut result = ResultSet::empty();
     result.native_cases = sides.each_ref().map(|s| s.native_cases);
     result.private_widths = sides.each_ref().map(|s| s.private_widths.clone());
+    result.private_coverage = sides.each_ref().map(|s| s.private_coverage.clone());
     result.cases = sides
         .each_ref()
         .map(|s| s.events.iter().map(|e| e.0).collect());
@@ -613,6 +641,7 @@ impl ResultSet {
             cases: Default::default(),
             native_cases: [0, 0],
             private_widths: Default::default(),
+            private_coverage: Default::default(),
             terminals: Default::default(),
             relation: None,
             refinement: None,

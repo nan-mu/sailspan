@@ -1,5 +1,6 @@
 //! Recover complete case chains. Only the two validated initial context
 //! fields may be projected out, and their original references remain in the report.
+use super::super::proof::PrivateCoverage;
 use super::*;
 use std::collections::BTreeMap;
 
@@ -14,6 +15,9 @@ pub(in crate::whole_model::tree_verification) struct Side {
     pub(super) prefixes: BTreeMap<usize, Prefix>,
     pub(super) native_cases: usize,
     pub(super) private_widths: Vec<u32>,
+    pub(super) private_coverage: Option<PrivateCoverage>,
+    /// Proved on the full enabled domain of each terminal.
+    pub(super) fixed_actions: BTreeMap<usize, u64>,
 }
 
 impl Side {
@@ -39,12 +43,12 @@ impl Side {
         expand: bool,
     ) -> Result<Self, String> {
         let batches = ProofIndex::terminal(engine, index, expand)?;
-        let native_cases = batches.entries[0].1.len();
+        let native_cases = batches.parents.len();
         let mut parents = Vec::new();
         let mut events = Vec::new();
-        for (proof, local) in batches.entries {
+        for proof in batches.entries {
             let base = parents.len();
-            parents.extend(local.into_iter().map(|p| p.map(|i| base + i)));
+            parents.extend(batches.parents.iter().map(|p| p.map(|i| base + i)));
             for t in proof.trees {
                 if matches!(t.site.kind, "rodata_read" | "context_write") {
                     return Err(format!("unsupported provenance at {:?}", t.site));
@@ -95,6 +99,8 @@ impl Side {
             prefixes: BTreeMap::new(),
             native_cases,
             private_widths: batches.widths,
+            private_coverage: batches.coverage,
+            fixed_actions: BTreeMap::new(),
         })
     }
     pub(in crate::whole_model::tree_verification) fn guard(&self, path: &[usize]) -> E {

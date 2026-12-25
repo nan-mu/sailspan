@@ -3,6 +3,43 @@
 use super::super::super::independence::writer;
 use super::*;
 
+// A chunk may have 256 different actions. Avoid constructing a symbolic
+// pair for every combination when a single universal query proves all
+// proposed constants on their respective enabled domains.
+pub(super) fn index_actions(engine: &mut Engine<'_>, sides: &mut [Side; 2]) -> Result<(), String> {
+    if !sides.iter().any(|s| s.private_coverage.is_some()) {
+        return Ok(());
+    }
+    for side in sides {
+        if !engine.sat(&E::Bool(true))? {
+            return Err("empty action domain".into());
+        }
+        let mut model = engine.model();
+        let mut violations = vec![];
+        for path in &side.paths {
+            let id = *path.last().unwrap();
+            let case = &side.events[id].1;
+            let action = &case.fields["action"];
+            let value = model.scalar(action)?;
+            side.fixed_actions.insert(id, value);
+            violations.push(and(
+                case.guard.clone(),
+                not(eq(action.clone(), bits64(value, 64))),
+            ));
+        }
+        drop(model);
+        if engine.sat(&combine(violations, false))? {
+            side.fixed_actions.clear();
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn unequal_actions(sides: &[Side; 2], i: usize, j: usize) -> bool {
+    matches!((sides[0].fixed_actions.get(&i), sides[1].fixed_actions.get(&j)),
+             (Some(a), Some(b)) if a != b)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Origin {
     Entry,
@@ -96,7 +133,7 @@ impl Sample {
     ) -> impl Iterator<Item = &'a [usize]> {
         side.paths
             .iter()
-            .filter(move |p| self.terminals[s].contains(p.last().unwrap()))
+            .filter(move |p| self.terminals[s].binary_search(p.last().unwrap()).is_ok())
             .map(Vec::as_slice)
     }
 }
@@ -205,6 +242,7 @@ pub(super) fn gap(
         for ((y, h), col) in ys.iter().zip(&mut right) {
             spend(room, 1 + x.len().min(y.len()))?;
             if x.len() != y.len()
+                || matches!((&x[..], &y[..]), ([i], [j]) if unequal_actions(sides, *i, *j))
                 || prior.is_some_and(|p| x.iter().zip(y).any(|(&i, &j)| p[0][i] != p[1][j]))
             {
                 continue;

@@ -230,6 +230,7 @@ impl Problem {
         engine: &mut Engine<'_>,
         sides: &[Side; 2],
         bits: &[E],
+        possible: impl Fn(usize, usize) -> bool,
         mut build: impl FnMut(
             &mut Engine<'_>,
             &Path<'_>,
@@ -254,9 +255,17 @@ impl Problem {
         let mut predicates = vec![];
         for (i, x) in l.paths.iter().enumerate() {
             for (j, y) in r.paths.iter().enumerate() {
+                let eligible = possible(*x.last().unwrap(), *y.last().unwrap());
                 budget = budget
-                    .checked_sub(1 + x.len() + y.len() + bits.len())
+                    .checked_sub(if eligible {
+                        1 + x.len() + y.len() + bits.len()
+                    } else {
+                        1
+                    })
                     .ok_or("history pair budget exceeded")?;
+                if !eligible {
+                    continue;
+                }
                 let Some(pair) = build(
                     engine,
                     &Path { side: l, ids: x },
@@ -424,9 +433,13 @@ fn solve(
         .enumerate()
         .map(|(i, e)| (e, i))
         .collect();
-    let problem = Problem::build(&mut engine, &sides, &bits, |e, x, y, b| {
-        Match::build(e, x, y, &ids, b)
-    })?;
+    let problem = Problem::build(
+        &mut engine,
+        &sides,
+        &bits,
+        |_, _| true,
+        |e, x, y, b| Match::build(e, x, y, &ids, b),
+    )?;
     let (rounds, answer) = eliminate(&mut engine, &problem, &bits, domain, replay)?;
     let (directories, unreachable, visit_candidates) = visits::screen(&mut engine, &sides, &edges)?;
     let mut family = Family {
