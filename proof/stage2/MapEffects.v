@@ -279,6 +279,63 @@ Proof.
   - destruct t; [reflexivity|discriminate].
 Qed.
 
+(* A sparse snapshot needs only the slots observed so far. Even a slot
+   first selected on a later suffix must still use its entry bytes here. *)
+Definition registered p (seen : list nat) :=
+  match p with Live _ _ s => In s seen | _ => True end.
+Definition pristine (m : Effects.memory) (seen : list nat) :=
+  forall s i, ~ In s seen -> i < width -> m (address s i) = entry (address s i).
+
+Definition visible (m : Effects.memory) seen s i :=
+  if in_dec Nat.eq_dec s seen then m (address s i) else entry (address s i).
+
+Lemma visible_exact m seen s i :
+  pristine m seen -> i < width -> visible m seen s i = m (address s i).
+Proof.
+  intros H I. unfold visible. destruct (in_dec _ _ _); auto. symmetry. now apply H.
+Qed.
+
+Theorem save_preserves_pristine m seen s a bs :
+  pristine m seen -> In s seen -> a + length bs <= width ->
+  pristine (Effects.write m (address s a) bs) seen.
+Proof.
+  intros H M B r i N I. assert (D : s <> r) by congruence.
+  rewrite (other_slot_unchanged _ _ _ _ _ _ D I B). now apply H.
+Qed.
+
+Fixpoint snapshots h (m : Effects.memory) seen s i : list (nat * nat) :=
+  match h with
+  | [] => []
+  | Load _ _ _ _ _ :: t => snapshots t m seen s i
+  | Save _ _ r a bs :: t => snapshots t (Effects.write m (address r a) bs) seen s i
+  | Lookup l _ _ (Some r) :: t =>
+      (l, visible m (r::seen) s i) :: snapshots t m (r::seen) s i
+  | (Call l _ _ | Lookup l _ _ None | Cut l | Finish l) :: t =>
+      (l, visible m seen s i) :: snapshots t m seen s i
+  end.
+
+Theorem each_prefix h p m seen s i :
+  valid p m h = true -> registered p seen -> pristine m seen -> i < width ->
+  snapshots h m seen s i = run h m (address s i).
+Proof.
+  revert p m seen. induction h as [|e t IH]; intros p m seen V R P I; [reflexivity|].
+  destruct e as [l id k|l id k [r|]|id k r a bs|id k r a bs|l|l];
+    cbn [snapshots run]; try rewrite (visible_exact _ _ _ _ P I).
+  - simpl in V. apply andb_true_iff in V as [_ T].
+    f_equal. exact (IH _ _ _ T Logic.I P I).
+  - apply lookup_binding in V as [_ [_ [_ T]]].
+    assert (W : pristine m (r::seen)).
+    { intros b j N J. apply P; auto. intro A. apply N. now right. }
+    rewrite (visible_exact _ _ _ _ W I). f_equal.
+    apply (IH (Live id k r)); auto. now left.
+  - apply miss_revokes in V as [_ T]. f_equal. exact (IH _ _ _ T Logic.I P I).
+  - apply read_source in V as [_ [_ [_ T]]]. exact (IH _ _ _ T R P I).
+  - apply write_bound in V as [-> [_ [B T]]]. apply (IH (Live id k r)); auto.
+    now apply save_preserves_pristine.
+  - f_equal. exact (IH _ _ _ V R P I).
+  - destruct t; [reflexivity|discriminate].
+Qed.
+
 (* A later overwrite cannot repair an earlier visible difference. *)
 Theorem barrier_separates m s a bs i label id k t u :
   Effects.write m (address s a) bs i <> m i ->
@@ -301,8 +358,23 @@ Definition pair_dec (x y : nat * nat) : {x=y}+{x<>y}.
 Proof. decide equality; apply Nat.eq_dec. Defined.
 Definition trace_eq (x y : list (nat * nat)) :=
   if list_eq_dec pair_dec x y then true else false.
+Definition snapshot (x : history) a :=
+  snapshots (view x) entry [] (a / width) (a mod width).
+
+Theorem snapshot_fold x a : a < slots * width ->
+  snapshot x a = folded (view x) a.
+Proof.
+  intro B. assert (W : width <> 0) by (intros ->; lia).
+  assert (R : a mod width < width) by (apply Nat.mod_upper_bound; auto).
+  assert (V : valid Revoked entry (view x) = true).
+  { exact (proj2 (proj1 (andb_true_iff _ _) (proj2_sig x))). }
+  assert (P : pristine entry []) by (intros s i _ _; reflexivity).
+  unfold snapshot. rewrite (each_prefix _ _ _ _ _ _ V Logic.I P R), every_map_barrier.
+  unfold address. rewrite Nat.mul_comm, <- (Nat.div_mod a width W). reflexivity.
+Qed.
+
 Definition same (x y : history) :=
-  forallb (fun i => trace_eq (folded (view x) i) (folded (view y) i))
+  forallb (fun i => trace_eq (snapshot x i) (snapshot y i))
           (seq 0 (slots * width)).
 Definition agrees (x y : history) :=
   forall i, i < slots * width -> run (view x) entry i = run (view y) entry i.
@@ -366,10 +438,10 @@ Proof.
   unfold same, agrees. rewrite forallb_forall. split.
   - intros H i I. assert (M : In i (seq 0 (slots * width))) by (apply in_seq; lia).
     specialize (H i M).
-    unfold trace_eq in H. rewrite !every_map_barrier in H.
+    unfold trace_eq in H. rewrite !snapshot_fold, !every_map_barrier in H by assumption.
     destruct (list_eq_dec _ _ _) in H; congruence.
   - intros H i I. apply in_seq in I. unfold trace_eq.
-    rewrite !every_map_barrier, H by lia.
+    rewrite !snapshot_fold, !every_map_barrier, H by lia.
     destruct (list_eq_dec _ _ _); congruence.
 Qed.
 
@@ -420,6 +492,9 @@ Print Assumptions alias_iff.
 Print Assumptions write_byte.
 Print Assumptions view_update.
 Print Assumptions untouched.
+Print Assumptions save_preserves_pristine.
+Print Assumptions each_prefix.
+Print Assumptions snapshot_fold.
 Print Assumptions sparse_sound.
 Print Assumptions sparse_iff.
 Print Assumptions barrier_separates.
