@@ -1,6 +1,8 @@
 //! Exercise the public verifier on native Isla terms and a real indexed
 //! inference. Only the latter test creates executor tasks.
 mod common;
+#[path = "tree_verification/groups.rs"]
+mod groups;
 
 use isla_lib::{
     bitvector::{BV, b129::B129},
@@ -214,9 +216,11 @@ impl ObservationIndex for Example {
     }
     fn helper_keys<'a>(
         &'a self,
-        _: &'a Event,
+        e: &'a Event,
     ) -> impl Iterator<Item = (&'a Cut, &'a Value, &'a Value)> {
-        std::iter::empty()
+        (e.site.kind == "helper_call")
+            .then(|| (&e.prefix, &e.fields["map_id"], &e.fields["key"]))
+            .into_iter()
     }
 }
 

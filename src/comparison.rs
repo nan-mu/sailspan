@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, bail};
 use sailspan::whole_model::{
     Binding, Isa, Limits, MAX_PACKET_LENGTH, MapContract, ebpf, inference,
-    tree_verification::{InputContract, ObservationIndex, Report, replay, verify},
+    tree_verification::{InputContract, ObservationIndex, Report, paired, replay, verify},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -140,8 +140,15 @@ pub fn summary(index: &inference::Inference) -> Result<Value> {
     Ok(json!({"trees":trees,"stops":stops,"unclassified":index.unclassified()}))
 }
 
-fn execute(job: Job, dir: &Path, paired: bool, claims: Option<&[&Assignment]>) -> Result<Value> {
-    if job.right.is_some() != paired {
+pub enum Mode<'a> {
+    Infer,
+    Compare(Option<&'a [&'a Assignment]>),
+    Groups,
+    Fixed(Vec<[paired::Role; 2]>),
+}
+
+fn execute(job: Job, dir: &Path, mode: Mode<'_>) -> Result<Value> {
+    if job.right.is_some() == matches!(mode, Mode::Infer) {
         bail!("compare requires left and right, infer requires only left")
     }
     if job.packet_length > MAX_PACKET_LENGTH {
@@ -200,7 +207,16 @@ fn execute(job: Job, dir: &Path, paired: bool, claims: Option<&[&Assignment]>) -
             let second = other
                 .infer(&limits, &contract.fixed_inputs)
                 .context("right inference")?;
-            serde_json::to_value(check(&first, &second, &contract, claims)?)?
+            match mode {
+                Mode::Compare(claims) => {
+                    serde_json::to_value(check(&first, &second, &contract, claims)?)?
+                }
+                Mode::Groups => serde_json::to_value(paired::analyze(&first, &second, &contract))?,
+                Mode::Fixed(edges) => {
+                    serde_json::to_value(paired::analyze_fixed(&first, &second, &contract, &edges))?
+                }
+                Mode::Infer => unreachable!(),
+            }
         }
         None => summary(&first)?,
     };
@@ -208,12 +224,27 @@ fn execute(job: Job, dir: &Path, paired: bool, claims: Option<&[&Assignment]>) -
     Ok(evidence)
 }
 
-pub fn run(path: &Path, paired: bool) -> Result<()> {
+pub fn run(path: &Path, mode: Mode<'_>) -> Result<()> {
     let job =
         serde_json::from_slice(&fs::read(path)?).context("invalid native analysis manifest")?;
     let dir = path.parent().unwrap_or(Path::new("."));
-    let value = execute(job, dir, paired, None)?;
+    let value = execute(job, dir, mode)?;
     println!("{value}");
+    Ok(())
+}
+
+/// Rebuild every transition predicate and both covers in a fresh solver.
+pub fn replay_groups(path: &Path, report: &Path, mode: Mode<'_>) -> Result<()> {
+    let saved: Value = serde_json::from_slice(&fs::read(report)?)?;
+    if saved["result"]["verdict"] != "Conditional" {
+        bail!("replay requires a conditional grouping certificate")
+    }
+    let job = serde_json::from_slice(&fs::read(path)?)?;
+    let fresh = execute(job, path.parent().unwrap_or(Path::new(".")), mode)?;
+    if fresh != saved {
+        bail!("grouping certificate or artifact mismatch")
+    }
+    println!("{}", json!({"checked":true,"verdict":"Conditional"}));
     Ok(())
 }
 
@@ -241,8 +272,7 @@ pub fn replay_report(path: &Path, report: &Path) -> Result<()> {
     let fresh = execute(
         job,
         path.parent().unwrap_or(Path::new(".")),
-        true,
-        Some(&inputs),
+        Mode::Compare(Some(&inputs)),
     )?;
     if fresh != saved {
         bail!("the report does not match the supplied artifacts and checked tree evidence")

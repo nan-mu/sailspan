@@ -14,6 +14,7 @@ mod compare;
 mod families;
 mod locations;
 mod native;
+pub mod paired;
 mod proof;
 mod solver;
 mod synchronization;

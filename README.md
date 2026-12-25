@@ -108,6 +108,9 @@ target/release/sailspan compare pair.json > report.json
 target/release/sailspan replay pair.json report.json
 ```
 
+Use [paired history checks](docs/stage2/paired.md) to verify a supplied
+tree relation or search for contiguous wide and narrow access groups.
+
 Use `infer single.json` with only the left program for a tree inventory.
 Both forms of `infer` return one row per observed instruction PC in `trees`.
 Read `row.sites` for the roles of that instruction and their individual

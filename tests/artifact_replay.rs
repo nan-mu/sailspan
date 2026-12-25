@@ -204,3 +204,100 @@ fn untrusted_return_never_yields_a_comparison_or_a_partial_index() {
         assert!(msg.contains("offset 2 (pc 0x2): C_JR"), "{msg}");
     }
 }
+
+#[test]
+fn contiguous_plans_require_replayable_complete_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let program = "r0 = 2\nexit";
+    let job = pair(dir, program, program);
+    let proof = report(run(dir, "groups", &job, None));
+    assert_eq!(proof["result"]["verdict"], "Conditional", "{proof}");
+    assert_eq!(
+        report(run(dir, "replay-groups", &job, Some(&proof)))["checked"],
+        true
+    );
+    for path in [
+        "/result/pairs/0/edges",
+        "/result/pairs",
+        "/result/terminals/1",
+        "/result/cases/0",
+        "/left/machine_sha256",
+    ] {
+        let mut corrupted = proof.clone();
+        *corrupted.pointer_mut(path).unwrap() = json!([]);
+        assert!(
+            !run(dir, "replay-groups", &job, Some(&corrupted))
+                .status
+                .success(),
+            "{path}"
+        );
+    }
+    let other = pair(dir, program, "r0 = 1\nexit");
+    let pending = report(run(dir, "groups", &other, None));
+    assert_eq!(pending["result"]["verdict"], "Review");
+    assert!(
+        !run(dir, "replay-groups", &other, Some(&pending))
+            .status
+            .success()
+    );
+    assert!(
+        !run(dir, "replay-groups", &other, Some(&proof))
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn fixed_replay_binds_the_exact_supplied_relation() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let job = pair(dir, "r0 = 2\nexit", "r0 = 2\nexit");
+    let v = report(run(dir, "groups", &job, None));
+    let cases = &v["result"]["cases"];
+    let relation = json!([[cases[0][0], cases[1][0]]]);
+    fs::write(dir.join("edges.json"), relation.to_string()).unwrap();
+    let invoke = |cmd: &str| {
+        let mut p = Command::new(env!("CARGO_BIN_EXE_sailspan"));
+        p.current_dir(dir).args([cmd, "pair.json", "edges.json"]);
+        if cmd.starts_with("replay") {
+            p.arg("fixed.json");
+        }
+        p.output().unwrap()
+    };
+    let proof = report(invoke("fixed-joint"));
+    assert_eq!(proof["result"]["verdict"], "Conditional", "{proof}");
+    assert_eq!(proof["result"]["fixed"], relation);
+    fs::write(dir.join("fixed.json"), proof.to_string()).unwrap();
+    assert_eq!(report(invoke("replay-fixed-joint"))["checked"], true);
+    fs::write(dir.join("edges.json"), "[]").unwrap();
+    assert!(!invoke("replay-fixed-joint").status.success());
+    assert!(
+        !run(dir, "replay-groups", &job, Some(&proof))
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn replay_split_packet_read_from_native_objects() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let start = "r2 = *(u32 *)(r1 + 0)\nr3 = *(u32 *)(r1 + 4)";
+    let wide = format!("{start}\nr0 = *(u16 *)(r2 + 0)\nexit");
+    let bytes =
+        format!("{start}\nr0 = *(u8 *)(r2 + 0)\nr4 = *(u8 *)(r2 + 1)\nr4 <<= 8\nr0 |= r4\nexit");
+    let mut job = pair(dir, &wide, &bytes);
+    job["packet_length"] = json!(2);
+    let proof = report(run(dir, "groups", &job, None));
+    assert_eq!(
+        proof["result"]["verdict"], "Conditional",
+        "{}",
+        proof["result"]["reason"]
+    );
+    assert!(proof["result"]["pairs"].to_string().contains("Packet16"));
+    assert_eq!(
+        report(run(dir, "replay-groups", &job, Some(&proof)))["checked"],
+        true
+    );
+}
