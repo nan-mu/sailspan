@@ -1,3 +1,4 @@
+mod certificate;
 mod comparison;
 use anyhow::{Context, Result, bail};
 use sailspan::whole_model::tree_verification::effects::{MapIsolation, Options};
@@ -75,6 +76,12 @@ fn match_options(args: &[PathBuf]) -> Result<joint::Options> {
 
 fn dispatch(args: &[PathBuf]) -> Result<()> {
     match args {
+        [cmd, left, right, flags @ ..] if cmd == Path::new("export-cert") => {
+            certificate::run(left, right, match_options(flags)?.maps.is_some())
+        }
+        [cmd, ..] if cmd == Path::new("export-cert") => {
+            bail!("usage: sailspan export-cert LEFT.paths.json RIGHT.paths.json [--isolated-map]")
+        }
         [cmd, manifest, flags @ ..] if cmd == Path::new("effects") => comparison::run(
             manifest,
             comparison::Mode::Effects(effect_options(flags)?, None),

@@ -9,6 +9,8 @@ mod joint;
 #[cfg(feature = "json")]
 mod json;
 mod replay;
+#[cfg(feature = "json")]
+mod wire;
 
 #[cfg(feature = "json")]
 pub use json::{check_json, export_json, sha256};
@@ -65,6 +67,8 @@ pub struct Input {
     pub entry: Memory,
     pub left_base: u32,
     pub right_base: u32,
+    /// Shared logical context bytes at offsets 8 through 15.
+    pub ctx_extra: [u8; 8],
 }
 
 /// Bytes are in increasing address order, least significant byte first.
@@ -77,6 +81,10 @@ pub struct Input {
 )]
 pub enum Event {
     ContextRead {
+        offset: usize,
+        bytes: Vec<u8>,
+    },
+    ContextWrite {
         offset: usize,
         bytes: Vec<u8>,
     },
@@ -108,6 +116,11 @@ pub enum Event {
     },
     Finish {
         action: u64,
+    },
+    OutFault {
+        code: u64,
+        offset: u64,
+        width: u64,
     },
 }
 
