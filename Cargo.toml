@@ -18,5 +18,6 @@ tempfile = "3"
 riscv-isa = "=0.3.1"
 
 [dev-dependencies]
+sailspan-cert-check = { path = "tools/cert-check" }
 object = { version = "0.39", default-features = false, features = ["elf", "write_std"] }
 toml = "0.5"
