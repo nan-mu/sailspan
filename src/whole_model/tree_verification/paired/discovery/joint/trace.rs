@@ -9,8 +9,20 @@ pub struct Certificate {
     pub reason: Option<String>,
     pub samples: Vec<evidence::Sample>,
     pub plans: Vec<Plan>,
+    /// Only present when one active source has a proved byte discrepancy
+    /// against every active peer. A failed search alone gives no refutation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_plan: Option<NoPlan>,
     /// Initial case slices are validated separately against native layouts.
     pub initial: [BTreeMap<usize, history::Prefix>; 2],
+}
+
+#[derive(Debug, Serialize)]
+pub struct NoPlan {
+    pub sample: usize,
+    pub from_left: bool,
+    pub terminal: usize,
+    pub against: Vec<ByteDifference>,
 }
 
 #[derive(Debug, Serialize)]
@@ -182,6 +194,8 @@ fn search(
     policy: &Policy<'_>,
     saved: Option<&[Input]>,
     proof: &mut Certificate,
+    guards: &mut Vec<E>,
+    legacy: bool,
 ) -> Result<Option<String>, String> {
     let mut covered = BTreeMap::<(usize, usize), Vec<E>>::new();
     let mut room = 10_000_000usize;
@@ -212,12 +226,26 @@ fn search(
                 let current = &proof.samples[index];
                 let mut found = None;
                 let mut last_failure = None;
+                let mut against = vec![];
                 for peer in current.active(&sides[t], t) {
                     let paths = if s == 0 {
                         [source.as_slice(), peer]
                     } else {
                         [peer, source.as_slice()]
                     };
+                    if !legacy
+                        && let Some(diff) = mismatch(
+                            engine,
+                            sides,
+                            paths,
+                            current,
+                            *peer.last().unwrap(),
+                            &mut room,
+                        )?
+                    {
+                        against.push(diff);
+                        continue;
+                    }
                     let Some(steps) = ideals::find(sides, paths, current, policy, &mut room)?
                     else {
                         continue;
@@ -235,6 +263,28 @@ fn search(
                         break;
                     }
                 }
+                if !against.is_empty() && against.len() == current.terminals[t].len() {
+                    // Recheck both the source and exhaustion of the peer list
+                    // under the same complete input, including hash ownership.
+                    engine.exclude(not(sides[s].guard(source)), "inactive refutation source")?;
+                    let omitted = sides[t]
+                        .paths
+                        .iter()
+                        .filter(|p| !current.terminals[t].contains(p.last().unwrap()))
+                        .map(|p| sides[t].guard(p))
+                        .collect();
+                    engine.exclude(combine(omitted, false), "omitted refutation peer")?;
+                    proof.no_plan = Some(NoPlan {
+                        sample: index,
+                        from_left: s == 0,
+                        terminal,
+                        against,
+                    });
+                    return Ok(Some(
+                        "packet byte value, writer rank or count differs against every active peer"
+                            .into(),
+                    ));
+                }
                 engine.clear_selection();
                 let Some((plan, guard)) = found else {
                     return Ok(Some(last_failure.unwrap_or_else(|| {
@@ -244,6 +294,7 @@ fn search(
                 for (side, &id) in plan.terminals.iter().enumerate() {
                     covered.entry((side, id)).or_default().push(guard.clone());
                 }
+                guards.push(guard);
                 proof.plans.push(plan);
             }
         }
@@ -256,16 +307,27 @@ pub(super) fn check(
     sides: &[Side; 2],
     policy: &Policy<'_>,
     saved: Option<&serde_json::Value>,
-) -> Result<Certificate, String> {
+    legacy: bool,
+) -> Result<(Certificate, Vec<E>), String> {
     let mut proof = Certificate {
         verdict: Verdict::Review,
         reason: None,
         samples: vec![],
         plans: vec![],
+        no_plan: None,
         initial: sides.each_ref().map(|s| s.prefixes.clone()),
     };
     let samples = saved.map(|v| inputs(v, "samples")).transpose()?;
-    let result = search(engine, sides, policy, samples.as_deref(), &mut proof);
+    let mut guards = Vec::new();
+    let result = search(
+        engine,
+        sides,
+        policy,
+        samples.as_deref(),
+        &mut proof,
+        &mut guards,
+        legacy,
+    );
     engine.clear_selection();
     match result {
         Ok(None) => proof.verdict = Verdict::Conditional,
@@ -280,5 +342,30 @@ pub(super) fn check(
     {
         return Err("unexpected number of plan samples".into());
     }
-    Ok(proof)
+    Ok((proof, guards))
+}
+
+// A peer skipped by the first bidirectional cover can be needed by a
+// particular tree relation. Use the same verifier and byte-source check.
+pub(super) fn supplement(
+    engine: &mut Engine<'_>,
+    sides: &[Side; 2],
+    policy: &Policy<'_>,
+    paths: [&[usize]; 2],
+    sample: &evidence::Sample,
+    index: usize,
+    room: &mut usize,
+) -> Result<Option<(Plan, E)>, String> {
+    let Some(steps) = ideals::find(sides, paths, sample, policy, room)? else {
+        return Ok(None);
+    };
+    let Ok((plan, guard)) = verify(engine, policy, sides, paths, &steps, index) else {
+        return Ok(None);
+    };
+    // This candidate alone cannot discharge the gap. Other peers can
+    // still do so. No failed candidate is used in a negative clause.
+    if !engine.sat(&guard)? || sources(&plan, sides, sample).is_err() {
+        return Ok(None);
+    }
+    Ok(Some((plan, guard)))
 }

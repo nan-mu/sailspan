@@ -280,7 +280,10 @@ pub fn replay_match(path: &Path, report: &Path) -> Result<()> {
     }
     println!(
         "{}",
-        json!({"checked":true,"tree_decision":fresh["result"]["tree_decision"],"refinement":fresh["result"]["refinement"]["verdict"]})
+        json!({"checked":true,"tree_decision":fresh["result"]["tree_decision"],
+            "refinement":fresh["result"]["refinement"]["verdict"],
+            "no_plan": !fresh["result"]["refinement"]["no_plan"].is_null(),
+            "shared":fresh["result"]["shared"]["verdict"]})
     );
     Ok(())
 }

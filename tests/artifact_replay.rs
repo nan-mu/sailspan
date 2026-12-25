@@ -365,6 +365,7 @@ fn joint_replay_checks_original_images_cuts_and_exchange_proofs() {
         output["reason"]
     );
     assert_eq!(output["refinement"]["verdict"], "Conditional");
+    assert_eq!(output["shared"]["verdict"], "Conditional");
     assert_eq!(
         output["relation"]["alignments"][0]["inversions"]
             .as_array()
@@ -381,6 +382,8 @@ fn joint_replay_checks_original_images_cuts_and_exchange_proofs() {
         "/result/refinement/plans/0/swaps",
         "/result/relation/alignments/0/cuts",
         "/result/relation/directories/1/rates",
+        "/result/shared/example",
+        "/result/shared/alignments/0/cuts",
     ] {
         let mut bad = proof.clone();
         *bad.pointer_mut(field).unwrap() = json!(null);
@@ -401,4 +404,51 @@ fn joint_replay_checks_original_images_cuts_and_exchange_proofs() {
         report(run(dir, "replay-match", &job, Some(&diff)))["tree_decision"],
         "Partial"
     );
+}
+
+#[test]
+fn joint_replay_preserves_a_request_stopped_before_the_key_read() {
+    let temp = tempfile::tempdir().unwrap();
+    for (offset, kind) in [(4, "Fault"), (3, "Pending")] {
+        let code = format!(
+            r#"
+            r1 = M ll
+            r2 = r10
+            r2 += -{offset}
+            call 1
+            r0 = 2
+            exit
+            .pushsection maps,"aw",@progbits
+            .globl M
+            .type M,@object
+        M:
+            .long 1,4,4,1,0
+            .size M, .-M
+            .popsection
+        "#
+        );
+        let dir = temp.path();
+        let job = pair(dir, &code, &code);
+        let mut proof = report(run(dir, "match", &job, None));
+        let r = &proof["result"];
+        assert_eq!(r["tree_decision"], "Review");
+        assert!(r["relation"].is_null() && r["refinement"].is_null());
+        for s in 0..2 {
+            let stop = &r["blocked"][s][0];
+            assert!(stop["point"][kind].is_object(), "{kind}: {}", r["reason"]);
+            let [request] = stop["history"].as_array().unwrap().as_slice() else {
+                panic!("expected a request only")
+            };
+            assert_eq!(request["site"]["kind"], "helper_call");
+            assert_eq!(request["fields"], json!({"helper_id":1}));
+        }
+        let receipt = report(run(dir, "replay-match", &job, Some(&proof)));
+        assert_eq!(receipt["tree_decision"], "Review");
+        proof["result"]["blocked"][0][0]["history"][0]["fields"]["key"] = json!(0);
+        assert!(
+            !run(dir, "replay-match", &job, Some(&proof))
+                .status
+                .success()
+        );
+    }
 }

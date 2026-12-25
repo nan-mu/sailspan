@@ -19,3 +19,4 @@ riscv-isa = "=0.3.1"
 
 [dev-dependencies]
 object = { version = "0.39", default-features = false, features = ["elf", "write_std"] }
+toml = "0.5"

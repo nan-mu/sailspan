@@ -1,4 +1,5 @@
 pub const MODEL: &str = "5a47e729952c64c3dcd98a09e9c779a5c7abe7df5b4a397dd77c28388e4fd322";
+pub const EBPF_MODEL: &str = "c851d15b756e793a1a9bcb13cbe4e709c5b734b21c31e37e689aa2b7fab2f010";
 #[rustfmt::skip]
 pub const FIXTURES:&[(&str,usize,&str,&[u64])] = &[
     ("bsort-ebpf-short", 0, "7018d2a1b142e765501a7c1493ea78f405b9286559f75567d64d21960c6123be", &[]),

@@ -432,10 +432,12 @@ pub(super) fn alignments(
             let peers = covered
                 .remove(&(s, *path.last().unwrap()))
                 .unwrap_or_default();
-            engine.exclude(
-                and(side.guard(path), not(combine(peers, false))),
-                "uncovered alignment",
-            )?;
+            // A gap impossible even with duplicate hash keys cannot be
+            // reachable with ownership. Any satisfiable case still needs
+            // the full contract, just like the two original coverage checks.
+            if engine.residual(&and(side.guard(path), not(combine(peers, false))))? {
+                return Err("uncovered alignment".into());
+            }
         }
     }
     Ok(result)

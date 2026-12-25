@@ -2,12 +2,12 @@
 //! For semantic verification use --replay with the original machines.
 use super::*;
 
-fn array(v: &Value) -> Result<&[Value]> {
+pub(super) fn array(v: &Value) -> Result<&[Value]> {
     v.as_array()
         .map(Vec::as_slice)
         .context("missing evidence list")
 }
-fn number(v: &Value) -> Result<usize> {
+pub(super) fn number(v: &Value) -> Result<usize> {
     v.as_u64()
         .context("missing count")?
         .try_into()
@@ -83,22 +83,7 @@ pub(super) fn render(out: &Path, body: bool) -> Result<()> {
             );
             row.push_str(&format!(",{total},{agree},{different}"));
         }
-        let (mut moves, mut packets, mut counters) = (0, 0, 0);
-        for plan in plans {
-            for swaps in array(&plan["swaps"])? {
-                moves += array(swaps)?.len();
-            }
-            for step in array(&plan["steps"])? {
-                let block = &step["block"];
-                if block.get("Packet16").is_some() {
-                    packets += 1;
-                } else if block.get("Counter32").is_some() {
-                    counters += 1;
-                } else {
-                    ensure!(block == "Keep", "unknown block");
-                }
-            }
-        }
+        let (moves, packets, counters) = moves(plans)?;
         report.push_str(&format!(
             "{row},{n},Conditional,{},{moves},{packets},{counters},{hash}\n",
             plans.len()
@@ -106,6 +91,26 @@ pub(super) fn render(out: &Path, body: bool) -> Result<()> {
     }
     print!("{report}");
     Ok(())
+}
+
+pub(super) fn moves(plans: &[Value]) -> Result<(usize, usize, usize)> {
+    let (mut moves, mut packets, mut counters) = (0, 0, 0);
+    for plan in plans {
+        for swaps in array(&plan["swaps"])? {
+            moves += array(swaps)?.len();
+        }
+        for step in array(&plan["steps"])? {
+            let block = &step["block"];
+            if block.get("Packet16").is_some() {
+                packets += 1;
+            } else if block.get("Counter32").is_some() {
+                counters += 1;
+            } else {
+                ensure!(block == "Keep", "unknown block");
+            }
+        }
+    }
+    Ok((moves, packets, counters))
 }
 // Compare the original right-hand cases with the pinned, independently
 // checked Stage 1 models. The full indices and GDB logs are external.
@@ -223,13 +228,17 @@ pub(super) fn check_models(out: &Path, live: &Path) -> Result<()> {
 // The original 39 reports cover sets of inputs. Their concrete samples
 // need not equal the solver's examples here. Compare every native prefix
 // structurally, using the producer's (instance, observation) reference order.
-pub(super) fn check_prefixes(out: &Path, live: &Path) -> Result<()> {
+pub(super) fn leaf_report(live: &Path) -> Result<Value> {
     let index = fs::read(live.join("report.json"))?;
     ensure!(
         sha(&index) == "48f7acd55a46f7776812c20b446a098781e43eb5f7581b367c45802430177e3c",
         "expected the original leaf report"
     );
-    let doc: Value = serde_json::from_slice(&index)?;
+    Ok(serde_json::from_slice(&index)?)
+}
+
+pub(super) fn check_prefixes(out: &Path, live: &Path) -> Result<()> {
+    let doc = leaf_report(live)?;
     let (mut cases, mut terminals) = (0, 0);
     for &(name, length, digest, _) in FIXTURES {
         let row = array(&doc["images"])?

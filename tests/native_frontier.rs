@@ -292,7 +292,30 @@ fn a_refused_fork_does_not_revoke_an_admitted_sibling() {
             subset.fixed_inputs.insert("packet_0".into(), 0);
             let stopped = verify(&left, &right, &subset);
             assert_eq!(stopped.verdict, Unknown);
-            assert!(joint::analyze(&left, &right, &subset).relation.is_none());
+            let unresolved = joint::analyze(&left, &right, &subset);
+            assert_eq!(unresolved.decision, joint::Decision::Review);
+            assert!(
+                unresolved.relation.is_none()
+                    && unresolved.refinement.is_none()
+                    && unresolved.shared.is_none()
+            );
+            for stops in unresolved.blocked.as_ref().unwrap() {
+                assert!(!stops.is_empty());
+                for stop in stops {
+                    assert!(matches!(
+                        stop.point,
+                        whole_model::tree_verification::StopPoint::Pending { .. }
+                    ));
+                    assert_eq!(stop.input["packet_0"], 0);
+                    let last = stop.history.as_ref().unwrap().last().unwrap();
+                    assert_eq!(last.site.kind, "packet_read");
+                    assert_eq!(last.fields["value"], 0);
+                }
+            }
+            let mut saved = serde_json::to_value(&unresolved).unwrap();
+            joint::replay(&left, &right, &subset, &saved).unwrap();
+            saved["blocked"][1][0]["history"] = serde_json::json!([]);
+            assert!(joint::replay(&left, &right, &subset, &saved).is_err());
             for side in [&stopped.left, &stopped.right] {
                 assert!(!side.counts.complete);
                 assert!(side.percentages.is_none());

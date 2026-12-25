@@ -4,8 +4,15 @@ use super::*;
 mod trace;
 use crate::whole_model::tree_verification::{Counts, Verdict as Vote};
 mod evidence;
+mod footprint;
+mod frontier;
 mod order;
+mod shared;
+pub use evidence::Sample;
 use evidence::Samples;
+use footprint::{ByteDifference, mismatch};
+pub use frontier::{Blocked, PrefixEvent};
+pub use shared::{Shared, SharedVerdict};
 
 fn spend(room: &mut usize, n: usize) -> Result<(), String> {
     *room = room
@@ -88,6 +95,11 @@ pub struct ResultSet {
     pub terminals: [Vec<Vec<usize>>; 2],
     pub relation: Option<Relation>,
     pub refinement: Option<trace::Certificate>,
+    /// Absent for v1 and when the two independent covers are not available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared: Option<Shared>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<[Vec<Blocked>; 2]>,
 }
 
 fn directory(
@@ -152,12 +164,41 @@ fn inputs(saved: &serde_json::Value, name: &str) -> Result<Vec<Input>, String> {
         .collect()
 }
 
+// Keep the original selectors and pair predicates alive. Replacing them
+// with the supported edge union would conjoin incompatible alternatives.
+struct Search {
+    bits: Vec<E>,
+    answer: E,
+    problem: Problem,
+}
+
+fn choose(
+    engine: &mut Engine<'_>,
+    bits: &[E],
+    answer: &E,
+) -> Result<(Vec<usize>, Vec<usize>), String> {
+    let mut supported = vec![];
+    let mut prefix = answer.clone();
+    let mut selected = vec![];
+    for (i, b) in bits.iter().enumerate() {
+        if engine.sat(&and(answer.clone(), b.clone()))? {
+            supported.push(i);
+            let add = and(prefix.clone(), b.clone());
+            if engine.sat(&add)? {
+                selected.push(i);
+                prefix = engine.bind(add);
+            }
+        }
+    }
+    Ok((supported, selected))
+}
+
 fn solve(
     engine: &mut Engine<'_>,
     sides: &[Side; 2],
     exclusive: bool,
     saved: Option<&serde_json::Value>,
-) -> Result<Relation, String> {
+) -> Result<(Relation, Search), String> {
     let fixed = saved.map(|v| inputs(v, "samples")).transpose()?;
     let projections = saved.map(|v| inputs(v, "rounds")).transpose()?;
     let mut samples = Samples {
@@ -217,18 +258,8 @@ fn solve(
     let mut alignments = vec![];
     let mut conflict = None;
     if engine.sat(&answer)? {
-        let mut prefix = answer.clone();
-        let mut selected = vec![];
-        for (i, b) in bits.iter().enumerate() {
-            if engine.sat(&and(answer.clone(), b.clone()))? {
-                supported.push(i);
-                let add = and(prefix.clone(), b.clone());
-                if engine.sat(&add)? {
-                    selected.push(i);
-                    prefix = engine.bind(add);
-                }
-            }
-        }
+        let (possible, selected) = choose(engine, &bits, &answer)?;
+        supported = possible;
         // Recheck the chosen relation at every legal input. An empty
         // active directory can justify only negative individual tickets.
         let pin = combine(
@@ -343,7 +374,21 @@ fn solve(
             });
         }
     }
-    Ok(relation)
+    Ok((
+        relation,
+        Search {
+            bits,
+            answer,
+            problem,
+        },
+    ))
+}
+
+fn context() -> smt::Context {
+    let mut config = smt::Config::new();
+    config.set_param_value("timeout", "10000");
+    config.set_param_value("model", "true");
+    smt::Context::new(config)
 }
 
 fn run(
@@ -351,11 +396,16 @@ fn run(
     right: &impl ObservationIndex,
     contract: &InputContract,
     saved: Option<&serde_json::Value>,
-) -> Result<ResultSet, String> {
-    let mut config = smt::Config::new();
-    config.set_param_value("timeout", "10000");
-    config.set_param_value("model", "true");
-    let ctx = smt::Context::new(config);
+    examples: &[Input],
+) -> Result<(ResultSet, Vec<Sample>), String> {
+    let legacy = saved.is_some_and(|s| s["projection"] == "joint-observations-v1");
+    if !legacy && let Some(blocked) = frontier::diagnose(left, right, contract, saved)? {
+        if !examples.is_empty() {
+            return Err("cannot inspect incomplete histories".into());
+        }
+        return Ok((blocked, vec![]));
+    }
+    let ctx = context();
     let mut engine = Engine::new(&ctx, contract)?;
     let sides = histories(&mut engine, left, right, true)?;
     let exclusive = left.exclusive_packet() && right.exclusive_packet();
@@ -377,8 +427,9 @@ fn run(
         exclusive,
         saved.map(|s| &s["relation"]).filter(|r| !r.is_null()),
     );
+    let mut search = None;
     match relation {
-        Ok(r) => {
+        Ok((r, original)) => {
             if r.conflict.is_some() {
                 result.decision = Decision::JointConflict;
                 result.reason =
@@ -396,6 +447,7 @@ fn run(
             } else {
                 result.decision = Decision::Partial;
             }
+            search = Some(original);
             result.relation = Some(r);
         }
         Err(e) if saved.is_some_and(|s| !s["relation"].is_null()) => return Err(e),
@@ -404,19 +456,49 @@ fn run(
             result.reason = Some(e);
         }
     }
-    result.refinement = Some(trace::check(
+    let (refinement, guards) = trace::check(
         &mut engine,
         &sides,
         &policy,
         saved.map(|s| &s["refinement"]),
-    )?);
-    Ok(result)
+        legacy,
+    )?;
+    if legacy {
+        result.projection = "joint-observations-v1";
+    } else if let (Some(search), Some(relation)) = (search, &result.relation)
+        && matches!(result.decision, Decision::Conditional | Decision::Partial)
+        && relation.example.is_some()
+        && refinement.verdict == Verdict::Conditional
+    {
+        result.shared = Some(shared::check(
+            &mut engine,
+            &sides,
+            &policy,
+            relation,
+            search,
+            refinement.plans.iter().zip(guards),
+            saved.map(|s| &s["shared"]),
+        )?);
+    }
+    result.refinement = Some(refinement);
+    // Inspect user-chosen assignments only after the unpinned checks.
+    // replay_at publishes them only after comparing the entire report.
+    let mut samples = Vec::new();
+    for input in examples {
+        engine.select(input)?;
+        if !engine.sat(&E::Bool(true))? {
+            return Err("inactive observation input".into());
+        }
+        samples.push(Sample::capture(&engine, &sides, input.clone())?);
+        engine.clear_selection();
+    }
+    Ok((result, samples))
 }
 
 impl ResultSet {
     fn empty() -> Self {
         Self {
-            projection: "joint-observations-v1",
+            projection: "joint-observations-v2",
             requires: [
                 "complete native alternatives and visible footprints, successful accesses and immutable initial XDP context",
                 "exclusive ordinary packet, no external observation, aliasing or hidden dependencies of exchanged events",
@@ -430,6 +512,8 @@ impl ResultSet {
             terminals: Default::default(),
             relation: None,
             refinement: None,
+            shared: None,
+            blocked: None,
         }
     }
 }
@@ -439,10 +523,12 @@ pub fn analyze(
     right: &impl ObservationIndex,
     contract: &InputContract,
 ) -> ResultSet {
-    run(left, right, contract, None).unwrap_or_else(|e| ResultSet {
-        reason: Some(e),
-        ..ResultSet::empty()
-    })
+    run(left, right, contract, None, &[])
+        .map(|(r, _)| r)
+        .unwrap_or_else(|e| ResultSet {
+            reason: Some(e),
+            ..ResultSet::empty()
+        })
 }
 pub fn replay(
     left: &impl ObservationIndex,
@@ -450,9 +536,26 @@ pub fn replay(
     contract: &InputContract,
     saved: &serde_json::Value,
 ) -> Result<ResultSet, String> {
-    let fresh = run(left, right, contract, Some(saved))?;
-    if serde_json::to_value(&fresh).map_err(|e| e.to_string())? != *saved {
+    replay_at(left, right, contract, saved, &[]).map(|(r, _)| r)
+}
+
+/// Replay a saved report, then materialize both original histories at
+/// each supplied complete assignment. The samples never restrict coverage.
+pub fn replay_at(
+    left: &impl ObservationIndex,
+    right: &impl ObservationIndex,
+    contract: &InputContract,
+    saved: &serde_json::Value,
+    inputs: &[BTreeMap<String, u64>],
+) -> Result<(ResultSet, Vec<Sample>), String> {
+    if inputs.len() > ROUND_LIMIT {
+        return Err("observation sample limit".into());
+    }
+    let (result, samples) = run(left, right, contract, Some(saved), inputs)?;
+    if samples.len() != inputs.len()
+        || serde_json::to_value(&result).map_err(|e| e.to_string())? != *saved
+    {
         return Err("joint evidence mismatch".into());
     }
-    Ok(fresh)
+    Ok((result, samples))
 }

@@ -1,7 +1,7 @@
 use super::*;
 use sailspan::whole_model::tree_verification::paired::{
     Verdict,
-    joint::{Decision, ResultSet, analyze, replay},
+    joint::{Decision, ResultSet, SharedVerdict, analyze, replay},
 };
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
@@ -761,3 +761,6 @@ fn long_repeated_words_take_the_first_eligible_copy_in_rank_order() {
     assert_eq!(cert.plans[0].swaps[1].len(), 160);
     assert_eq!(cert.plans[0].steps.len(), 321);
 }
+
+#[path = "joint/shared.rs"]
+mod shared;
