@@ -112,9 +112,11 @@ and forged local evidence.
 
 The identity of a role is (pc, ordinal, kind) within its program. All chain
 references point into `result.cases[side]`. With private expansion, divide
-the index by `native_cases[side]` to get the private assignment number.
-The remainder is the original case number. Decode it with
-`private_widths[side]` in first declaration order, low bits first. Each
+the index by `native_cases[side]` to get the batch number. When present,
+`private_coverage[side].representatives` maps batches to assignment masks.
+Otherwise the batch number is the mask. Decode the mask using
+`private_widths[side]` in first declaration order, low bits first. The
+remainder of the division is the original case number. Each
 side has its own scoped names. Multiple active alternatives on a single
 input are allowed. The caller must supply complete, genuine histories.
 A union of guards alone cannot detect an omitted overlapping branch.
@@ -192,6 +194,8 @@ Both the first plan cover and supplemental shared plans reserve singles
 by direction, object, byte address, value and prior write count. Each
 split writer byte maps to the original case and byte that supply a later
 read. The tree votes still refer to the original observation roles.
+For example, an intact read supplied by split stores may have an
+unresolved original writer even when the action plan fully checks out.
 
 For a suffix of ordinary, exclusive, in-bounds packet operations and a
 finish, v3 can first propose a split plan from write ranks. Pair the

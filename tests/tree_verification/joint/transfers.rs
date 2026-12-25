@@ -74,13 +74,17 @@ fn checked(a: &Example, b: &Example, c: &InputContract, options: Options) -> Jso
 }
 
 fn complete(saved: &Json) -> &Json {
-    let trace = &saved["refinement"];
-    assert_eq!(trace["verdict"], "Conditional", "{}", trace["reason"]);
     assert_eq!(
         saved["shared"]["verdict"], "Conditional",
         "{}",
         saved["reason"]
     );
+    refined(saved)
+}
+
+fn refined(saved: &Json) -> &Json {
+    let trace = &saved["refinement"];
+    assert_eq!(trace["verdict"], "Conditional", "{}", trace["reason"]);
     let plan = &trace["plans"][0];
     for s in 0..2 {
         let mut ids = plan["steps"]
@@ -536,4 +540,154 @@ fn packet_splits_require_exclusivity_and_nonwrapping_bounds() {
         assert_eq!(t.verdict, Verdict::Review);
         assert!(t.no_plan.is_none());
     }
+}
+
+#[test]
+fn a_reused_input_still_checks_the_last_private_mask_against_each_whole_peer() {
+    let c = domain(4);
+    let make = |split: bool, change_last: bool| {
+        let mut p = start(&c);
+        let [word, low, value] = [1300, 1301, 1302].map(Sym::from_u32);
+        p.entry.defs.push(Def::DeclareConst(word, Ty::BitVec(9)));
+        p.entry.defs.push(Def::DefineConst(
+            low,
+            E::ZeroExtend(63, E::Extract(0, 0, E::Var(word).into()).into()),
+        ));
+        let slot_value = if change_last {
+            E::Ite(
+                E::Eq(E::Var(word).into(), bits64(511, 9).into()).into(),
+                bits64(0, 64).into(),
+                E::Var(low).into(),
+            )
+        } else {
+            E::Var(low)
+        };
+        p.entry.defs.push(Def::DefineConst(value, slot_value));
+        for (kind, symbol) in [(W, low), (MW, value)] {
+            if kind == MW {
+                lookup(&mut p);
+            }
+            let start = p.events.len();
+            transfer(&mut p, kind, 0, 4, 0, split);
+            let first = if split { start + 3 } else { start };
+            p.events[first]
+                .fields
+                .insert("value".into(), Value::Symbolic(symbol));
+        }
+        p.finish();
+        p
+    };
+    let wide = make(false, false);
+    let equal = checked(&wide, &make(true, false), &c, ISOLATED);
+    assert_eq!(equal["refinement"]["samples"].as_array().unwrap().len(), 1);
+    assert_eq!(equal["refinement"]["plans"].as_array().unwrap().len(), 2);
+    assert_eq!(equal["shared"]["verdict"], "Conditional");
+    let changed = checked(&wide, &make(true, true), &c, ISOLATED);
+    assert_eq!(
+        changed["private_coverage"][1]["representatives"],
+        json!([0, 1, 511])
+    );
+    let blocked = &changed["refinement"]["no_plan"];
+    assert_eq!(blocked["from_left"], false);
+    let against = blocked["against"].as_array().unwrap();
+    assert_eq!(against.len(), 2);
+    assert_eq!(against.iter().filter(|d| d.get("map").is_some()).count(), 1);
+    assert!(changed.get("shared").is_none());
+}
+
+#[test]
+fn opposite_splits_can_exchange_whole_groups_before_a_covering_read() {
+    let c = domain(8);
+    for (write, read) in [(W, R), (MW, MR)] {
+        let make = |left: bool, split_read: bool| {
+            let mut p = start(&c);
+            if write == MW {
+                lookup(&mut p);
+            }
+            let halves = [(0, 0x04030201), (4, 0x08070605)];
+            for split in [false, true] {
+                let (off, value) = halves[usize::from(left == split)];
+                transfer(&mut p, write, off, 4, value, split);
+            }
+            transfer(&mut p, read, 0, 8, 0x0807060504030201, split_read);
+            p.finish();
+            p
+        };
+        let (a, b) = (make(true, false), make(false, false));
+        let (options, first, label) = if write == MW {
+            (ISOLATED, 2, "MapBytes")
+        } else {
+            (Options::default(), 0, "PacketBytes")
+        };
+        let saved = checked(&a, &b, &c, options);
+        // An equal whole read has no original matching writer here.
+        // Its unresolved vote remains separate from the verified plan.
+        assert_eq!(saved["tree_decision"], "Review");
+        assert_eq!(
+            saved["relation"]["unsupported"].as_array().unwrap().len(),
+            1
+        );
+        assert!(saved.get("shared").is_none());
+        let plan = refined(&saved);
+        let steps = &plan["steps"];
+        assert_eq!(steps[first]["block"][label]["wide_left"], true);
+        assert_eq!(steps[first + 1]["block"][label]["wide_left"], false);
+        assert_eq!(steps[first + 2]["block"], "Keep");
+        // The right wide operation crosses every single of the other
+        // group. The two writes supply opposite halves of one wide read.
+        assert_eq!(
+            plan["swaps"][1]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|pair| pair[0] == first)
+                .count(),
+            4
+        );
+        let events = &saved["refinement"]["samples"][0]["events"];
+        let read_id = (first + 5).to_string();
+        assert_eq!(
+            events[0][&read_id]["sources"][3],
+            json!({"Write":{"case":first,"byte":3}})
+        );
+        assert_eq!(
+            events[1][&read_id]["sources"][3],
+            json!({"Write":{"case":first+1,"byte":0}})
+        );
+        assert_eq!(
+            events[0][&read_id]["sources"][4],
+            json!({"Write":{"case":first+4,"byte":0}})
+        );
+        assert_eq!(
+            events[1][&read_id]["sources"][4],
+            json!({"Write":{"case":first,"byte":0}})
+        );
+        let split = checked(&a, &make(false, true), &c, options);
+        let plan = complete(&split);
+        assert_eq!(plan["steps"][first + 2]["block"][label]["width"], 8);
+        assert_eq!(plan["steps"][first + 2]["block"][label]["write"], false);
+    }
+}
+
+#[test]
+fn equal_bytes_at_different_live_keys_are_separate_supplies() {
+    let mut c = domain(4);
+    c.map.as_mut().unwrap().entries = 2;
+    c.fixed_inputs.insert("map_value_1".into(), 0);
+    let make = |key| {
+        let mut p = start(&c);
+        p.entry.inputs.insert("map_value_1".into(), bits(0, 32));
+        lookup(&mut p);
+        transfer(&mut p, MW, 0, 4, 42, key == 1);
+        for e in &mut p.events {
+            e.fields.insert("key".into(), bits(key, 32));
+        }
+        p.finish();
+        p
+    };
+    let saved = checked(&make(0), &make(1), &c, ISOLATED);
+    let diff = &saved["refinement"]["no_plan"]["against"][0];
+    assert_eq!(diff["map"], json!({"map_id":7,"key":0}));
+    assert_eq!(diff["counts"], json!([1, 0]));
+    assert_eq!(diff["value"], 42);
 }

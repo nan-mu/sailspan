@@ -358,15 +358,27 @@ fn run(
     Ok(())
 }
 
+fn joint_options(flags: &[String]) -> Result<joint::Options> {
+    let maps = match flags {
+        [] => None,
+        [f] if f == "--isolated-map" => Some(MapIsolation::EXCLUSIVE),
+        _ => bail!("expected at most one --isolated-map option"),
+    };
+    Ok(joint::Options { maps })
+}
+
 fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
         [cmd, root, name, out, flags @ ..] if cmd == "--effects" => {
             effects::run(Path::new(root), name, Path::new(out), flags)
         }
-        [flag, root, out, live] if flag == "--network-runs" => {
-            runs::check(Path::new(root), Path::new(out), Path::new(live))
-        }
+        [flag, root, out, live, flags @ ..] if flag == "--network-runs" => runs::check(
+            Path::new(root),
+            Path::new(out),
+            Path::new(live),
+            joint_options(flags)?,
+        ),
         [cmd, root, out, flags @ ..] if cmd == "--network" => {
             let range = match flags {
                 [] => false,
@@ -411,17 +423,10 @@ fn main() -> Result<()> {
                 Some((last, rest)) if last == "--replay" => (rest, true),
                 _ => (flags, false),
             };
-            let (flags, maps) = match flags.split_last() {
-                Some((last, rest)) if last == "--isolated-map" => {
-                    (rest, Some(MapIsolation::EXCLUSIVE))
-                }
-                _ => (flags, None),
-            };
-            let domain = match flags {
-                [] => Domain::Historical,
-                [f] if f == "--body" => Domain::Body,
-                [f] if f == "--range" => Domain::Range,
-                _ => bail!("expected [--body|--range] [--isolated-map] [--replay]"),
+            let (domain, flags) = match flags {
+                [f, rest @ ..] if f == "--body" => (Domain::Body, rest),
+                [f, rest @ ..] if f == "--range" => (Domain::Range, rest),
+                _ => (Domain::Historical, flags),
             };
             run(
                 Path::new(root),
@@ -429,11 +434,11 @@ fn main() -> Result<()> {
                 Path::new(out),
                 verify,
                 domain,
-                joint::Options { maps },
+                joint_options(flags)?,
             )
         }
         _ => bail!(
-            "usage: stage2_archive --list[-bodies|-range] | --summary[-bodies] OUT | --network HOST OUT [--range] | --network-runs HOST OUT LIVE | --check-models OUT LIVE | --check-prefixes OUT LIVE | --effects HOST NAME OUT [--left NAME] [--range] [--also-isolated-map] [--partition-writes] [--replay] | HOST NAME OUT [--body|--range] [--isolated-map] [--replay]"
+            "usage: stage2_archive --list[-bodies|-range] | --summary[-bodies] OUT | --network HOST OUT [--range] | --network-runs HOST OUT LIVE [--isolated-map] | --check-models OUT LIVE | --check-prefixes OUT LIVE | --effects HOST NAME OUT [--left NAME] [--range] [--also-isolated-map] [--partition-writes] [--replay] | HOST NAME OUT [--body|--range] [--isolated-map] [--replay]"
         ),
     }
 }

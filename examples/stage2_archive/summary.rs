@@ -90,7 +90,7 @@ pub(super) fn render(out: &Path, body: bool) -> Result<()> {
             plans.len()
         ));
     }
-    print!("{}", transfers.columns(report));
+    print!("{}", transfers.columns(report)?);
     Ok(())
 }
 
@@ -126,17 +126,19 @@ impl Transfers {
         Ok((moves, packets, counters))
     }
 
-    pub(super) fn columns(self, csv: String) -> String {
+    pub(super) fn columns(self, csv: String) -> Result<String> {
         if self.0.iter().all(|c| *c == [0, 0]) {
-            return csv;
+            return Ok(csv);
         }
         let mut lines = csv.lines();
-        let mut result = format!("{},packet_bytes,map_bytes\n", lines.next().unwrap());
+        let header = lines.next().context("missing ledger header")?;
+        let mut result = format!("{header},packet_bytes,map_bytes\n");
         for [packet, map] in self.0 {
-            result.push_str(&format!("{},{packet},{map}\n", lines.next().unwrap()));
+            let row = lines.next().context("missing transfer row")?;
+            result.push_str(&format!("{row},{packet},{map}\n"));
         }
-        assert!(lines.next().is_none());
-        result
+        ensure!(lines.next().is_none(), "extra transfer row");
+        Ok(result)
     }
 }
 // Compare the original right-hand cases with the pinned, independently

@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn isolated_joint_runs_require_a_single_explicit_grant() {
+    let grant = "--isolated-map".to_string();
+    assert_eq!(joint_options(&[]).unwrap().maps, None);
+    assert_eq!(
+        joint_options(std::slice::from_ref(&grant)).unwrap().maps,
+        Some(MapIsolation::EXCLUSIVE)
+    );
+    assert!(joint_options(&[grant.clone(), grant]).is_err());
+    assert!(joint_options(&["--other".into()]).is_err());
+}
+
+#[test]
 fn archive_counts_general_transfers_separately() {
     let plan = |blocks: Vec<Value>| {
         json!({
@@ -18,7 +30,10 @@ fn archive_counts_general_transfers_separately() {
         original.moves(std::slice::from_ref(&old)).unwrap(),
         (0, 1, 1)
     );
-    assert_eq!(original.columns("pair\nold\n".into()), "pair\nold\n");
+    assert_eq!(
+        original.columns("pair\nold\n".into()).unwrap(),
+        "pair\nold\n"
+    );
     let mut transfers = summary::Transfers::default();
     transfers.moves(&[old]).unwrap();
     let new = plan(vec![
@@ -28,7 +43,7 @@ fn archive_counts_general_transfers_separately() {
     ]);
     assert_eq!(transfers.moves(&[new]).unwrap(), (0, 0, 0));
     assert_eq!(
-        transfers.columns("pair\nold\nnew\n".into()),
+        transfers.columns("pair\nold\nnew\n".into()).unwrap(),
         "pair,packet_bytes,map_bytes\nold,0,0\nnew,1,2\n"
     );
 }

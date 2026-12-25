@@ -351,6 +351,6 @@ pub(super) fn render(root: &Path, out: &Path, range: bool) -> Result<()> {
     eprintln!(
         "{direct} direct links, {contexts} split context fields, {packets} packet splits, {counters} increments"
     );
-    print!("{}", transfers.columns(csv));
+    print!("{}", transfers.columns(csv)?);
     Ok(())
 }

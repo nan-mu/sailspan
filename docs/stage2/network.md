@@ -151,7 +151,8 @@ plan construction and exclusions. V4 can apply those tests within
 packet intervals separated by barriers. V5 can also report local
 targets for an unresolved tree cover. V6 supports [general transfers](matching-with-swaps.md#v6-transfers).
 For isolated map runs pass `--isolated-map` after the domain option and
-before `--replay` on the archive probe. Ledgers with general transfers
+before `--replay` on the archive probe. Supply the same grant after
+`LIVE` for `--network-runs`. Ledgers with general transfers
 append separate `packet_bytes` and `map_bytes` group counts.
 Each version changes the report hash.
 Use replay for semantic validation. The local path CSV includes both
