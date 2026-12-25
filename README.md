@@ -63,10 +63,14 @@ to 256 slots and independent `TrustedOuterExits` grants for outer returns.
 | [Network effects](docs/stage2/effects.md#archived-results) | Strict `effects` finds 13/15 `Equivalent` in each domain. `firewall-jit` and `just_tx-jit` are `Different`. The caller's explicit `--isolated-map` grant yields 15/15 `Equivalent`. All three marker controls differ in both modes. |
 
 [`CertCheck`](proof/checker/README.md) checks supplied finite event words
-at one input. Full-domain claims still trust Rust, the loader, artifact
-provenance, Sail, `isla-lib`, SMT encoding and Z3. The [independent JIT
-oracle at `16cbb75`](docs/stage2/provenance.md#independent-jit-oracle)
-recorded 27 failures and 523 unsupported cases out of 8,772.
+at one input (with single-input replay export via `sailspan export-cert`).
+Full-domain claims still trust Rust, the loader, artifact provenance,
+Sail, `isla-lib`, SMT encoding and Z3. The [independent JIT
+oracle](docs/stage2/provenance.md#independent-jit-oracle) at `16cbb75`
+had 27 raw failures and 523 unsupported cases out of 8,772; `libbpf-mcu`
+PR #12 (`efbee4e`) attributed those 27 cases to `rbpf v0.4.1` omitting
+RFC 9669 §4.1 MOD32 zero extension (8,249 pass / 0 fail / 523 unsupported
+with the probe-side replay).
 
 ## Build and test
 
