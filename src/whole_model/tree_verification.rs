@@ -129,7 +129,8 @@ impl Counts {
             Verdict::Different => self.different,
             Verdict::Unknown => self.unknown,
         };
-        (self.complete && self.total > 0).then(|| 100.0 * count as f64 / self.total as f64)
+        (self.complete && self.total > 0 && self.unknown == 0)
+            .then(|| 100.0 * count as f64 / self.total as f64)
     }
 }
 

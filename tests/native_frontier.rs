@@ -262,6 +262,24 @@ fn a_refused_fork_does_not_revoke_an_admitted_sibling() {
             subset.fixed_inputs.insert("packet_0".into(), 1);
             let selected = verify(&left, &right, &subset);
             assert_eq!(selected.verdict, Equivalent, "{:?}", selected.obligations);
+            use sailspan::whole_model::tree_verification::paired::joint;
+            let joint = joint::analyze(&left, &right, &subset);
+            assert_eq!(
+                joint.decision,
+                joint::Decision::Conditional,
+                "{:?}",
+                joint.reason
+            );
+            assert!(joint.relation.as_ref().unwrap().directories.iter().all(
+                |side| side.counts.total == 4 && side.rates.as_ref().unwrap().agreement == 1.0
+            ));
+            joint::replay(
+                &left,
+                &right,
+                &subset,
+                &serde_json::to_value(&joint).unwrap(),
+            )
+            .unwrap();
             for side in [&selected.left, &selected.right] {
                 assert_eq!(side.counts.total, 4);
                 assert!(side.counts.complete);
@@ -274,6 +292,7 @@ fn a_refused_fork_does_not_revoke_an_admitted_sibling() {
             subset.fixed_inputs.insert("packet_0".into(), 0);
             let stopped = verify(&left, &right, &subset);
             assert_eq!(stopped.verdict, Unknown);
+            assert!(joint::analyze(&left, &right, &subset).relation.is_none());
             for side in [&stopped.left, &stopped.right] {
                 assert!(!side.counts.complete);
                 assert!(side.percentages.is_none());

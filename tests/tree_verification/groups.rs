@@ -132,7 +132,7 @@ fn counter_requires_bound_input_and_contiguous_wrapping_update() {
         Review
     );
 }
-fn counter_example(parts: u64, interrupt: bool, domain: &InputContract) -> Example {
+pub(super) fn counter_example(parts: u64, interrupt: bool, domain: &InputContract) -> Example {
     let mut p = Example::new();
     for (name, &value) in &domain.fixed_inputs {
         p.entry.inputs.insert(

@@ -53,6 +53,10 @@ pub trait ObservationIndex {
     fn pending<'a>(&self, _tree: &'a Self::Tree) -> &'a [usize] {
         &[]
     }
+    /// Resolve an indexed frontier before narrowing away its tree.
+    fn pending_scope(&self, _reference: usize) -> Option<&Self::Scope> {
+        None
+    }
     /// Subset whose structural continuations cannot be bounded by the graph.
     fn unclassified(&self) -> &[usize] {
         &[]
@@ -267,6 +271,16 @@ impl ObservationIndex for Inference {
 
     fn pending<'a>(&self, tree: &'a Self::Tree) -> &'a [usize] {
         &tree.pending
+    }
+    fn pending_scope(&self, reference: usize) -> Option<&Self::Scope> {
+        Some(
+            self.forest
+                .pending
+                .get(reference)?
+                .condition
+                .global
+                .as_ref(),
+        )
     }
     fn unclassified(&self) -> &[usize] {
         &self.forest.targets.unclassified

@@ -346,3 +346,59 @@ fn discover_native_relations_and_replay_both_outcomes() {
         true
     );
 }
+#[test]
+fn joint_replay_checks_original_images_cuts_and_exchange_proofs() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let header = "r2 = *(u32 *)(r1 + 0)\nr3 = *(u32 *)(r1 + 4)\nr4 = 7\nr5 = 9";
+    let x = "*(u8 *)(r2 + 0) = r4";
+    let y = "*(u8 *)(r2 + 1) = r5";
+    let left = format!("{header}\n{x}\n{y}\nr0 = 2\nexit");
+    let right = format!("{header}\n{y}\n{x}\nr0 = 2\nexit");
+    let mut job = pair(dir, &left, &right);
+    job["packet_length"] = json!(2);
+    let proof = report(run(dir, "match", &job, None));
+    let output = &proof["result"];
+    assert_eq!(
+        output["tree_decision"], "Conditional",
+        "{}",
+        output["reason"]
+    );
+    assert_eq!(output["refinement"]["verdict"], "Conditional");
+    assert_eq!(
+        output["relation"]["alignments"][0]["inversions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        report(run(dir, "replay-match", &job, Some(&proof)))["checked"],
+        true
+    );
+    for field in [
+        "/left/machine_sha256",
+        "/result/refinement/plans/0/swaps",
+        "/result/relation/alignments/0/cuts",
+        "/result/relation/directories/1/rates",
+    ] {
+        let mut bad = proof.clone();
+        *bad.pointer_mut(field).unwrap() = json!(null);
+        assert!(
+            !run(dir, "replay-match", &job, Some(&bad)).status.success(),
+            "{field}"
+        );
+    }
+    let job = pair(dir, "r0 = 1\nexit", "r0 = 2\nexit");
+    let diff = report(run(dir, "match", &job, None));
+    assert_eq!(diff["result"]["tree_decision"], "Partial");
+    assert_eq!(
+        diff["result"]["relation"]["directories"][0]["rates"]["difference"],
+        1.0
+    );
+    assert_eq!(diff["result"]["refinement"]["verdict"], "Review");
+    assert_eq!(
+        report(run(dir, "replay-match", &job, Some(&diff)))["tree_decision"],
+        "Partial"
+    );
+}

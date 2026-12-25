@@ -5,6 +5,7 @@
 use super::super::solver::{Values, or};
 use super::*;
 use std::collections::BTreeSet;
+pub mod joint;
 
 type Input = BTreeMap<String, u64>;
 type Edge = [Site; 2];
@@ -57,28 +58,42 @@ pub struct Alternative {
     pub peer: usize,
     pub required: Vec<usize>,
     pub forbidden: Vec<usize>,
+    /// The two selectors cannot both hold for this history pair.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<[usize; 2]>,
+}
+
+impl Alternative {
+    fn accepts(&self, selected: &BTreeSet<usize>) -> bool {
+        self.required.iter().all(|i| selected.contains(i))
+            && self.forbidden.iter().all(|i| !selected.contains(i))
+            && self
+                .conflicts
+                .iter()
+                .all(|[a, b]| !selected.contains(a) || !selected.contains(b))
+    }
 }
 
 impl Family {
     /// Exact membership without invoking a solver. Indices refer to candidates.
     pub fn accepts(&self, selected: &BTreeSet<usize>) -> bool {
-        selected.iter().all(|i| *i < self.candidates.len())
-            && self
-                .cover
-                .iter()
-                .all(|row| row.iter().any(|i| selected.contains(i)))
-            && self.rounds.iter().all(|r| {
-                r.obligations.iter().all(|o| {
-                    o.alternatives.iter().any(|a| {
-                        a.required.iter().all(|i| selected.contains(i))
-                            && a.forbidden.iter().all(|i| !selected.contains(i))
-                    })
-                })
-            })
+        accepts(self.candidates.len(), &self.cover, &self.rounds, selected)
     }
 }
 
-fn catalog(sides: &[Side; 2]) -> Result<(Vec<Edge>, Vec<Vec<usize>>), String> {
+fn accepts(n: usize, cover: &[Vec<usize>], rounds: &[Round], selected: &BTreeSet<usize>) -> bool {
+    selected.iter().all(|i| *i < n)
+        && cover
+            .iter()
+            .all(|row| row.iter().any(|i| selected.contains(i)))
+        && rounds.iter().all(|r| {
+            r.obligations
+                .iter()
+                .all(|o| o.alternatives.iter().any(|a| a.accepts(selected)))
+        })
+}
+
+fn catalog(sides: &[Side; 2], limit: usize) -> Result<(Vec<Edge>, Vec<Vec<usize>>), String> {
     let [mut l, mut r] = sides.each_ref().map(|s| {
         s.events
             .iter()
@@ -89,7 +104,7 @@ fn catalog(sides: &[Side; 2]) -> Result<(Vec<Edge>, Vec<Vec<usize>>), String> {
     for (&a, x) in &mut l {
         for (&b, y) in &mut r {
             if a.kind == b.kind && a.ordinal == b.ordinal {
-                if edges.len() >= 4096 {
+                if edges.len() >= limit {
                     return Err("candidate budget exceeded".into());
                 }
                 x.push(edges.len());
@@ -103,9 +118,11 @@ fn catalog(sides: &[Side; 2]) -> Result<(Vec<Edge>, Vec<Vec<usize>>), String> {
 
 struct Match {
     terminals: [usize; 2],
-    // Only enabled and valid depend on input. Both are selector-free.
+    // All predicates are selector-free. A pair condition only matters
+    // when both of its static edges are selected.
     enabled: E,
     valid: Vec<(usize, E)>,
+    compatible: Vec<([usize; 2], E)>,
     required: Vec<usize>,
 }
 
@@ -149,6 +166,7 @@ impl Match {
             terminals: [*x.ids.last().unwrap(), *y.ids.last().unwrap()],
             enabled,
             valid,
+            compatible: vec![],
             required: required.into_iter().collect(),
         }))
     }
@@ -160,6 +178,11 @@ impl Match {
             self.valid
                 .iter()
                 .map(|(i, ok)| or(not(bits[*i].clone()), ok.clone())),
+        );
+        tests.extend(
+            self.compatible
+                .iter()
+                .map(|([a, b], ok)| or(not(and(bits[*a].clone(), bits[*b].clone())), ok.clone())),
         );
         combine(tests, true)
     }
@@ -174,10 +197,17 @@ impl Match {
                 forbidden.push(*i);
             }
         }
+        let mut conflicts = vec![];
+        for (pair, ok) in &self.compatible {
+            if model.scalar(ok)? == 0 {
+                conflicts.push(*pair);
+            }
+        }
         Ok(Some(Alternative {
             peer: self.terminals[peer],
             required: self.required.clone(),
             forbidden,
+            conflicts,
         }))
     }
 }
@@ -199,15 +229,14 @@ impl Problem {
     fn build(
         engine: &mut Engine<'_>,
         sides: &[Side; 2],
-        edges: &[Edge],
         bits: &[E],
+        mut build: impl FnMut(
+            &mut Engine<'_>,
+            &Path<'_>,
+            &Path<'_>,
+            &mut usize,
+        ) -> Result<Option<Match>, String>,
     ) -> Result<Self, String> {
-        let ids = edges
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(i, e)| (e, i))
-            .collect();
         let mut rows = vec![];
         for (source, side) in sides.iter().enumerate() {
             for path in &side.paths {
@@ -226,13 +255,12 @@ impl Problem {
         for (i, x) in l.paths.iter().enumerate() {
             for (j, y) in r.paths.iter().enumerate() {
                 budget = budget
-                    .checked_sub(1 + x.len() + y.len() + edges.len())
+                    .checked_sub(1 + x.len() + y.len() + bits.len())
                     .ok_or("history pair budget exceeded")?;
-                let Some(pair) = Match::build(
+                let Some(pair) = build(
                     engine,
                     &Path { side: l, ids: x },
                     &Path { side: r, ids: y },
-                    &ids,
                     &mut budget,
                 )?
                 else {
@@ -295,7 +323,11 @@ fn predicate(rows: &[Obligation], bits: &[E]) -> E {
                         .map(|a| {
                             let positive = a.required.iter().map(|&i| bits[i].clone());
                             let negative = a.forbidden.iter().map(|&i| not(bits[i].clone()));
-                            combine(positive.chain(negative).collect(), true)
+                            let conflicts = a
+                                .conflicts
+                                .iter()
+                                .map(|[i, j]| not(and(bits[*i].clone(), bits[*j].clone())));
+                            combine(positive.chain(negative).chain(conflicts).collect(), true)
                         })
                         .collect(),
                     false,
@@ -341,7 +373,9 @@ fn eliminate(
         for row in &obligations {
             for alt in &row.alternatives {
                 room = room
-                    .checked_sub(1 + alt.required.len() + alt.forbidden.len())
+                    .checked_sub(
+                        1 + alt.required.len() + alt.forbidden.len() + 2 * alt.conflicts.len(),
+                    )
                     .ok_or("projection size budget exceeded")?;
             }
         }
@@ -373,8 +407,8 @@ fn solve(
     config.set_param_value("model", "true");
     let ctx = smt::Context::new(config);
     let mut engine = Engine::new(&ctx, contract)?;
-    let sides = histories(&mut engine, left, right)?;
-    let (edges, cover) = catalog(&sides)?;
+    let sides = histories(&mut engine, left, right, false)?;
+    let (edges, cover) = catalog(&sides, 4096)?;
     let candidates: Vec<_> = edges.iter().map(|p| p.map(Role::from)).collect();
     let bits: Vec<_> = edges.iter().map(|_| engine.selector()).collect();
     let domain = engine.bind(combine(
@@ -384,7 +418,15 @@ fn solve(
             .collect(),
         true,
     ));
-    let problem = Problem::build(&mut engine, &sides, &edges, &bits)?;
+    let ids = edges
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, e)| (e, i))
+        .collect();
+    let problem = Problem::build(&mut engine, &sides, &bits, |e, x, y, b| {
+        Match::build(e, x, y, &ids, b)
+    })?;
     let (rounds, answer) = eliminate(&mut engine, &problem, &bits, domain, replay)?;
     let (directories, unreachable, visit_candidates) = visits::screen(&mut engine, &sides, &edges)?;
     let mut family = Family {
