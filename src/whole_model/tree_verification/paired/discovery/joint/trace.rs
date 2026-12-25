@@ -2,6 +2,7 @@
 use super::*;
 use crate::whole_model::tree_verification::paired::{blocks, independence};
 mod ideals;
+mod ranked;
 
 #[derive(Debug, Serialize)]
 pub struct Certificate {
@@ -9,7 +10,7 @@ pub struct Certificate {
     pub reason: Option<String>,
     pub samples: Vec<evidence::Sample>,
     pub plans: Vec<Plan>,
-    /// Only present when one active source has a proved byte discrepancy
+    /// Only present when one active source has a proved packet discrepancy
     /// against every active peer. A failed search alone gives no refutation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_plan: Option<NoPlan>,
@@ -22,7 +23,7 @@ pub struct NoPlan {
     pub sample: usize,
     pub from_left: bool,
     pub terminal: usize,
-    pub against: Vec<ByteDifference>,
+    pub against: Vec<PacketDifference>,
 }
 
 #[derive(Debug, Serialize)]
@@ -195,7 +196,7 @@ fn search(
     saved: Option<&[Input]>,
     proof: &mut Certificate,
     guards: &mut Vec<E>,
-    legacy: bool,
+    projection: &str,
 ) -> Result<Option<String>, String> {
     let mut covered = BTreeMap::<(usize, usize), Vec<E>>::new();
     let mut room = 10_000_000usize;
@@ -233,7 +234,7 @@ fn search(
                     } else {
                         [peer, source.as_slice()]
                     };
-                    if !legacy
+                    if projection != V1
                         && let Some(diff) = mismatch(
                             engine,
                             sides,
@@ -241,10 +242,22 @@ fn search(
                             current,
                             *peer.last().unwrap(),
                             &mut room,
+                            projection == V3,
                         )?
                     {
                         against.push(diff);
                         continue;
+                    }
+                    let trial = Trial {
+                        sides,
+                        paths,
+                        sample: current,
+                        index,
+                        ranked: projection == V3,
+                    };
+                    if let Some(value) = trial.shortcut(engine, policy, &mut room) {
+                        found = Some(value);
+                        break;
                     }
                     let Some(steps) = ideals::find(sides, paths, current, policy, &mut room)?
                     else {
@@ -274,16 +287,21 @@ fn search(
                         .map(|p| sides[t].guard(p))
                         .collect();
                     engine.exclude(combine(omitted, false), "omitted refutation peer")?;
+                    let reason = if against
+                        .iter()
+                        .any(|d| d.shortage.is_some() || d.crossing.is_some())
+                    {
+                        "packet counts, read supply or incompatible write orders exclude every active peer"
+                    } else {
+                        "packet byte value, writer rank or count differs against every active peer"
+                    };
                     proof.no_plan = Some(NoPlan {
                         sample: index,
                         from_left: s == 0,
                         terminal,
                         against,
                     });
-                    return Ok(Some(
-                        "packet byte value, writer rank or count differs against every active peer"
-                            .into(),
-                    ));
+                    return Ok(Some(reason.into()));
                 }
                 engine.clear_selection();
                 let Some((plan, guard)) = found else {
@@ -306,9 +324,9 @@ pub(super) fn check(
     engine: &mut Engine<'_>,
     sides: &[Side; 2],
     policy: &Policy<'_>,
-    saved: Option<&serde_json::Value>,
-    legacy: bool,
+    protocol: Protocol<'_>,
 ) -> Result<(Certificate, Vec<E>), String> {
+    let saved = protocol.saved.map(|s| &s["refinement"]);
     let mut proof = Certificate {
         verdict: Verdict::Review,
         reason: None,
@@ -326,7 +344,7 @@ pub(super) fn check(
         samples.as_deref(),
         &mut proof,
         &mut guards,
-        legacy,
+        protocol.projection,
     );
     engine.clear_selection();
     match result {
@@ -345,27 +363,60 @@ pub(super) fn check(
     Ok((proof, guards))
 }
 
-// A peer skipped by the first bidirectional cover can be needed by a
-// particular tree relation. Use the same verifier and byte-source check.
-pub(super) fn supplement(
-    engine: &mut Engine<'_>,
-    sides: &[Side; 2],
-    policy: &Policy<'_>,
-    paths: [&[usize]; 2],
-    sample: &evidence::Sample,
-    index: usize,
-    room: &mut usize,
-) -> Result<Option<(Plan, E)>, String> {
-    let Some(steps) = ideals::find(sides, paths, sample, policy, room)? else {
-        return Ok(None);
-    };
-    let Ok((plan, guard)) = verify(engine, policy, sides, paths, &steps, index) else {
-        return Ok(None);
-    };
-    // This candidate alone cannot discharge the gap. Other peers can
-    // still do so. No failed candidate is used in a negative clause.
-    if !engine.sat(&guard)? || sources(&plan, sides, sample).is_err() {
-        return Ok(None);
+pub(super) struct Trial<'a> {
+    pub sides: &'a [Side; 2],
+    pub paths: [&'a [usize]; 2],
+    pub sample: &'a evidence::Sample,
+    pub index: usize,
+    pub ranked: bool,
+}
+
+impl Trial<'_> {
+    fn confirm(
+        &self,
+        engine: &mut Engine<'_>,
+        policy: &Policy<'_>,
+        steps: &[ideals::Step],
+    ) -> Result<Option<(Plan, E)>, String> {
+        let Ok((plan, guard)) = verify(engine, policy, self.sides, self.paths, steps, self.index)
+        else {
+            return Ok(None);
+        };
+        if !engine.sat(&guard)? || sources(&plan, self.sides, self.sample).is_err() {
+            return Ok(None);
+        }
+        Ok(Some((plan, guard)))
     }
-    Ok(Some((plan, guard)))
+
+    fn shortcut(
+        &self,
+        engine: &mut Engine<'_>,
+        policy: &Policy<'_>,
+        room: &mut usize,
+    ) -> Option<(Plan, E)> {
+        if !self.ranked || !policy.exclusive_packet {
+            return None;
+        }
+        let proposal = ranked::propose(self.sides, self.paths, self.sample, room)?;
+        // A missing proof for this proposal must never exclude an input.
+        // The caller can still try the full ideal recurrence.
+        self.confirm(engine, policy, &proposal).ok().flatten()
+    }
+
+    // A peer skipped by the first bidirectional cover can be needed by a
+    // particular tree relation. Recheck it under the same protocol.
+    pub(super) fn supplement(
+        &self,
+        engine: &mut Engine<'_>,
+        policy: &Policy<'_>,
+        room: &mut usize,
+    ) -> Result<Option<(Plan, E)>, String> {
+        if let Some(value) = self.shortcut(engine, policy, room) {
+            return Ok(Some(value));
+        }
+        let Some(steps) = ideals::find(self.sides, self.paths, self.sample, policy, room)? else {
+            return Ok(None);
+        };
+        self.confirm(engine, policy, &steps)
+    }
 }

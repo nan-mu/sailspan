@@ -310,8 +310,10 @@ pub(super) fn render(root: &Path, out: &Path, range: bool) -> Result<()> {
         let (swaps, packets, counters) = summary::moves(plans)?;
         let shared = &r["shared"];
         ensure!(
-            r["projection"] == "joint-observations-v2"
-                && ack["shared"] == "Conditional"
+            matches!(
+                r["projection"].as_str(),
+                Some("joint-observations-v2" | "joint-observations-v3")
+            ) && ack["shared"] == "Conditional"
                 && shared["verdict"] == "Conditional"
                 && !array(&shared["example"])?.is_empty()
                 && ack["exclusions"] == array(&rel["rejected"])?.len()

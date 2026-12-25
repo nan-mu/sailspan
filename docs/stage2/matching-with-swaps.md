@@ -113,7 +113,33 @@ Initial XDP data and data_end slices have their own layout check. See
 dependencies and external access. This compares observation words. It
 does not license rescheduling machine instructions.
 
-For equal-length suffixes the second check first runs the quadratic
+For a suffix of ordinary, exclusive, in-bounds packet operations and a
+finish, v3 can first propose a split plan from write ranks. Pair the
+common multiplicities of like wide reads. Reserve physical single reads
+for the excess on either side before matching any remaining singles. Use
+the same whole label for both sides of every write. The labels include
+each byte's value and number of preceding writes.
+
+Each byte gives a chain of writes. Place each read between its previous
+and next write on every byte it covers. Order the resulting blocks by
+[removing vertices with no remaining predecessors](https://arxiv.org/pdf/1112.0784#page=2).
+Only then take original occurrences in queue order for each label.
+This choice avoids consuming the only single read needed by a later
+split. It also retains the order of indistinguishable copies.
+The proposal is checked with the same symbolic guards, adjacent swaps
+and sources as a plan from the general search. A cycle or a failed
+proposal supplies no negative evidence.
+
+The [reservation regression](../../tests/tree_verification/joint/shared.rs)
+starts both histories with a one-byte read at offset 1. The left then
+reads bytes 0–1 together and byte 2 separately. The right reads byte 0
+separately and bytes 1–2 together. Pairing the two leading reads would
+leave both wide reads without a supplier. Append eight visits to each
+of five unrelated addresses. The v2 search exhausts its ideal budget
+on this input. With the same budget, the ranked proposal reserves the
+leading singles for two opposite splits and replays successfully.
+
+When there is no verified proposal, equal-length suffixes use the quadratic
 [whole-event test](../../proof/commutation/Traces.v). It takes the first
 equal remaining letter only when all crossed events are independent.
 If that fails or the lengths differ, it uses the ideal recurrence described by [Ang and Mathur,
@@ -143,8 +169,46 @@ Splitting a little-endian read preserves both byte values and their write
 ranks. Map increments and the initial context consume no packet bytes.
 Matching projections still require a verified whole-event plan.
 
-If all active peers fail this test on one input, `refinement.no_plan`
-identifies the source terminal, sample and one unequal count per peer.
+For example, consider two reads per side. The subscripts name the
+consecutive bytes of each original read.
+
+```text
+Left     read[0,1]   read[2]
+Right    read[0]     read[1,2]
+```
+
+Each byte occurs once per side. For the first left read, the right side
+has neither a matching whole read nor a standalone read of byte 1. Taking
+byte 1 out of the second right read would break that event. Adding one
+standalone read of byte 1 to **each** side permits two opposite splits.
+
+The v3 check uses the necessary direction of [Hall's distinct
+representatives condition, Theorem 1](https://deltadbu.github.io/UCAS_algorithm_course/Lectures/Hall1935.pdf#page=2).
+For a fixed address, value and prior write count, consider every two-byte
+read label containing that byte. A label records the address, value and
+prior write count of **both** bytes. For each label with more left than
+right reads, subtract the right count from the left count. Sum these
+deficits before comparing with the number of physical one-byte reads
+on the right. A strict excess rules out this peer. Repeat in the opposite
+direction. This is an upper bound on available peers. It deliberately
+ignores restrictions such as extra fields that could prevent a split.
+Equality alone grants no plan. This test applies to consumption of
+events, leaving shared read links and the original tree votes intact.
+
+Enough single reads can still leave an order conflict. Take two original
+two-byte reads at the same offset on opposite sides. The low and high
+byte counts of preceding writes must be comparable componentwise.
+At each block boundary both words have the same pair of counts, and
+neither count decreases. Vectors `(0,1)` and `(1,0)` cannot both occur.
+The pair `(0,1)` and `(1,1)` passes this test. Only a strict crossing
+provides a refutation.
+
+If every active peer fails at least one test on one input, `refinement.no_plan`
+identifies the source terminal, sample and one exclusion per peer.
+When the ranked byte totals agree, inspect `crossing` for the original
+case IDs and incomparable count vectors, or `shortage` for the direction
+of demand, wide labels, original case IDs and the required and available
+counts. The direction can differ from the source of the coverage check.
 The solver rechecks the coordinates and values, the source guard and the
 absence of any omitted peer under that assignment. The positive plan
 checker retains its `Review` verdict. Only the additional evidence rules
@@ -208,8 +272,11 @@ It does not force all links to coincide with the plan's occurrence pairing.
 The shared check requires both individual certificates and a nonempty
 selection. Its absence carries no positive conclusion. Replay recomputes
 the projections, guards, unpinned coverage checks and examples, and compares
-the entire result. Legacy `joint-observations-v1` reports retain their
-original scope. Use `joint::replay_at` to inspect additional complete input
+the entire result. `joint-observations-v1` has no shared verdict.
+`joint-observations-v2` checks shared witnesses and byte ranks.
+`joint-observations-v3` adds the available-read and crossing checks
+and the packet-only plan proposal. Replay
+uses the saved protocol. Use `joint::replay_at` to inspect additional complete input
 assignments on the same indices without restricting the coverage check.
 
 ## Scope and checks
@@ -229,16 +296,47 @@ negative certificate.
 RUST_MIN_STACK=33554432 cargo test --locked --test tree_verification joint::
 cargo test --locked --test artifact_replay joint_replay
 cargo test --locked --test stage2_proofs -- --ignored
+cargo test --release --locked --lib trace::ranked::tests -- --include-ignored
 ```
 
-The last command uses Rocq 9.2 and Stdlib. [Joint.v](../../proof/stage2/Joint.v)
+The [finite oracle](../../src/whole_model/tree_verification/paired/discovery/joint/trace/ranked/tests.rs)
+enumerates adjacent exchanges before grouping consecutive reads. It checks
+the concrete projections and materialized plans, including the original
+occurrence order, independently of the SMT wrapper. The alphabet has three
+addresses, single-byte reads and writes, and two overlapping two-byte
+reads. All operations on a given byte use the same value. Each pair has
+equal expanded byte totals and contains at least one wide read.
+
+| Maximum accesses per side | Pairs | Legal plan | Byte or write rank | Insufficient reads | Opposite write orders |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 | 81,522 | 35,610 | 38,572 | 7,340 | 0 |
+| 5 | 3,047,414 | 917,438 | 1,939,020 | 190,952 | 4 |
+
+The rows are cumulative. These exhaustive checks do not establish
+completeness beyond this finite alphabet and length bound.
+
+The proof test uses Rocq 9.2 and Stdlib. [Joint.v](../../proof/stage2/Joint.v)
 checks projection, synchronized cuts and preservation of the original
 writer. [Choices.v](../../proof/stage2/Choices.v) covers finite assignments.
 [Refinement.v](../../proof/stage2/Refinement.v) connects legal event
 extraction, adjacent swaps and block effects. [Coverage.v](../../proof/stage2/Coverage.v)
 lifts a checked plan to both directions of history coverage.
 [Tickets.v](../../proof/stage2/Tickets.v) covers endpoint support and
-counting. [Shared.v](../../proof/stage2/Shared.v) proves the byte and writer
+counting. [ReadSupply.v](../../proof/stage2/ReadSupply.v) proves the
+capacity inequality for any set of two-byte labels and either direction.
+It also checks that selecting all positive deficits gives the tightest
+such bound and that the residual singles balance for widths one and two.
+[ReadOrder.v](../../proof/stage2/ReadOrder.v) checks comparability of
+two-byte write ranks and the local precedence constraints on each byte.
+For single-byte writes and reads of at most two adjacent bytes,
+`nested_iff_acyclic` relates this condition to the graph on writes.
+Each two-byte read orders the preceding writes of one byte before the
+following writes of its neighbor. Any walk that turns back to its
+previous address can be shortened when the rank vectors are comparable.
+Conversely, incomparable vectors induce a two-edge cycle. This argument
+covers that projected graph only. Wider writes, barriers and the Rust
+construction still rely on checking the proposed plan.
+[Shared.v](../../proof/stage2/Shared.v) proves the byte and writer
 rank filter under the overlap condition, the necessary and sufficient
 selection bounds, and exactness on exhaustion. The theorems assume the indicated
 local predicates and decoded histories. Native extraction, Rust and SMT

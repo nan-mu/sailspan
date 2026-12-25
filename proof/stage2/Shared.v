@@ -2,7 +2,7 @@
    Keep the peer inside the conjunction of the tree and plan obligations.
    A byte-count difference excludes a peer. Equal counts prove no plan. *)
 From Stdlib Require Import List Bool Arith NArith Lia.
-From Sailspan.commutation Require Import Traces Certificates Joint Refinement.
+From Sailspan.commutation Require Import Traces Certificates Joint Refinement ReadSupply ReadOrder.
 Import ListNotations.
 
 Section Footprint.
@@ -78,22 +78,11 @@ End Footprint.
    Two reads can reverse even if their intervals overlap. *)
 Section WriterRank.
 Variable address : N.
-Definition touches e :=
-  match e with
-  | Packet off n _ | Store off n _ =>
-      ((off <=? address) && (address <? off + N.of_nat n))%N
-  | _ => false end.
-Definition writes_here e :=
-  match e with Store _ _ _ => touches e | _ => false end.
-Definition local_swaps (apart : event -> event -> bool) :=
-  forall x y, apart x y = true ->
-    (writes_here x = false /\ writes_here y = false) \/
-    touches x = false \/ touches y = false.
 
 Variable write : bool.
 Variable byte : N.
 Variable index : nat.
-Definition next e (r : nat) := if writes_here e then S r else r.
+Definition next e (r : nat) := if writes_here address e then S r else r.
 Fixpoint ranked xs r :=
   match xs with
   | [] => 0
@@ -113,13 +102,13 @@ Proof.
   rewrite (proj2 (N.eqb_neq _ _) H). simpl. apply IH.
   rewrite andb_false_iff, N.leb_gt, N.ltb_ge. lia.
 Qed.
-Lemma silent e : touches e = false ->
-  writes_here e = false /\ hits write address byte e = 0.
+Lemma silent e : touches address e = false ->
+  writes_here address e = false /\ hits write address byte e = 0.
 Proof.
   destruct e; cbn [touches writes_here hits]; intros H; try tauto;
     split; auto; destruct write; auto using outside.
 Qed.
-Lemma ranked_swap apart xs ys : local_swaps apart ->
+Lemma ranked_swap apart xs ys : local_swaps address apart ->
   swaps apart xs ys -> forall r, ranked xs r = ranked ys r.
 Proof.
   intros safe exchanges.
@@ -129,12 +118,12 @@ Proof.
   - destruct (safe x y H) as [[X Y]|[X|Y]]; unfold next.
     + rewrite X,Y. lia.
     + destruct (silent x X) as [W Z]. rewrite W,Z.
-      destruct (Nat.eqb index r), (Nat.eqb index (if writes_here y then S r else r)); lia.
+      destruct (Nat.eqb index r), (Nat.eqb index (if writes_here address y then S r else r)); lia.
     + destruct (silent y Y) as [W Z]. rewrite W,Z.
-      destruct (Nat.eqb index r), (Nat.eqb index (if writes_here x then S r else r)); lia.
+      destruct (Nat.eqb index r), (Nat.eqb index (if writes_here address x then S r else r)); lia.
   - now rewrite A, B.
 Qed.
-Lemma unchanged_rank xs ys r : Forall (fun e => writes_here e = false) xs ->
+Lemma unchanged_rank xs ys r : Forall (fun e => writes_here address e = false) xs ->
   ranked (xs++ys) r =
   (if Nat.eqb index r then count_bytes write address byte xs else 0) + ranked ys r.
 Proof.
@@ -153,7 +142,7 @@ Proof.
       destruct w; repeat constructor.
 Qed.
 Theorem ranked_byte_necessary apart ml mr xs ys plan :
-  local_swaps apart ->
+  local_swaps address apart ->
   verify event_dec apart ml xs (word true plan) = true ->
   verify event_dec apart mr ys (word false plan) = true ->
   ranked xs 0 = ranked ys 0.
@@ -180,7 +169,11 @@ Variable left right : U -> S -> P -> list event.
 Variable apart : U -> event -> event -> bool.
 Hypothesis disjoint : forall u a, local_swaps a (apart u).
 Variable env : U -> assumptions.
-Variable test : U -> S -> P -> option (bool * N * N * nat).
+Inductive test_kind :=
+| Count (write : bool) (address byte : N) (index : nat)
+| Supply (side : bool) (address byte : N) (index : nat) (labels : ReadSupply.selection)
+| Crossing (address : N) (i j k l : nat).
+Variable test : U -> S -> P -> option test_kind.
 
 Definition feasible u s p :=
   exists plan ml mr, licensed (env u) plan /\
@@ -189,13 +182,19 @@ Definition feasible u s p :=
 Definition possible u s p :=
   match test u s p with
   | None => true
-  | Some (w,a,b,k) => Nat.eqb (ranked a w b k (left u s p) 0) (ranked a w b k (right u s p) 0)
+  | Some (Count w a b k) => Nat.eqb (ranked a w b k (left u s p) 0) (ranked a w b k (right u s p) 0)
+  | Some (Supply side a b k labels) =>
+      Nat.leb (total (wants a b k labels) (fun _=>0) (if side then left u s p else right u s p))
+              (total (offers a b k labels) (fun _=>0) (if side then right u s p else left u s p))
+  | Some (Crossing a i j k l) => consistent a i j k l (left u s p) (right u s p)
   end.
 Lemma necessary u s p : feasible u s p -> possible u s p = true.
 Proof.
   intros (plan & ml & mr & _ & L & R). unfold possible.
-  destruct (test u s p) as [[[[w a] b] k]|]; auto. apply Nat.eqb_eq.
-  eapply ranked_byte_necessary; eauto.
+  destruct (test u s p) as [[w a b k|side a b k labels|a i j k l]|]; auto.
+  - apply Nat.eqb_eq. eapply ranked_byte_necessary; eauto.
+  - apply Nat.leb_le. eapply supply_necessary; eauto.
+  - eapply read_order_necessary; eauto.
 Qed.
 
 Theorem all_peers_excluded u s :

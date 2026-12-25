@@ -32,7 +32,7 @@ pub struct SharedRound {
     #[serde(flatten)]
     pub sample: evidence::Sample,
     pub obligation: Obligation,
-    pub excluded: Vec<ByteDifference>,
+    pub excluded: Vec<PacketDifference>,
     /// Supplemental plans only. Their sample index names this shared round.
     pub plans: Vec<trace::Plan>,
 }
@@ -90,6 +90,7 @@ impl Cover {
 }
 
 struct Checker<'a> {
+    check_supply: bool,
     sides: &'a [Side; 2],
     policy: &'a Policy<'a>,
     paths: [BTreeMap<usize, &'a [usize]>; 2],
@@ -148,6 +149,7 @@ impl Checker<'_> {
                 &round.sample,
                 alt.peer,
                 &mut self.room,
+                self.check_supply,
             )? {
                 round.excluded.push(diff);
                 continue;
@@ -161,16 +163,16 @@ impl Checker<'_> {
                     not(self.cover.plans[p].clone()),
                 ),
             );
+            let trial = trace::Trial {
+                sides: self.sides,
+                paths,
+                sample: &round.sample,
+                index: number,
+                ranked: self.check_supply,
+            };
             if engine.sat(&needed)?
-                && let Some((plan, guard)) = trace::supplement(
-                    engine,
-                    self.sides,
-                    self.policy,
-                    paths,
-                    &round.sample,
-                    number,
-                    &mut self.room,
-                )?
+                && let Some((plan, guard)) =
+                    trial.supplement(engine, self.policy, &mut self.room)?
             {
                 self.cover.plans[p] = engine.bind(or(self.cover.plans[p].clone(), guard));
                 round.plans.push(plan);
@@ -309,8 +311,9 @@ pub(super) fn check<'a>(
     relation: &Relation,
     tree: Search,
     plans: impl Iterator<Item = (&'a trace::Plan, E)>,
-    saved: Option<&serde_json::Value>,
+    protocol: Protocol<'_>,
 ) -> Result<Shared, String> {
+    let saved = protocol.saved.map(|s| &s["shared"]);
     let mut out = Shared {
         verdict: SharedVerdict::Review,
         reason: None,
@@ -341,6 +344,7 @@ pub(super) fn check<'a>(
             .collect(),
     };
     let mut checker = Checker {
+        check_supply: protocol.projection == V3,
         sides,
         policy,
         cover,

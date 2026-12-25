@@ -212,6 +212,292 @@ fn an_incompatible_store_bypasses_exponential_reordering_search() {
 }
 
 #[test]
+fn a_byte_inside_another_wide_read_cannot_pay_for_a_split() {
+    let a = program(&[(R, 0, 2, 0x0c0b), (R, 2, 1, 13)]);
+    let b = program(&[(R, 0, 1, 11), (R, 1, 2, 0x0d0c)]);
+    for (left, right) in [(&a, &b), (&b, &a)] {
+        let report = run(left, right);
+        let trace = report.refinement.as_ref().unwrap();
+        assert_eq!(trace.verdict, Verdict::Review);
+        let diff = &trace
+            .no_plan
+            .as_ref()
+            .expect("no standalone byte 1")
+            .against[0];
+        assert_eq!((diff.address, diff.value, diff.counts), (1, 12, [1, 1]));
+        let gap = diff.shortage.as_ref().unwrap();
+        assert_eq!((gap.needed, gap.available), (1, 0));
+        assert!(gap.single_cases.is_empty());
+        assert_eq!(gap.wide.len(), 1);
+        let mut old = serde_json::to_value(&report).unwrap();
+        let c = InputContract::fixed_length(8);
+        old["refinement"].as_object_mut().unwrap().remove("no_plan");
+        old["refinement"]["reason"] = json!("no certified plan for side 0 terminal 2");
+        assert!(replay(left, right, &c, &old).is_err());
+        old["projection"] = json!("joint-observations-v2");
+        assert!(
+            replay(left, right, &c, &old)
+                .unwrap()
+                .refinement
+                .unwrap()
+                .no_plan
+                .is_none()
+        );
+    }
+    // The extra single read on each side lets each wide event use its own
+    // pair of physical reads. Equality in the capacity test is admissible.
+    let a = program(&[(R, 0, 2, 0x0c0b), (R, 1, 1, 12), (R, 2, 1, 13)]);
+    let b = program(&[(R, 0, 1, 11), (R, 1, 1, 12), (R, 1, 2, 0x0d0c)]);
+    assert_eq!(
+        run(&a, &b).refinement.unwrap().verdict,
+        Verdict::Conditional
+    );
+}
+
+#[test]
+fn two_different_wide_reads_cannot_reserve_the_same_single_read() {
+    let a = program(&[
+        (R, 0, 2, 0),
+        (W, 0, 1, 0),
+        (R, 0, 2, 0),
+        (R, 1, 1, 0),
+        (R, 2, 1, 0),
+        (W, 2, 1, 0),
+        (R, 2, 1, 0),
+    ]);
+    let b = program(&[
+        (R, 0, 1, 0),
+        (W, 0, 1, 0),
+        (R, 0, 1, 0),
+        (R, 1, 1, 0),
+        (R, 1, 2, 0),
+        (W, 2, 1, 0),
+        (R, 1, 2, 0),
+    ]);
+    let report = run(&a, &b);
+    let trace = report.refinement.as_ref().unwrap();
+    let diff = &trace
+        .no_plan
+        .as_ref()
+        .expect("two demands, only one peer")
+        .against[0];
+    assert_eq!((diff.address, diff.value, diff.counts), (1, 0, [3, 3]));
+    let shortage = diff.shortage.as_ref().unwrap();
+    assert_eq!((shortage.needed, shortage.available), (2, 1));
+    assert!(shortage.demand_from_left);
+    assert_eq!(shortage.wide.len(), 2);
+    assert_eq!(shortage.single_cases, [3]);
+    assert_eq!(shortage.wide[0].bytes[0].prior_writes, 0);
+    assert_eq!(shortage.wide[1].bytes[0].prior_writes, 1);
+    let saved = serde_json::to_value(&report).unwrap();
+    for key in [
+        "demand_from_left",
+        "wide",
+        "single_cases",
+        "needed",
+        "available",
+    ] {
+        let mut bad = saved.clone();
+        bad["refinement"]["no_plan"]["against"][0]["shortage"][key] = Json::Null;
+        assert!(replay(&a, &b, &InputContract::fixed_length(8), &bad).is_err());
+    }
+}
+
+#[test]
+fn a_shortage_excludes_only_the_incompatible_history_pair() {
+    // Each leading role occurs on just one alternative. Both bijections
+    // work for the original surviving roles. The two-read suffix uses
+    // one revisited site on the left and separate sites on the right.
+    let mut left = Example::new();
+    let mut right = Example::new();
+    for (s, p) in [&mut left, &mut right].into_iter().enumerate() {
+        p.exclusive = true;
+        for arm in 0..2 {
+            let mut prev = p.push(
+                site(1 + arm, R),
+                None,
+                p.entry.clone(),
+                memory(4, 1, bits(0, 8)),
+            );
+            let suffix = if arm == 0 {
+                [(0, 2), (2, 1)]
+            } else {
+                [(0, 1), (1, 2)]
+            };
+            for (pos, (off, width)) in suffix.into_iter().enumerate() {
+                let pc = if s == 0 { 3 } else { 4 + pos as u64 };
+                prev = p.push(
+                    site(pc, R),
+                    Some(prev),
+                    p.entry.clone(),
+                    memory(off, width, bits(0, 16)),
+                );
+            }
+            p.push(site(8, "finish"), Some(prev), p.entry.clone(), action(2));
+        }
+    }
+    let result = run(&left, &right);
+    assert_eq!(result.decision, Decision::Partial);
+    assert_eq!(
+        result.refinement.as_ref().unwrap().verdict,
+        Verdict::Conditional
+    );
+    let shared = result.shared.as_ref().unwrap();
+    assert_eq!(shared.verdict, SharedVerdict::Conditional);
+    assert!(
+        shared
+            .rounds
+            .iter()
+            .flat_map(|round| &round.excluded)
+            .any(|d| d.shortage.is_some())
+    );
+    let tree = result.relation.as_ref().unwrap();
+    for cross in [false, true] {
+        let selected = tree
+            .candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, [a, b])| (a.kind == "finish" || (a.pc != b.pc) == cross).then_some(i))
+            .collect();
+        assert!(tree.accepts(&selected));
+        assert_eq!(result.accepts_shared(&selected), Some(!cross));
+    }
+}
+
+#[test]
+fn demand_direction_is_independent_of_the_uncovered_source() {
+    let a = program(&[(R, 0, 4, 0x04030201)]);
+    let b = program(&[(R, 0, 2, 0x0201), (R, 2, 2, 0x0403)]);
+    let report = run(&a, &b);
+    let no = report
+        .refinement
+        .as_ref()
+        .unwrap()
+        .no_plan
+        .as_ref()
+        .unwrap();
+    assert!(no.from_left);
+    assert!(!no.against[0].shortage.as_ref().unwrap().demand_from_left);
+
+    let wide = program(&[(R, 0, 2, 0x0201), (R, 0, 2, 0x0201)]);
+    let supply = program(&[(R, 0, 1, 1), (R, 0, 2, 0x0201), (R, 1, 1, 2)]);
+    for (x, y) in [(&wide, &supply), (&supply, &wide)] {
+        let trace = run(x, y).refinement.unwrap();
+        assert_eq!(trace.verdict, Verdict::Conditional);
+        assert!(trace.no_plan.is_none());
+    }
+}
+
+#[test]
+fn shared_single_byte_must_be_reserved_before_permuting_unrelated_reads() {
+    fn long(left: bool) -> Example {
+        let header = if left {
+            [(1, 1, 12), (0, 2, 0x0c0b), (2, 1, 13)]
+        } else {
+            [(1, 1, 12), (0, 1, 11), (1, 2, 0x0d0c)]
+        };
+        let mut p = Example::new();
+        p.exclusive = true;
+        for (i, (off, width, value)) in header.into_iter().enumerate() {
+            p.append(site(i as u64 + 1, R), memory(off, width, bits(value, 64)));
+        }
+        for _ in 0..8 {
+            for off in 3..8 {
+                p.append(site(off + 1, R), memory(off, 1, bits(0, 8)));
+            }
+        }
+        p.finish();
+        p
+    }
+    let (a, b) = (long(true), long(false));
+    let c = InputContract::fixed_length(8);
+    let report = analyze(&a, &b, &c);
+    let trace = report.refinement.as_ref().unwrap();
+    assert_eq!(trace.verdict, Verdict::Conditional, "{:?}", trace.reason);
+    assert_eq!(
+        trace.plans[0]
+            .steps
+            .iter()
+            .filter(|step| step.cases[0].len() != step.cases[1].len())
+            .count(),
+        2
+    );
+    replay(&a, &b, &c, &serde_json::to_value(&report).unwrap()).unwrap();
+}
+
+#[test]
+fn opposite_orders_for_two_wide_read_bytes_cannot_share_a_plan() {
+    let a = program(&[
+        (R, 1, 1, 0),
+        (W, 1, 1, 0),
+        (R, 0, 2, 0),
+        (W, 0, 1, 0),
+        (R, 0, 1, 0),
+    ]);
+    let b = program(&[
+        (R, 0, 1, 0),
+        (W, 0, 1, 0),
+        (R, 0, 2, 0),
+        (W, 1, 1, 0),
+        (R, 1, 1, 0),
+    ]);
+    let report = run(&a, &b);
+    let trace = report.refinement.as_ref().unwrap();
+    let proof = &trace.no_plan.as_ref().unwrap().against[0];
+    assert!(proof.shortage.is_none());
+    assert_eq!(proof.counts[0], proof.counts[1]);
+    let crossing = proof.crossing.as_ref().unwrap();
+    assert_eq!(crossing.cases, [2, 2]);
+    assert_eq!(crossing.ranks, [[0, 1], [1, 0]]);
+    let mut saved = serde_json::to_value(&report).unwrap();
+    saved["refinement"]["no_plan"]["against"][0]["crossing"]["ranks"][0][0] = json!(1);
+    assert!(replay(&a, &b, &InputContract::fixed_length(8), &saved).is_err());
+}
+
+#[test]
+fn one_equal_write_rank_still_admits_opposite_splits() {
+    let a = program(&[(R, 0, 1, 0), (R, 1, 1, 0), (W, 0, 1, 0), (R, 0, 2, 0)]);
+    let b = program(&[(R, 0, 2, 0), (W, 0, 1, 0), (R, 0, 1, 0), (R, 1, 1, 0)]);
+    let r = run(&a, &b);
+    let trace = r.refinement.unwrap();
+    assert_eq!(trace.verdict, Verdict::Conditional);
+    assert!(trace.no_plan.is_none());
+    assert_eq!(trace.plans[0].steps[0].cases, [vec![0, 1], vec![0]]);
+    assert_eq!(trace.plans[0].steps[2].cases, [vec![3], vec![2, 3]]);
+}
+
+#[test]
+fn old_ideal_order_replays_when_the_new_proposal_prefers_whole_reads() {
+    let a = program(&[(R, 0, 2, 0), (R, 0, 2, 0)]);
+    let b = program(&[(R, 0, 1, 0), (R, 1, 1, 0), (R, 0, 2, 0)]);
+    let mut saved = serde_json::to_value(run(&a, &b)).unwrap();
+    let plan = &mut saved["refinement"]["plans"][0];
+    assert_eq!(plan["steps"][0]["block"], "Keep");
+    // The v2 enumeration consumed the two bytes before the intact read.
+    plan["swaps"] = json!([[], []]);
+    plan["steps"][0] = json!({"block":{"Packet16":{"wide_left":true}},"cases":[[0],[0,1]]});
+    plan["steps"][1] = json!({"block":"Keep","cases":[[1],[2]]});
+    let c = InputContract::fixed_length(8);
+    assert!(replay(&a, &b, &c, &saved).is_err());
+    saved["projection"] = json!("joint-observations-v2");
+    replay(&a, &b, &c, &saved).unwrap();
+}
+
+#[test]
+fn consecutive_covering_writes_stay_in_order_even_without_an_intermediate_read() {
+    let prefix = [(W, 0, 2, 0xffff), (W, 0, 1, 2), (W, 1, 1, 1)];
+    let mut a = prefix.to_vec();
+    let mut b = prefix.to_vec();
+    a.push((R, 0, 2, 0x0102));
+    b.extend([(R, 1, 1, 1), (R, 0, 1, 2)]);
+    let report = run(&program(&a), &program(&b));
+    let trace = report.refinement.unwrap();
+    assert_eq!(trace.verdict, Verdict::Conditional);
+    assert_eq!(trace.plans[0].steps[0].cases, [vec![0], vec![0]]);
+    assert_eq!(trace.plans[0].steps[3].cases, [vec![3], vec![4, 3]]);
+}
+
+#[test]
 fn packet_projection_is_little_endian_and_only_a_necessary_condition() {
     let wide = program(&[(R, 1, 2, 0x0201)]);
     let swapped = program(&[(R, 1, 1, 2), (R, 2, 1, 1)]);
