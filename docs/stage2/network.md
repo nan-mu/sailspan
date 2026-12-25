@@ -1,10 +1,17 @@
 # Matching the five network programs
 
-The [historical archive](historical.csv) contains 13 programs in three
-modes. Its 24 zero-length comparisons reach only the two context fields
-and the short-buffer exit. The ledger below concerns the other 15 pairs.
-Each compares an XDP ELF on the left with an eBPF, RV32 JIT or RV32 LLVM
-AOT image on the right.
+These 15 pairs compare five XDP ELFs with their eBPF, RV32 JIT and RV32
+LLVM AOT images from [`libbpf-mcu@917cceb7`](provenance.md). The network
+reader supports `match` v2–v6. The ledgers below record **v2**.
+The [historical archive](historical.csv) also contains 24 zero-length
+EXB2 comparisons that reach only the short exit. The separate [v1 EXB2
+body checks](validation.md#two-different-input-sets) fix one 8,258-byte
+known-answer request per pair. Neither EXB2 experiment covers the
+network length range.
+
+Assume one non-preempted invocation, an exclusive packet, at most one map
+of up to 256 slots and independent [`TrustedOuterExits` justification](validation.md#fixture-identity)
+for authorized returns. Only the caller can grant [`--isolated-map`](effects.md#isolated-map-values).
 
 The [fixed-length ledger](network-fixed.csv) uses length 1 for `just_drop`
 and 82 for the others. The [range ledger](network-range.csv) uses symbolic
@@ -19,11 +26,27 @@ tree pairs for every allowed length and input.
 | Historical | 213 | 216 | 216 | 519 | 3 | 2 |
 | Range | 228 | 231 | 234 | 525 | 4 | 2 |
 
-In each experiment, 11 pairs cover both original directories. The other
+In each `match` experiment, 11 pairs cover both original directories. The other
 four have original JIT width differences. All 15 have conditional
 whole-event plans and [shared terminal witnesses](matching-with-swaps.md)
 for the surviving tree relation. This last check keeps the original
 differences. It does not turn a group of byte accesses into one tree.
+
+## Matching and external effects
+
+Default `match` uses `Counter32` for the first split increment. Its
+conditional result assumes a successful lookup, isolated storage and no
+observable intermediate stores even without a flag. With an explicit
+isolation grant, [v6](matching-with-swaps.md#v6-transfers) instead uses
+separate `MapBytes` read and write groups.
+
+The [effects matrix](effects.md#archived-results) asks a different
+question about visible barriers. For **each** length domain strict
+`effects` yields 13 `Equivalent` and two `Different` results,
+`firewall-jit` (6 vs 12 barriers) and `just_tx-jit` (5 vs 11).
+`effects --isolated-map` yields 15/15 `Equivalent` under the host
+guarantees. Neither result extends to concurrent observers or [newer
+JIT revisions](provenance.md#independent-jit-oracle).
 
 ## Which paths were reached?
 
@@ -145,8 +168,7 @@ done
 SAILSPAN_STAGE2_HOST="$HOST" cargo test --release --locked --example stage2_archive real_marker -- --ignored
 ```
 
-The ledger accepts matching v2 through v6 receipts and checks the fixture metadata.
-The archived summaries here identify the v2 reports. V3 adds packet
+The ledger checks the fixture metadata. V3 adds packet
 plan construction and exclusions. V4 can apply those tests within
 packet intervals separated by barriers. V5 can also report local
 targets for an unresolved tree cover. V6 supports [general transfers](matching-with-swaps.md#v6-transfers).

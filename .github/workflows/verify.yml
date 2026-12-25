@@ -1,0 +1,40 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check whitespace in the proposed changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
+            git diff --check "$BASE" HEAD
+          else
+            git show --check --oneline HEAD
+          fi
+      - name: Install Rust, LLVM and Z3
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm libz3-dev z3
+      - name: Run cargo test --locked for Sailspan and tools/cert-check
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          ./scripts/verify_all.sh
+          git diff --exit-code HEAD
+      # Optional local checks require Rocq 9.2, Stdlib and ocamlc.
+      # Run ./scripts/verify_all.sh --with-rocq --with-ignored for these and the Rust oracles.

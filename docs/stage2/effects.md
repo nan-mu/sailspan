@@ -1,6 +1,11 @@
 # External effect equivalence
 
-Use the same two-program job as `compare`. The commands are opt-in.
+Use the same two-program job as `compare`. Assume one non-preempted
+invocation, an exclusive packet and at most one map with up to 256 slots.
+The caller must justify any [`TrustedOuterExits`](validation.md#fixture-identity)
+grants. **Strict `effects` keeps individual map accesses visible.**
+Use [`--isolated-map`](#isolated-map-values) only when the host can
+guarantee exclusive storage and invisible intermediate writes.
 
 ```sh
 sailspan effects JOB.json > report.json
@@ -8,6 +13,59 @@ sailspan replay-effects JOB.json report.json
 sailspan effects JOB.json --isolated-map --partition-writes > isolated.json
 sailspan replay-effects JOB.json isolated.json --isolated-map --partition-writes
 ```
+
+## Archived results
+
+The [33-row matrix](effects-matrix.csv) and [66 report digests](effects-reports.sha256)
+preserve the 2026-12-25 experiment on [`libbpf-mcu@917cceb7`](provenance.md)
+(Sailspan implementation `2863cbb`, proof update `f4f2bda`).
+Each row compares the same inputs under two observation policies. The
+five [network programs](network.md) have three backends each. The
+[24 EXB2 body pairs](validation.md#two-different-input-sets) are a separate
+v1 `match` experiment, each with one fixed 8,258-byte request.
+
+| Input domain | Pairs | Strict Equivalent / Different | Isolated Equivalent / Different | Reports replayed | Mutations rejected |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed (1 or 82 bytes) | 15 | 13 / 2 | 15 / 0 | 30/30 | 60/60 |
+| Symbolic `0..1518` inclusive | 15 | 13 / 2 | 15 / 0 | 30/30 | 60/60 |
+| Marker controls, `0..1518` | 3 | 0 / 3 | 0 / 3 | 6/6 | 12/12 |
+
+In both positive domains, strict `effects` reports `Different` for
+`firewall-jit` (**6 vs 12** barriers) and `just_tx-jit` (**5 vs 11**).
+Each hit path has one map read and one store on the left, four byte reads
+and four byte stores on the right. The isolation grant lets the checker
+fold those accesses and compare the retained barriers and slot bytes.
+Default [`match`](matching-with-swaps.md#v6-transfers) can already group
+the split increment as `Counter32` under its own isolation, successful
+lookup and invisible intermediate write premises. Its conditional plan
+leaves the strict barrier difference intact.
+
+The three controls compare `case_mark-ebpf` with each `case_swap` image.
+Both programs transmit on the witness. **`packet[77]` is 1 versus 2**
+under both policies. Independent replay checked all 66 reports and rejected
+two in-memory mutations per report (fixture digest and result field).
+This was a replay of archived machines with no new QEMU measurements.
+
+The CSV and digest list use paths relative to the external experiment
+directory, with `reports/{fixed,range,negative}/` beneath it. The JSON
+reports and binaries stay outside Git. With the original directory set
+as `ARCHIVE`, check file identity from the repository root with
+
+```sh
+manifest="$PWD/docs/stage2/effects-reports.sha256"
+(cd "$ARCHIVE" && shasum -a 256 -c "$manifest")
+```
+
+Rebuilding may change report hashes. To [replay the evidence](#replaying-evidence)
+without generating new reports, set `HOST` to the historical `host-inputs`
+directory and use the original report tree.
+
+```sh
+SAILSPAN_STAGE2_HOST="$HOST" SAILSPAN_STAGE2_EFFECTS="$ARCHIVE/reports" \
+    ./scripts/verify_all.sh --with-ignored
+```
+
+## Strict comparison
 
 The report records three assumptions in `result.requires`.
 
@@ -122,6 +180,8 @@ no evidence of semantic validity.
 [Effects](../../proof/stage2/Effects.v), [MapEffects](../../proof/stage2/MapEffects.v),
 [WritePartitions](../../proof/stage2/WritePartitions.v) and
 [PacketTransfers](../../proof/stage2/PacketTransfers.v) prove the abstract
-byte, authorization, barrier, grouping and coverage rules. The original
-machine loading and Sail execution, complete forest extraction, SMT
-translation and solver decisions remain trusted implementation steps.
+byte, authorization, barrier, grouping and coverage rules.
+[`CertCheck`](../../proof/checker/README.md) checks supplied finite event
+words at one input. The [full-domain TCB](README.md#what-the-evidence-supports)
+still includes artifact provenance, loading, Rust, Sail execution through
+`isla-lib`, forest extraction, SMT encoding and Z3.
