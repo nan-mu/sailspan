@@ -1,15 +1,24 @@
 # Replaying the pinned Stage 2 experiment
 
-The two CSVs on this page record the original v1 experiment. See the
-[network ledger](network.md) for v2 replay, the 216 archived inputs,
-the symbolic length range and the marker counterexample. Replaying a v1
-report checks only the conclusions that report contains.
+The two CSVs on this page record **v1 `match`**. The [network ledger](network.md)
+separately covers five programs, 216 archived inputs and symbolic lengths
+`0..1518` (v2 receipts, v2–v6 replay). The [effects matrix](effects.md#archived-results)
+records a separate strict comparison and a caller-authorized isolated
+comparison. Replaying a v1 report checks only its original conclusions.
 
 The [matcher](matching-with-swaps.md) consumes the two completed inference
 indices at a common input contract. This experiment uses the archived
 `libbpf-mcu` revision [917cceb7](https://github.com/nan-mu/libbpf-mcu/commit/917cceb77ec0016820a0b0092916873111004022).
 Its `just_tx` includes the lookup of key 17, the map increment and the MAC
-swap. Later source revisions cannot stand in for these inputs.
+swap. The [provenance record](provenance.md) distinguishes these machines
+from the later `16cbb75` oracle run.
+
+The system assumes one non-preempted invocation, an exclusive packet and
+at most one array or hash map with up to 256 slots. RV32 outer returns
+need independent authorization. The default `match` rule for `Counter32`
+requires isolated storage, a successful lookup and invisible intermediate
+writes. The separate [`--isolated-map` grant](effects.md#isolated-map-values)
+must come from the caller at both analysis and replay.
 
 ## Two different input sets
 
@@ -17,7 +26,7 @@ swap. Later source revisions cannot stand in for these inputs.
   comparisons use length 82, three use length 1 and 24 use length zero.
   The last group exercises early returns only.
 * The **24 EXB2 body pairs** use the same eight sets of program images
-  with one full request per program. Each request fixes all 8,258 packet
+  with **one known-answer request per pair**. Each request fixes all 8,258 packet
   bytes and the length. Both sides use the same remaining symbolic
   inputs. The step budget is 8,192. This experiment does not establish
   results for other request sizes, values or iteration counts.
@@ -36,7 +45,9 @@ images are bundled here. [fixtures.rs](../../examples/stage2_archive/fixtures.rs
 lists the packet length, fingerprint and authorized outer return offsets
 for each archived pair. The fingerprint is the SHA-256 of four lowercase
 hex digests concatenated as ASCII, in order of manifest, left object, right
-image and right layout. The RV32 return grants were checked against
+image and right layout. The host supplies `TrustedOuterExits` evidence
+that each authorized offset returns to the caller on every arrival.
+The RV32 return grants were checked against
 [the original QEMU checker](https://github.com/nan-mu/sailspan/blob/9ea20a3/examples/qemu_paths/authorized.rs).
 Changing a machine or a layout invalidates the fixture.
 
@@ -51,7 +62,9 @@ sampled histories from different input assignments.
 
 ## Reproduce
 
-Use new output directories. One invocation runs inference, writes a
+Use new output directories. A fresh run uses the current matcher and can
+produce a newer receipt. For v1 replay, use the original report directory
+and `--replay`. One invocation without that flag runs inference, writes a
 report without replacing an existing file, reads it back and reruns the
 matcher with independent solver state. The receipt goes to stdout only
 after successful replay. The optional replay flag reconstructs the
@@ -113,10 +126,16 @@ certifies only the recorded prefix.
 each reference keeps its issuing path and that completed histories plus
 continuations from the exact saved state cover the reference semantics.
 With no pending cut, histories coincide and infinite runs are excluded.
-The trusted base still includes image loading, the Sail ISA and environment
-models, Isla's translation and SMT decisions. Applying the theorem to Rust
+The full-domain trusted computing base (TCB) still includes artifact
+provenance, the loader, Rust, the Sail ISA and environment models,
+`isla-lib`, the SMT encoding and Z3. Applying the theorem to Rust
 requires proving entry and step correspondence in both directions, exact
 guards, case ownership across reuse, and coverage of faults, stalls and cuts.
+
+[`CertCheck`](../../proof/checker/README.md#trust-boundary) checks the
+supplied finite event words for one concrete input. Reachability, the
+completeness of those words and coverage of every legal input remain
+separate obligations. The Rust/JSON implementation is also trusted.
 
 ```sh
 cargo test --locked --test native_frontier

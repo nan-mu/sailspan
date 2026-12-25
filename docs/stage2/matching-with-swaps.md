@@ -179,8 +179,13 @@ Splitting stores requires invisible intermediate writes. A wide event
 cannot donate individual bytes to several groups.
 
 By default map actions remain ordered and only the first-update
-`Counter32` specialization can split. With `--isolated-map`, separate
-`MapBytes` reads and writes replace it. The [isolation grant](effects.md)
+`Counter32` specialization can split. Even without a flag, this rule
+assumes isolated map storage, a successful lookup and no visible
+intermediate writes. [Strict `effects`](effects.md#archived-results)
+keeps the individual accesses as barriers.
+
+With `--isolated-map`, separate `MapBytes` reads and writes replace
+`Counter32`. The [isolation grant](effects.md#isolated-map-values)
 applies to one invocation with exclusive, non-aliased storage, stable
 membership, one live lookup pointer and no concurrent changes or observers.
 Supply it independently to `joint::analyze_with` and `joint::replay_with`

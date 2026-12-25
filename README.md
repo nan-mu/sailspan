@@ -51,12 +51,49 @@ The [Stage 1 proofs](proof/stage1/README.md) establish conditional soundness and
 
 The [independent extraction check](docs/stage2/validation.md#checking-one-extraction) compares a forest with a native step record on one input and lists the premises for exact history coverage.
 
+The [Stage 2 evidence ledger](docs/stage2/README.md) binds all archived
+machines to [`libbpf-mcu@917cceb7`](docs/stage2/provenance.md). It assumes
+one non-preempted invocation, an exclusive packet, at most one map of up
+to 256 slots and independent `TrustedOuterExits` grants for outer returns.
+
+| Experiment | Scope and result |
+| --- | --- |
+| [EXB2 bodies](docs/stage2/validation.md) | v1, 24 pairs. Each fixes a single 8,258-byte known-answer request. |
+| [Five network programs](docs/stage2/network.md) | 15 pairs per domain, fixed lengths and symbolic `0..1518`. The archive records v2 and the reader supports v2–v6. Default `match` groups `Counter32` under isolation, successful lookup and invisible intermediate writes. |
+| [Network effects](docs/stage2/effects.md#archived-results) | Strict `effects` finds 13/15 `Equivalent` in each domain. `firewall-jit` and `just_tx-jit` are `Different`. The caller's explicit `--isolated-map` grant yields 15/15 `Equivalent`. All three marker controls differ in both modes. |
+
+[`CertCheck`](proof/checker/README.md) checks supplied finite event words
+at one input. Full-domain claims still trust Rust, the loader, artifact
+provenance, Sail, `isla-lib`, SMT encoding and Z3. The [independent JIT
+oracle at `16cbb75`](docs/stage2/provenance.md#independent-jit-oracle)
+recorded 27 failures and 523 unsupported cases out of 8,772.
+
 ## Build and test
 
 Use a Rust 2024 toolchain, Z3 with its development library, and LLVM with
 the BPF and RISC-V targets. The tests assemble their inputs locally with
 `llvm-mc`. Both Sail models are included. Docker is needed for model
 regeneration only.
+
+The [verification script](scripts/verify_all.sh) runs locked Cargo tests
+for both Sailspan and the standalone certificate checker. It builds in
+a temporary directory unless you set `CARGO_TARGET_DIR`. [CI](.github/workflows/verify.yml)
+runs the default checks and checks whitespace in the proposed changes.
+
+```sh
+./scripts/verify_all.sh
+./scripts/verify_all.sh --with-rocq --with-ignored
+```
+
+`--with-rocq` adds Stage 1, Stage 2, Sail model, end-to-end and checker
+proofs plus the Rust/OCaml differential test. Activate Rocq 9.2 with
+Stdlib and `ocamlc` on `PATH`. `--with-ignored` adds two exhaustive Rust
+oracles. For [read-only archive replay](docs/stage2/effects.md#replaying-evidence)
+also set `SAILSPAN_STAGE2_HOST` to the historical inputs and
+`SAILSPAN_STAGE2_EFFECTS` to the directory containing `fixed`, `range`
+and `negative`. Guest-dependent QEMU tests are separate.
+
+For individual builds and tests, run
 
 ```sh
 cargo build --release --locked
