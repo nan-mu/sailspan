@@ -182,4 +182,19 @@ pub const GRANTS: &[(&str, &str, &str, &str, &[u64])] = &[
         "llvm-aot:build-report-57cc26f7e3433aefc4d8368ed823b026dc1bb6234f272cc62ec97695199bbf90",
         &[366, 536],
     ),
+    // libbpf-mcu@efbee4e just_tx (rxcnt removed in 2363761)
+    (
+        "fb403be16e80b92574ec7ca70851b2f33a1a7286735c0e074c865b02141223b0",
+        "31ef6d7f2c67b52816ad36e28c011c9392b3b5e3d4c2f075dd76aaf1e81c604a",
+        "49dd75a5da12a1dcb237497377df71d9f4e0af64759c8a4676de3e84ed5e203d",
+        "jit@efbee4e621b60e986fa47d5c18498463e64e9725",
+        &[1400],
+    ),
+    (
+        "295c02b9e970e0570a9f2e61796401d7d82ae04c905c423c72ea1daad0d55ec1",
+        "76ff0f1baaf4cc2d7f6340102b68efd2997318b5861abb5c3303fe8e02484a4c",
+        "073c67c3aed62143a99266543375402bcd7c02125830bb6a5a5612e268f3fa76",
+        "llvm-aot@efbee4e621b60e986fa47d5c18498463e64e9725",
+        &[350],
+    ),
 ];
